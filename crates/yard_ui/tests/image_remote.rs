@@ -599,3 +599,334 @@ fn decoded_memory_cache_evicts_least_recently_used_and_remembers_failure() {
     }
     assert_eq!(script.hits(), [URL, b, c, b]);
 }
+
+struct SampleAsset;
+
+impl gpui::AssetSource for SampleAsset {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path.starts_with("icons/") {
+            return yard_ui::Assets.load(path);
+        }
+        Ok((path == "sample/red.png").then_some(std::borrow::Cow::Borrowed(support::PNG)))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn hanging_network_images_do_not_block_an_asset_image() {
+    use gpui::{IntoElement, ParentElement, div};
+    use support::Fixture;
+    use yard_ui::{Image, ImageSource, image::test_support::install_remote_images_for_test};
+
+    let script = Script::default();
+    let mut senders = Vec::new();
+    for _ in 0..3 {
+        let (tx, rx) = oneshot::channel();
+        senders.push(tx);
+        script.enqueue(Box::pin(async move {
+            rx.await
+                .map_err(|_| std::io::Error::other("cancelled").into())
+        }));
+    }
+
+    let mut fixture = Fixture::with_assets(
+        Box::new(|_, _| div().into_any_element()),
+        Arc::new(SampleAsset),
+    );
+    let transport = script.clone();
+    fixture.cx.update(|cx| {
+        install_remote_images_for_test(
+            cx,
+            None,
+            Arc::new(move |req| transport.send(req)),
+            Arc::new(|| std::time::SystemTime::UNIX_EPOCH + DAY * 20_000),
+            RemoteImageLimits::default(),
+        );
+    });
+
+    let hanging = [
+        "https://origin.invalid/hang/0",
+        "https://origin.invalid/hang/1",
+        "https://origin.invalid/hang/2",
+    ];
+    fixture.replace(Box::new(move |_, _| {
+        div()
+            .children(hanging.into_iter().enumerate().map(|(index, url)| {
+                Image::new(ImageSource::Url(url.into()))
+                    .decorative()
+                    .id(("hang", index))
+            }))
+            .into_any_element()
+    }));
+    fixture.settle();
+    assert_eq!(script.hits().len(), 3);
+
+    fixture.replace(Box::new(move |_, _| {
+        div()
+            .children(hanging.into_iter().enumerate().map(|(index, url)| {
+                Image::new(ImageSource::Url(url.into()))
+                    .decorative()
+                    .id(("hang", index))
+            }))
+            .child(
+                Image::new(ImageSource::Asset("sample/red.png".into()))
+                    .decorative()
+                    .id("asset"),
+            )
+            .into_any_element()
+    }));
+    fixture.settle();
+
+    let snapshot = fixture.snapshot("asset");
+    assert!(
+        matches!(
+            snapshot.paint,
+            Paint::Raster {
+                rgba_at_origin: [255, 0, 0, 255],
+                ..
+            }
+        ),
+        "asset image blocked by hanging URLs: {:?}",
+        snapshot.paint
+    );
+    assert_eq!(script.hits().len(), 3);
+    drop(senders);
+}
+
+fn response_with_vary(cache_control: &str, vary: &str) -> Response<AsyncBody> {
+    let mut reply = cached_as(cache_control);
+    reply.headers_mut().insert("vary", vary.parse().unwrap());
+    reply
+}
+
+fn redirect_with_vary(location: &str, cache_control: &str, vary: &str) -> Response<AsyncBody> {
+    let mut reply = redirect_with_cache_control(location, cache_control);
+    reply.headers_mut().insert("vary", vary.parse().unwrap());
+    reply
+}
+
+fn assert_vary_is_cached(vary: &str) {
+    // Memory cache reuse.
+    let script = Script::default();
+    let clock = Clock::default();
+    script.respond(response_with_vary("max-age=3600", vary));
+    script.respond(png());
+    let mut memory = Remote::new(None, &script, &clock);
+    raster(memory.show(URL));
+    fallback(memory.show("http://invalid.example/"));
+    raster(memory.show(URL));
+    assert_eq!(
+        script.hits(),
+        [URL],
+        "Vary: {vary} should hit memory cache on second mount"
+    );
+
+    // Disk cache reuse in a fresh Remote instance.
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    script.respond(response_with_vary("max-age=3600", vary));
+    script.respond(png());
+    raster(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+    assert_eq!(
+        entries(cache.path()).len(),
+        1,
+        "Vary: {vary} should be written to disk cache"
+    );
+    raster(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+    assert_eq!(
+        script.hits(),
+        [URL],
+        "Vary: {vary} should hit disk cache in a fresh instance"
+    );
+}
+
+#[test]
+fn vary_accept_encoding_is_cached_in_memory_and_on_disk() {
+    assert_vary_is_cached("Accept-Encoding");
+}
+
+#[test]
+fn vary_authorization_is_cached_in_memory_and_on_disk() {
+    assert_vary_is_cached("Authorization");
+}
+
+#[test]
+fn vary_star_is_not_cached() {
+    for vary in ["*", "Accept-Encoding, *"] {
+        let cache = tempfile::tempdir().unwrap();
+        let script = Script::default();
+        let clock = Clock::default();
+        script.respond(response_with_vary("max-age=86400", vary));
+
+        let mut first = Remote::new(Some(cache.path()), &script, &clock);
+        raster(first.show(URL));
+        assert!(entries(cache.path()).is_empty(), "Vary: {vary}");
+
+        fallback(first.show("http://invalid.example/"));
+        script.offline();
+        fallback(first.show(URL));
+        script.offline();
+        fallback(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+        assert_eq!(script.hits(), [URL, URL, URL], "Vary: {vary}");
+    }
+}
+
+#[test]
+fn redirect_with_vary_star_is_not_cached() {
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    let clock = Clock::default();
+    let intermediate = "https://image-origin-secret.invalid/intermediate";
+    let destination = "https://image-origin-secret.invalid/final";
+    script.respond(redirect_with_vary(intermediate, "max-age=86400", "*"));
+    script.respond(redirect_with_cache_control(destination, "max-age=86400"));
+    script.respond(cached_as("max-age=86400"));
+
+    let mut first = Remote::new(Some(cache.path()), &script, &clock);
+    raster(first.show(URL));
+    assert!(entries(cache.path()).is_empty());
+
+    fallback(first.show("http://invalid.example/"));
+    script.offline();
+    fallback(first.show(URL));
+    script.offline();
+    fallback(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+    assert_eq!(script.hits(), [URL, intermediate, destination, URL, URL]);
+}
+
+#[test]
+fn disk_entry_is_not_deleted_by_non_star_vary() {
+    for vary in ["Accept-Encoding", "Authorization"] {
+        let cache = tempfile::tempdir().unwrap();
+        let script = Script::default();
+        let clock = Clock::default();
+        script.respond(cached_as("max-age=60"));
+        let mut first = Remote::new(Some(cache.path()), &script, &clock);
+        raster(first.show(URL));
+        let initial = entries(cache.path());
+        assert_eq!(initial.len(), 1, "Vary: {vary}");
+
+        first.advance(Duration::from_secs(61));
+        script.respond(response_with_vary("max-age=3600", vary));
+        raster(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+        assert_eq!(
+            entries(cache.path()).len(),
+            1,
+            "Vary: {vary} must not delete the existing disk entry"
+        );
+        assert!(
+            initial[0].is_file(),
+            "Vary: {vary} deleted the existing disk entry"
+        );
+
+        script.offline();
+        raster(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+        assert_eq!(script.hits(), [URL, URL], "Vary: {vary}");
+    }
+}
+
+#[test]
+fn memory_hit_paints_on_the_first_frame_without_background_work() {
+    use gpui::IntoElement;
+    use yard_ui::{Image, ImageSource};
+    let script = Script::default();
+    script.respond(png());
+    let mut remote = Remote::new(None, &script, &Clock::default());
+    raster(remote.show(URL));
+    fallback(remote.show("http://invalid.example/"));
+    remote.fixture.probe.pause_loads();
+    remote.fixture.replace(Box::new(|_, _| {
+        Image::new(ImageSource::Url(URL.into()))
+            .decorative()
+            .id("cached")
+            .into_any_element()
+    }));
+    remote.fixture.draw();
+    raster(remote.fixture.snapshot("cached").paint);
+    remote.fixture.advance(yard_ui::image::PLACEHOLDER_DELAY);
+    raster(remote.fixture.snapshot("cached").paint);
+    assert_eq!(script.hits(), [URL]);
+    assert_eq!(remote.fixture.probe.decode_starts().len(), 1);
+}
+
+fn mount_stalled(remote: &mut Remote, count: usize, include_cached: bool) {
+    use gpui::{IntoElement, ParentElement, div};
+    use yard_ui::{Image, ImageSource};
+    remote.fixture.replace(Box::new(move |_, _| {
+        let mut row = div().children((0..count).map(|index| {
+            Image::new(ImageSource::Url(
+                format!("https://origin.invalid/stall/{index}").into(),
+            ))
+            .decorative()
+            .id(("stall", index))
+        }));
+        if include_cached {
+            row = row.child(
+                Image::new(ImageSource::Url(URL.into()))
+                    .decorative()
+                    .id("cached"),
+            );
+        }
+        row.into_any_element()
+    }));
+    remote.fixture.settle();
+}
+
+#[test]
+fn disk_hit_does_not_wait_for_twenty_stalled_urls() {
+    let cache = tempfile::tempdir().unwrap();
+    let clock = Clock::default();
+    let seed = Script::default();
+    seed.respond(png());
+    raster(Remote::new(Some(cache.path()), &seed, &clock).show(URL));
+    let script = Script::default();
+    for _ in 0..20 {
+        script.enqueue(Box::pin(std::future::pending()));
+    }
+    let mut remote = Remote::new(Some(cache.path()), &script, &clock);
+    mount_stalled(&mut remote, 20, false);
+    assert_eq!(script.hits().len(), 8);
+    mount_stalled(&mut remote, 20, true);
+    raster(remote.fixture.snapshot("cached").paint);
+    assert_eq!(script.hits().len(), 8);
+    assert!(!script.hits().iter().any(|hit| hit == URL));
+}
+
+#[test]
+fn eight_network_requests_run_and_unmounting_frees_the_slots() {
+    let script = Script::default();
+    let (tx, rx) = oneshot::channel();
+    script.enqueue(Box::pin(async { Ok(rx.await.unwrap()) }));
+    for _ in 1..9 {
+        script.enqueue(Box::pin(std::future::pending()));
+    }
+    let mut remote = Remote::new(None, &script, &Clock::default());
+    mount_stalled(&mut remote, 12, false);
+    assert_eq!(script.hits().len(), 8);
+    assert!(tx.send(png()).is_ok());
+    remote.fixture.settle();
+    assert_eq!(script.hits().len(), 9);
+    // First unmount the queued views. Only then release the active slots, so
+    // the scheduler cannot start a waiter halfway through tearing down the row.
+    let active = script.hits();
+    remote.fixture.replace(Box::new(move |_, _| {
+        use gpui::{IntoElement, ParentElement, div};
+        use yard_ui::{Image, ImageSource};
+        div()
+            .children(active.iter().map(|url| {
+                let index = url.rsplit('/').next().unwrap().parse::<usize>().unwrap();
+                Image::new(ImageSource::Url(url.clone().into()))
+                    .decorative()
+                    .id(("stall", index))
+            }))
+            .into_any_element()
+    }));
+    remote.fixture.settle();
+    mount_stalled(&mut remote, 0, false);
+    script.respond(png());
+    raster(remote.show(URL));
+    assert_eq!(script.hits().len(), 10);
+}

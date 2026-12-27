@@ -4,18 +4,96 @@ use super::{
     remote::{self, RemoteImages, RemoteTransport},
     test_support::ImageProbe,
 };
+use futures::channel::oneshot;
 use gpui::{
     AnyWindowHandle, App, AppContext, Entity, EntityId, Global, GlobalElementId, ImageId,
-    RenderImage, WeakEntity, Window, WindowId,
+    RenderImage, Task, WeakEntity, Window, WindowId,
 };
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
-    sync::Arc,
+    hash::{Hash, Hasher},
+    sync::{Arc, Mutex},
 };
 use tracing::Instrument;
-use yard_http::http_client::Url;
 
-const CONCURRENT_LOADS: usize = 3;
+const CONCURRENT_REQUESTS: usize = 8;
+const CONCURRENT_DECODES: usize = 3;
+
+pub(super) struct Slots {
+    pub network: Semaphore,
+    pub reads: Semaphore,
+    pub decodes: Semaphore,
+    pub large_decode: Semaphore,
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            network: Semaphore::new(CONCURRENT_REQUESTS),
+            reads: Semaphore::new(CONCURRENT_DECODES),
+            decodes: Semaphore::new(CONCURRENT_DECODES),
+            large_decode: Semaphore::new(1),
+        }
+    }
+}
+
+pub(super) struct Semaphore(Arc<Mutex<State>>);
+
+struct State {
+    available: usize,
+    waiting: VecDeque<oneshot::Sender<Permit>>,
+}
+
+pub(super) struct Permit(Option<Arc<Mutex<State>>>);
+
+impl Semaphore {
+    pub(super) fn new(available: usize) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            available,
+            waiting: VecDeque::new(),
+        })))
+    }
+
+    pub(super) async fn acquire(&self) -> Permit {
+        let receiver = {
+            let mut state = self.0.lock().unwrap();
+            if state.available > 0 {
+                state.available -= 1;
+                return Permit(Some(self.0.clone()));
+            }
+            let (tx, rx) = oneshot::channel();
+            state.waiting.push_back(tx);
+            rx
+        };
+        receiver
+            .await
+            .expect("the semaphore lives until acquisition")
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        // Hand the permit directly to the oldest waiter. If a waiter has
+        // disappeared, keep passing it on without recursing through Drop.
+        let Some(mut slots) = self.0.take() else {
+            return;
+        };
+        loop {
+            let next = {
+                let mut state = slots.lock().unwrap();
+                let Some(next) = state.waiting.pop_front() else {
+                    state.available += 1;
+                    return;
+                };
+                next
+            };
+            match next.send(Permit(Some(slots))) {
+                Ok(()) => return,
+                Err(mut unused) => slots = unused.0.take().unwrap(),
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Display {
@@ -84,6 +162,10 @@ impl Load {
             }
         });
 
+        Queue::enqueue(&load, view, transport, cx);
+        if matches!(load.read(cx).display, Display::Loaded(_)) {
+            return load;
+        }
         let state = load.downgrade();
         let timer = cx.background_executor().timer(PLACEHOLDER_DELAY);
         cx.spawn(async move |cx| {
@@ -106,7 +188,6 @@ impl Load {
         })
         .detach();
 
-        Queue::enqueue(&load, view, transport, cx);
         load
     }
 }
@@ -116,23 +197,37 @@ struct Waiter {
     view: EntityId,
 }
 
-enum Target {
-    Single(Waiter),
-    Shared(Url),
+#[derive(Clone, PartialEq, Eq)]
+struct SourceKey(ImageSource);
+
+impl Hash for SourceKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match &self.0 {
+            // Avoid hashing multi-megabyte buffers on the UI thread. Equality
+            // still checks the full contents when two samples match.
+            ImageSource::Bytes(bytes) => {
+                bytes.len().hash(state);
+                let len = bytes.len().min(64);
+                let middle = (bytes.len() - len) / 2;
+                bytes[..len].hash(state);
+                bytes[middle..middle + len].hash(state);
+                bytes[bytes.len() - len..].hash(state);
+            }
+            ImageSource::File(path) => path.hash(state),
+            ImageSource::Asset(name) | ImageSource::Url(name) => name.hash(state),
+        }
+    }
 }
 
-struct Request {
-    source: ImageSource,
-    target: Target,
-    ticket: u64,
-    transport: Option<RemoteTransport>,
+struct InFlight {
+    waiters: Vec<Waiter>,
+    _task: Task<()>,
 }
 
 #[derive(Default)]
 struct Pending {
-    pending: VecDeque<Request>,
-    remote_waiters: HashMap<Url, Vec<Waiter>>,
-    running: usize,
+    loads: HashMap<SourceKey, InFlight>,
+    slots: Arc<Slots>,
 }
 
 #[derive(Default)]
@@ -165,76 +260,64 @@ impl Queue {
             state: load.downgrade(),
             view,
         };
-        let queue = cx.default_global::<Self>();
         let with_test_transport = transport.is_some();
-        let pending = queue.pending(with_test_transport);
-        let target = match &source {
-            ImageSource::Url(text) if let Some(url) = remote::parse_url(text) => {
-                match pending.remote_waiters.entry(url.clone()) {
-                    Entry::Occupied(mut active) => {
-                        active.get_mut().push(waiter);
-                        return;
-                    }
-                    Entry::Vacant(slot) => slot.insert(vec![waiter]),
-                };
-                Target::Shared(url)
-            }
-            _ => Target::Single(waiter),
+        let url = match &source {
+            ImageSource::Url(text) => remote::parse_url(text),
+            _ => None,
         };
-        let ticket = queue.next_ticket;
-        queue.next_ticket += 1;
-        queue
-            .pending(with_test_transport)
-            .pending
-            .push_back(Request {
-                source,
-                target,
-                ticket,
-                transport,
-            });
-        Self::start(cx, with_test_transport);
-    }
-
-    fn start(cx: &mut App, with_test_transport: bool) {
-        // A review fixture may deliberately stall. Keep ordinary image loads moving.
-        let queue = cx.global_mut::<Self>().pending(with_test_transport);
-        if queue.running == CONCURRENT_LOADS {
+        let remote = cx.try_global::<RemoteImages>().cloned();
+        if let (Some(url), Some(remote)) = (&url, &remote)
+            && let Some(image) = remote.cached(url, cx.background_executor(), &source)
+        {
+            let window = load.read(cx).window.window_id();
+            *cx.default_global::<Self>()
+                .atlas_users
+                .entry((window, image.id))
+                .or_default() += 1;
+            load.update(cx, |load, _| load.display = Display::Loaded(image));
             return;
         }
-        let Request {
-            source,
-            target,
-            ticket,
-            transport,
-        } = loop {
-            let Some(request) = queue.pending.pop_front() else {
-                return;
-            };
-            match &request.target {
-                Target::Single(waiter) if waiter.state.upgrade().is_none() => {}
-                Target::Shared(url)
-                    if !queue.remote_waiters[url]
+        // Fragments and alternate spellings of the same URL share one request.
+        let key = SourceKey(match &url {
+            Some(url) => ImageSource::Url(url.as_str().to_owned().into()),
+            None => source.clone(),
+        });
+        // Dropping the last view cancels queued work, including a request
+        // still waiting for a network slot.
+        let released_key = key.clone();
+        cx.observe_release(load, move |load, cx| {
+            if matches!(load.display, Display::Empty | Display::Delayed) {
+                let pending = cx.global_mut::<Self>().pending(with_test_transport);
+                if let Entry::Occupied(entry) = pending.loads.entry(released_key)
+                    && !entry
+                        .get()
+                        .waiters
                         .iter()
-                        .any(|waiter| waiter.state.upgrade().is_some()) =>
+                        .any(|waiter| waiter.state.is_upgradable())
                 {
-                    queue.remote_waiters.remove(url);
+                    entry.remove();
                 }
-                _ => break request,
             }
-        };
-        queue.running += 1;
+        })
+        .detach();
+        let queue = cx.default_global::<Self>();
+        let pending = queue.pending(with_test_transport);
+        if let Some(active) = pending.loads.get_mut(&key) {
+            active.waiters.push(waiter);
+            return;
+        }
+        let slots = pending.slots.clone();
+        let ticket = queue.next_ticket;
+        queue.next_ticket += 1;
 
         let executor = cx.background_executor().clone();
         let probe = cx.try_global::<ImageProbe>().cloned();
-        let remote = cx.try_global::<RemoteImages>().cloned();
         let assets = cx.asset_source().clone();
         let svg = cx.svg_renderer();
-        let url = match &target {
-            Target::Shared(url) => Some(url.clone()),
-            Target::Single(_) => None,
-        };
-        cx.spawn(async move |cx| {
+        let completed_key = key.clone();
+        let task = cx.spawn(async move |cx| {
             let job = Job {
+                slots,
                 ticket,
                 probe: probe.clone(),
                 executor: executor.clone(),
@@ -254,23 +337,17 @@ impl Queue {
                 )
                 .await;
 
-            cx.update(|cx| {
-                cx.global_mut::<Self>().pending(with_test_transport).running -= 1;
-                Self::start(cx, with_test_transport);
-            });
             if let Some(probe) = probe {
                 probe.before_completion(ticket).await;
             }
             cx.update(|cx| {
-                let waiters = match target {
-                    Target::Shared(url) => cx
-                        .global_mut::<Self>()
-                        .pending(with_test_transport)
-                        .remote_waiters
-                        .remove(&url)
-                        .unwrap(),
-                    Target::Single(waiter) => vec![waiter],
-                };
+                let waiters = cx
+                    .global_mut::<Self>()
+                    .pending(with_test_transport)
+                    .loads
+                    .remove(&completed_key)
+                    .unwrap()
+                    .waiters;
                 for waiter in waiters {
                     // The old state is released when a different source takes its place.
                     let updated = waiter.state.update(cx, |load, _| {
@@ -288,7 +365,19 @@ impl Queue {
                     }
                 }
             });
-        })
-        .detach();
+        });
+        cx.global_mut::<Self>()
+            .pending(with_test_transport)
+            .loads
+            .insert(
+                key,
+                InFlight {
+                    waiters: vec![waiter],
+                    _task: task,
+                },
+            );
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,7 @@ use std::{
     task::Poll,
     time::{Duration, SystemTime},
 };
+use tracing::Instrument;
 use yard_http::{
     HttpClient,
     http_client::{
@@ -152,11 +153,41 @@ impl RemoteImages {
         cx.set_global(Self(Arc::new(Settings {
             transport,
             clock,
+            // Raise the folder version if the anonymous GET ever sends different
+            // request headers. Named Vary fields currently share one representation.
             disk: cache_dir
                 .map(|root| disk::Cache::new(root.join("images").join("v1"), limits.disk_bytes)),
             memory: Mutex::default(),
             memory_bytes: limits.memory_bytes,
         })));
+    }
+
+    pub(super) fn cached(
+        &self,
+        url: &Url,
+        executor: &BackgroundExecutor,
+        source: &super::ImageSource,
+    ) -> Option<Arc<RenderImage>> {
+        let settings = &self.0;
+        let key = format!("{:x}", Sha256::digest(url.as_str()));
+        let now = (settings.clock)();
+        let image = settings.memory.lock().unwrap().get(&key, now)?;
+        let _span = Job::span(source).entered();
+        if settings.disk.is_some() {
+            let remote = self.clone();
+            executor
+                .spawn(
+                    async move {
+                        if let Some(disk) = &remote.0.disk {
+                            disk.touch(&key, now);
+                        }
+                    }
+                    .in_current_span(),
+                )
+                .detach();
+        }
+        tracing::debug!(result = "cached", "image load finished");
+        Some(image)
     }
 
     async fn load(
@@ -167,23 +198,14 @@ impl RemoteImages {
     ) -> Result<Loaded, Failure> {
         let key = format!("{:x}", Sha256::digest(url.as_str()));
         let settings = &self.0;
+        let disk_entry = if let Some(cache) = &settings.disk {
+            let _read = job.slots.reads.acquire().await;
+            cache.read(&key)
+        } else {
+            None
+        };
         let now = (settings.clock)();
-        let memory = settings.memory.lock().unwrap().get(&key, now);
-        if let Some(image) = memory {
-            if let Some(disk) = &settings.disk {
-                disk.touch(&key, now);
-            }
-            return Ok(Loaded {
-                image,
-                result: "cached",
-            });
-        }
-
-        let disk_entry = settings
-            .disk
-            .as_ref()
-            .and_then(|cache| cache.read(&key))
-            .filter(|entry| now >= entry.times.stored);
+        let disk_entry = disk_entry.filter(|entry| now >= entry.times.stored);
         if let Some(entry) = &disk_entry
             && now < entry.times.fresh_until
             && let Some(image) = decode_entry(job, entry).await
@@ -199,7 +221,11 @@ impl RemoteImages {
         }
 
         let transport = transport.unwrap_or(&settings.transport);
-        match fetch(transport, url, &job.executor, &*settings.clock).await {
+        let response = {
+            let _request = job.slots.network.acquire().await;
+            fetch(transport, url, &job.executor, &*settings.clock).await
+        };
+        match response {
             Ok(download) => {
                 let times = download.times;
                 if times.is_none()
@@ -232,7 +258,11 @@ impl RemoteImages {
                     && let Some(image) = decode_entry(job, &entry).await
                     && (settings.clock)() < entry.times.stale_until
                 {
-                    tracing::debug!(reason, "using a stale image");
+                    if matches!(error, Failure::ReportedNetwork(_)) {
+                        tracing::debug!(reason, "using a stale image");
+                    } else {
+                        log::warn!("using a stale image: {reason}");
+                    }
                     if let Some(disk) = &settings.disk {
                         disk.touch(&key, (settings.clock)());
                     }
@@ -259,8 +289,16 @@ impl RemoteImages {
 }
 
 async fn decode_entry(job: &Job, entry: &disk::Entry) -> Option<Arc<RenderImage>> {
-    let format = image::guess_format(&entry.bytes).ok()?;
-    job.decode_raster(&entry.bytes, format).await.ok()
+    let result = match image::guess_format(&entry.bytes) {
+        Ok(format) => job.decode_raster(&entry.bytes, format).await,
+        Err(_) => Err(DecodeFailure::Failed("image format")),
+    };
+    match result {
+        Ok(image) => return Some(image),
+        Err(DecodeFailure::Refused(reason)) => tracing::info!(?reason, "cached image refused"),
+        Err(DecodeFailure::Failed(reason)) => log::warn!("cached image decode failed: {reason}"),
+    }
+    None
 }
 
 struct Loaded {
@@ -316,6 +354,7 @@ enum Failure {
     Refused(&'static str),
     Failed(&'static str),
     Transient(&'static str),
+    // yard_http already wrote the diagnostic warning for this failure.
     ReportedNetwork(&'static str),
     Decode(DecodeFailure),
 }
@@ -532,8 +571,14 @@ struct CachePolicy {
 
 impl CachePolicy {
     fn from_headers(headers: &HeaderMap) -> Option<Self> {
-        if headers.contains_key(header::VARY) {
-            return None;
+        for field in headers.get_all(header::VARY) {
+            if field
+                .as_bytes()
+                .split(|&b| b == b',')
+                .any(|name| name.trim_ascii() == b"*")
+            {
+                return None;
+            }
         }
         let mut max_age = None::<Duration>;
         let mut stale_grace = STALE_GRACE;

@@ -1,5 +1,5 @@
-use super::ImageSource;
 use super::test_support::{DecodeRefusal, ImageProbe};
+use super::{ImageSource, loader::Slots};
 use gpui::{
     AssetSource, BackgroundExecutor, DevicePixels, ImageFrame, RenderImage, SvgRenderer, SvgSize,
     size,
@@ -19,10 +19,12 @@ use std::{
 use tracing::Span;
 
 const MAX_SIDE: u32 = 4096;
-const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_DECODE_PIXELS: u64 = 64_000_000;
+const MAX_RESULT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) struct Job {
+    pub slots: Arc<Slots>,
     pub ticket: u64,
     pub probe: Option<ImageProbe>,
     pub executor: BackgroundExecutor,
@@ -49,7 +51,13 @@ impl Job {
         if let Some(probe) = &self.probe {
             probe.before_load(self.ticket).await;
         }
-        let result = match read(&source, &*assets) {
+        // Release the read slot before the header can send a photo to the
+        // large-decode queue. Other readers can keep feeding small images.
+        let encoded = {
+            let _read = self.slots.reads.acquire().await;
+            read(&source, &*assets)
+        };
+        let result = match encoded {
             Ok(bytes) => self.decode(&bytes, trusted, svg).await,
             Err(error) => Err(error),
         };
@@ -63,7 +71,7 @@ impl Job {
                 (None, "refused")
             }
             Err(Failure::Failed(reason)) => {
-                tracing::debug!(reason, "image load failed");
+                log::warn!("image load failed: {reason}");
                 (None, "failed")
             }
         };
@@ -95,11 +103,13 @@ impl Job {
                     return Err(Failure::Refused(DecodeRefusal::SvgReference));
                 }
                 let (width, height) = svg_dimensions(root)?;
+                let _decode = self.slots.decodes.acquire().await;
                 let parsed = svg
                     .parse_svg(bytes)
                     .map_err(|_| Failure::Failed("svg parse"))?;
                 self.before_decode().await;
                 let _span = tracing::info_span!("image-decode", width, height).entered();
+                let (width, height) = result_size(width, height);
                 svg.render_parsed(
                     &parsed,
                     SvgSize::ExactSize(size(
@@ -122,42 +132,60 @@ impl Job {
             ImageFormat::Png => {
                 // Read the IHDR dimensions before the PNG constructor processes further chunks.
                 if let Some((width, height)) = png_dimensions(bytes) {
-                    check_size(width, height, 4)?;
+                    check_size(width, height)?;
                 }
                 let decoder = PngDecoder::with_limits(cursor, limits())?;
-                self.raster(decoder).await
+                self.raster(decoder, 0).await
             }
-            ImageFormat::Jpeg => self.raster(JpegDecoder::new(cursor)?).await,
+            ImageFormat::Jpeg => self.raster(JpegDecoder::new(cursor)?, 0).await,
             ImageFormat::Gif => {
                 let decoder = GifDecoder::new(cursor)?;
                 let (width, height) = gif_frame_size(bytes).ok_or(Failure::Failed("gif header"))?;
-                check_size(width, height, 4)?;
+                let frame_pixels = check_size(width, height)?;
                 // GifDecoder::read_image composites the first frame on the logical screen.
-                self.raster(decoder).await
+                self.raster(decoder, frame_pixels).await
             }
             ImageFormat::WebP => {
                 let mut decoder = WebPDecoder::new(cursor)?;
                 let dimensions = decoder.dimensions();
-                check_size(dimensions.0, dimensions.1, 4)?;
+                check_size(dimensions.0, dimensions.1)?;
                 check_webp_bitstream(bytes, dimensions, decoder.has_animation())?;
                 if decoder.has_animation() {
                     decoder.set_background_color(Rgba([0, 0, 0, 0]))?;
                 }
                 // WebPDecoder::read_image returns only frame zero for animated input.
-                self.raster(decoder).await
+                self.raster(decoder, 0).await
             }
             _ => Err(Failure::Failed("unsupported format")),
         }
     }
 
-    async fn raster(&self, mut decoder: impl ImageDecoder) -> Result<Arc<RenderImage>, Failure> {
+    async fn raster(
+        &self,
+        mut decoder: impl ImageDecoder,
+        frame_pixels: u64,
+    ) -> Result<Arc<RenderImage>, Failure> {
         let (width, height) = decoder.dimensions();
-        check_size(width, height, decoder.color_type().bytes_per_pixel().max(4))?;
+        let pixels = check_size(width, height)?.max(frame_pixels);
         decoder.set_limits(limits())?;
+        // Wait for the large allocation first so small images can still use the
+        // other two decoders while a photo is being decoded and reduced.
+        let _large = if pixels * u64::from(decoder.color_type().bytes_per_pixel().max(4))
+            > MAX_RESULT_BYTES
+        {
+            Some(self.slots.large_decode.acquire().await)
+        } else {
+            None
+        };
+        let _decode = self.slots.decodes.acquire().await;
         self.before_decode().await;
         let _span = tracing::info_span!("image-decode", width, height).entered();
         let orientation = decoder.orientation()?;
         let mut pixels = DynamicImage::from_decoder(decoder)?;
+        let result = result_size(width, height);
+        if result != (width, height) {
+            pixels = pixels.thumbnail_exact(result.0, result.1);
+        }
         pixels.apply_orientation(orientation);
         let mut pixels = pixels.into_rgba8();
         for pixel in pixels.pixels_mut() {
@@ -246,20 +274,31 @@ impl From<image::ImageError> for Failure {
 
 fn limits() -> Limits {
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    // PNG may contain four 16-bit channels. The pixel limit applies to every format.
+    limits.max_alloc = Some(MAX_DECODE_PIXELS * 8);
     limits
 }
 
-fn check_size(width: u32, height: u32, bytes_per_pixel: u8) -> Result<(), Failure> {
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+fn check_size(width: u32, height: u32) -> Result<u64, Failure> {
+    if width == 0 || height == 0 {
         return Err(Failure::Refused(DecodeRefusal::Dimensions));
     }
-    if u64::from(width) * u64::from(height) * u64::from(bytes_per_pixel) > MAX_DECODED_BYTES {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_DECODE_PIXELS {
         return Err(Failure::Refused(DecodeRefusal::DecodedSize));
     }
-    Ok(())
+    Ok(pixels)
+}
+
+fn result_size(width: u32, height: u32) -> (u32, u32) {
+    let bytes = f64::from(width) * f64::from(height) * 4.;
+    let scale = (f64::from(MAX_SIDE) / f64::from(width.max(height)))
+        .min((MAX_RESULT_BYTES as f64 / bytes).sqrt())
+        .min(1.);
+    // Round down to stay within budget. For extreme ratios such as 1 × 100,000,
+    // clamp the short side to one pixel so the output remains drawable.
+    let scaled = |side| ((f64::from(side) * scale) as u32).max(1);
+    (scaled(width), scaled(height))
 }
 
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -313,7 +352,7 @@ fn check_webp_bitstream(bytes: &[u8], canvas: (u32, u32), animated: bool) -> Res
         let (width, height) = frame_dimension(6)
             .zip(frame_dimension(9))
             .ok_or_else(invalid)?;
-        check_size(width, height, 4)?;
+        check_size(width, height)?;
         let (left, top) = u24(frame, 0).zip(u24(frame, 3)).ok_or_else(invalid)?;
         if left * 2 + width > canvas.0 || top * 2 + height > canvas.1 {
             return Err(invalid());
@@ -339,7 +378,7 @@ fn check_webp_bitstream(bytes: &[u8], canvas: (u32, u32), animated: bool) -> Res
             let header = payload.get(6..10).ok_or_else(invalid)?;
             let width = u32::from(u16::from_le_bytes([header[0], header[1]]) & 0x3fff);
             let height = u32::from(u16::from_le_bytes([header[2], header[3]]) & 0x3fff);
-            check_size(width, height, 4)?;
+            check_size(width, height)?;
             if (width, height) != expected {
                 return Err(Failure::Failed("webp dimensions"));
             }
@@ -435,7 +474,7 @@ fn svg_dimensions(root: roxmltree::Node<'_, '_>) -> Result<(u32, u32), Failure> 
     let (view_width, view_height) = view_box.unwrap_or((100., 100.));
     let width = svg_length(root.attribute("width"), view_width)?;
     let height = svg_length(root.attribute("height"), view_height)?;
-    check_size(width, height, 4)?;
+    check_size(width, height)?;
     Ok((width, height))
 }
 

@@ -5,7 +5,7 @@ use gpui::{
     AssetSource, IntoElement, ObjectFit, ParentElement, Role, SharedString, div, point, px, size,
 };
 use std::{borrow::Cow, cell::Cell, rc::Rc, sync::Arc, time::Duration};
-use support::{ENCODED_LIMIT, Fixture, JPEG, PNG, SIDE_LIMIT, SVG, bytes};
+use support::{ENCODED_LIMIT, Fixture, JPEG, PNG, SVG, bytes, png_header, solid_png};
 use yard_ui::image::test_support::{DecodeRefusal, ImageSnapshot, PLACEHOLDER_DELAY, Paint};
 use yard_ui::{Avatar, AvatarSize, IconName, Image, ImageSource, Label, Space};
 
@@ -256,28 +256,193 @@ fn caller_supplied_loading_and_error_elements_are_drawn_at_the_right_time() {
     ));
 }
 
-#[test]
-fn oversized_rasters_are_refused_before_pixel_decode() {
-    for (data, reason) in [
-        (SIDE_LIMIT, DecodeRefusal::Dimensions),
-        (
-            &include_bytes!("fixtures/images/byte-limit.png")[..],
-            DecodeRefusal::DecodedSize,
-        ),
-        (
-            &include_bytes!("fixtures/images/compressed-oversize.png")[..],
-            DecodeRefusal::DecodedSize,
-        ),
-    ] {
-        let mut fixture = case(bytes(data));
-        fixture.settle();
-        assert!(matches!(fixture.snapshot("picture").paint, Paint::Fallback));
-        assert_eq!(fixture.probe.refusals(), [reason]);
-        assert!(
-            fixture.probe.decode_starts().is_empty(),
-            "oversized input reached pixel decoder"
-        );
+fn assert_scaled_raster(
+    snapshot: &ImageSnapshot,
+    source_width: u32,
+    source_height: u32,
+    expected_rgba: Option<[u8; 4]>,
+) {
+    let Paint::Raster {
+        bounds,
+        rgba_at_origin,
+        ..
+    } = snapshot.paint
+    else {
+        panic!("expected raster paint, got {:?}", snapshot.paint);
+    };
+    if let Some(expected) = expected_rgba {
+        assert_eq!(rgba_at_origin, expected);
     }
+    let width = f32::from(bounds.size.width).round() as u32;
+    let height = f32::from(bounds.size.height).round() as u32;
+    assert!(width > 0 && height > 0, "empty raster: {width}x{height}");
+    assert!(
+        width.max(height) <= 4096,
+        "decoded long side {width}x{height} exceeds 4096"
+    );
+    let decoded_bytes = u64::from(width) * u64::from(height) * 4;
+    assert!(
+        decoded_bytes <= 32 * 1024 * 1024,
+        "decoded size {width}x{height} ({decoded_bytes} bytes) exceeds 32 MiB"
+    );
+    let source_ratio = source_width as f64 / source_height as f64;
+    let decoded_ratio = width as f64 / height as f64;
+    assert!(
+        (source_ratio - decoded_ratio).abs() < 0.01,
+        "aspect ratio drifted: source {source_width}x{source_height} vs decoded {width}x{height}"
+    );
+}
+
+#[test]
+fn twelve_megapixel_photo_decodes_and_scales_within_result_limits() {
+    // 4032 × 3024 is ~12.2 MP (~46.5 MiB RGBA unscaled), allowed under the 64 MP decode cap
+    // and scaled down within 4096 px long side and 32 MiB decoded.
+    let data = solid_png(4032, 3024, [255, 0, 0]);
+    let mut fixture = Fixture::new(Box::new(move |_, _| {
+        picture(bytes(&data))
+            .fit(ObjectFit::None)
+            .into_any_element()
+    }));
+    fixture.settle();
+    assert_scaled_raster(&fixture.snapshot("picture"), 4032, 3024, Some(RED));
+    assert!(fixture.probe.refusals().is_empty());
+}
+
+#[test]
+fn compressed_4096_square_decodes_and_scales_within_result_limits() {
+    // 4096 × 4096 is 16.8 MP (64 MiB RGBA unscaled), under the 64 MP decode cap.
+    const SQUARE_4096: &[u8] = include_bytes!("fixtures/images/compressed-oversize.png");
+    let mut fixture = Fixture::new(Box::new(|_, _| {
+        picture(bytes(SQUARE_4096))
+            .fit(ObjectFit::None)
+            .into_any_element()
+    }));
+    fixture.settle();
+    assert_scaled_raster(&fixture.snapshot("picture"), 4096, 4096, None);
+    assert!(fixture.probe.refusals().is_empty());
+}
+
+#[test]
+fn huge_header_is_refused_before_pixel_decode() {
+    for side in [8_007, 100_000] {
+        assert_pixel_limit(&png_header(side, side));
+    }
+}
+
+#[test]
+fn animated_gif_with_oversized_canvas_is_refused_before_decoding() {
+    let mut gif = include_bytes!("fixtures/images/two-frames.gif").to_vec();
+    gif[6..8].copy_from_slice(&8_007u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&8_007u16.to_le_bytes());
+    assert_pixel_limit(&gif);
+}
+
+fn assert_pixel_limit(data: &[u8]) {
+    let mut fixture = case(bytes(data));
+    fixture.settle();
+    assert!(matches!(fixture.snapshot("picture").paint, Paint::Fallback));
+    assert_eq!(fixture.probe.refusals(), [DecodeRefusal::DecodedSize]);
+    assert!(fixture.probe.decode_starts().is_empty());
+}
+
+fn intrinsic_snapshot(data: Vec<u8>) -> ImageSnapshot {
+    let source = ImageSource::Bytes(data.into());
+    let mut fixture = Fixture::new(Box::new(move |_, _| {
+        picture(source.clone())
+            .fit(ObjectFit::None)
+            .into_any_element()
+    }));
+    fixture.settle();
+    assert!(fixture.probe.refusals().is_empty());
+    fixture.snapshot("picture")
+}
+
+#[test]
+fn exactly_sixty_four_megapixels_is_accepted() {
+    use image::{
+        ExtendedColorType, ImageEncoder,
+        codecs::png::{CompressionType, FilterType, PngEncoder},
+    };
+    let mut data = Vec::new();
+    PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(&vec![255; 64_000_000], 8000, 8000, ExtendedColorType::L8)
+        .unwrap();
+    assert_scaled_raster(&intrinsic_snapshot(data), 8000, 8000, Some([255; 4]));
+}
+
+#[test]
+fn very_tall_png_keeps_a_one_pixel_short_side() {
+    let snapshot = intrinsic_snapshot(solid_png(1, 100_000, [255, 0, 0]));
+    let Paint::Raster { bounds, .. } = snapshot.paint else {
+        panic!("{:?}", snapshot.paint)
+    };
+    assert_eq!(bounds.size, size(px(1.), px(4096.)));
+}
+
+#[test]
+fn queued_photos_leave_room_for_a_small_asset_and_release_on_unmount() {
+    // Distinct file paths force three independent 12 MP decodes.
+    let dir = tempfile::tempdir().unwrap();
+    let data = solid_png(4032, 3024, [255, 0, 0]);
+    let paths = (0..3)
+        .map(|i| {
+            let path = dir.path().join(format!("{i}.png"));
+            std::fs::write(&path, &data).unwrap();
+            path
+        })
+        .collect::<Vec<_>>();
+    let show_small = Rc::new(Cell::new(false));
+    let visible = show_small.clone();
+    let mut fixture = Fixture::with_assets(
+        Box::new(move |_, _| {
+            let mut row = div().children(paths.iter().enumerate().map(|(i, path)| {
+                Image::new(ImageSource::File(path.clone()))
+                    .decorative()
+                    .id(("photo", i))
+            }));
+            if visible.get() {
+                row = row.child(
+                    Image::new(ImageSource::Asset("sample/red.png".into()))
+                        .decorative()
+                        .id("small"),
+                );
+            }
+            row.into_any_element()
+        }),
+        Arc::new(Artwork),
+    );
+    fixture.probe.pause_decodes();
+    fixture.settle();
+    let [photo] = fixture
+        .probe
+        .waiting_decodes()
+        .try_into()
+        .expect("only one photo decodes");
+    show_small.set(true);
+    fixture.settle();
+    let active = fixture.probe.waiting_decodes();
+    assert_eq!(
+        active.len(),
+        2,
+        "a small asset should join the active photo"
+    );
+    fixture
+        .probe
+        .release_decode(*active.iter().find(|&&ticket| ticket != photo).unwrap());
+    fixture.settle();
+    assert_eq!(pixel(&fixture.snapshot("small")), RED);
+    assert_eq!(fixture.probe.waiting_decodes(), [photo]);
+    // Drop both waiting photos and the active photo while it owns the large slot.
+    fixture.replace(Box::new(|_, _| div().into_any_element()));
+    fixture.settle();
+    fixture.probe.resume_decodes();
+    let source = ImageSource::Bytes(data.into());
+    fixture.replace(Box::new(move |_, _| {
+        picture(source.clone()).into_any_element()
+    }));
+    fixture.settle();
+    assert_eq!(pixel(&fixture.snapshot("picture")), RED);
+    assert_eq!(fixture.probe.decode_starts().len(), 2);
 }
 
 #[test]

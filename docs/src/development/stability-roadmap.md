@@ -38,7 +38,7 @@ A review of YARD's core against Zed (2026-12-22) found 254 problems and 70 refac
 | C3 | Saving and settings (S9, S11) | #95, #118, #169, #170, #172, #173, #186, #188 | in progress: quit waits for saves, one save queue, layout saved in the background, JSONC, one wrong field keeps its section, files read off the UI thread, settings written off the UI thread with one write result (#170, #118 closed); left is repairing a broken `settings.json` in the app (#186 item 3: slice 8) |
 | C4 | Lists and text editing | #107, #108, #114, #115, #134 to #138, #149 to #151, #182, #183, #191, #193 | planned |
 | C5 | Tabs, panes, modals, and error messages | #90 to #92, #96, #111, #139, #143 to #147, #159, #161 to #164, #196, #198 | planned |
-| C6 | Themes, images, and OS services | #103, #128 to #130, #152, #157, #160, #166, #174 to #176, #180, #181 | planned |
+| C6 | Themes, images, and OS services | #103, #128 to #130, #152, #157, #160, #166, #174 to #176, #180, #181 | in progress: images load with separate network and decode limits, cache responses with a named `Vary`, and decode photos up to 64 MP scaled to the result limits (#128 to #130 closed) |
 | C7 | Code base and performance (S2, S3, S18) | #93, #94, #102, #106, #109, #110, #112, #113, #115, #116, #119, #121, #123, #124, #173, #197, #201 | planned; most of the refactors |
 | C8 | What applications need | #159, #161, #166, #169, #172, #177, #181, #183, #184, #187, #189, #191, #198, #203, #204 | planned; the new controls of #165 and shortcuts in the app (#188) are done |
 | Beside | Requirements for the contracts of #86 to #89 | #125, #153 to #156 | planned |

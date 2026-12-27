@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::SystemTime,
 };
-use support::{ENCODED_LIMIT, Fixture, PNG, SIDE_LIMIT, bytes};
+use support::{ENCODED_LIMIT, Fixture, PNG, bytes, png_header};
 use tracing::{
     Event, Level, Subscriber,
     field::{Field, Visit},
@@ -207,7 +207,11 @@ fn local_images_trace_the_work_and_results_without_user_data() {
                         .alt(ALT)
                         .id("file"),
                 )
-                .child(Image::new(bytes(SIDE_LIMIT)).decorative().id("oversized"))
+                .child(
+                    Image::new(bytes(&png_header(100_000, 100_000)))
+                        .decorative()
+                        .id("oversized"),
+                )
                 .child(
                     Avatar::new(PERSON)
                         .id("avatar")
@@ -462,4 +466,148 @@ fn blank_alt_warns_once_and_paints_without_an_image_node() {
                 .count();
         assert_eq!(warnings, 1, "alt {alt:?}: {captured:?}");
     }
+}
+
+#[path = "support/image_remote.rs"]
+#[allow(dead_code)]
+mod remote;
+
+#[test]
+fn decoder_and_invalid_response_failures_warn_without_private_data() {
+    let (_capture, trace) = capture();
+    let script = remote::Script::default();
+    let mut remote = remote::Remote::new(None, &script, &remote::Clock::default());
+    let mut fixture = Fixture::new(Box::new(|_, _| {
+        Image::new(bytes(&PNG[..16]))
+            .decorative()
+            .id("truncated")
+            .into_any_element()
+    }));
+    trace.0.lock().unwrap().diagnostics.clear();
+    fixture.settle();
+    assert!(matches!(
+        fixture.snapshot("truncated").paint,
+        Paint::Fallback
+    ));
+    script.respond(remote::response(200, "image/png", b"private-body"));
+    script.respond(remote::response(200, "image/png", &PNG[..16]));
+    remote::fallback(remote.show(remote::URL));
+    remote::fallback(remote.show("https://origin.invalid/truncated"));
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let warnings = captured
+        .diagnostics
+        .iter()
+        .filter(|line| line.starts_with("WARN "))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        warnings,
+        [
+            "WARN image load failed: raster decode",
+            "WARN remote image load failed: unrecognized image format",
+            "WARN remote image load failed: raster decode",
+        ]
+    );
+}
+
+#[test]
+fn reported_transport_and_body_errors_are_not_warned_twice() {
+    use futures::TryStreamExt as _;
+    use yard_http::http_client::AsyncBody;
+    let (_capture, trace) = capture();
+    let script = remote::Script::default();
+    let cache = tempfile::tempdir().unwrap();
+    let clock = remote::Clock::default();
+    let mut remote = remote::Remote::new(Some(cache.path()), &script, &clock);
+    trace.0.lock().unwrap().diagnostics.clear();
+    script.respond(remote::cached_as("max-age=1"));
+    remote::raster(remote.show(remote::URL));
+    remote.advance(std::time::Duration::from_secs(2));
+    script.offline();
+    remote::fallback(remote.show("https://origin.invalid/offline"));
+    script.offline();
+    remote::raster(remote.show(remote::URL));
+    let mut reply = remote::png();
+    let broken = futures::stream::iter([Err::<Vec<u8>, _>(std::io::Error::other("private-error"))]);
+    *reply.body_mut() = AsyncBody::from_reader(broken.into_async_read());
+    script.respond(reply);
+    remote::fallback(remote.show("https://origin.invalid/body"));
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let warnings = captured
+        .diagnostics
+        .iter()
+        .filter(|line| line.starts_with("WARN "))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(warnings, ["WARN HTTP response body could not be read"]);
+    assert_eq!(
+        captured
+            .events
+            .iter()
+            .filter(|event| event.level == Level::DEBUG
+                && event
+                    .fields
+                    .0
+                    .get("reason")
+                    .is_some_and(|reason| reason == "image request failed"
+                        || reason == "image response body could not be read"))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn svg_decode_reports_the_unscaled_viewport() {
+    let (_capture, trace) = capture();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="16"><rect width="8192" height="16"/></svg>"#;
+    let mut fixture = Fixture::with_assets(
+        Box::new(|_, _| {
+            Image::new(ImageSource::Asset("sample/references.svg".into()))
+                .decorative()
+                .id("svg")
+                .into_any_element()
+        }),
+        Arc::new(SvgAsset(svg.into())),
+    );
+    fixture.settle();
+    assert!(matches!(
+        fixture.snapshot("svg").paint,
+        Paint::Raster { .. }
+    ));
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let span = captured
+        .spans
+        .iter()
+        .find(|span| span.name == "image-decode")
+        .unwrap();
+    assert_eq!(
+        (field(span, "width"), field(span, "height")),
+        ("8192", "16")
+    );
+}
+
+#[test]
+fn memory_hit_finishes_its_load_span_during_the_first_draw() {
+    let (_capture, trace) = capture();
+    let script = remote::Script::default();
+    script.respond(remote::png());
+    let mut remote = remote::Remote::new(None, &script, &remote::Clock::default());
+    remote::raster(remote.show(remote::URL));
+    remote::fallback(remote.show("http://invalid.example/"));
+    *trace.0.lock().unwrap() = Captured::default();
+    remote.fixture.replace(Box::new(|_, _| {
+        Image::new(ImageSource::Url(remote::URL.into()))
+            .decorative()
+            .id("again")
+            .into_any_element()
+    }));
+    remote.fixture.draw();
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let span = captured
+        .spans
+        .iter()
+        .find(|span| span.name == "image-load")
+        .expect("memory hit must be traced before returning");
+    assert_eq!(field(span, "source"), "url");
+    assert_eq!(result(&captured, span), "cached");
 }

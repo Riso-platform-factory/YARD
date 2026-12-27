@@ -69,8 +69,8 @@ fn each_config_lays_out_its_bundle() {
         assert_eq!(bundled.dmg, None);
         assert_eq!(
             entries(&out),
-            [format!("{name}.app")],
-            "{folder}: only the bundle stays"
+            [format!("{name}.app"), format!("{name}.app.dSYM")],
+            "{folder}: only the bundle and its dSYM stay"
         );
         assert_eq!(
             std::fs::read(app.join("Contents/MacOS").join(name)).unwrap(),
@@ -138,7 +138,7 @@ fn each_config_lays_out_its_bundle() {
             [
                 ["cargo"; 3].as_slice(),
                 &["sips"; 10],
-                &["iconutil", "plutil", "codesign", "codesign"]
+                &["iconutil", "plutil", "dsymutil", "codesign", "codesign"]
             ]
             .concat(),
             "{folder}: the commands in order"
@@ -223,11 +223,22 @@ fn each_config_lays_out_its_bundle() {
         assert_eq!(sizes, expected_sizes, "{folder}: the icon sizes");
         assert_eq!(runner.commands[14].args[0], "-lint");
         assert_eq!(
-            runner.commands[15].args[..4],
+            runner.commands[15].args[0],
+            runner.binary.display().to_string(),
+            "{folder}: dsymutil runs on the reported binary"
+        );
+        assert_eq!(runner.commands[15].args[1], "-o");
+        assert!(
+            runner.commands[15].args[2].ends_with(&format!("/{name}.app.dSYM")),
+            "{folder}: dsymutil writes <staging>/<Name>.app.dSYM: {:?}",
+            runner.commands[15].args
+        );
+        assert_eq!(
+            runner.commands[16].args[..4],
             ["--force", "--deep", "--sign", "-"]
         );
         assert_eq!(
-            runner.commands[16].args[..3],
+            runner.commands[17].args[..3],
             ["--verify", "--deep", "--strict"]
         );
     }
@@ -512,7 +523,11 @@ fn a_zip_is_staged_hashed_and_published() {
     );
     assert_eq!(
         entries(&out),
-        ["Lab Notes Pro-0.2.0.zip", "Lab Notes Pro.app"]
+        [
+            "Lab Notes Pro-0.2.0.zip",
+            "Lab Notes Pro.app",
+            "Lab Notes Pro.app.dSYM",
+        ]
     );
     assert!(
         !out.join("Lab Notes Pro.app/old").exists(),
@@ -548,8 +563,11 @@ fn a_failed_replacement_puts_the_previous_bundle_back() {
     let temp = tempdir();
     let out = temp.path().join("out");
     let previous = out.join("Lab.app");
+    let previous_dsym = out.join("Lab.app.dSYM");
     std::fs::create_dir_all(&previous).unwrap();
     std::fs::write(previous.join("old"), b"old").unwrap();
+    std::fs::create_dir_all(&previous_dsym).unwrap();
+    std::fs::write(previous_dsym.join("old"), b"old-dsym").unwrap();
     let mut runner = FakeRunner::new(temp.path());
     // The staged bundle disappears after it is signed, so moving it into
     // place fails after the previous one was moved aside.
@@ -570,7 +588,15 @@ fn a_failed_replacement_puts_the_previous_bundle_back() {
         failure.reason
     );
     assert_eq!(std::fs::read(previous.join("old")).unwrap(), b"old");
-    assert_eq!(entries(&out), ["Lab.app"], "the temporary folder is gone");
+    assert_eq!(
+        std::fs::read(previous_dsym.join("old")).unwrap(),
+        b"old-dsym"
+    );
+    assert_eq!(
+        entries(&out),
+        ["Lab.app", "Lab.app.dSYM"],
+        "the temporary folder is gone"
+    );
 }
 
 #[test]
@@ -578,8 +604,11 @@ fn a_failed_step_leaves_the_previous_bundle_alone() {
     let temp = tempdir();
     let out = temp.path().join("out");
     let previous = out.join("Lab.app");
+    let previous_dsym = out.join("Lab.app.dSYM");
     std::fs::create_dir_all(&previous).unwrap();
     std::fs::write(previous.join("old"), b"old").unwrap();
+    std::fs::create_dir_all(&previous_dsym).unwrap();
+    std::fs::write(previous_dsym.join("old"), b"old-dsym").unwrap();
     let mut runner = FakeRunner::new(temp.path());
     runner.fail = Some("codesign");
     let failure = bundle_macos(
@@ -591,7 +620,11 @@ fn a_failed_step_leaves_the_previous_bundle_alone() {
     .unwrap_err();
     assert_eq!(failure.step, "sign");
     assert_eq!(std::fs::read(previous.join("old")).unwrap(), b"old");
-    assert_eq!(entries(&out), ["Lab.app"]);
+    assert_eq!(
+        std::fs::read(previous_dsym.join("old")).unwrap(),
+        b"old-dsym"
+    );
+    assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
 }
 
 fn staged_bundle(runner: &FakeRunner) -> std::path::PathBuf {
@@ -877,4 +910,343 @@ rank = "alternate"
         Some(&Plist::string("Alternate"))
     );
     assert_eq!(plist.get("UTExportedTypeDeclarations"), None);
+}
+
+fn contains_dsym(root: &Path) -> bool {
+    if !root.is_dir() {
+        return false;
+    }
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".dSYM") {
+            return true;
+        }
+        let path = entry.path();
+        if path.is_dir() && contains_dsym(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn dsym_runs_after_plutil_before_sign_and_stays_out_of_app_zip_and_dmg() {
+    let temp = tempdir();
+    let cfg_dir = temp.path().join("cfg");
+    std::fs::create_dir(&cfg_dir).unwrap();
+    let config = config_in(&cfg_dir, "Lab Notes", "0.3.0", "test.yard.dsym", "yarddsym");
+    let text = std::fs::read_to_string(&config).unwrap() + "[release.macos]\ndmg = true\n";
+    std::fs::write(&config, text).unwrap();
+    let out = temp.path().join("out");
+    let mut runner = FakeRunner::new(temp.path());
+    let saw_dsym_in_payload = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = saw_dsym_in_payload.clone();
+    runner.on_command = Some(Box::new(move |command| {
+        if command.program == "ditto" && command.args.first().map(String::as_str) == Some("-c") {
+            let src = Path::new(&command.args[3]);
+            if contains_dsym(src) {
+                capture
+                    .lock()
+                    .unwrap()
+                    .push(format!("zip input {}", src.display()));
+            }
+        } else if command.program == "ditto" && command.args.len() == 2 {
+            let src = Path::new(&command.args[0]);
+            if contains_dsym(src) {
+                capture
+                    .lock()
+                    .unwrap()
+                    .push(format!("dmg ditto input {}", src.display()));
+            }
+        } else if command.program == "hdiutil"
+            && command.args.first().map(String::as_str) == Some("create")
+        {
+            let src = Path::new(&command.args[4]);
+            if contains_dsym(src) {
+                capture
+                    .lock()
+                    .unwrap()
+                    .push(format!("hdiutil srcfolder {}", src.display()));
+            }
+        }
+    }));
+
+    bundle_macos(
+        &MacosArgs {
+            zip: true,
+            ..options(&config, &out)
+        },
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap();
+
+    let last_plutil = runner
+        .commands
+        .iter()
+        .rposition(|command| command.program == "plutil")
+        .expect("plutil ran");
+    let dsymutil_idx = runner
+        .commands
+        .iter()
+        .position(|command| command.program == "dsymutil")
+        .expect("dsymutil must run");
+    let first_codesign = runner
+        .commands
+        .iter()
+        .position(|command| command.program == "codesign")
+        .expect("codesign ran");
+    assert!(
+        last_plutil < dsymutil_idx && dsymutil_idx < first_codesign,
+        "dsymutil must run after plutil and before codesign: {:?}",
+        runner.programs()
+    );
+
+    let staged_app = staged_bundle(&runner);
+    let expected_dsym_staged = staged_app.parent().unwrap().join("Lab Notes.app.dSYM");
+    let dsymutil = &runner.commands[dsymutil_idx];
+    assert_eq!(
+        dsymutil.args,
+        [
+            runner.binary.display().to_string(),
+            "-o".to_owned(),
+            expected_dsym_staged.display().to_string(),
+        ],
+        "dsymutil must receive `<binary> -o <staging>/<Name>.app.dSYM`"
+    );
+
+    assert_eq!(
+        entries(&out),
+        [
+            "Lab Notes-0.3.0.dmg",
+            "Lab Notes-0.3.0.zip",
+            "Lab Notes.app",
+            "Lab Notes.app.dSYM",
+        ]
+    );
+    assert!(
+        out.join("Lab Notes.app.dSYM").is_dir(),
+        "published dSYM must be a directory bundle"
+    );
+    assert!(
+        !contains_dsym(&out.join("Lab Notes.app")),
+        "the .app bundle must not contain any .dSYM"
+    );
+    assert!(
+        saw_dsym_in_payload.lock().unwrap().is_empty(),
+        "zip and dmg inputs must not contain any .dSYM: {:?}",
+        *saw_dsym_in_payload.lock().unwrap()
+    );
+}
+
+#[test]
+fn dsymutil_failure_stops_at_dsym_and_publishes_nothing() {
+    let temp = tempdir();
+    let out = temp.path().join("out");
+    let previous = out.join("Lab.app");
+    let previous_dsym = out.join("Lab.app.dSYM");
+    std::fs::create_dir_all(&previous).unwrap();
+    std::fs::write(previous.join("old"), b"old").unwrap();
+    std::fs::create_dir_all(&previous_dsym).unwrap();
+    std::fs::write(previous_dsym.join("old"), b"old-dsym").unwrap();
+
+    let mut runner = FakeRunner::new(temp.path());
+    runner.fail = Some("dsymutil");
+    let failure = bundle_macos(
+        &options(&under_test("plain"), &out),
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap_err();
+    assert_eq!(failure.step, "dsym");
+    assert!(!failure.is_refusal());
+    assert!(
+        failure.reason.contains("dsymutil"),
+        "failure reason should name dsymutil: {}",
+        failure.reason
+    );
+    assert!(
+        runner.commands.iter().all(|c| c.program != "codesign"),
+        "codesign must not run after dsymutil fails: {:?}",
+        runner.programs()
+    );
+    assert_eq!(std::fs::read(previous.join("old")).unwrap(), b"old");
+    assert_eq!(
+        std::fs::read(previous_dsym.join("old")).unwrap(),
+        b"old-dsym"
+    );
+    assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
+}
+
+#[test]
+fn dsymutil_exiting_zero_without_writing_dsym_fails_at_dsym() {
+    struct NoopDsymRunner {
+        inner: FakeRunner,
+        saw_codesign: bool,
+    }
+    impl xtask::Runner for NoopDsymRunner {
+        fn run(&mut self, command: &mut std::process::Command) -> Result<(), String> {
+            let program = Path::new(command.get_program())
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if program == "dsymutil" {
+                return Ok(());
+            }
+            if program == "codesign" {
+                self.saw_codesign = true;
+            }
+            self.inner.run(command)
+        }
+        fn output(&mut self, command: &mut std::process::Command) -> Result<Vec<u8>, String> {
+            self.inner.output(command)
+        }
+        fn report(
+            &mut self,
+            command: &mut std::process::Command,
+        ) -> Result<(bool, Vec<u8>), String> {
+            self.inner.report(command)
+        }
+        fn input(
+            &mut self,
+            command: &mut std::process::Command,
+            input: &[u8],
+        ) -> Result<Vec<u8>, String> {
+            self.inner.input(command, input)
+        }
+        fn capture(
+            &mut self,
+            command: &mut std::process::Command,
+        ) -> Result<xtask::Captured, String> {
+            self.inner.capture(command)
+        }
+    }
+
+    let temp = tempdir();
+    let out = temp.path().join("out");
+    let previous = out.join("Lab.app");
+    let previous_dsym = out.join("Lab.app.dSYM");
+    std::fs::create_dir_all(&previous).unwrap();
+    std::fs::write(previous.join("old"), b"old").unwrap();
+    std::fs::create_dir_all(&previous_dsym).unwrap();
+    std::fs::write(previous_dsym.join("old"), b"old-dsym").unwrap();
+
+    let mut runner = NoopDsymRunner {
+        inner: FakeRunner::new(temp.path()),
+        saw_codesign: false,
+    };
+    let failure = bundle_macos(
+        &options(&under_test("plain"), &out),
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap_err();
+    assert_eq!(failure.step, "dsym");
+    assert!(!failure.is_refusal());
+    assert!(
+        !runner.saw_codesign,
+        "codesign must not run when dsymutil wrote no .dSYM directory"
+    );
+    assert_eq!(std::fs::read(previous.join("old")).unwrap(), b"old");
+    assert_eq!(
+        std::fs::read(previous_dsym.join("old")).unwrap(),
+        b"old-dsym"
+    );
+    assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
+}
+
+#[test]
+fn failure_in_zip_or_dmg_leaves_previous_app_and_dsym_alone() {
+    for fail_program in ["ditto", "hdiutil"] {
+        let temp = tempdir();
+        let cfg_dir = temp.path().join("cfg");
+        std::fs::create_dir(&cfg_dir).unwrap();
+        let config = config_in(&cfg_dir, "Lab", "0.1.0", "test.yard.fail", "yardfail");
+        let text = std::fs::read_to_string(&config).unwrap() + "[release.macos]\ndmg = true\n";
+        std::fs::write(&config, text).unwrap();
+        let out = temp.path().join("out");
+        let previous = out.join("Lab.app");
+        let previous_dsym = out.join("Lab.app.dSYM");
+        std::fs::create_dir_all(&previous).unwrap();
+        std::fs::write(previous.join("old"), b"old").unwrap();
+        std::fs::create_dir_all(&previous_dsym).unwrap();
+        std::fs::write(previous_dsym.join("old"), b"old-dsym").unwrap();
+
+        let mut runner = FakeRunner::new(temp.path());
+        runner.fail = Some(fail_program);
+        let failure = bundle_macos(
+            &MacosArgs {
+                zip: true,
+                ..options(&config, &out)
+            },
+            &xtask::Secrets::default(),
+            &xtask::Interrupt::default(),
+            &mut runner,
+        )
+        .unwrap_err();
+        let expected_step = if fail_program == "ditto" {
+            "zip"
+        } else {
+            "dmg"
+        };
+        assert_eq!(failure.step, expected_step);
+        assert_eq!(std::fs::read(previous.join("old")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(previous_dsym.join("old")).unwrap(),
+            b"old-dsym"
+        );
+        assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
+    }
+}
+
+#[test]
+fn interrupt_before_dsym_stops_without_running_dsymutil_or_publishing() {
+    let temp = tempdir();
+    let out = temp.path().join("out");
+    let previous = out.join("Lab.app");
+    let previous_dsym = out.join("Lab.app.dSYM");
+    std::fs::create_dir_all(&previous).unwrap();
+    std::fs::write(previous.join("old"), b"old").unwrap();
+    std::fs::create_dir_all(&previous_dsym).unwrap();
+    std::fs::write(previous_dsym.join("old"), b"old-dsym").unwrap();
+
+    let interrupt = xtask::Interrupt::default();
+    let signal = interrupt.clone();
+    let mut runner = FakeRunner::new(temp.path());
+    runner.on_command = Some(Box::new(move |command| {
+        if command.program == "plutil" {
+            signal.set();
+        }
+    }));
+    let failure = bundle_macos(
+        &options(&under_test("plain"), &out),
+        &xtask::Secrets::default(),
+        &interrupt,
+        &mut runner,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (failure.step, failure.reason.as_str()),
+        ("dsym", "interrupted")
+    );
+    assert_eq!(interrupt.exit_code(), 130);
+    assert!(
+        runner
+            .commands
+            .iter()
+            .all(|command| command.program != "dsymutil" && command.program != "codesign"),
+        "interrupt before dsym must run neither dsymutil nor codesign: {:?}",
+        runner.programs()
+    );
+    assert_eq!(std::fs::read(previous.join("old")).unwrap(), b"old");
+    assert_eq!(
+        std::fs::read(previous_dsym.join("old")).unwrap(),
+        b"old-dsym"
+    );
+    assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
 }

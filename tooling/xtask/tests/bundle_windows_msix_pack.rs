@@ -723,6 +723,7 @@ fn msix_store_builds_lays_out_packs_and_publishes_without_signing() {
             bundled,
             MsixBundled {
                 msix: (expected_path.clone(), expected_sha),
+                symbols: None,
             }
         );
         assert_eq!(std::fs::read(&expected_path).unwrap(), custom_msix);

@@ -451,7 +451,7 @@ fn cli_bundles_fixture_unsigned_with_permissions_entitlements_and_quiet_logs() {
     );
 
     assert_eq!(bundled.app, out.join("yard.app"));
-    assert_eq!(entries(&out), ["yard.app"]);
+    assert_eq!(entries(&out), ["yard.app", "yard.app.dSYM"]);
 
     // Published Info.plist holds CFBundleDevelopmentRegion and both base usage descriptions.
     let info_plist =

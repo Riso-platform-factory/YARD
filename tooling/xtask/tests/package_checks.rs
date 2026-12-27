@@ -169,24 +169,76 @@ fn identifier_of_128_characters_fails_on_windows_only() {
 }
 
 #[test]
+fn macos_dsym_file_name_limit() {
+    let temp = tempdir();
+    // With version "1", `<Name>.app.dSYM` (+9) is longer than `<Name>-1.zip` (+6) and `<Name>.app` (+4).
+    let fits = "a".repeat(255 - ".app.dSYM".len());
+    let fits_file = config_in(temp.path(), &fits, "1", "test.yard.dsymlim", "yarddsymlim");
+    let fits_product = yard_build_config::read(&fits_file).unwrap();
+    for arch in ARCHES {
+        assert_eq!(
+            package_checks(&fits_file, &fits_product, PackageSystem::Macos, arch),
+            Ok(()),
+            "255 UTF-16 unit .app.dSYM should fit on macOS {arch:?}"
+        );
+    }
+
+    // Counted in UTF-16 units: one `𝄞` is two.
+    for (label, name) in [
+        ("ascii-256", format!("{fits}a")),
+        ("surrogate-256", format!("{}𝄞", &fits[1..])),
+    ] {
+        let case_temp = tempdir();
+        let file = config_in(
+            case_temp.path(),
+            &name,
+            "1",
+            "test.yard.dsymov",
+            "yarddsymov",
+        );
+        let product = yard_build_config::read(&file).unwrap();
+        let Err(reason) = package_checks(&file, &product, PackageSystem::Macos, Arch::Aarch64)
+        else {
+            panic!("{label}: .app.dSYM > 255 UTF-16 units must fail");
+        };
+        assert!(
+            reason.contains(&file.display().to_string()),
+            "{label}: reason should name the config file: {reason}"
+        );
+        assert!(
+            reason.contains(".app.dSYM"),
+            "{label}: reason should name .app.dSYM: {reason}"
+        );
+        assert!(
+            reason.contains("255"),
+            "{label}: reason should name the 255 limit: {reason}"
+        );
+    }
+}
+
+#[test]
 fn arch_matters_for_windows_file_name_limit() {
     let temp = tempdir();
-    // `<Name>-0.1.0-windows-x86_64.zip` is 255 UTF-16 units;
-    // `<Name>-0.1.0-windows-aarch64.zip` is 256 UTF-16 units.
-    let name = "a".repeat(255 - "-0.1.0-windows-x86_64.zip".len());
+    // `<Name>-0.1.0-windows-x86_64-symbols` is 255 UTF-16 units;
+    // `<Name>-0.1.0-windows-aarch64-symbols` is 256 UTF-16 units.
+    let name = "a".repeat(255 - "-0.1.0-windows-x86_64-symbols".len());
     let file = config_in(temp.path(), &name, "0.1.0", "test.yard.long", "yardlong");
     let product = yard_build_config::read(&file).unwrap();
 
     assert_eq!(
         package_checks(&file, &product, PackageSystem::Windows, Arch::X86_64),
         Ok(()),
-        "255-character Windows zip name fits on x86_64"
+        "255-character Windows symbols folder name fits on x86_64"
     );
     let reason = package_checks(&file, &product, PackageSystem::Windows, Arch::Aarch64)
-        .expect_err("256-character Windows zip name must fail on aarch64");
+        .expect_err("256-character Windows symbols folder name must fail on aarch64");
     assert!(
         reason.contains(&file.display().to_string()),
         "reason should name the config file: {reason}"
+    );
+    assert!(
+        reason.contains("-symbols"),
+        "reason should name the -symbols folder: {reason}"
     );
     assert!(
         reason.contains("255"),
@@ -215,10 +267,11 @@ fn arch_matters_for_linux_archive_name_limit() {
             Ok(()),
             "229-byte name fits on macOS {arch:?}"
         );
-        assert_eq!(
-            package_checks(&file, &product, PackageSystem::Windows, arch),
-            Ok(()),
-            "229-byte name fits on Windows {arch:?}"
+        let reason = package_checks(&file, &product, PackageSystem::Windows, arch)
+            .expect_err("229-byte name exceeds Windows -symbols 255-unit limit");
+        assert!(
+            reason.contains("-symbols") && reason.contains("255"),
+            "Windows {arch:?}: reason should name -symbols and 255 limit: {reason}"
         );
     }
     assert_eq!(

@@ -242,11 +242,16 @@ fn each_config_lays_out_its_package() {
             .collect();
         assert_eq!(
             set,
-            [
-                ("CARGO_PROFILE_RELEASE_STRIP", "debuginfo"),
-                ("PRODUCT_CONFIG", config.to_str().unwrap()),
-            ],
-            "{folder}: built from the config, without debug data"
+            [("PRODUCT_CONFIG", config.to_str().unwrap())],
+            "{folder}: built from the config, keeping line-table debug info"
+        );
+        assert!(
+            !build
+                .envs
+                .iter()
+                .any(|(key, _)| key == "CARGO_PROFILE_RELEASE_STRIP"),
+            "{folder}: release build must not set CARGO_PROFILE_RELEASE_STRIP: {:?}",
+            build.envs
         );
         assert!(
             build

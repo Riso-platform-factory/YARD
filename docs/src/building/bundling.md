@@ -22,6 +22,8 @@ Without `--package`, `bundle` selects the workspace's single `default-members` e
 
 Before building, `xtask` runs `cargo test -p yard --test stages` to verify YARD's platform stages, strips all signing secret environment variables from `cargo` invocations, and builds the release binary with `--no-default-features` (unless `--dev` is passed).
 
+The release profile keeps line tables (`debug = "line-tables-only"` in the root `Cargo.toml`), and no bundle strips them, so a panic report names the file and line. The full debug symbols of each build are published beside its packages, never inside them: they hold source paths and would make the packages larger.
+
 On `SIGINT`, `SIGTERM`, or `SIGHUP`, `xtask` stops before the next step, cleans up temporary staging folders and keychains without publishing partial artifacts, and exits with status `130`. `xtask` writes its own logs (`xtask.log` and `lifecycle.jsonl`, controlled by `XTASK_LIFECYCLE`) to `$CARGO_TARGET_DIR` when set and non-empty, or `target/` at the repository root otherwise.
 
 ## macOS
@@ -43,6 +45,7 @@ Additional outputs:
 
 - `--zip` also writes `<out>/<Name>-<version>.zip` (packed with `ditto`) and prints `sha256 <hex>` for [Updates](./updates.md).
 - Setting `dmg = true` under `[release.macos]` also creates a `.dmg` disk image and prints `dmg-sha256 <hex>`.
+- Always, `<out>/<Name>.app.dSYM`: the debug symbols, made by `dsymutil` from the executable before signing, and published with the app (its path is printed after the app's). They are not in the app, the zip, or the disk image. On a user's Mac a backtrace names the functions; keep the `.dSYM` of each release, and `atos` or `lldb` with it gives the file and line of a crash report (the executable and the `.dSYM` share one UUID, shown by `dwarfdump --uuid`).
 
 ## Linux
 
@@ -58,7 +61,7 @@ Every format carries the same desktop metadata, made from `product.toml` and its
 
 ### Tarball (default)
 
-Runs on Linux hosts only. Builds the release binary with `CARGO_PROFILE_RELEASE_STRIP=debuginfo` and produces:
+Runs on Linux hosts only. Builds the release binary, with its line tables, and produces:
 
 - `<out>/<file_name>.app/`: unpacked application directory containing the binary, the metadata above, and `install.sh`.
 - `<out>/<file_name>-<version>-linux-<arch>.tar.gz`: compressed archive of `<file_name>.app/`, printing `sha256 <hex>` and its path.
@@ -78,7 +81,7 @@ Writes `<out>/<identifier>.json` (the manifest), the metadata under `<out>/share
 - **Updates:** the self-updater does not run inside a Flatpak.
 - **Icons:** only the `512 × 512` icon, since Flatpak refuses exported icons larger than that.
 
-Generating the manifest and the sources works on any system with Cargo; `flatpak-builder` builds it on Linux. `--manifest-only` writes only the manifest and the metadata, without vendoring. The manifest is for local builds and testing: Flathub wants per-crate sources and a manifest written by the publisher.
+Generating the manifest and the sources works on any system with Cargo; `flatpak-builder` builds it on Linux. As for any Flatpak, `flatpak-builder` moves the debug info into the `<identifier>.Debug` extension; installing that extension gives backtraces their files and lines back. `--manifest-only` writes only the manifest and the metadata, without vendoring. The manifest is for local builds and testing: Flathub wants per-crate sources and a manifest written by the publisher.
 
 ### `.deb` and `.rpm`
 
@@ -87,7 +90,7 @@ cargo xtask bundle linux --format deb
 cargo xtask bundle linux --format rpm
 ```
 
-Runs on Linux hosts only, with `cargo-deb` or `cargo-generate-rpm` on `PATH`. Builds the application as the tarball does and packages it as `<out>/<name>_<version>_<arch>.deb` or `<out>/<name>-<version>-1.<arch>.rpm`, printing `sha256 <hex>` and the path. It needs `license`, `license_file`, and `description` (or `comment`) in `[release.linux]`, and for the `.deb` also `maintainer`.
+Runs on Linux hosts only, with `cargo-deb` or `cargo-generate-rpm` on `PATH`. Builds the application as the tarball does (`cargo-deb` runs with `--no-strip`, and `cargo-generate-rpm` never strips) and packages it as `<out>/<name>_<version>_<arch>.deb` or `<out>/<name>-<version>-1.<arch>.rpm`, printing `sha256 <hex>` and the path. It needs `license`, `license_file`, and `description` (or `comment`) in `[release.linux]`, and for the `.deb` also `maintainer`.
 
 - The binary is in `/usr/bin` and the metadata in `/usr/share`, with no `install.sh`. The licence is `/usr/share/licenses/<name>/LICENSE`, and in the `.deb` also `/usr/share/doc/<name>/copyright`. The third-party notices are in `/usr/share/doc/<name>/`.
 - The dependencies are the libraries the binary links, found by the package tool, plus the libraries GPUI loads at run time, declared explicitly: on Debian `libwayland-client0`, `libwayland-cursor0`, `libwayland-egl1`, `libvulkan1`, and `libegl1` (beside the automatic `$auto`), and on RPM the matching 64-bit capabilities (`libwayland-client.so.0()(64bit)`, `libwayland-cursor.so.0`, `libwayland-egl.so.1`, `libvulkan.so.1`, `libEGL.so.1`). A failed product check names the `product.toml` field it is about.
@@ -106,13 +109,15 @@ Runs on Windows hosts only. Requires Inno Setup 6 (`ISCC.exe` on `PATH` or in `%
 - `<out>/<Name>-<version>-<arch>-setup.exe`: Inno Setup installer registering the Start Menu shortcut (with the product's AppUserModelID) and `url_scheme`.
 - `<out>/<Name>-<version>-windows-<arch>.zip`: portable archive containing `<Name>/<Name>.exe`.
 
+It also publishes `<out>/<Name>-<version>-windows-<arch>-symbols/`, holding the PDB Cargo reported under the name the linker recorded in the executable (for example `yard.pdb`), so a debugger finds it although the executable is renamed. Its path is printed last. The PDB is in neither the installer nor the zip. When Cargo reports no PDB (a profile without debug info), the run logs a warning, publishes no symbols folder, and removes the one an earlier run of the same version left.
+
 ### MSIX
 
 ```sh
 cargo xtask bundle windows --format msix --msix-profile store|sideload --arch x64
 ```
 
-Builds one x64 `<out>/<Name>-<version>-x64.msix` and prints `sha256 <hex>` and its path. It needs `[release.windows.msix]` in `product.toml` (`identity_name`, `publisher`, `publisher_display_name`, and an optional four-part `version`) and the Windows SDK's `MakeAppx.exe` (and `signtool.exe` for `sideload`), on `PATH` or under `%ProgramFiles(x86)%\Windows Kits\10\bin`.
+Builds one x64 `<out>/<Name>-<version>-x64.msix` and prints `sha256 <hex>` and its path, then publishes the PDB as `<out>/<Name>-<version>-windows-x86_64-symbols/`, as above, outside the package. It needs `[release.windows.msix]` in `product.toml` (`identity_name`, `publisher`, `publisher_display_name`, and an optional four-part `version`) and the Windows SDK's `MakeAppx.exe` (and `signtool.exe` for `sideload`), on `PATH` or under `%ProgramFiles(x86)%\Windows Kits\10\bin`.
 
 - The app is built for `x86_64-pc-windows-msvc` with the packaging marker, so its update URL is empty. When packaged, it starts no updater, Windows gives it the package's AppUserModelID, and launch at login reports not supported.
 - `AppxManifest.xml` declares a full-trust packaged desktop app for Windows 10 version 2004 and later, with the URL scheme and file types. The logos at 50, 150, and 44 pixels are made from `icon`. `MakeAppx` packs it with validation.

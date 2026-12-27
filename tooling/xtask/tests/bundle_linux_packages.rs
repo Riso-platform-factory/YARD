@@ -56,7 +56,7 @@
 //!       the missing tool.
 //!     - Builds the release binary once (same `cargo test -p yard --test stages`
 //!       and `cargo build --release ... --no-default-features` with
-//!       `CARGO_PROFILE_RELEASE_STRIP=debuginfo` and `PRODUCT_CONFIG` as
+//!       `PRODUCT_CONFIG` (and never `CARGO_PROFILE_RELEASE_STRIP`) as
 //!       tarball).
 //!     - Stages an isolated root inside `<out>/.bundle-linux.*` with
 //!       `usr/bin/<file name>` (0755), `usr/share/applications/<id>.desktop`
@@ -1692,12 +1692,14 @@ fn assert_release_build_once(commands: &[Recorded], config: &Path) {
         .iter()
         .filter_map(|(k, v)| Some((k.as_str(), v.as_deref()?)))
         .collect();
-    assert_eq!(
-        set,
-        [
-            ("CARGO_PROFILE_RELEASE_STRIP", "debuginfo"),
-            ("PRODUCT_CONFIG", config.to_str().unwrap()),
-        ]
+    assert_eq!(set, [("PRODUCT_CONFIG", config.to_str().unwrap())]);
+    assert!(
+        !build
+            .envs
+            .iter()
+            .any(|(key, _)| key == "CARGO_PROFILE_RELEASE_STRIP"),
+        "release build must not set CARGO_PROFILE_RELEASE_STRIP: {:?}",
+        build.envs
     );
     assert!(
         build
@@ -2886,6 +2888,11 @@ fn deb_builds_once_stages_fhs_tree_invokes_cargo_deb_and_publishes_with_sha256()
     assert!(
         deb_cmd.args.iter().any(|arg| arg == "--no-build"),
         "cargo-deb must receive --no-build: {:?}",
+        deb_cmd.args
+    );
+    assert!(
+        deb_cmd.args.iter().any(|arg| arg == "--no-strip"),
+        "cargo-deb must receive --no-strip (defaults to DebugSymbols::Strip when [profile.release] debug is absent in the synthetic manifest): {:?}",
         deb_cmd.args
     );
     assert_eq!(

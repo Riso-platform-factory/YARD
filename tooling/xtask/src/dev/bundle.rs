@@ -150,6 +150,7 @@ pub struct MacosArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bundled {
     pub app: PathBuf,
+    pub dsym: PathBuf,
     /// The zip and its SHA-256 in hex, with `--zip`.
     pub zip: Option<(PathBuf, String)>,
     /// The disk image and its SHA-256 in hex, with `dmg = true`.
@@ -479,6 +480,7 @@ pub fn main() -> ExitCode {
                         println!("dmg-sha256 {digest}");
                     }
                     println!("{}", bundled.app.display());
+                    println!("{}", bundled.dsym.display());
                     ExitCode::SUCCESS
                 }
                 Err(failure) => {
@@ -582,6 +584,9 @@ pub fn main() -> ExitCode {
                     Ok(bundled) => {
                         println!("sha256 {}", bundled.msix.1);
                         println!("{}", bundled.msix.0.display());
+                        if let Some(symbols) = bundled.symbols {
+                            println!("{}", symbols.display());
+                        }
                         ExitCode::SUCCESS
                     }
                     Err(failure) => {
@@ -604,6 +609,9 @@ pub fn main() -> ExitCode {
                         println!("sha256 {digest}");
                         println!("{}", path.display());
                     }
+                    if let Some(symbols) = bundled.symbols {
+                        println!("{}", symbols.display());
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(failure) => {
@@ -615,7 +623,7 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Packages the selected application as `<out>/<name>.app`, inside the group
+/// Publishes `<out>/<name>.app` and its sibling `.app.dSYM` inside the group
 /// `bundle-macos`. Resolves the product config in `bundle-macos-prepare`
 /// before opening the bundle group with the effective `universal` value. Build and
 /// packaging steps are printed on stdout. A refusal is logged at `info`,
@@ -810,7 +818,7 @@ fn log_package(target: &Target, config: &Path) {
 
 /// Runs YARD's stages check, then builds the selected binary in release mode
 /// with `PRODUCT_CONFIG` and `envs`. Enables default features for `dev`
-/// bundles. Returns the executable Cargo reports.
+/// bundles. Returns the binary artifact Cargo reports.
 fn build(
     target: &Target,
     config: &Path,
@@ -819,7 +827,7 @@ fn build(
     removed: &[OsString],
     interrupt: &Interrupt,
     runner: &mut dyn Runner,
-) -> Result<PathBuf, Failure> {
+) -> Result<BinaryArtifact, Failure> {
     check_stages(removed, interrupt, runner)?;
     Build {
         target,
@@ -860,7 +868,7 @@ impl Build<'_> {
         triple: Option<&str>,
         interrupt: &Interrupt,
         runner: &mut dyn Runner,
-    ) -> Result<PathBuf, Failure> {
+    ) -> Result<BinaryArtifact, Failure> {
         self.compile_with_paths(triple, true, interrupt, runner)
     }
 
@@ -870,7 +878,7 @@ impl Build<'_> {
         log_paths: bool,
         interrupt: &Interrupt,
         runner: &mut dyn Runner,
-    ) -> Result<PathBuf, Failure> {
+    ) -> Result<BinaryArtifact, Failure> {
         let _group = triple.map(|target| tracing::info_span!("build", target).entered());
         step("build", interrupt)?;
         let mut build = cargo(self.removed);
@@ -895,12 +903,12 @@ impl Build<'_> {
         let report = runner
             .output(&mut build)
             .map_err(|reason| Failure::new("build", reason))?;
-        let binary = reported_executable(&report, &self.target.binary)
+        let artifact = reported_artifact(&report, &self.target.binary)
             .map_err(|reason| Failure::new("build", reason))?;
         if log_paths {
-            tracing::debug!(binary = %binary.display(), "built");
+            tracing::debug!(binary = %artifact.executable.display(), "built");
         }
-        Ok(binary)
+        Ok(artifact)
     }
 }
 
@@ -1062,10 +1070,16 @@ fn bundle(
             )
         })?;
         let joined = staging.path().join(&target.binary);
-        join_macos_binaries(&arm, &intel, &joined, interrupt, runner)?;
+        join_macos_binaries(
+            &arm.executable,
+            &intel.executable,
+            &joined,
+            interrupt,
+            runner,
+        )?;
         joined
     } else {
-        build.compile(None, interrupt, runner)?
+        build.compile(None, interrupt, runner)?.executable
     };
 
     let mut session = Session::default();
@@ -1284,6 +1298,7 @@ pub fn package_checks(
     let names = match system {
         PackageSystem::Macos => vec![
             format!("{name}.app"),
+            format!("{name}.app.dSYM"),
             format!("{name}-{version}.zip"),
             format!("{name}-{version}.dmg"),
         ],
@@ -1333,8 +1348,8 @@ fn setup_file_name(product: &BuildConfig, arch: &str) -> String {
     format!("{}.exe", setup_base_name(product, arch))
 }
 
-fn windows_zip_name(product: &BuildConfig, arch: &str) -> String {
-    format!("{}-{}-windows-{arch}.zip", product.name, product.version)
+fn windows_release_name(product: &BuildConfig, arch: &str) -> String {
+    format!("{}-{}-windows-{arch}", product.name, product.version)
 }
 
 fn windows_package_checks(
@@ -1361,11 +1376,13 @@ fn windows_package_checks(
         ));
     }
     let name = &product.name;
+    let release = windows_release_name(product, arch);
     for made in [
         format!("{name}.exe"),
         format!("{name}.lnk"),
         setup_file_name(product, arch),
-        windows_zip_name(product, arch),
+        format!("{release}.zip"),
+        format!("{release}-symbols"),
     ] {
         if made.encode_utf16().count() > FILE_NAME_LIMIT {
             return Err(format!(
@@ -1484,8 +1501,12 @@ fn is_shell_name(key: &str) -> bool {
         && characters.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The selected binary's executable path from Cargo's JSON artifacts.
-fn reported_executable(report: &[u8], binary: &str) -> Result<PathBuf, String> {
+struct BinaryArtifact {
+    executable: PathBuf,
+    pdb: Option<PathBuf>,
+}
+
+fn reported_artifact(report: &[u8], binary: &str) -> Result<BinaryArtifact, String> {
     String::from_utf8_lossy(report)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -1494,7 +1515,21 @@ fn reported_executable(report: &[u8], binary: &str) -> Result<PathBuf, String> {
                 && message["target"]["name"] == binary
                 && is_binary(&message["target"])
         })
-        .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .filter_map(|message| {
+            let executable = PathBuf::from(message["executable"].as_str()?);
+            let pdb = message["filenames"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(|path| {
+                    Path::new(path)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdb"))
+                })
+                .map(PathBuf::from);
+            Some(BinaryArtifact { executable, pdb })
+        })
         .next_back()
         .ok_or_else(|| format!("cargo reported no {binary} executable"))
 }
@@ -1561,6 +1596,15 @@ impl Staging {
     pub(super) fn remove_file(&mut self, path: &Path) -> Result<(), String> {
         replaceable_file(path)?;
         self.take_previous(path)
+    }
+
+    fn remove_dir_if_present(&mut self, path: &Path) -> Result<(), String> {
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => self.take_previous(path),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+        }
     }
 
     fn take_previous(&mut self, to: &Path) -> Result<(), String> {
@@ -1643,10 +1687,7 @@ impl Drop for Staging {
     }
 }
 
-/// The steps that work in the staging folder: the icon, the bundle, the
-/// signature, the notarization, the zip, and the disk image; then, unless
-/// the run was interrupted, the app, the zip, and the disk image are
-/// published together.
+/// The app, debug symbols, and optional archives share one rollback on failure.
 fn in_temp(
     staging: &mut Staging,
     job: &Job,
@@ -1701,6 +1742,24 @@ fn in_temp(
     let entitlements = generated_entitlements
         .as_deref()
         .or(product.macos.entitlements.as_deref());
+
+    step("dsym", interrupt)?;
+    let dsym_name = format!("{}.app.dSYM", product.name);
+    let staged_dsym = temp.join(&dsym_name);
+    runner
+        .run(
+            Command::new("dsymutil")
+                .arg(binary)
+                .arg("-o")
+                .arg(&staged_dsym),
+        )
+        .map_err(|reason| Failure::new("dsym", reason))?;
+    if !staged_dsym.is_dir() {
+        return Err(Failure::new(
+            "dsym",
+            format!("dsymutil wrote no {}", staged_dsym.display()),
+        ));
+    }
 
     step("sign", interrupt)?;
     let sign = |reason| Failure::new("sign", reason);
@@ -1831,6 +1890,10 @@ fn in_temp(
     staging
         .publish(&bundle, destination)
         .map_err(|reason| Failure::new("bundle", reason))?;
+    let dsym = out.join(dsym_name);
+    staging
+        .publish(&staged_dsym, &dsym)
+        .map_err(|reason| Failure::new("dsym", reason))?;
     let zip = match zip {
         Some((staged, digest)) => {
             let archive = out.join(format!("{}-{}.zip", product.name, product.version));
@@ -1853,8 +1916,10 @@ fn in_temp(
         }
         None => None,
     };
+    tracing::debug!(dsym = %dsym.display(), "debug symbols");
     Ok(Bundled {
         app: destination.to_owned(),
+        dsym,
         zip,
         dmg,
     })

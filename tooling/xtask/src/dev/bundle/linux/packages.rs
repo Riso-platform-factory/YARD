@@ -167,11 +167,11 @@ fn package(
         })
         .ok_or_else(|| Failure::new("tools", format!("{tool} must be installed on PATH")))?;
     super::super::check_stages(&[], interrupt, runner)?;
-    let binary = super::super::Build {
+    let artifact = super::super::Build {
         target: &target,
         config: &config,
         dev: options.dev,
-        envs: &[("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")],
+        envs: &[],
         removed: &[],
     }
     .compile_with_paths(None, false, interrupt, runner)?;
@@ -185,7 +185,7 @@ fn package(
         let app = lay_out(
             &product,
             options,
-            &binary,
+            &artifact.executable,
             root,
             &icons,
             metainfo.as_deref(),
@@ -222,7 +222,7 @@ fn package(
         command.current_dir(root);
         if deb {
             command
-                .args(["--no-build", "--manifest-path"])
+                .args(["--no-build", "--no-strip", "--manifest-path"])
                 .arg(root.join("Cargo.toml"))
                 .arg("--deb-version")
                 .arg(&product.version)

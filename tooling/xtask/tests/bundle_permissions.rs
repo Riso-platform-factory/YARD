@@ -695,7 +695,11 @@ fn cli_ad_hoc_bundles_permissions_lints_all_files_before_signing_and_cleans_stag
             !ent_path.exists(),
             "generated entitlements file must be removed"
         );
-        assert_eq!(entries(&out), ["Lab.app"], "only the published app remains");
+        assert_eq!(
+            entries(&out),
+            ["Lab.app", "Lab.app.dSYM"],
+            "only the published app and its dSYM remain"
+        );
         assert_eq!(bundled.app, out.join("Lab.app"));
 
         // Published bundle holds Info.plist + .lproj files and no extra plist.

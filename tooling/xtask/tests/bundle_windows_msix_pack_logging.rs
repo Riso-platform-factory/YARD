@@ -263,6 +263,11 @@ fn non_windows_host(system: &str) -> WindowsHost {
 
 fn planted_runner(temp_root: &Path) -> FakeRunner {
     let mut runner = FakeRunner::new(temp_root);
+    let release = runner.target_dir.join("x86_64-pc-windows-msvc/release");
+    std::fs::create_dir_all(&release).unwrap();
+    let pdb = release.join("yard.pdb");
+    std::fs::write(&pdb, b"pdb bytes").unwrap();
+    runner.pdb = Some(pdb);
     runner.makeappx_output =
         format!("MakeAppx: {PLANTED_MAKEAPPX_RAW} {PLANTED_PUBLISHER} {PLANTED_CERT_PASS}\r\n");
     runner.signtool_output = format!(

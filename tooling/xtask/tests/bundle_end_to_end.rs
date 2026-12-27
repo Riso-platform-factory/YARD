@@ -44,8 +44,19 @@ fn bundles_spaced_with_a_zip() {
     );
     let lines: Vec<&str> = stdout.lines().collect();
     let app = out.join("Lab Notes Pro.app");
-    assert_eq!(lines.last(), Some(&app.to_str().unwrap()), "{stdout}");
-    for step in ["stages", "build", "icon", "bundle", "sign", "zip"] {
+    let dsym = out.join("Lab Notes Pro.app.dSYM");
+    assert_eq!(
+        lines
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .copied()
+            .collect::<Vec<_>>(),
+        [app.to_str().unwrap(), dsym.to_str().unwrap()],
+        "{stdout}"
+    );
+    for step in ["stages", "build", "icon", "bundle", "dsym", "sign", "zip"] {
         assert!(
             lines.contains(&step),
             "the step {step} is printed: {stdout}"
@@ -186,8 +197,19 @@ fn signs_with_a_test_identity_and_makes_a_disk_image() {
     assert!(!stderr.contains(password), "the password is not printed");
     let lines: Vec<&str> = stdout.lines().collect();
     let app = out.join("Signed Lab.app");
-    assert_eq!(lines.last(), Some(&app.to_str().unwrap()), "{stdout}");
-    for step in ["keychain", "sign", "zip", "dmg"] {
+    let dsym = out.join("Signed Lab.app.dSYM");
+    assert_eq!(
+        lines
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .copied()
+            .collect::<Vec<_>>(),
+        [app.to_str().unwrap(), dsym.to_str().unwrap()],
+        "{stdout}"
+    );
+    for step in ["keychain", "dsym", "sign", "zip", "dmg"] {
         assert!(
             lines.contains(&step),
             "the step {step} is printed: {stdout}"

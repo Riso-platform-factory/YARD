@@ -23,9 +23,9 @@ use authenticode::{PfxFolder, SignTools, Signer, command, iscc_sign_tool};
 use yard_build_config::{BuildConfig, build_script};
 
 use super::{
-    Arch, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, build, interrupted_at_end,
-    log_outcome, log_package, not_interrupted, package_checks, read_product, resolve_package,
-    setup_base_name, setup_file_name, step, windows_zip_name,
+    Arch, BinaryArtifact, Failure, Interrupt, PackageSystem, Runner, Staging, arguments, build,
+    interrupted_at_end, log_outcome, log_package, not_interrupted, package_checks, read_product,
+    resolve_package, setup_base_name, setup_file_name, step, windows_release_name,
 };
 
 /// The options of `cargo xtask bundle windows`.
@@ -153,16 +153,17 @@ fn tools(host: &WindowsHost) -> Result<Tools, Failure> {
     })
 }
 
-/// What `bundle_windows` made, each with its SHA-256 in hex.
+/// The installer and zip with their SHA-256 digests, and the optional symbols folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsBundled {
     /// `<out>/<Name>-<version>-<arch>-setup.exe`.
     pub installer: (PathBuf, String),
     /// `<out>/<Name>-<version>-windows-<arch>.zip`, holding `<Name>/<Name>.exe`.
     pub zip: (PathBuf, String),
+    pub symbols: Option<PathBuf>,
 }
 
-/// Packages the selected application as an installer and a zip, inside the group
+/// Publishes the installer, zip and optional symbols folder inside the group
 /// `bundle-windows`, with the same config fields and step logging as
 /// [`super::bundle_macos`]. Anything but Windows is refused at the
 /// start.
@@ -271,7 +272,7 @@ fn bundle(
         .transpose()
         .map_err(|reason| Failure::new("tools", reason))?;
 
-    let binary = build(
+    let artifact = build(
         &target,
         &config,
         options.dev,
@@ -298,7 +299,7 @@ fn bundle(
     let mut job = Job {
         product: &product,
         dev: options.dev,
-        binary: &binary,
+        artifact: &artifact,
         out: &out,
         tools: &tools,
         signing: signing
@@ -336,7 +337,7 @@ fn read_config(config: &Path, dev: bool, arch: Arch) -> Result<BuildConfig, Fail
 struct Job<'a> {
     product: &'a BuildConfig,
     dev: bool,
-    binary: &'a Path,
+    artifact: &'a BinaryArtifact,
     out: &'a Path,
     tools: &'a Tools,
     /// With `[release.windows.signing]`: the tools, the signer, and the
@@ -345,19 +346,16 @@ struct Job<'a> {
     interrupt: &'a Interrupt,
 }
 
-/// The steps that work in the staging folder: the icon, the staged files,
-/// with signing the certificate and the app's signature, the installer, and
-/// the zip; then, unless the run was interrupted, the installer and the zip
-/// are published together.
+/// The installer, zip, and optional symbols folder share one rollback on failure.
 fn in_temp(
     staging: &mut Staging,
     job: &mut Job,
     runner: &mut dyn Runner,
 ) -> Result<WindowsBundled, Failure> {
-    let (product, dev, binary, out, tools, interrupt) = (
+    let (product, dev, artifact, out, tools, interrupt) = (
         job.product,
         job.dev,
-        job.binary,
+        job.artifact,
         job.out,
         job.tools,
         job.interrupt,
@@ -370,9 +368,15 @@ fn in_temp(
     tracing::debug!(icon = %icon.display(), "icon");
 
     step("bundle", interrupt)?;
-    let script = lay_out(product, dev, job.signing.is_some(), binary, &temp).map_err(|error| {
-        Failure::new("bundle", format!("could not lay out the bundle: {error}"))
-    })?;
+    let script = lay_out(
+        product,
+        dev,
+        job.signing.is_some(),
+        &artifact.executable,
+        &temp,
+    )
+    .map_err(|error| Failure::new("bundle", format!("could not lay out the bundle: {error}")))?;
+    let symbols = stage_symbols(staging, artifact.pdb.as_deref())?;
 
     let mut iscc = command(&tools.iscc);
     iscc.arg("/Q");
@@ -437,14 +441,15 @@ fn in_temp(
             .map_err(|reason| Failure::new("certificate", reason))?;
     }
 
-    // Both are published together, or neither is.
     not_interrupted("publish", interrupt)?;
     let published_setup = out.join(&setup_name);
-    let published_zip = out.join(windows_zip_name(product, std::env::consts::ARCH));
+    let release = windows_release_name(product, std::env::consts::ARCH);
+    let published_zip = out.join(format!("{release}.zip"));
     // Neither is published while the other could not be.
     super::replaceable_file(&published_setup).map_err(installer)?;
     super::replaceable_file(&published_zip).map_err(zip)?;
     tracing::debug!(destination = %published_setup.display(), "publish");
+    let symbols = publish_symbols(staging, symbols, out, &release)?;
     staging
         .publish(&setup, &published_setup)
         .map_err(installer)?;
@@ -454,7 +459,43 @@ fn in_temp(
     Ok(WindowsBundled {
         installer: (published_setup, setup_digest),
         zip: (published_zip, zip_digest),
+        symbols,
     })
+}
+
+fn stage_symbols(staging: &Staging, pdb: Option<&Path>) -> Result<Option<PathBuf>, Failure> {
+    let Some(pdb) = pdb else {
+        return Ok(None);
+    };
+    // Debuggers look for the name recorded by the linker, even when we rename the exe.
+    let name = pdb
+        .file_name()
+        .ok_or_else(|| Failure::new("symbols", "invalid PDB file name"))?;
+    let folder = staging.path.join("symbols");
+    fs::create_dir(&folder)
+        .and_then(|()| fs::copy(pdb, folder.join(name)))
+        .map_err(|error| Failure::new("symbols", format!("could not stage the PDB: {error}")))?;
+    Ok(Some(folder))
+}
+
+fn publish_symbols(
+    staging: &mut Staging,
+    symbols: Option<PathBuf>,
+    out: &Path,
+    release: &str,
+) -> Result<Option<PathBuf>, Failure> {
+    let published = out.join(format!("{release}-symbols"));
+    let Some(folder) = symbols else {
+        staging
+            .remove_dir_if_present(&published)
+            .map_err(|reason| Failure::new("publish", reason))?;
+        log::warn!("Cargo reported no PDB, so no debug symbols were published");
+        return Ok(None);
+    };
+    staging
+        .publish(&folder, &published)
+        .map_err(|reason| Failure::new("publish", reason))?;
+    Ok(Some(published))
 }
 
 /// The folder of the staging folder that holds the app's tree, apart from

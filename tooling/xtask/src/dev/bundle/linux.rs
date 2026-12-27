@@ -191,13 +191,12 @@ fn bundle(
         "metadata"
     );
 
-    // Without debug data, as Zed's is.
     super::check_stages(&[], interrupt, runner)?;
-    let binary = super::Build {
+    let artifact = super::Build {
         target: &target,
         config: &config,
         dev: options.dev,
-        envs: &[("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")],
+        envs: &[],
         removed: &[],
     }
     .compile_with_paths(None, false, interrupt, runner)?;
@@ -209,7 +208,7 @@ fn bundle(
             staging,
             &product,
             options,
-            &binary,
+            &artifact.executable,
             &out,
             metainfo.as_deref(),
             interrupt,

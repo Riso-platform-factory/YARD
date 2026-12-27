@@ -150,6 +150,16 @@ fn host(temp: &std::path::Path, system: &str) -> WindowsHost {
     }
 }
 
+fn runner_with_pdb(temp: &std::path::Path) -> FakeRunner {
+    let mut runner = FakeRunner::new(temp);
+    let release = runner.target_dir.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let pdb = release.join("yard.pdb");
+    std::fs::write(&pdb, b"pdb bytes").unwrap();
+    runner.pdb = Some(pdb);
+    runner
+}
+
 #[test]
 fn bundling_runs_inside_the_bundle_windows_group() {
     start_logs();
@@ -186,7 +196,7 @@ fn bundling_runs_inside_the_bundle_windows_group() {
             &windows,
             &WindowsSecrets::default(),
             &interrupt,
-            &mut FakeRunner::new(temp.path()),
+            &mut runner_with_pdb(temp.path()),
         )
         .unwrap();
         bundle_windows(
@@ -194,10 +204,10 @@ fn bundling_runs_inside_the_bundle_windows_group() {
             &windows,
             &WindowsSecrets::default(),
             &interrupt,
-            &mut FakeRunner::new(temp.path()),
+            &mut runner_with_pdb(temp.path()),
         )
         .unwrap_err();
-        let mut failing = FakeRunner::new(temp.path());
+        let mut failing = runner_with_pdb(temp.path());
         failing.fail = Some("ISCC");
         bundle_windows(
             &options,
@@ -212,7 +222,7 @@ fn bundling_runs_inside_the_bundle_windows_group() {
             &windows,
             &WindowsSecrets::default(),
             &interrupt,
-            &mut FakeRunner::new(temp.path()),
+            &mut runner_with_pdb(temp.path()),
         )
         .unwrap();
         bundle_windows(
@@ -220,7 +230,7 @@ fn bundling_runs_inside_the_bundle_windows_group() {
             &host(temp.path(), "macos"),
             &WindowsSecrets::default(),
             &interrupt,
-            &mut FakeRunner::new(temp.path()),
+            &mut runner_with_pdb(temp.path()),
         )
         .unwrap_err();
         bundle_windows(
@@ -228,10 +238,10 @@ fn bundling_runs_inside_the_bundle_windows_group() {
             &windows,
             &secrets,
             &interrupt,
-            &mut FakeRunner::new(temp.path()),
+            &mut runner_with_pdb(temp.path()),
         )
         .unwrap();
-        let mut wrong_password = FakeRunner::new(temp.path());
+        let mut wrong_password = runner_with_pdb(temp.path());
         wrong_password.fail_containing = Some("X509Certificate2Collection");
         bundle_windows(&signed, &windows, &secrets, &interrupt, &mut wrong_password).unwrap_err();
         // The sign helper run without what `bundle windows` gives it.

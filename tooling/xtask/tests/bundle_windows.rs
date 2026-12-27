@@ -295,6 +295,7 @@ fn each_config_lays_out_its_installer_and_zip() {
             WindowsBundled {
                 installer: (out.join(&setup), DIGEST.to_owned()),
                 zip: (out.join(&zip), DIGEST.to_owned()),
+                symbols: None,
             }
         );
         assert_eq!(
@@ -937,8 +938,8 @@ fn a_name_starting_with_at_or_dash_is_refused() {
 #[test]
 fn a_file_name_longer_than_windows_allows_is_refused() {
     let arch = std::env::consts::ARCH;
-    // The zip's name, `<Name>-0.1.0-windows-<arch>.zip`, is the longest.
-    let suffix = format!("-0.1.0-windows-{arch}.zip").len();
+    // The symbols folder, `<Name>-0.1.0-windows-<arch>-symbols`, is the longest.
+    let suffix = format!("-0.1.0-windows-{arch}-symbols").len();
     let fits = "a".repeat(255 - suffix);
     let temp = tempdir();
     let config = config_in(temp.path(), &fits, "0.1.0", "test.yard.lab", "yardlab");
@@ -958,7 +959,7 @@ fn a_file_name_longer_than_windows_allows_is_refused() {
             format!(
                 "{}: `name` and `version` make the file name {:?}, longer than Windows' 255 characters",
                 config.display(),
-                format!("{name}-0.1.0-windows-{arch}.zip")
+                format!("{name}-0.1.0-windows-{arch}-symbols")
             )
         );
         support::assert_only_metadata(&runner);

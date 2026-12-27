@@ -140,7 +140,7 @@ fn assert_universal_commands(
     let expected_programs = [
         ["cargo", "rustup", "cargo", "cargo", "cargo", "lipo", "lipo"].as_slice(),
         &["sips"; 10],
-        &["iconutil", "plutil"],
+        &["iconutil", "plutil", "dsymutil"],
         codesigns,
         tail,
     ]
@@ -235,7 +235,19 @@ fn assert_universal_commands(
     );
 
     assert_eq!(runner.commands[18].args[0], "-lint");
-    let verify_index = 19 + codesigns.len() - 1;
+    let dsymutil = &runner.commands[19];
+    assert_eq!(dsymutil.program, "dsymutil");
+    assert_eq!(
+        dsymutil.args[0], joined_path,
+        "dsymutil must run on the joined lipo output"
+    );
+    assert_eq!(dsymutil.args[1], "-o");
+    assert!(
+        dsymutil.args[2].ends_with(".app.dSYM"),
+        "dsymutil must write <staging>/<Name>.app.dSYM: {:?}",
+        dsymutil.args
+    );
+    let verify_index = 20 + codesigns.len() - 1;
     assert_eq!(
         runner.commands[verify_index].args[..3],
         ["--verify", "--deep", "--strict"]
@@ -278,7 +290,7 @@ fn universal_flag_builds_both_targets_joins_checks_archs_and_bundles() {
         assert_eq!(bundled.app, app);
         assert_eq!(bundled.zip, None);
         assert_eq!(bundled.dmg, None);
-        assert_eq!(entries(&out), ["Lab.app"]);
+        assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
         assert_eq!(
             std::fs::read(app.join("Contents/MacOS/Lab")).unwrap(),
             b"the universal binary",
@@ -405,7 +417,7 @@ fn without_universal_flag_or_config_runs_todays_commands_only() {
             [
                 ["cargo"; 3].as_slice(),
                 &["sips"; 10],
-                &["iconutil", "plutil", "codesign", "codesign"]
+                &["iconutil", "plutil", "dsymutil", "codesign", "codesign"]
             ]
             .concat(),
             "no rustup or lipo without universal: {:?}",
@@ -592,14 +604,18 @@ fn universal_with_zip_packages_and_hashes_after_the_join() {
     assert_eq!(bundled.zip, Some((archive, support::DIGEST.to_owned())));
     assert_eq!(
         entries(&out),
-        ["Lab Notes Pro-0.2.0.zip", "Lab Notes Pro.app"]
+        [
+            "Lab Notes Pro-0.2.0.zip",
+            "Lab Notes Pro.app",
+            "Lab Notes Pro.app.dSYM"
+        ]
     );
     assert_eq!(
         std::fs::read(bundled.app.join("Contents/MacOS/Lab Notes Pro")).unwrap(),
         b"the universal binary"
     );
 
-    let ditto = &runner.commands[21];
+    let ditto = &runner.commands[22];
     assert_eq!(ditto.args[..3], ["-c", "-k", "--keepParent"]);
     let staged = Path::new(&ditto.args[4]);
     assert_eq!(
@@ -609,7 +625,7 @@ fn universal_with_zip_packages_and_hashes_after_the_join() {
             .display()
             .to_string()
     );
-    let shasum = &runner.commands[22];
+    let shasum = &runner.commands[23];
     assert_eq!(shasum.args, ["-a", "256", ditto.args[4].as_str()]);
 }
 
@@ -679,7 +695,7 @@ fn unconventional_artifact_paths_are_passed_to_lipo_and_staged_outside_target_fo
     );
     assert_eq!(runner.commands[6].program, "lipo");
     assert_eq!(runner.commands[6].args, ["-archs", joined_path]);
-    assert_eq!(entries(&out), ["Lab.app"]);
+    assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
     assert_eq!(
         std::fs::read(bundled.app.join("Contents/MacOS/Lab")).unwrap(),
         b"the universal binary"
@@ -743,7 +759,7 @@ fn tmpdir_inside_fake_cargo_target_folder_still_stages_lipo_output_outside_it() 
             "lipo -output must lie outside fake Cargo target folder: joined={joined:?}, target_dir={:?}",
             runner.target_dir
         );
-        assert_eq!(entries(&out), ["Lab.app"]);
+        assert_eq!(entries(&out), ["Lab.app", "Lab.app.dSYM"]);
         assert_eq!(
             std::fs::read(bundled.app.join("Contents/MacOS/Lab")).unwrap(),
             b"the universal binary"
@@ -834,7 +850,7 @@ fn universal_with_dmg_packages_the_joined_app_and_hashes_after_the_join() {
         Some((image.clone(), support::DIGEST.to_owned()))
     );
     assert!(image.is_file());
-    assert_eq!(entries(&out), ["Lab-0.1.0.dmg", "Lab.app"]);
+    assert_eq!(entries(&out), ["Lab-0.1.0.dmg", "Lab.app", "Lab.app.dSYM"]);
     assert_eq!(
         std::fs::read(bundled.app.join("Contents/MacOS/Lab")).unwrap(),
         b"the universal binary"
@@ -853,9 +869,9 @@ fn universal_with_dmg_packages_the_joined_app_and_hashes_after_the_join() {
     assert_eq!(codesigns.len(), 1);
     assert_eq!(codesigns[0].args[..4], ["--force", "--deep", "--sign", "-"]);
 
-    let ditto = &runner.commands[21];
-    let hdiutil = &runner.commands[22];
-    let shasum = &runner.commands[23];
+    let ditto = &runner.commands[22];
+    let hdiutil = &runner.commands[23];
+    let shasum = &runner.commands[24];
     assert_eq!(
         hdiutil.args[..4],
         ["create", "-volname", "Lab", "-srcfolder"]

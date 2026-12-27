@@ -49,8 +49,10 @@ fn bundles_plain() {
     let arch = std::env::consts::ARCH;
     let setup = out.join(format!("Lab-0.1.0-{arch}-setup.exe"));
     let zip = out.join(format!("Lab-0.1.0-windows-{arch}.zip"));
+    let symbols = out.join(format!("Lab-0.1.0-windows-{arch}-symbols"));
     assert!(setup.is_file(), "{}", setup.display());
     assert!(zip.is_file(), "{}", zip.display());
+    assert!(symbols.is_dir(), "{}", symbols.display());
     for path in [&setup, &zip] {
         let at = lines
             .iter()
@@ -61,6 +63,11 @@ fn bundles_plain() {
             "its sha256 comes before it: {stdout}"
         );
     }
+    assert_eq!(
+        lines.last(),
+        Some(&symbols.to_str().unwrap()),
+        "symbols folder path must be printed after the installer and zip: {stdout}"
+    );
     let tar = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap())
         .join("System32")
         .join("tar.exe");

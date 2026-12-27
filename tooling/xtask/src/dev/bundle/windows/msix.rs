@@ -5,16 +5,19 @@ use std::{fmt::Write as _, fs, path::PathBuf, process::Command};
 use yard_build_config::{BuildConfig, is_xml_text, valid_msix_version};
 
 use super::super::{arguments, not_interrupted, resolve_package, staged, step};
-use super::{WindowsArgs, WindowsHost, WindowsSecrets};
+use super::{
+    WindowsArgs, WindowsHost, WindowsSecrets, publish_symbols, stage_symbols, windows_release_name,
+};
 use crate::{Failure, Interrupt, Runner};
 
-/// The published package and its SHA-256 digest.
+/// The published package with its SHA-256 digest and the optional symbols folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsixBundled {
     pub msix: (PathBuf, String),
+    pub symbols: Option<PathBuf>,
 }
 
-/// Builds and packs an x64 MSIX, signing and verifying sideload packages.
+/// Publishes an x64 MSIX and optional symbols folder, signing and verifying sideload packages.
 pub fn bundle_windows_msix(
     options: &WindowsArgs,
     host: &WindowsHost,
@@ -151,7 +154,7 @@ fn pack(
         .map_err(|_| Failure::new("tools", "signtool is required from PATH or Windows SDK"))?;
     check_stages(&removed, interrupt, runner)
         .map_err(|f| Failure::new(f.step, "MSIX stage check failed"))?;
-    let binary = Build {
+    let artifact = Build {
         target: &target,
         config: &config,
         dev: false,
@@ -166,8 +169,13 @@ fn pack(
         step("manifest", interrupt)?;
         let layout = staging.path.join("msix");
         fs::create_dir(&layout).map_err(io_failure("manifest"))?;
-        fs::copy(&binary, layout.join(format!("{}.exe", product.name)))
-            .map_err(io_failure("manifest"))?;
+        fs::copy(
+            &artifact.executable,
+            layout.join(format!("{}.exe", product.name)),
+        )
+        .map_err(io_failure("manifest"))?;
+        let symbols = stage_symbols(staging, artifact.pdb.as_deref())
+            .map_err(|_| Failure::new("symbols", "could not stage MSIX debug symbols"))?;
         super::super::write_notices(&layout).map_err(io_failure("manifest"))?;
         fs::write(layout.join("AppxManifest.xml"), &manifest).map_err(io_failure("manifest"))?;
         step("assets", interrupt)?;
@@ -222,11 +230,15 @@ fn pack(
         let digest = format!("{:x}", Sha256::digest(&bytes));
         step("publish", interrupt)?;
         let published = out.join(name);
+        let release = windows_release_name(&product, "x86_64");
+        let symbols = publish_symbols(staging, symbols, &out, &release)
+            .map_err(|_| Failure::new("publish", "could not publish MSIX debug symbols"))?;
         staging
             .publish(&package, &published)
             .map_err(|_| Failure::new("publish", "could not publish MSIX package"))?;
         Ok(MsixBundled {
             msix: (published, digest),
+            symbols,
         })
     })
     .map_err(|f| {

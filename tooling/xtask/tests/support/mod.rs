@@ -178,6 +178,9 @@ pub struct FakeRunner {
     pub target_dir: PathBuf,
     /// Optional custom artifact paths `cargo build --target <triple>` reports.
     pub target_binaries: std::collections::BTreeMap<String, PathBuf>,
+    /// Optional PDB path included in `filenames` of Cargo's `compiler-artifact`
+    /// message for the requested binary.
+    pub pdb: Option<PathBuf>,
 }
 
 impl FakeRunner {
@@ -218,6 +221,7 @@ impl FakeRunner {
             lipo_archs: "x86_64 arm64\n".into(),
             target_dir,
             target_binaries: Default::default(),
+            pdb: None,
         }
     }
 
@@ -357,6 +361,17 @@ impl xtask::Runner for FakeRunner {
         let last = recorded.args.last().map(PathBuf::from);
         match recorded.program.as_str() {
             "iconutil" | "ditto" | "hdiutil" => std::fs::write(last.unwrap(), b"made").unwrap(),
+            "dsymutil" => {
+                let output = recorded
+                    .args
+                    .windows(2)
+                    .find(|pair| pair[0] == "-o")
+                    .map(|pair| PathBuf::from(&pair[1]))
+                    .expect("dsymutil needs -o <path>");
+                let dwarf = output.join("Contents/Resources/DWARF");
+                std::fs::create_dir_all(&dwarf).unwrap();
+                std::fs::write(dwarf.join("binary"), b"dsym").unwrap();
+            }
             "lipo" if recorded.args.iter().any(|arg| arg == "-create") => {
                 write_lipo_output(&recorded.args);
             }
@@ -678,6 +693,10 @@ impl xtask::Runner for FakeRunner {
                     },
                     None => self.binary.clone(),
                 };
+                let mut filenames = vec![executable.clone()];
+                if let Some(pdb) = &self.pdb {
+                    filenames.push(pdb.clone());
+                }
                 format!(
                     "{}\n{}\n{}\n{}\n",
                     serde_json::json!({
@@ -693,7 +712,8 @@ impl xtask::Runner for FakeRunner {
                     serde_json::json!({
                         "reason": "compiler-artifact",
                         "target": {"name": binary, "kind": ["bin"]},
-                        "executable": executable
+                        "executable": executable,
+                        "filenames": filenames,
                     }),
                     serde_json::json!({"reason": "build-finished", "success": true}),
                 )

@@ -27,6 +27,7 @@ enum Record {
         group: Option<tracing::span::Id>,
         level: tracing::Level,
         message: String,
+        fields: Vec<(String, String)>,
     },
 }
 
@@ -93,15 +94,16 @@ impl tracing::Subscriber for Trace {
         }
         let message = fields
             .0
-            .into_iter()
+            .iter()
             .find(|(name, _)| name.as_str() == "message")
-            .map(|(_, value)| value)
+            .map(|(_, value)| value.clone())
             .unwrap_or_default();
         let group = self.open.lock().unwrap().last().cloned();
         self.records.lock().unwrap().push(Record::Line {
             group,
             level: *event.metadata().level(),
             message,
+            fields: fields.0,
         });
     }
     fn enter(&self, id: &tracing::span::Id) {
@@ -134,7 +136,7 @@ fn bundling_runs_inside_the_bundle_macos_group() {
     let out = temp.path().join("out");
     let options = MacosArgs {
         config: Some(config.clone()),
-        out: Some(out),
+        out: Some(out.clone()),
         ..MacosArgs::default()
     };
     let refused = MacosArgs {
@@ -158,7 +160,7 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         notarization_issuer_id: Some("ISSUER".into()),
     };
     let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let dsym_result = tracing::subscriber::with_default(trace.clone(), || {
         bundle_macos(
             &options,
             &xtask::Secrets::default(),
@@ -192,6 +194,14 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         let mut stuck = FakeRunner::new(temp.path());
         stuck.fail = Some("security delete-keychain");
         bundle_macos(&signed, &secrets, &xtask::Interrupt::default(), &mut stuck).unwrap_err();
+        let mut dsym_failing = FakeRunner::new(temp.path());
+        dsym_failing.fail = Some("dsymutil");
+        bundle_macos(
+            &options,
+            &xtask::Secrets::default(),
+            &xtask::Interrupt::default(),
+            &mut dsym_failing,
+        )
     });
     let records = trace.records.lock().unwrap();
 
@@ -202,7 +212,7 @@ fn bundling_runs_inside_the_bundle_macos_group() {
             _ => None,
         })
         .collect();
-    assert_eq!(preparations.len(), 5);
+    assert_eq!(preparations.len(), 6);
     let groups: Vec<(tracing::span::Id, Vec<(String, String)>)> = records
         .iter()
         .filter_map(|record| match record {
@@ -245,6 +255,12 @@ fn bundling_runs_inside_the_bundle_macos_group() {
                 field("zip", "false"),
                 field("universal", "false"),
             ],
+            vec![
+                field("config", &config),
+                field("dev", "false"),
+                field("zip", "false"),
+                field("universal", "false"),
+            ],
         ],
         "one bundle group per prepared run, with its fields"
     );
@@ -256,6 +272,7 @@ fn bundling_runs_inside_the_bundle_macos_group() {
                     group,
                     level,
                     message,
+                    ..
                 } if group.as_ref() == Some(id) => Some((*level, message.clone())),
                 _ => None,
             })
@@ -278,12 +295,33 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         .filter(|(level, _)| *level == Level::DEBUG)
         .map(|(_, message)| message.as_str())
         .collect();
-    for step in ["stages", "build", "icon", "bundle", "sign"] {
+    for step in ["stages", "build", "icon", "bundle", "dsym", "sign"] {
         assert!(
             debug_steps.contains(&step),
             "a debug line for {step}: {bundled:?}"
         );
     }
+    let expected_dsym = out.join("Lab.app.dSYM").display().to_string();
+    let dsym_event = records.iter().find_map(|record| match record {
+        Record::Line {
+            group,
+            level,
+            message,
+            fields,
+        } if group.as_ref() == Some(&groups[0].0)
+            && *level == Level::DEBUG
+            && message == "debug symbols" =>
+        {
+            Some(fields.as_slice())
+        }
+        _ => None,
+    });
+    assert!(
+        dsym_event.is_some_and(|fields| fields
+            .iter()
+            .any(|(key, value)| key != "message" && value == &expected_dsym)),
+        "bundle-macos must log a debug `debug symbols` event with published path {expected_dsym:?}: {bundled:?}"
+    );
     assert!(
         bundled.iter().all(|(level, _)| *level == Level::DEBUG),
         "a run that succeeds logs only steps: {bundled:?}"
@@ -338,6 +376,19 @@ fn bundling_runs_inside_the_bundle_macos_group() {
         stuck.iter().any(|(level, message)| *level == Level::ERROR
             && message.starts_with("could not delete the keychain ")),
         "a failed clean-up is an ERROR: {stuck:?}"
+    );
+
+    let dsym_failure = lines_in(&groups[4].0);
+    assert!(
+        dsym_result.is_err(),
+        "a failing dsymutil must fail the bundle run: {dsym_result:?}"
+    );
+    assert!(
+        dsym_failure
+            .iter()
+            .any(|(level, message)| *level == Level::ERROR
+                && message == "failed at dsym: dsymutil exited with exit status: 1"),
+        "a failed dsymutil step is an ERROR with the reason: {dsym_failure:?}"
     );
 
     let text = trace.text.lock().unwrap();

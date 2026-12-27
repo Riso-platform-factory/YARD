@@ -112,7 +112,7 @@ fn an_ad_hoc_app_gets_an_unsigned_disk_image() {
     assert_eq!(
         programs[13..],
         [
-            "iconutil", "plutil", "codesign", "codesign", "ditto", "hdiutil", "shasum"
+            "iconutil", "plutil", "dsymutil", "codesign", "codesign", "ditto", "hdiutil", "shasum"
         ],
         "ad hoc as without a disk image, then the image, signed by nothing"
     );
@@ -188,9 +188,16 @@ fn an_identity_from_the_existing_keychains_signs_the_binary_then_the_app() {
         .parent()
         .unwrap()
         .to_owned();
+    let dsym = staged.parent().unwrap().join("Signed Lab.app.dSYM");
     assert_eq!(
         lines[15..],
         [
+            vec![
+                "dsymutil".into(),
+                runner.binary.display().to_string(),
+                "-o".into(),
+                dsym.display().to_string(),
+            ],
             signed(&staged.join("Contents/MacOS/Signed Lab")),
             signed(&staged),
             vec![
@@ -257,6 +264,7 @@ fn a_certificate_notarization_and_a_disk_image_run_in_zeds_order() {
             "security -i",
             "iconutil",
             "plutil",
+            "dsymutil",
             "codesign",
             "codesign",
             "codesign --verify",
@@ -342,16 +350,16 @@ fn a_certificate_notarization_and_a_disk_image_run_in_zeds_order() {
     );
     assert_eq!(runner.key_seen.as_deref(), Some(KEY.as_bytes()));
     let staples = find(&runner, "xcrun", "stapler");
-    let staged_app = &lines[15][4];
+    let staged_app = &lines[16][4];
     assert_eq!(staples[0].args, ["stapler", "staple", staged_app.as_str()]);
-    assert_eq!(lines[15][..4], ["ditto", "-c", "-k", "--keepParent"]);
+    assert_eq!(lines[16][..4], ["ditto", "-c", "-k", "--keepParent"]);
     // The zip is made after stapling, from the staged app.
-    assert_eq!(&lines[18][4], staged_app);
+    assert_eq!(&lines[19][4], staged_app);
     assert!(app.is_dir());
 
     // The disk image is signed without entitlements, under an identifier of
     // its own, notarized, stapled.
-    let image_signature = &lines[22];
+    let image_signature = &lines[23];
     assert_eq!(
         image_signature[1..10],
         [
@@ -363,11 +371,11 @@ fn a_certificate_notarization_and_a_disk_image_run_in_zeds_order() {
             "test.yard.signed.dmg",
             "--sign",
             IDENTITY,
-            &lines[21][9]
+            &lines[22][9]
         ]
     );
-    assert_eq!(submits[1].args[2], lines[21][9]);
-    assert_eq!(staples[1].args[2], lines[21][9]);
+    assert_eq!(submits[1].args[2], lines[22][9]);
+    assert_eq!(staples[1].args[2], lines[22][9]);
     assert!(image.is_file());
 
     // Undone: the keychain deleted, which takes it out of the search list,

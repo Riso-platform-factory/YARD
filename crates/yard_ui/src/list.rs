@@ -2,6 +2,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::button::stateful_div_any_mut;
 use crate::toolbar::{Activate, RovingGroup, RovingKind, WithoutRoving, roving_member};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
@@ -289,11 +290,36 @@ impl ParentElement for ListItem {
 
 impl RenderOnce for ListItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_with(window, cx, |inner, window, cx| {
+            inner.render(window, cx).into_any_element()
+        })
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn debug_render_list_item_with_root(
+    item: ListItem,
+    root: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    item.render_with(window, cx, |_, _, _| root)
+}
+
+impl ListItem {
+    fn render_with(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        render_root: impl FnOnce(ui::ListItem, &mut Window, &mut App) -> AnyElement,
+    ) -> AnyElement {
         let forced = crate::forced_colors_active(cx);
         let selected = self.selected;
         let disabled = self.disabled;
         let inner = if forced {
             // YARD supplies the forced-color hover, press, and selection styles.
+            // Zed's builder gets selectable(false) before render, so it survives a root mismatch.
             self.inner.selectable(false)
         } else {
             self.inner
@@ -321,13 +347,12 @@ impl RenderOnce for ListItem {
                 .aria_selected(self.selected)
                 .track_focus(&focus)
                 .child(if forced {
-                    forced_list_row(
-                        inner.render(window, cx).into_any_element(),
-                        forced,
-                        selected,
-                        disabled,
-                        cx,
-                    )
+                    let mut child = render_root(inner, window, cx);
+                    if let Some(root) = stateful_div_any_mut(&mut child, "list", cx) {
+                        let row = std::mem::replace(root, div().id("forced-list-root"));
+                        *root = forced_list_row(row, forced, selected, disabled, cx);
+                    }
+                    child
                 } else {
                     inner.into_any_element()
                 });
@@ -350,51 +375,17 @@ impl RenderOnce for ListItem {
                 row = row.child(crate::button::focus_ring(cx));
             }
             crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
-        } else if let Some((state, position)) = self.listbox {
-            // Keep Zed's row layout and handlers, with one semantic option on its root.
-            let mut element = inner.render(window, cx).into_any_element();
-            let root = element
-                .downcast_mut::<Stateful<Div>>()
-                .expect("Zed list row root");
-            let mut row = std::mem::replace(root, div().id("list-option-root"))
-                .role(Role::ListBoxOption)
-                .aria_selected(selected);
-            if let Some(label) = self.aria_label {
-                row = row.aria_label(label);
-            }
-            if let Some(description) = self.aria_description {
-                row = row.aria_description(description);
-            }
-            if let Some(handler) = on_click {
-                row = row.on_click(handler);
-            }
-            *root = row;
-            let mut element = forced_list_row(element, forced, selected, disabled, cx);
-            let root = element
-                .downcast_mut::<Stateful<Div>>()
-                .expect("Zed list row root");
-            let row = std::mem::replace(root, div().id("list-option-root"));
-            crate::a11y_producer::produce(row, move |id, node, _, _| {
-                node.set_position_in_set(position);
-                state.0.borrow_mut().ids[position] = Some(id);
-                Vec::new()
-            })
-            .into_any_element()
         } else {
-            let mut row = forced_list_row(
-                inner.render(window, cx).into_any_element(),
-                forced,
-                selected,
-                disabled,
-                cx,
-            );
-            let root = row
-                .downcast_mut::<Stateful<Div>>()
-                .expect("Zed list row root");
+            let mut element = render_root(inner, window, cx);
+            let Some(root) = stateful_div_any_mut(&mut element, "list", cx) else {
+                return element;
+            };
             let mut row = std::mem::replace(root, div().id("list-row-root"));
             // Keep the semantics and activation together on the recorded row,
             // rather than splitting them across Zed's inner item and its root.
-            if let Some(role) = self.aria_role {
+            if self.listbox.is_some() {
+                row = row.role(Role::ListBoxOption).aria_selected(selected);
+            } else if let Some(role) = self.aria_role {
                 row = row.role(role).aria_selected(selected);
             }
             if let Some(label) = self.aria_label {
@@ -404,9 +395,19 @@ impl RenderOnce for ListItem {
                 row = row.aria_description(description);
             }
             if let Some(handler) = on_click {
-                row = row.cursor_pointer().on_click(handler);
+                row = row
+                    .when(self.listbox.is_none(), |row| row.cursor_pointer())
+                    .on_click(handler);
             }
-            crate::a11y_producer::produce(row, |_, _, _, _| Vec::new()).into_any_element()
+            let row = forced_list_row(row, forced, selected, disabled, cx);
+            crate::a11y_producer::produce(row, move |id, node, _, _| {
+                if let Some((state, position)) = &self.listbox {
+                    node.set_position_in_set(*position);
+                    state.0.borrow_mut().ids[*position] = Some(id);
+                }
+                Vec::new()
+            })
+            .into_any_element()
         }
     }
 }
@@ -457,20 +458,12 @@ impl RenderOnce for ListSeparator {
 }
 
 fn forced_list_row(
-    mut element: AnyElement,
+    mut row: Stateful<Div>,
     forced: bool,
     selected: bool,
     disabled: bool,
     cx: &App,
-) -> AnyElement {
-    if !forced {
-        return element;
-    }
-    // The pinned Zed list row renders this root; retain its handlers and accessibility.
-    let target = element
-        .downcast_mut::<gpui::Stateful<Div>>()
-        .expect("Zed list row root");
-    let mut row = std::mem::replace(target, div().id("forced-list-root"));
+) -> Stateful<Div> {
     if forced {
         let c = crate::palette(cx);
         let fg = gpui::Hsla::from(
@@ -514,8 +507,7 @@ fn forced_list_row(
                 });
         }
     }
-    *target = row;
-    element
+    row
 }
 
 #[cfg(test)]

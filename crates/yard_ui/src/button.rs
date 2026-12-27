@@ -549,8 +549,9 @@ impl RenderOnce for ButtonControl {
         let forced = crate::forced_colors_active(cx);
         let forced_style =
             forced.then(|| style_forced_button(self.style, self.disabled, self.selected, cx));
-        let mut element = self
+        let element = self
             .inner
+            // Subtle is set on Zed's builder before render, so it survives a root mismatch.
             .when(forced, |button| {
                 button
                     .style(ui::ButtonStyle::Subtle)
@@ -558,18 +559,13 @@ impl RenderOnce for ButtonControl {
             })
             .render(window, cx)
             .into_element();
-        if let Some(apply_style) = forced_style {
-            let root = (&mut element as &mut dyn std::any::Any)
-                .downcast_mut::<gpui::Stateful<Div>>()
-                .expect("Zed button root");
-            apply_style(root);
-        }
         // Preserve the concrete element so callers and GPUI can read its accessibility metadata.
         crate::a11y_producer::produce(
             ButtonAccessibility {
                 field: self.field,
                 element,
                 disabled: self.disabled,
+                forced_style,
             },
             |_, _, _, _| Vec::new(),
         )
@@ -577,13 +573,16 @@ impl RenderOnce for ButtonControl {
 }
 
 // The pinned ButtonLike handles interaction but does not publish its disabled state.
-struct ButtonAccessibility<E> {
+struct ButtonAccessibility<E, F> {
     field: FieldAccessibility,
     element: E,
     disabled: bool,
+    forced_style: Option<F>,
 }
 
-impl<E: Element> Element for ButtonAccessibility<E> {
+impl<E: Element, F: FnOnce(&mut gpui::Stateful<Div>) + 'static> Element
+    for ButtonAccessibility<E, F>
+{
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;
 
@@ -602,6 +601,13 @@ impl<E: Element> Element for ButtonAccessibility<E> {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        // Zed's opaque render result borrows the App. Check with layout's fresh
+        // borrow so the producer can still expose the concrete button's metadata.
+        if let Some(apply_style) = self.forced_style.take()
+            && let Some(root) = stateful_div_mut(&mut self.element, "button", cx)
+        {
+            apply_style(root);
+        }
         self.element.request_layout(id, inspector_id, window, cx)
     }
 
@@ -968,6 +974,9 @@ impl RenderOnce for IconButton {
             .into_any_element()
     }
 }
+
+mod zed_root;
+pub(crate) use zed_root::{stateful_div_any_mut, stateful_div_mut};
 
 pub(crate) fn style_forced_button(
     style: ButtonStyle,

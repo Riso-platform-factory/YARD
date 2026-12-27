@@ -34,7 +34,7 @@ A review of YARD's core against Zed (2026-12-22) found 254 problems and 70 refac
 |---|---|---|---|
 | C0 | Coding rules in `AGENTS.md`, lints, and build profiles | #200 | approved by the user, not started |
 | C1 | Bugs to fix at once: a migration that deletes child rows, two panics that end the app, typed numbers and dates that are dropped, palette search without accents, the Linux proxy | #126, #127, #131 to #133, #140 to #142, #148, and items of #165, #166, #169, #171, #188, #196, #197, #199 | done |
-| C2 | The GPUI pin move (S14) | #199, #160 | in progress: the pin, the privacy filter's crate names, test loggers before `main`, asynchronous `open_window`, and Zed's crate patches are done; known breaks are done up to slice 4; slice 5 (one check for Zed's element types) and slice 6 are left |
+| C2 | The GPUI pin move (S14) | #199, #160 | in progress: the pin, the privacy filter's crate names, test loggers before `main`, asynchronous `open_window`, and Zed's crate patches are done; known breaks are done up to slice 4, and slice 5 (one check for Zed's element types, #122 closed); slice 6 is left |
 | C3 | Saving and settings (S9, S11) | #95, #118, #169, #170, #172, #173, #186, #188 | in progress: quit waits for saves, one save queue, layout saved in the background, JSONC, one wrong field keeps its section, files read off the UI thread, settings written off the UI thread with one write result (#170, #118 closed); left is repairing a broken `settings.json` in the app (#186 item 3: slice 8) |
 | C4 | Lists and text editing | #107, #108, #114, #115, #134 to #138, #149 to #151, #182, #183, #191, #193 | planned |
 | C5 | Tabs, panes, modals, and error messages | #90 to #92, #96, #111, #139, #143 to #147, #159, #161 to #164, #196, #198 | planned |

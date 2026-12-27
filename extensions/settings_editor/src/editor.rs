@@ -1168,8 +1168,20 @@ fn ensure_settings_file(path: &Path) -> io::Result<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
+        // TODO(foreground-blocking): Opening settings can create its folder. Prepare it on a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): settings directory"
+        )]
         fs::create_dir_all(parent)?;
     }
+    // TODO(foreground-blocking): Opening settings can create the file. Prepare it on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): settings file"
+    )]
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)

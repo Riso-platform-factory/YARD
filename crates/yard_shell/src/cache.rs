@@ -82,6 +82,12 @@ impl Extension {
             return Err(CacheDirError::NotSet);
         };
         let dir = root.join(&self.name);
+        // TODO(foreground-blocking): Cache lookup creates a folder on the UI thread. Return a background task.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): cache creation"
+        )]
         match std::fs::create_dir_all(&dir) {
             Ok(()) => {
                 if cx.global_mut::<CacheDir>().ready.insert(self.name.clone()) {

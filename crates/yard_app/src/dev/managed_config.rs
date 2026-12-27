@@ -13,6 +13,12 @@ impl yard_settings::PolicySource for FileSource {
     }
     fn read(&self) -> yard_settings::PolicyRead {
         use yard_settings::PolicyRead;
+        // TODO(foreground-blocking): Loading a policy fixture blocks the UI thread. Read it on a worker before applying policies.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): policy fixture"
+        )]
         let bytes = match std::fs::read(&self.0) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

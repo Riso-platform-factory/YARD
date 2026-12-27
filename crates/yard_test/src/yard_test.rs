@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "test harness setup and teardown")]
+
 //! Headless application and logging helpers for extension tests.
 
 pub mod harness;

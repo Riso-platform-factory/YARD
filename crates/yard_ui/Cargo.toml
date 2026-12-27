@@ -88,3 +88,6 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple.workspace = true
+
+[lints]
+workspace = true

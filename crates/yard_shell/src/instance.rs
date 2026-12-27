@@ -726,6 +726,7 @@ mod unix {
         /// open, so no other gets its inode, while anyone who may write the
         /// socket may change its modification time.
         pub(super) fn owns_socket(&self) -> bool {
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             fs::symlink_metadata(&self.cleanup.path).is_ok_and(|metadata| {
                 (metadata.dev(), metadata.ino()) == (self.cleanup.id.dev, self.cleanup.id.ino)
             })
@@ -797,6 +798,7 @@ mod unix {
         if result != 0 {
             return Err(std::io::Error::last_os_error());
         }
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         fs::symlink_metadata(path).map(|metadata| SocketId::of(&metadata))
     }
 
@@ -851,6 +853,7 @@ mod unix {
     /// anything: `Ok(false)` while there is no folder that only `uid` may
     /// write to, which [`private_folder`] later makes.
     fn may_look_in(dir: &Path, uid: u32) -> Result<bool, String> {
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         let metadata = match fs::symlink_metadata(dir) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -886,6 +889,7 @@ mod unix {
         if let Some(instance) = send(socket, &request, uid, false) {
             return instance;
         }
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         match fs::symlink_metadata(socket) {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => {
@@ -897,6 +901,7 @@ mod unix {
                 );
             }
             Ok(_) => {
+                #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
                 if let Err(error) = fs::remove_file(socket) {
                     return alone(format!(
                         "the stale instance socket cannot be removed ({error})"
@@ -915,12 +920,14 @@ mod unix {
             Ok(listener) => listener,
             Err(error) => return alone(format!("the instance socket cannot be bound ({error})")),
         };
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         let id = match fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))
             .and_then(|()| mark_socket(&staging))
         {
             Ok(id) => id,
             Err(error) => {
                 drop(listener);
+                #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
                 let _ = fs::remove_file(&staging);
                 return alone(format!(
                     "the instance socket cannot be made private ({error})"
@@ -938,6 +945,7 @@ mod unix {
         };
         // A second name for the socket, since a rename would replace what was
         // put at the path meanwhile.
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         let published = fs::hard_link(&staging, socket);
         remove_staging(&staging, id);
         if let Err(error) = published {
@@ -959,7 +967,9 @@ mod unix {
     /// Removes the socket `id` from `staging`, and nothing that took its
     /// place there.
     fn remove_staging(staging: &Path, id: SocketId) {
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         if fs::symlink_metadata(staging).is_ok_and(|metadata| SocketId::of(&metadata) == id) {
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             let _ = fs::remove_file(staging);
         }
     }
@@ -972,6 +982,12 @@ mod unix {
     /// Opens and takes the lock at `path`, which must be a file of `uid`.
     /// It never follows a link, and never waits on a FIFO left there.
     pub(super) fn take_lock(path: &Path, uid: u32) -> Result<fs::File, String> {
+        // TODO(foreground-blocking): Quit opens the instance lock on the UI thread. Move socket cleanup to a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): startup before the event loop, UI thread at quit"
+        )]
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -986,6 +1002,8 @@ mod unix {
         if !metadata.is_file() || metadata.uid() != uid {
             return Err("the instance lock's path holds something else".into());
         }
+        // TODO(foreground-blocking): Quit can wait for the startup lock. Take it on the cleanup worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
         lock.lock()
             .map_err(|error| format!("the instance lock cannot be taken ({error})"))?;
         Ok(lock)
@@ -1000,6 +1018,7 @@ mod unix {
         uid: u32,
         nonblocking: bool,
     ) -> Option<Instance> {
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         match fs::symlink_metadata(socket) {
             Err(error) if error.kind() == ErrorKind::NotFound => return None,
             Err(error) => {
@@ -1106,6 +1125,7 @@ mod unix {
     }
 
     fn parent_is_safe(parent: &Path, uid: u32) -> Result<(), String> {
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         let metadata = fs::metadata(parent)
             .map_err(|error| format!("the data folder cannot be read ({error})"))?;
         data_folder_is_safe(
@@ -1134,6 +1154,7 @@ mod unix {
             if !parent.exists() {
                 // A data folder this start makes is private whatever the
                 // umask, so a fresh install never has it group-writable.
+                #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
                 fs::DirBuilder::new()
                     .recursive(true)
                     .mode(0o700)
@@ -1143,6 +1164,7 @@ mod unix {
             }
             parent_is_safe(parent, uid)?;
         }
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         match fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -1150,10 +1172,12 @@ mod unix {
                 return Err(format!("the instance folder cannot be created ({error})"));
             }
         }
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         let metadata = fs::symlink_metadata(dir)
             .map_err(|error| format!("the instance folder cannot be read ({error})"))?;
         is_own_folder(&metadata, uid)?;
         if metadata.mode() & 0o077 != 0 {
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
                 .map_err(|error| format!("the instance folder cannot be made private ({error})"))?;
             tracing::debug!("instance folder made private");
@@ -1182,8 +1206,20 @@ mod unix {
                 return;
             }
         };
+        // TODO(foreground-blocking): Quit checks socket ownership on the UI thread. Check it on the cleanup worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): socket check at quit"
+        )]
         match fs::symlink_metadata(path) {
             Ok(metadata) if SocketId::of(&metadata) == id => {
+                // TODO(foreground-blocking): Quit removes the socket on the UI thread. Remove it on the cleanup worker.
+                // https://github.com/Riso-platform-factory/YARD/issues/223
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "TODO(foreground-blocking): socket removal at quit"
+                )]
                 if let Err(error) = fs::remove_file(path) {
                     log::warn!("the instance socket was not removed: {error}");
                 }
@@ -1685,6 +1721,7 @@ mod windows {
                         return Sent::Gone;
                     }
                     tries.again("no pipe yet, the instance may be starting");
+                    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
                     std::thread::sleep(RETRY.min(remaining));
                 }
                 Err(error) if is(&error, ERROR_PIPE_BUSY) => {
@@ -1748,6 +1785,7 @@ mod windows {
                     Duration::ZERO
                 }
             };
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             if wait_for_exit(|| mutex_exists(mutex), remaining, std::thread::sleep) {
                 Sent::Gone
             } else {
@@ -2006,6 +2044,7 @@ mod windows {
                             return stopped(&error);
                         }
                         log::warn!("a start could not connect to the instance pipe ({error})");
+                        #[allow(clippy::disallowed_methods, reason = "instance-listener thread")]
                         std::thread::sleep(RETRY);
                         continue;
                     }

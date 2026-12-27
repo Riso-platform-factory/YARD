@@ -65,6 +65,10 @@ impl Disk {
                 if key.include && !path.starts_with(&self.root) {
                     return Err("VS Code theme include escapes the themes folder".into());
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "scoped worker or background executor"
+                )]
                 let bytes = fs::read(&path).map_err(|error| error.to_string())?;
                 Ok((path, bytes.into()))
             })
@@ -245,6 +249,10 @@ impl Scan {
 }
 
 fn list_files(dir: &Path) -> io::Result<(PathBuf, BTreeSet<PathBuf>)> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "scoped worker or background executor"
+    )]
     let entries = fs::read_dir(dir)?;
     let root = dir.canonicalize()?;
     let files = entries
@@ -402,6 +410,8 @@ pub fn load_user_themes(cx: &mut App, dir: &Path) -> usize {
     let _entered = group.enter();
     let previous = folder(cx, dir);
     let bases = Bases::get(cx);
+    // TODO(foreground-blocking): The UI waits for the theme worker. Await the initial scan before applying the theme.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
     let batch = std::thread::scope(|scope| {
         scope
             .spawn(|| {

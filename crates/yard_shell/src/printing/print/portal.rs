@@ -224,6 +224,7 @@ fn anonymous_file() -> io::Result<File> {
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("yard-print-test-{pid}-{id}"));
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let result = OpenOptions::new()
             .read(true)
             .write(true)

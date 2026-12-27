@@ -257,7 +257,9 @@ impl From<WriteRefusal> for UpdateError {
 }
 
 fn write_target(path: &Path) -> Result<PathBuf, UpdateError> {
+    #[allow(clippy::disallowed_methods, reason = "background settings write queue")]
     match fs::symlink_metadata(path) {
+        #[allow(clippy::disallowed_methods, reason = "background settings write queue")]
         Ok(metadata) if metadata.is_symlink() => {
             fs::canonicalize(path).map_err(|_| UpdateError::BrokenLink)
         }
@@ -396,6 +398,7 @@ type Snapshot = (Option<Vec<u8>>, Option<fs::Permissions>);
 
 fn snapshot(path: &Path) -> Result<Snapshot, WriteRefusal> {
     use std::io::Read;
+    #[allow(clippy::disallowed_methods, reason = "background settings write queue")]
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((None, None)),

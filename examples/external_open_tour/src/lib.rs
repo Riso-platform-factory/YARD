@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "tour fixtures")]
 #![cfg(feature = "dev")]
 
 mod tour;

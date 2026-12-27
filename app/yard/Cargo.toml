@@ -167,3 +167,6 @@ yard_build_config = { workspace = true, default-features = false }
 [[test]]
 name = "window_bars_mac_caption"
 harness = false
+
+[lints]
+workspace = true

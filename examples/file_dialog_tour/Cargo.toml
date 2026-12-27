@@ -17,3 +17,6 @@ log.workspace = true
 tracing.workspace = true
 yard_shell.workspace = true
 yard_ui.workspace = true
+
+[lints]
+workspace = true

@@ -29,3 +29,6 @@ libc.workspace = true
 tempfile.workspace = true
 # Linux turns this on through calloop; the tests turn it on everywhere.
 tracing = { workspace = true, features = ["log"] }
+
+[lints]
+workspace = true

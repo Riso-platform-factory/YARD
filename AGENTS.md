@@ -69,6 +69,7 @@ Follow this workflow when building an end-user product from the YARD template (s
    cargo test -p <app> -p <each app extension>
    cargo test -p yard --test gpl_boundary
    cargo clippy --workspace --all-targets -- -D warnings
+   cargo clippy --workspace --lib --bins -- -D clippy::disallowed_methods
    cargo fmt --all --check
    ```
 5. **Run & package.** Run locally with `cargo run` (or ask the user to run it when working in a headless environment), and check the screen against the checklist of [`ui-design-rules.md`](docs/src/development/ui-design-rules.md). Build native installers/bundles only when the user asks, with `cargo xtask bundle <macos|linux|windows>`.
@@ -101,6 +102,7 @@ Every change to the YARD platform itself follows these steps in order. No step i
      cargo test --workspace --no-default-features
      cargo check -p yard --no-default-features
      cargo clippy --workspace --all-targets -- -D warnings
+     cargo clippy --workspace --lib --bins -- -D clippy::disallowed_methods
      cargo fmt --all --check
      ```
    - Run new logging tests repeatedly (for example 20 times).
@@ -176,7 +178,7 @@ These rules come from a review of YARD's core against Zed (2026-12-22): most of 
 
 **Threads, comments, and commits**
 
-16. Do not run blocking work on the foreground thread: `std::process::Command`, file or network IO, `block_on`, or `thread::sleep`. Run it on the background executor.
+16. Do not run blocking work on the foreground thread: `std::process::Command`, file or network IO, `block_on`, or `thread::sleep`. Run it on the background executor. `clippy.toml` lists these calls, and `cargo clippy --workspace --lib --bins -- -D clippy::disallowed_methods` refuses them outside tests; a call that may block where it is gets `#[allow(clippy::disallowed_methods, reason = "…")]` saying why (it runs on the background executor, on a named worker thread, or at startup before the event loop).
 17. A comment gives a reason that the code cannot show. Remove comments that restate the code, the contract, or the review history.
 18. One commit does one thing. A refactor goes in its own commit, before the feature that needs it, and changes no behaviour.
 

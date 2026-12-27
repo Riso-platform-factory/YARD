@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tour fixtures")]
+
 use std::{fs, io, path::Path};
 use yard_paths::{Paths, write_atomic};
 use yard_product::Product;

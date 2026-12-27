@@ -354,12 +354,24 @@ fn resolve_path(path: &Path) -> Result<(PathBuf, fs::Metadata), ExternalOpenErro
     use ExternalOpenError::NotFound;
 
     check_path(path)?;
+    // TODO(foreground-blocking): Open and reveal resolve paths synchronously. Validate them on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): path resolution"
+    )]
     let resolved = fs::canonicalize(path).map_err(|_| NotFound)?;
     #[cfg(windows)]
     let plain = plain_resolved_path(&resolved);
     #[cfg(not(windows))]
     let plain = &resolved;
     check_path(plain)?;
+    // TODO(foreground-blocking): Open and reveal inspect files synchronously. Read metadata on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): path metadata"
+    )]
     let metadata = fs::metadata(&resolved).map_err(|_| NotFound)?;
     #[cfg(windows)]
     let resolved = plain.to_path_buf();

@@ -105,6 +105,7 @@ impl Native {
         self.pairs.get_or_insert_with(|| {
             let mut pairs = BTreeMap::new();
             for folder in self.folders.iter().filter(|p| p.is_absolute()) {
+                #[allow(clippy::disallowed_methods, reason = "yard-spellcheck worker")]
                 let Ok(entries) = fs::read_dir(folder) else {
                     continue;
                 };
@@ -229,6 +230,7 @@ fn plain_tag(name: &str) -> bool {
 
 // Bound the read as well as checking metadata, in case a file grows after opening.
 fn read(path: &Path) -> std::result::Result<Vec<u8>, &'static str> {
+    #[allow(clippy::disallowed_methods, reason = "yard-spellcheck worker")]
     let file = fs::File::open(path).map_err(|_| "file open failed")?;
     if file.metadata().map_err(|_| "file metadata failed")?.len() > MAX_BYTES {
         return Err("file exceeds 64 MiB size limit");

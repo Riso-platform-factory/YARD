@@ -27,3 +27,6 @@ yard_i18n = { workspace = true, default-features = false, optional = true, featu
 yard_settings = { workspace = true, optional = true }
 yard_shell = { workspace = true, optional = true }
 yard_ui = { workspace = true, optional = true }
+
+[lints]
+workspace = true

@@ -49,6 +49,12 @@ impl NativeTray {
         };
 
         if let Some(tray) = slot.as_ref().filter(|tray| !tray.0.is_closed()) {
+            // TODO(foreground-blocking): Tray updates wait for D-Bus. Await updates on a worker.
+            // https://github.com/Riso-platform-factory/YARD/issues/223
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "TODO(foreground-blocking): tray update"
+            )]
             return block_on(tray.0.update(|tray| {
                 if !*tray.watcher_online.get_mut() {
                     return Err(TrayError::Unavailable);
@@ -59,6 +65,12 @@ impl NativeTray {
             }))
             .ok_or(TrayError::Failed)?;
         }
+        // TODO(foreground-blocking): Tray registration waits for D-Bus. Register on a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): tray registration"
+        )]
         let handle = block_on(notifier.spawn()).map_err(|error| match error {
             ksni::Error::Dbus(_) | ksni::Error::Watcher(_) | ksni::Error::WontShow => {
                 TrayError::Unavailable
@@ -72,6 +84,12 @@ impl NativeTray {
 
 impl Drop for NativeTray {
     fn drop(&mut self) {
+        // TODO(foreground-blocking): Dropping the tray waits for shutdown. Hand shutdown to a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): tray shutdown"
+        )]
         block_on(self.0.shutdown());
     }
 }

@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "workspace CLI")]
+
 //! `cargo xtask`: the alias in `.cargo/config.toml` runs this binary.
 
 #[cfg(feature = "dev")]

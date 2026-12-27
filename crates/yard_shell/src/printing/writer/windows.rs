@@ -47,6 +47,7 @@ pub(super) struct Directory {
 }
 
 fn open_directory(path: &Path) -> io::Result<File> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)
         .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
@@ -83,6 +84,7 @@ impl Directory {
 }
 
 fn open_entry(path: &Path) -> io::Result<File> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)
         .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
@@ -96,6 +98,7 @@ fn open_entry(path: &Path) -> io::Result<File> {
 }
 
 fn exists(path: &Path) -> io::Result<bool> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -126,6 +129,7 @@ impl Staging {
             let lock = match open_directory(&private) {
                 Ok(lock) => lock,
                 Err(error) => {
+                    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
                     let _ = fs::remove_dir(&private);
                     return Err(error);
                 }
@@ -140,6 +144,7 @@ impl Staging {
                 display_path,
                 owns_pdf: false,
             };
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             let file = OpenOptions::new()
                 .write(true)
                 .access_mode((FILE_GENERIC_WRITE | DELETE).0)
@@ -195,6 +200,7 @@ impl Staging {
         let parent = if let Some(directory) = lock.as_ref() {
             let path = final_path(directory)?;
             if self.owns_pdf {
+                #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
                 absent_ok(fs::remove_file(path.join("export.pdf")))?;
             }
             lock.take();
@@ -212,6 +218,7 @@ impl Staging {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         absent_ok(fs::remove_dir(parent))
     }
 }

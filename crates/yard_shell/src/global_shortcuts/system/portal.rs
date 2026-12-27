@@ -51,6 +51,10 @@ impl Portal {
             if std::thread::Builder::new()
                 .name("yard-global-shortcuts-portal".into())
                 .spawn(move || {
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "yard-global-shortcuts-portal worker"
+                    )]
                     let _ = futures::executor::block_on(futures::future::Abortable::new(
                         run(address, app_id, deadline, receive, events),
                         registration,
@@ -96,6 +100,10 @@ async fn bounded<T>(
 ) -> Result<T, GlobalShortcutError> {
     let (send, receive) = oneshot::channel();
     std::thread::spawn(move || {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "runs on the portal timeout thread"
+        )]
         std::thread::sleep(deadline);
         let _ = send.send(());
     });

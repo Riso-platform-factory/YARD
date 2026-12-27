@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "screenshot CLI and recording fixtures"
+)]
+
 //! Renders the window `cargo run` shows into a PNG, with GPUI's headless
 //! renderer, so no display server is needed.
 //!

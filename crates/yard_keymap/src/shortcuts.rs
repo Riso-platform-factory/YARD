@@ -242,6 +242,12 @@ struct Snapshot {
 // Resolve the link before writing, and check its destination as well as
 // its bytes before the rename. Never replace a dangling link with a file.
 fn snapshot(path: &Path) -> io::Result<Snapshot> {
+    // TODO(foreground-blocking): Shortcut edits inspect links on the UI thread. Resolve them in the write task.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): shortcut target"
+    )]
     let target = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_symlink() => fs::canonicalize(path)?,
         Ok(_) => path.to_owned(),
@@ -253,6 +259,12 @@ fn snapshot(path: &Path) -> io::Result<Snapshot> {
         }
         Err(error) => return Err(error),
     };
+    // TODO(foreground-blocking): Shortcut edits read the keymap synchronously. Read it in the write task.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): shortcut read"
+    )]
     let bytes = fs::read(&target)?;
     Ok(Snapshot {
         target,
@@ -281,6 +293,8 @@ fn write_change(
         let mut bytes = serde_json::to_vec_pretty(&sections)
             .map_err(|error| ShortcutError::Write(error.to_string()))?;
         bytes.push(b'\n');
+        // TODO(foreground-blocking): Shortcut edits write the keymap on the UI thread. Queue the checked write on a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
         let written = yard_paths::write_atomic_if_keeping_mode(&before.target, &bytes, || {
             Ok(snapshot(path)? == before)
         })

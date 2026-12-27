@@ -59,6 +59,7 @@ impl Cache {
     pub fn remove(&self, key: &str) {
         let _guard = self.swept.lock().unwrap();
         let _span = tracing::info_span!("image-cache", operation = "write").entered();
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let _ = fs::remove_file(self.directory.join(key));
     }
 
@@ -98,6 +99,7 @@ impl Cache {
             }
 
             let _guard = self.swept.lock().unwrap();
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             if fs::rename(&staged.0, &path).is_err() {
                 log::warn!("could not publish image cache entry");
                 return;
@@ -120,6 +122,7 @@ impl Cache {
         let mut entries = Vec::new();
         let mut reserved = incoming as u64;
         let mut reserved_count = usize::from(incoming > 0);
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         for entry in fs::read_dir(&self.directory)
             .into_iter()
             .flatten()
@@ -174,6 +177,7 @@ impl Cache {
             if fits(bytes, remaining) {
                 break;
             }
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             match fs::remove_file(path) {
                 Ok(()) => evicted += 1,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -191,6 +195,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
     if !path.symlink_metadata()?.is_file() {
         return Err(invalid());
     }
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     File::open(path)
 }
 
@@ -198,6 +203,7 @@ fn touch_entry(path: &Path, time: SystemTime) -> io::Result<()> {
     if !path.symlink_metadata()?.is_file() {
         return Err(invalid());
     }
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     OpenOptions::new()
         .write(true)
         .open(path)?
@@ -265,16 +271,19 @@ struct Staged(PathBuf);
 
 impl Drop for Staged {
     fn drop(&mut self) {
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let _ = fs::remove_file(&self.0);
     }
 }
 
 fn stage(directory: &Path, bytes: &[u8], times: Times) -> io::Result<Staged> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     fs::create_dir_all(directory)?;
     let (staged, mut file) = loop {
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = directory.join(format!(".pending-{}-{sequence}", std::process::id()));
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         match File::create_new(&path) {
             Ok(file) => break (Staged(path), file),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

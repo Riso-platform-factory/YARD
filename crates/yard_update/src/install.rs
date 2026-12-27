@@ -281,6 +281,10 @@ async fn download(
         return Err(format!("the server answered {status}").into());
     }
     let zip = temp.path().join("release.zip");
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must install off the UI thread"
+    )]
     let mut file = std::fs::File::create(&zip)
         .map_err(|error| format!("creating {} failed: {error}", zip.display()))?;
     let mut hasher = Sha256::new();
@@ -342,6 +346,10 @@ fn replace(temp: &TempDir, bundle: &Path, release: &ReleaseFile<'_>) -> Result<(
         .arg(&unpacked))?;
     tracing::debug!("unpacked");
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must install off the UI thread"
+    )]
     let entries: Vec<_> = std::fs::read_dir(&unpacked)
         .map_err(|error| format!("reading {} failed: {error}", unpacked.display()))?
         .collect::<Result<_, _>>()
@@ -431,6 +439,10 @@ fn check_entries(zip: &Path, app: &str) -> Result<(), String> {
 /// Refuses a symbolic link under `dir` whose target leaves `root`.
 #[cfg(target_os = "macos")]
 fn check_links(root: &Path, dir: &Path) -> Result<(), String> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must install off the UI thread"
+    )]
     let entries = std::fs::read_dir(dir)
         .map_err(|error| format!("reading {} failed: {error}", dir.display()))?;
     for entry in entries {
@@ -440,6 +452,10 @@ fn check_links(root: &Path, dir: &Path) -> Result<(), String> {
             .file_type()
             .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
         if kind.is_symlink() {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "callers must install off the UI thread"
+            )]
             let target = std::fs::read_link(&path)
                 .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
             let inside = path
@@ -523,6 +539,10 @@ fn run(command: &mut Command) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 fn output(command: &mut Command) -> Result<Vec<u8>, String> {
     let program = command.get_program().to_string_lossy().into_owned();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must install off the UI thread"
+    )]
     let output = command
         .output()
         .map_err(|error| format!("running {program} failed: {error}"))?;

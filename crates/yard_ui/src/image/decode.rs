@@ -227,6 +227,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
     let read_error = |_| Failure::Failed("file read");
     let result = (|| {
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let mut file = File::open(path).map_err(read_error)?;
         let metadata = file.metadata().map_err(read_error)?;
         let limit = MAX_ENCODED_BYTES as u64;

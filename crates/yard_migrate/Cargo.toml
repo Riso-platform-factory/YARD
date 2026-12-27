@@ -20,3 +20,6 @@ yard_paths = { workspace = true, default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

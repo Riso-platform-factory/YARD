@@ -16,3 +16,6 @@ yard_shell = { workspace = true, default-features = false }
 yard_ui = { workspace = true, default-features = false }
 log.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

@@ -23,3 +23,6 @@ log = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 yard_shell = { workspace = true, optional = true }
 yard_ui = { workspace = true, optional = true }
+
+[lints]
+workspace = true

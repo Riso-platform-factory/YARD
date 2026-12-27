@@ -17,3 +17,6 @@ yard_i18n.workspace = true
 yard_settings.workspace = true
 yard_shell.workspace = true
 yard_ui.workspace = true
+
+[lints]
+workspace = true

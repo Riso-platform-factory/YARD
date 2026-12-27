@@ -262,6 +262,7 @@ fn run(
     let mut registered = HashSet::new();
     let mut attention = WinAttentionAdapter::new(Flash);
     let mut shell = taskbar_identity();
+    #[allow(clippy::disallowed_methods, reason = "yard-taskbar worker")]
     while let Some((command, colors)) = futures::executor::block_on(incoming.next()) {
         adapter.api_mut().colors = colors;
         let current_shell = taskbar_identity();

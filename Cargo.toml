@@ -123,3 +123,10 @@ debug = "full"
 debug = "line-tables-only"
 lto = "thin"
 codegen-units = 1
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+declare_interior_mutable_const = "deny"
+# The separate --lib --bins check denies blocking calls outside tests.
+disallowed_methods = "allow"

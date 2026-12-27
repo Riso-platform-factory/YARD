@@ -29,3 +29,6 @@ log.workspace = true
 schemars.workspace = true
 serde.workspace = true
 yard_test = { workspace = true, default-features = false }
+
+[lints]
+workspace = true

@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tour fixtures")]
+
 //! Review cases for image sources, avatars, and remote image caching.
 #![cfg(feature = "dev")]
 

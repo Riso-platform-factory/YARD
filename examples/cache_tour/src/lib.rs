@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tour fixtures")]
+
 //! The cache-dir tour, loaded as `cache_tour` in `cargo run -p yard dev`.
 //! Without `CACHE_TOUR` it contributes nothing. With `CACHE_TOUR=1` it writes
 //! `hello.txt` into its cache folder and shows a card with the folder's path

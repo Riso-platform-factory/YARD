@@ -370,11 +370,14 @@ fn check_file(cx: &App, path: PathBuf, recorded_volume: Option<i64>) -> Task<Rec
 }
 
 fn check_path(path: &Path, recorded_volume: Option<i64>) -> RecentFileCheck {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     match fs::symlink_metadata(path) {
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         Ok(_) if path.is_file() && fs::File::open(path).is_ok() => RecentFileCheck::Available,
         // symlink_metadata succeeds for a broken link, so its target failing
         // to resolve cannot count as the file being absent.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             if let Some(recorded_volume) = recorded_volume
                 && let Some(parent) = path.parent()
                 && fs::read_dir(parent).is_ok()
@@ -393,6 +396,7 @@ fn check_path(path: &Path, recorded_volume: Option<i64>) -> RecentFileCheck {
 fn volume(path: &Path) -> Option<i64> {
     use std::os::unix::fs::MetadataExt as _;
 
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let metadata = fs::metadata(path).ok()?;
     Some(i64::from_ne_bytes(metadata.dev().to_ne_bytes()))
 }
@@ -407,6 +411,7 @@ fn volume(path: &Path) -> Option<i64> {
         },
     };
 
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let file = fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)

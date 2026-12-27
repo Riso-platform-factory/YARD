@@ -9,3 +9,6 @@ license.workspace = true
 tracing.workspace = true
 yard_paths.workspace = true
 yard_product.workspace = true
+
+[lints]
+workspace = true

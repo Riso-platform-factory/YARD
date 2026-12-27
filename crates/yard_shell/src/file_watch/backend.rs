@@ -96,6 +96,7 @@ pub(super) fn check(
         }
     } else {
         let resolve = || {
+            #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
             fs::canonicalize(requested).map_err(|error| {
                 missing_or_unavailable(error.kind(), FileWatchProbe::FolderMissing)
             })
@@ -162,6 +163,7 @@ type Identity = (u64, u128);
 fn metadata_with_identity(path: &Path) -> io::Result<(fs::Metadata, Option<Identity>)> {
     use std::os::unix::fs::MetadataExt;
 
+    #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
     let metadata = fs::metadata(path)?;
     let id = metadata.ino();
     let identity = (id != 0).then(|| (metadata.dev(), u128::from(id)));
@@ -173,6 +175,7 @@ fn open_metadata(path: &Path) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
 
+    #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
     fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
@@ -222,6 +225,7 @@ fn metadata_with_identity(path: &Path) -> io::Result<(fs::Metadata, Option<Ident
 
 #[cfg(not(any(unix, windows)))]
 fn metadata_with_identity(path: &Path) -> io::Result<(fs::Metadata, Option<Identity>)> {
+    #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
     Ok((fs::metadata(path)?, None))
 }
 

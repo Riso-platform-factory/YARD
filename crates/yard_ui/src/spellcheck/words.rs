@@ -14,6 +14,7 @@ pub(super) fn load(dir: &Path, language: &str) -> Result<Words, SpellcheckError>
 }
 
 fn read(path: &Path) -> Result<Words, SpellcheckError> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| SpellcheckError::Storage),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Words::new()),
@@ -23,6 +24,7 @@ fn read(path: &Path) -> Result<Words, SpellcheckError> {
 
 pub(super) fn learn(dir: &Path, language: &str, word: &str) -> Result<(), SpellcheckError> {
     let dir = dir.join("spellcheck");
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     fs::create_dir_all(&dir).map_err(storage)?;
     let path = dir.join(format!("{language}.json"));
     // Lock a separate, stable file because the word list itself is replaced on write.
@@ -33,6 +35,7 @@ pub(super) fn learn(dir: &Path, language: &str, word: &str) -> Result<(), Spellc
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let lock = options.open(path.with_extension("lock")).map_err(storage)?;
     lock.lock().map_err(storage)?;
     let mut words = read(&path)?;
@@ -59,14 +62,17 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (file, temporary) = loop {
         let index = NEXT.fetch_add(1, Ordering::Relaxed);
         let temporary = path.with_extension(format!("{}.{}.tmp", std::process::id(), index));
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         match options.open(&temporary) {
             Ok(file) => break (file, temporary),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     };
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let result = write_and_sync(file, bytes).and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let _ = fs::remove_file(&temporary);
     }
     // The replacement already succeeded. Directory syncing is best-effort
@@ -75,6 +81,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if result.is_ok()
         && let Some(dir) = path.parent()
     {
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let _ = File::open(dir).and_then(|dir| dir.sync_all());
     }
     result

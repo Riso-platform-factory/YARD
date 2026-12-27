@@ -1161,6 +1161,12 @@ pub(super) fn run(tour: &Tour, case: &str, cx: &mut App) -> std::io::Result<u32>
                     command.env_remove(key);
                 }
                 command.env_remove("YARD_POLICY_FILE");
+                // TODO(foreground-blocking): The tour button starts a process synchronously. Spawn it in a background task.
+                // https://github.com/Riso-platform-factory/YARD/issues/223
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "TODO(foreground-blocking): tour launch"
+                )]
                 command.envs(&request.env).spawn().map(|child| child.id())
             }
         }
@@ -1181,6 +1187,12 @@ fn fresh_home() -> std::io::Result<PathBuf> {
     loop {
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("yard-tour-{}-{number}", std::process::id()));
+        // TODO(foreground-blocking): Tour launch creates a home on the UI thread. Prepare it in the launch task.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): tour home"
+        )]
         match std::fs::create_dir(&home) {
             Ok(()) => return Ok(home),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,

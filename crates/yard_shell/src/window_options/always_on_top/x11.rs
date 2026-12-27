@@ -119,6 +119,12 @@ fn request(
         if actual == on || Instant::now() >= deadline {
             return Ok(actual.into());
         }
+        // TODO(foreground-blocking): The setter sleeps while polling the window manager. Use an asynchronous timer.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): X11 state polling"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
 }

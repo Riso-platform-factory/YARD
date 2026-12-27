@@ -157,6 +157,12 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
 
 /// Loads the startup session and retains its original bytes before any migration.
 pub fn restore_session(cx: &mut App, file: PathBuf) -> Option<Vec<SessionWindow>> {
+    // TODO(foreground-blocking): Session restore reads the file on the UI thread. Load the snapshot on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): session snapshot"
+    )]
     let original = std::fs::read(&file).ok();
     cx.default_global::<SavedFiles>();
     let windows = saved_session(cx, &file);

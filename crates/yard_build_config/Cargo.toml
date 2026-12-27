@@ -24,3 +24,6 @@ yard_product = { workspace = true, default-features = false }
 # The Windows resource, with the icon and the version, compiled on Windows.
 [target.'cfg(windows)'.dependencies]
 embed-resource.workspace = true
+
+[lints]
+workspace = true

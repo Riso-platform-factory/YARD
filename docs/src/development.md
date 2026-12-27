@@ -47,6 +47,7 @@ cargo check -p yard --no-default-features
 cargo test --workspace
 cargo test --workspace --no-default-features
 cargo clippy --workspace --all-targets
+cargo clippy --workspace --lib --bins -- -D clippy::disallowed_methods
 cargo fmt --check
 ```
 

@@ -92,6 +92,10 @@ fn read_kde() -> KdeRead<String> {
     let Some(base) = base else {
         return KdeRead::Missing;
     };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Tokio blocking pool for proxy discovery"
+    )]
     match std::fs::read_to_string(base.join("kioslaverc")) {
         Ok(text) => KdeRead::Text(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => KdeRead::Missing,
@@ -122,6 +126,10 @@ fn run_gsettings(program: &std::path::Path) -> Gsettings<String> {
     // Reserve half a second for cleanup and another half for the outer
     // resolver to return the specific failure before its connect timeout.
     let deadline = Instant::now() + super::super::CONNECT_TIMEOUT - Duration::from_secs(1);
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Tokio blocking pool for proxy discovery"
+    )]
     let mut child = match Command::new(program)
         .args(["list-recursively", "org.gnome.system.proxy"])
         .env("LC_ALL", "C")
@@ -241,6 +249,10 @@ fn wait_until(
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or(std::io::ErrorKind::TimedOut)?;
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "Tokio blocking pool for proxy discovery"
+        )]
         std::thread::sleep(remaining.min(Duration::from_millis(10)));
     }
 }

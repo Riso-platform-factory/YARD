@@ -261,6 +261,10 @@ impl SchemaDocument {
         let prepared = (|| {
             let mut bytes = serde_json::to_vec_pretty(&self.schema)?;
             bytes.push(b'\n');
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "use the background writer or run offline"
+            )]
             match fs::read(path) {
                 Ok(current) if current == bytes => return Ok(None),
                 Ok(_) => {}

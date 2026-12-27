@@ -98,6 +98,7 @@ fn resolve(
     if let Some(check) = check {
         check(&dir).map_err(|error| DataDirError::Io(error.kind()))?;
     }
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     fs::create_dir_all(root).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => DataDirError::NotADirectory,
         kind => DataDirError::Io(kind),
@@ -110,14 +111,17 @@ fn resolve(
 }
 
 fn ensure_directory(path: &Path) -> Result<bool, DataDirError> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     let (metadata, created) = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             let created = match fs::create_dir(path) {
                 Ok(()) => true,
                 // A concurrent request may have created it. Check what is there.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
                 Err(error) => return Err(DataDirError::Io(error.kind())),
             };
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             (fs::symlink_metadata(path), created)
         }
         result => (result, false),

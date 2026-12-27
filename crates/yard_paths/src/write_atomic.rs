@@ -70,6 +70,10 @@ pub fn write_atomic_if_keeping_mode(
 /// The mode a replacement of `path` keeps: none for a new file, or off Unix.
 fn kept_permissions(path: &Path) -> io::Result<Option<fs::Permissions>> {
     #[cfg(unix)]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must write off the UI thread"
+    )]
     match fs::metadata(path) {
         Ok(metadata) => Ok(Some(metadata.permissions())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -116,6 +120,10 @@ fn write_in_one_step(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must write off the UI thread"
+    )]
     fs::create_dir_all(parent)?;
     // The time keeps the name apart from a file that a crashed process with
     // the same ID left behind.
@@ -135,6 +143,10 @@ fn write_in_one_step(
         // Keep private bytes private even while the temporary file is visible.
         options.mode(0o600);
     }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "callers must write off the UI thread"
+    )]
     let mut file = options.write(true).create_new(true).open(&temporary)?;
     let written = file.write_all(bytes).and_then(|()| {
         if let Some(permissions) = permissions {
@@ -150,6 +162,10 @@ fn write_in_one_step(
     drop(file);
     match written.and_then(|()| {
         if check()? {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "callers must write off the UI thread"
+            )]
             fs::rename(&temporary, path)?;
             Ok(true)
         } else {
@@ -161,12 +177,20 @@ fn write_in_one_step(
             // can sync a directory, and the content is safe anyway. Windows
             // cannot open a folder as a file, and NTFS journals the rename.
             #[cfg(unix)]
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "callers must write off the UI thread"
+            )]
             if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
                 tracing::debug!(%error, "folder not synced");
             }
             Ok(true)
         }
         result => {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "callers must write off the UI thread"
+            )]
             if let Err(cleanup) = fs::remove_file(&temporary)
                 && cleanup.kind() != io::ErrorKind::NotFound
             {

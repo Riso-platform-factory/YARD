@@ -36,3 +36,6 @@ yard_settings = { workspace = true, default-features = false }
 [dev-dependencies]
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

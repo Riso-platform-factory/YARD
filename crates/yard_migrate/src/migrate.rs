@@ -46,6 +46,12 @@ pub fn load<T>(
     );
 
     let file = format.name;
+    // TODO(foreground-blocking): First store access can read on the UI thread. Load stores on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): lazy store load"
+    )]
     let original = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -134,7 +140,15 @@ fn migrate<T>(
         );
         false
     } else {
+        // TODO(foreground-blocking): Migration writes the file on the caller's thread. Move the whole migration to a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
         match yard_paths::write_atomic_if(path, migrated.as_bytes(), || {
+            // TODO(foreground-blocking): The UI can wait for the pre-write read. Recheck the file on the migration worker.
+            // https://github.com/Riso-platform-factory/YARD/issues/223
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "TODO(foreground-blocking): migration recheck"
+            )]
             Ok(fs::read(path)? == original)
         }) {
             Ok(true) => true,
@@ -158,6 +172,12 @@ fn migrate<T>(
 
 fn corrupt<T>(path: &Path, file: &str) -> Loaded<T> {
     let backup = append_suffix(path, ".corrupt.bak");
+    // TODO(foreground-blocking): First access can rename a corrupt store. Recover it on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): corrupt store"
+    )]
     let writable = match fs::rename(path, backup) {
         Ok(()) => {
             log::warn!("{file} is corrupt and was moved aside");
@@ -179,12 +199,24 @@ fn corrupt<T>(path: &Path, file: &str) -> Loaded<T> {
 
 fn write_backup(path: &Path, file: &str, version: u64, original: &[u8]) -> io::Result<()> {
     let backup = append_suffix(path, &format!(".v{version}.bak"));
+    // TODO(foreground-blocking): Migration checks the backup on the UI thread. Check it on the migration worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): backup check"
+    )]
     if fs::symlink_metadata(&backup).is_ok_and(|metadata| metadata.is_file()) {
         return Ok(());
     }
 
     let name = backup.file_name().unwrap_or_default().to_string_lossy();
     let _span = tracing::info_span!("file-backup", file, backup = %name).entered();
+    // TODO(foreground-blocking): The backup write rechecks the path on the UI thread. Run both on the migration worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): backup write and recheck"
+    )]
     yard_paths::write_atomic_if(&backup, original, || match fs::symlink_metadata(&backup) {
         Ok(metadata) if metadata.is_file() => Ok(false),
         Ok(_) => Err(ErrorKind::AlreadyExists.into()),

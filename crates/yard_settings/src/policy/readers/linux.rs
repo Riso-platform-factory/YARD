@@ -44,6 +44,12 @@ impl LinuxPolicySource {
         }
         // The root is injected by tests; every path below it is opened relative
         // to a held directory descriptor to prevent replacement/symlink races.
+        // TODO(foreground-blocking): The UI thread opens and reads policy files. Load them on a worker.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): Linux policy read"
+        )]
         let root = File::open(&self.root)?;
         let etc = open_at(&root, "etc", true)?;
         self.validate(&etc, LinuxPolicyTarget::EtcDir, true)?;

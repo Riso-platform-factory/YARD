@@ -562,6 +562,10 @@ pub struct Reply<T> {
 impl<T> Reply<T> {
     /// Blocks the calling thread until the answer comes.
     pub fn wait(self) -> Result<T, DataError> {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "UI callers must await replies instead"
+        )]
         futures::executor::block_on(self)
     }
 }
@@ -772,6 +776,7 @@ fn permanent_connection_error(error: &DataError) -> bool {
 fn open(file: &Path, read_only: bool) -> Result<Connection, DataError> {
     let _span = (!read_only)
         .then(|| tracing::info_span!("data-open", file = %database_file_name(file)).entered());
+    #[allow(clippy::disallowed_methods, reason = "yard-data writer thread")]
     if !read_only
         && let Some(parent) = file
             .parent()

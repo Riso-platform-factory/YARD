@@ -37,3 +37,6 @@ windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Founda
 [dev-dependencies]
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

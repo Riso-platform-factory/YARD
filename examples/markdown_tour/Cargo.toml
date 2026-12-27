@@ -21,3 +21,6 @@ yard_ui = { workspace = true, default-features = false }
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 tracing-core.workspace = true
+
+[lints]
+workspace = true

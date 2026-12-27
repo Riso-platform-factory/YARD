@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tour fixtures")]
+
 //! Exercises the dev document APIs with fixtures in YARD_HOME.
 #![cfg(feature = "dev")]
 

@@ -472,8 +472,13 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
                         .parent()
                         .filter(|parent| !parent.as_os_str().is_empty())
                     {
+                        #[allow(
+                            clippy::disallowed_methods,
+                            reason = "panic hook, just before abort"
+                        )]
                         fs::create_dir_all(parent)?;
                     }
+                    #[allow(clippy::disallowed_methods, reason = "panic hook, just before abort")]
                     let mut file = fs::OpenOptions::new()
                         .create(true)
                         .append(true)
@@ -518,6 +523,7 @@ pub fn open_files(logs: &Path) {
     }
     let name = PRODUCT.get().expect("start called before open_files").name;
     let mut problems = Vec::new();
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     if let Err(error) = fs::create_dir_all(logs) {
         problems.push(format!("could not create {name}'s logs directory: {error}"));
     }
@@ -526,6 +532,7 @@ pub fn open_files(logs: &Path) {
     let lifecycle_path = LIFECYCLE_PATH.get_or_init(|| logs.join("lifecycle.jsonl"));
     match LIFECYCLE.get() {
         Some(lifecycle) => {
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             let file = File::create(lifecycle_path)
                 .map_err(|error| {
                     problems.push(format!("could not create the lifecycle log: {error}"))
@@ -535,6 +542,7 @@ pub fn open_files(logs: &Path) {
         }
         // With the trace off, a file from an earlier run would look like
         // this one's.
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         None => match fs::remove_file(lifecycle_path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 problems.push(format!("could not remove an old lifecycle log: {error}"))
@@ -542,7 +550,9 @@ pub fn open_files(logs: &Path) {
             _ => {}
         },
     }
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     let previous_size = fs::metadata(diagnostic).ok().map(|m| m.len());
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     let rotated_before = fs::metadata(rotated)
         .ok()
         .map(|m| (m.len(), m.modified().ok()));
@@ -556,7 +566,9 @@ pub fn open_files(logs: &Path) {
     // effects before reporting a rotation, rather than assuming its size threshold.
     if let (Some(previous_size), Ok(moved), Ok(current)) = (
         previous_size,
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         fs::metadata(rotated),
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         fs::metadata(diagnostic),
     ) && previous_size > 0
         && current.len() == 0

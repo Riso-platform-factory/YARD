@@ -33,3 +33,6 @@ log.workspace = true
 
 [build-dependencies]
 yard_build_config = { workspace = true, default-features = false }
+
+[lints]
+workspace = true

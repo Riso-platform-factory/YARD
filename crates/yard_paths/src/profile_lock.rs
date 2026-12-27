@@ -49,6 +49,7 @@ pub fn take_profile_lock_waiting(
             if remaining.is_zero() {
                 return Err(ProfileLockError::Held);
             }
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             std::thread::sleep(remaining.min(Duration::from_millis(50)));
             attempt += 1;
             tracing::debug!(attempt, "retry");
@@ -91,6 +92,7 @@ fn open_lock(paths: &Paths) -> Result<File, ProfileLockError> {
         // FILE_FLAG_OPEN_REPARSE_POINT: inspect the link itself, not its target.
         options.custom_flags(0x00200000);
     }
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     let file = options
         .open(paths.data_dir().join("profile.lock"))
         .map_err(unavailable)?;
@@ -119,12 +121,15 @@ fn create_data_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     if !dir.exists() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
+        #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         return fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     fs::create_dir_all(dir)
 }
 

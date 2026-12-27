@@ -58,3 +58,6 @@ gpui = { workspace = true, features = ["test-support"] }
 [[test]]
 name = "spellcheck_startup"
 harness = false
+
+[lints]
+workspace = true

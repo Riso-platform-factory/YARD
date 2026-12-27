@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tour fixtures")]
+
 //! `cargo run dev`: no tour unless a `LOG_TOUR` case is requested.
 //! `LOG_TOUR=levels cargo run dev`: nested groups, WARN success, INFO refusal, ERROR failure, async steps, and a window opened then closed.
 //! `LOG_TOUR=panic cargo run dev`: main-thread panic fails open groups and the phase, flushes both logs, and writes run-end before abort.

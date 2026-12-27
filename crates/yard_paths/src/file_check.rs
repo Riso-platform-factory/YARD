@@ -13,6 +13,12 @@ pub enum FileState {
 
 /// Reads a snapshot without changing any check's baseline.
 pub fn read_file_state(path: &Path) -> FileState {
+    // TODO(foreground-blocking): Startup reads settings and keymaps on the UI thread. Load both on a worker.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): initial file reads"
+    )]
     let state = match fs::read(path) {
         Ok(bytes) => FileState::Bytes(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => FileState::Missing,

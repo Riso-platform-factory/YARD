@@ -195,6 +195,10 @@ fn settle_in_test<T: 'static>(cx: &App, request: Task<T>) -> Task<T> {
     if cx.is_test() {
         // SQLite runs on a real worker, so it may still be busy when the
         // deterministic GPUI scheduler runs out of ready tasks.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "only the test scheduler waits for SQLite"
+        )]
         Task::ready(cx.foreground_executor().block_on(request))
     } else {
         request

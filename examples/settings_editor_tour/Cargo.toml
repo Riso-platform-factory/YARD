@@ -12,3 +12,6 @@ serde.workspace = true
 tracing.workspace = true
 yard_settings = { workspace = true, default-features = false }
 yard_shell = { workspace = true, default-features = false }
+
+[lints]
+workspace = true

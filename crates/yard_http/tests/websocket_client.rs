@@ -989,11 +989,11 @@ fn outbound_queue_bounds_16_messages_and_2_mib_return_queue_full() {
         let payload_a = vec![0x1a; ONE_MIB];
         let payload_b = vec![0x2b; ONE_MIB];
 
-        let mut fut1 = Box::pin(conn.send_binary(payload_a.clone()));
+        let mut fut1 = std::pin::pin!(conn.send_binary(payload_a.clone()));
         assert!(poll_pinned_timeout(fut1.as_mut(), Duration::from_millis(10)).is_none());
         assert!(peer.wait_write_stalled(WAIT));
 
-        let mut fut2 = Box::pin(conn.send_binary(payload_b.clone()));
+        let mut fut2 = std::pin::pin!(conn.send_binary(payload_b.clone()));
         assert!(poll_pinned_timeout(fut2.as_mut(), Duration::from_millis(10)).is_none());
 
         assert_eq!(

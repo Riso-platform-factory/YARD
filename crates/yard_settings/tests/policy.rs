@@ -518,18 +518,12 @@ fn arrays_objects_extension_settings_and_arbitrary_keys_never_lockable(cx: &mut 
     });
 
     // None of them are locked, so writes still succeed.
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "custom", "items", json!(["c"]))),
-        WriteOutcome::Written
-    );
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "custom", "nested", json!({"k": "updated"}))),
-        WriteOutcome::Written
-    );
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "theme", "dark", json!("Edited Dark"))),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| write_value(cx, "custom", "items", json!(["c"])));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
+    let task = cx.update(|cx| write_value(cx, "custom", "nested", json!({"k": "updated"})));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
+    let task = cx.update(|cx| write_value(cx, "theme", "dark", json!("Edited Dark")));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
 }
 
 #[gpui::test]
@@ -618,10 +612,8 @@ fn layer_order_default_then_user_then_policy_and_restored_when_policy_removed(
         assert!(!is_managed(cx, "network", "proxy"));
         assert!(!is_managed(cx, "updates", "automatic"));
     });
-    assert_eq!(
-        restored_app.update(|cx| write_value(cx, "theme", "mode", json!("system"))),
-        WriteOutcome::Written
-    );
+    let task = restored_app.update(|cx| write_value(cx, "theme", "mode", json!("system")));
+    assert_eq!(settle(&restored_app, task), WriteOutcome::Written);
 }
 
 #[gpui::test]
@@ -896,27 +888,34 @@ fn writes_and_resets_of_locked_fields_refused_before_touching_file_while_other_f
         ("updates", "automatic", json!(false)),
     ];
     for (section, field, value) in managed_attempts {
+        let task = cx.update(|cx| write_value(cx, section, field, value.clone()));
         assert_eq!(
-            cx.update(|cx| write_value(cx, section, field, value.clone())),
+            settle(cx, task),
             WriteOutcome::Refused(WriteRefusal::Managed),
             "write_value({section}.{field} = {value}) must refuse with Managed"
         );
+        let task = cx.update(|cx| reset_value(cx, section, field));
         assert_eq!(
-            cx.update(|cx| reset_value(cx, section, field)),
+            settle(cx, task),
             WriteOutcome::Refused(WriteRefusal::Managed),
             "reset_value({section}.{field}) must refuse with Managed"
         );
     }
 
     // 2. Typed callers (`write::<T>` and `reset::<T>`) are also refused before touching the file.
-    cx.update(|cx| {
-        write::<Theme>(cx, "mode", json!("light"));
-        reset::<Theme>(cx, "mode");
-        write::<Network>(cx, "proxy", json!("http://typed.example.test:3128"));
-        reset::<Network>(cx, "proxy");
-        write::<Updates>(cx, "automatic", json!(true));
-        reset::<Updates>(cx, "automatic");
+    let tasks = cx.update(|cx| {
+        vec![
+            write::<Theme>(cx, "mode", json!("light")),
+            reset::<Theme>(cx, "mode"),
+            write::<Network>(cx, "proxy", json!("http://typed.example.test:3128")),
+            reset::<Network>(cx, "proxy"),
+            write::<Updates>(cx, "automatic", json!(true)),
+            reset::<Updates>(cx, "automatic"),
+        ]
     });
+    for task in tasks {
+        let _ = settle(cx, task);
+    }
 
     assert_eq!(fs::read(&path).unwrap(), before_bytes);
     assert_eq!(
@@ -933,23 +932,17 @@ fn writes_and_resets_of_locked_fields_refused_before_touching_file_while_other_f
     });
 
     // 3. Other fields in the same section and other sections remain writable and resettable.
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "theme", "dark", json!("Edited Dark"))),
-        WriteOutcome::Written
-    );
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "custom", "page_size", json!(42))),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| write_value(cx, "theme", "dark", json!("Edited Dark")));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
+    let task = cx.update(|cx| write_value(cx, "custom", "page_size", json!(42)));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     cx.read(|cx| {
         assert_eq!(get::<Theme>(cx).dark, "Edited Dark");
         assert_eq!(get::<Theme>(cx).mode, ThemeMode::Dark);
         assert_eq!(get::<Custom>(cx).page_size, 42);
     });
-    assert_eq!(
-        cx.update(|cx| reset_value(cx, "theme", "dark")),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| reset_value(cx, "theme", "dark"));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     cx.read(|cx| {
         assert_eq!(get::<Theme>(cx).dark, "One Dark");
         assert_eq!(get::<Theme>(cx).mode, ThemeMode::Dark);
@@ -959,18 +952,24 @@ fn writes_and_resets_of_locked_fields_refused_before_touching_file_while_other_f
     let missing_path = temp.path().join("never-created.json");
     let missing_app = cx.new_app();
     missing_app.update(|cx| setup_sections(cx, missing_path.clone(), &source));
+    let task = missing_app.update(|cx| write_value(cx, "theme", "mode", json!("light")));
     assert_eq!(
-        missing_app.update(|cx| write_value(cx, "theme", "mode", json!("light"))),
+        settle(&missing_app, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
+    let task = missing_app.update(|cx| reset_value(cx, "theme", "mode"));
     assert_eq!(
-        missing_app.update(|cx| reset_value(cx, "theme", "mode")),
+        settle(&missing_app, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
-    missing_app.update(|cx| {
-        write::<Theme>(cx, "mode", json!("light"));
-        reset::<Theme>(cx, "mode");
+    let (write_task, reset_task) = missing_app.update(|cx| {
+        (
+            write::<Theme>(cx, "mode", json!("light")),
+            reset::<Theme>(cx, "mode"),
+        )
     });
+    let _ = settle(&missing_app, write_task);
+    let _ = settle(&missing_app, reset_task);
     assert!(
         !missing_path.exists(),
         "refused write/reset on locked field must not create settings.json"
@@ -991,12 +990,14 @@ fn writes_and_resets_of_locked_fields_refused_before_touching_file_while_other_f
 
     let broken_app = cx.new_app();
     broken_app.update(|cx| setup_sections(cx, broken_path.clone(), &source));
+    let task = broken_app.update(|cx| write_value(cx, "theme", "mode", json!("light")));
     assert_eq!(
-        broken_app.update(|cx| write_value(cx, "theme", "mode", json!("light"))),
+        settle(&broken_app, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
+    let task = broken_app.update(|cx| reset_value(cx, "network", "proxy"));
     assert_eq!(
-        broken_app.update(|cx| reset_value(cx, "network", "proxy")),
+        settle(&broken_app, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
     assert_eq!(fs::read(&broken_path).unwrap(), broken_bytes);
@@ -1135,10 +1136,8 @@ fn writing_unlocked_sibling_succeeds_with_invalid_saved_locked_field(cx: &mut Te
         assert!(!is_managed(cx, "theme", "dark"));
     });
 
-    assert_eq!(
-        untyped_app.update(|cx| write_value(cx, "theme", "dark", json!("Edited Dark"))),
-        WriteOutcome::Written
-    );
+    let task = untyped_app.update(|cx| write_value(cx, "theme", "dark", json!("Edited Dark")));
+    assert_eq!(settle(&untyped_app, task), WriteOutcome::Written);
     untyped_app.read(|cx| {
         assert_eq!(get::<Theme>(cx).dark, "Edited Dark");
         assert_eq!(get::<Theme>(cx).mode, ThemeMode::Dark);
@@ -1150,7 +1149,8 @@ fn writing_unlocked_sibling_succeeds_with_invalid_saved_locked_field(cx: &mut Te
     fs::write(&typed_path, initial).unwrap();
     let typed_app = cx.new_app();
     typed_app.update(|cx| setup_sections(cx, typed_path.clone(), &policy_source));
-    typed_app.update(|cx| write::<Theme>(cx, "dark", json!("Typed Dark")));
+    let task = typed_app.update(|cx| write::<Theme>(cx, "dark", json!("Typed Dark")));
+    let _ = settle(&typed_app, task);
     typed_app.read(|cx| {
         assert_eq!(get::<Theme>(cx).dark, "Typed Dark");
         assert_eq!(get::<Theme>(cx).mode, ThemeMode::Dark);
@@ -1169,10 +1169,8 @@ fn resetting_unlocked_sibling_succeeds_with_invalid_saved_locked_field(cx: &mut 
     fs::write(&untyped_path, initial).unwrap();
     let untyped_app = cx.new_app();
     untyped_app.update(|cx| setup_sections(cx, untyped_path.clone(), &policy_source));
-    assert_eq!(
-        untyped_app.update(|cx| reset_value(cx, "theme", "dark")),
-        WriteOutcome::Written
-    );
+    let task = untyped_app.update(|cx| reset_value(cx, "theme", "dark"));
+    assert_eq!(settle(&untyped_app, task), WriteOutcome::Written);
     untyped_app.read(|cx| {
         assert_eq!(get::<Theme>(cx).dark, "One Dark");
         assert_eq!(get::<Theme>(cx).mode, ThemeMode::Dark);
@@ -1184,10 +1182,24 @@ fn resetting_unlocked_sibling_succeeds_with_invalid_saved_locked_field(cx: &mut 
     fs::write(&typed_path, initial).unwrap();
     let typed_app = cx.new_app();
     typed_app.update(|cx| setup_sections(cx, typed_path.clone(), &policy_source));
-    typed_app.update(|cx| reset::<Theme>(cx, "dark"));
+    let task = typed_app.update(|cx| reset::<Theme>(cx, "dark"));
+    let _ = settle(&typed_app, task);
     typed_app.read(|cx| {
         assert_eq!(get::<Theme>(cx).dark, "One Dark");
         assert_eq!(get::<Theme>(cx).mode, ThemeMode::Dark);
     });
     assert_saved_theme_file(&typed_path, None);
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

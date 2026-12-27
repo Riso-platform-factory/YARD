@@ -80,6 +80,19 @@ impl Settings for Second {
     const KEY: &'static str = "second";
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 #[gpui::test]
 fn write_changes_the_file_and_tells_the_sections_users_at_once(cx: &mut TestAppContext) {
     let temp = TempDir::new();
@@ -126,8 +139,8 @@ fn write_changes_the_file_and_tells_the_sections_users_at_once(cx: &mut TestAppC
     assert_eq!(first_calls.get(), 0);
     assert_eq!(second_calls.get(), 0);
 
-    cx.update(|cx| write::<First>(cx, "size", json!(4)));
-    cx.run_until_parked();
+    let task = cx.update(|cx| write::<First>(cx, "size", json!(4)));
+    let _ = settle(cx, task);
 
     // The new value is published at once, before any check of the file: the
     // watch is running but no second has passed.
@@ -184,12 +197,13 @@ fn a_missing_file_is_created_with_only_that_value(cx: &mut TestAppContext) {
     let path = temp.path().join("settings.json");
     assert!(!path.exists());
 
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
         register::<First>(cx);
-        write::<First>(cx, "size", json!(15));
+        write::<First>(cx, "size", json!(15))
     });
+    let _ = settle(cx, task);
 
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -226,7 +240,8 @@ fn a_broken_file_or_a_non_object_section_is_left_byte_for_byte(cx: &mut TestAppC
 
     // The file is broken after it was loaded: the write leaves it as it is.
     fs::write(&path, r#"{"first": "#).unwrap();
-    cx.update(|cx| write::<First>(cx, "size", json!(9)));
+    let task = cx.update(|cx| write::<First>(cx, "size", json!(9)));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), br#"{"first": "#);
     cx.read(|cx| assert_eq!(get::<First>(cx).size, 5));
 
@@ -234,12 +249,13 @@ fn a_broken_file_or_a_non_object_section_is_left_byte_for_byte(cx: &mut TestAppC
     let app = cx.new_app();
     let other_path = temp.path().join("other.json");
     fs::write(&other_path, r#"{"first": 42, "b": 1}"#).unwrap();
-    app.update(|cx| {
+    let task = app.update(|cx| {
         init(cx);
         load(cx, other_path.clone());
         register::<First>(cx);
-        write::<First>(cx, "size", json!(9));
+        write::<First>(cx, "size", json!(9))
     });
+    let _ = settle(&app, task);
     assert_eq!(fs::read(&other_path).unwrap(), br#"{"first": 42, "b": 1}"#);
     app.read(|cx| assert_eq!(get::<First>(cx), &First::default()));
 }
@@ -256,11 +272,13 @@ fn a_wrong_type_or_an_unknown_field_writes_nothing(cx: &mut TestAppContext) {
         register::<First>(cx);
     });
 
-    cx.update(|cx| write::<First>(cx, "size", json!("big")));
+    let task = cx.update(|cx| write::<First>(cx, "size", json!("big")));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), before);
     cx.read(|cx| assert_eq!(get::<First>(cx).size, 5));
 
-    cx.update(|cx| write::<First>(cx, "nope", json!(1)));
+    let task = cx.update(|cx| write::<First>(cx, "nope", json!(1)));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), before);
     cx.read(|cx| assert_eq!(get::<First>(cx).size, 5));
 }
@@ -281,12 +299,13 @@ fn the_same_value_writes_nothing(cx: &mut TestAppContext) {
     let before_bytes = fs::read(&path).unwrap();
     let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
 
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
         register::<First>(cx);
-        write::<First>(cx, "size", json!(3));
+        write::<First>(cx, "size", json!(3))
     });
+    let _ = settle(cx, task);
 
     assert_eq!(fs::read(&path).unwrap(), before_bytes);
     assert_eq!(
@@ -318,7 +337,8 @@ fn an_edit_just_before_the_write_is_kept(cx: &mut TestAppContext) {
         r#"{"first": {"greeting": "edited", "size": 1}, "tail": 9, "extra": true}"#,
     )
     .unwrap();
-    cx.update(|cx| write::<First>(cx, "size", json!(42)));
+    let task = cx.update(|cx| write::<First>(cx, "size", json!(42)));
+    let _ = settle(cx, task);
 
     // The written file holds the edit and the new value, keeping the bytes before
     // the edited value unchanged.

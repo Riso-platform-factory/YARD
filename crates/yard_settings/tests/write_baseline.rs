@@ -378,6 +378,19 @@ fn observe_counter<T: Settings>(cx: &mut gpui::App) -> (Rc<Cell<usize>>, gpui::S
     (calls, subscription)
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 fn tick(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
@@ -412,8 +425,8 @@ fn external_restore_after_write_is_seen_on_next_period(cx: &mut TestAppContext) 
     assert_eq!(calls.get(), 0);
 
     // App writes B over A.
-    cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
-    cx.run_until_parked();
+    let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+    let _ = settle(cx, task);
     cx.read(|cx| {
         assert_eq!(
             get::<Sample>(cx),
@@ -476,9 +489,9 @@ fn external_restore_after_reset_value_is_seen_on_next_period(cx: &mut TestAppCon
     assert_eq!(calls.get(), 0);
 
     // App resets `greeting` back to default through `reset_value`.
-    let outcome = cx.update(|cx| reset_value(cx, "sample", "greeting"));
+    let task = cx.update(|cx| reset_value(cx, "sample", "greeting"));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(
             get::<Sample>(cx),
@@ -532,8 +545,8 @@ fn external_write_within_same_period_as_app_write_wins(cx: &mut TestAppContext) 
     assert_eq!(calls.get(), 0);
 
     // App writes B.
-    cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
-    cx.run_until_parked();
+    let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+    let _ = settle(cx, task);
     cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "beta"));
     assert_eq!(calls.get(), 1);
     calls.set(0);
@@ -578,8 +591,8 @@ fn no_spurious_reload_or_observer_call_after_app_write(cx: &mut TestAppContext) 
         cx.run_until_parked();
 
         // App writes B; immediate publish notifies once.
-        cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
-        cx.run_until_parked();
+        let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "beta"));
         assert_eq!(calls.get(), 1);
         calls.set(0);
@@ -652,8 +665,8 @@ fn external_restore_logs_one_reload_without_leaking_values(cx: &mut TestAppConte
             .id;
 
         // App writes B over A.
-        cx.update(|cx| write::<Sample>(cx, "greeting", json!(SENTINEL_B)));
-        cx.run_until_parked();
+        let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!(SENTINEL_B)));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, SENTINEL_B));
 
         let groups_cursor = lock_captured().groups.len();
@@ -818,13 +831,14 @@ fn an_old_read_finishing_after_a_write_does_not_reload_the_old_bytes(cx: &mut Te
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "alpha"));
 
         // An in-app write lands before the stale read commits.
-        cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "beta"));
         assert_eq!(calls.get(), 1);
         calls.set(0);
         let groups_after_write = lock_captured().groups.len();
 
-        // Now let the stale read finish committing.
+        // Now let the stale read finish committing (already discarded if it ran during settle).
         cx.run_until_parked();
 
         cx.read(|cx| {
@@ -900,7 +914,8 @@ fn an_external_change_right_after_a_write_is_still_seen(cx: &mut TestAppContext)
         assert_eq!(calls.get(), 0);
 
         // App writes B, and an external change writes C immediately before any tick.
-        cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!("beta")));
+        let _ = settle(cx, task);
         assert_eq!(calls.get(), 1);
         calls.set(0);
         let groups_cursor = lock_captured().groups.len();
@@ -929,7 +944,8 @@ fn an_external_change_right_after_a_write_is_still_seen(cx: &mut TestAppContext)
         calls.set(0);
 
         // App writes D, and an external process immediately puts back the exact bytes C.
-        cx.update(|cx| write::<Sample>(cx, "greeting", json!("delta")));
+        let task = cx.update(|cx| write::<Sample>(cx, "greeting", json!("delta")));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "delta"));
         assert_eq!(calls.get(), 1);
         calls.set(0);

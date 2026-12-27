@@ -1,5 +1,6 @@
 use gpui::{App, Global, SharedString};
 use theme::{Appearance, SystemAppearance, ThemeRegistry};
+use tracing::Instrument;
 
 use crate::{
     theme_catalog::Catalog,
@@ -122,9 +123,14 @@ pub fn theme_picker_list(cx: &App) -> Vec<ThemeEntry> {
     entries
 }
 
+#[derive(Default)]
+struct PendingModeChanges(usize);
+impl Global for PendingModeChanges {}
+
 /// Writes the theme setting so that `name` shows, as Zed's selector does.
 pub fn choose_theme(cx: &mut App, name: &str) {
-    let _group = tracing::info_span!("theme-choose", name).entered();
+    let span = tracing::info_span!("theme-choose", name);
+    let _group = span.enter();
     let Ok(theme) = ThemeRegistry::global(cx).get(name) else {
         log::error!("theme {name} is not registered");
         return;
@@ -135,17 +141,38 @@ pub fn choose_theme(cx: &mut App, name: &str) {
         Appearance::Dark => "dark",
     };
     let keep_system = matches!(yard_settings::get::<ThemeSettings>(cx).mode, Mode::System)
-        && appearance == SystemAppearance::global(cx).0;
+        && appearance == SystemAppearance::global(cx).0
+        && cx.default_global::<PendingModeChanges>().0 == 0;
     let mode = if keep_system { "system" } else { field };
-    yard_settings::write::<ThemeSettings>(cx, field, serde_json::json!(name));
-    if serde_json::json!(yard_settings::get::<ThemeSettings>(cx))[field] != name {
-        return;
-    }
-    if !keep_system {
-        yard_settings::write::<ThemeSettings>(cx, "mode", serde_json::json!(mode));
-        if yard_settings::get::<ThemeSettings>(cx).mode.to_string() != mode {
-            return;
+    let name = serde_json::json!(name);
+    let (write_name, write_mode) = if keep_system {
+        (yard_settings::write::<ThemeSettings>(cx, field, name), None)
+    } else {
+        cx.default_global::<PendingModeChanges>().0 += 1;
+        let [name, mode] = yard_settings::write_pair::<ThemeSettings>(
+            cx,
+            [(field, name), ("mode", serde_json::json!(mode))],
+            span.clone(),
+        );
+        (name, Some(mode))
+    };
+    drop(_group);
+    cx.spawn(async move |cx| {
+        async move {
+            let name = write_name.await;
+            if let Some(write_mode) = write_mode {
+                let result = write_mode.await;
+                cx.update(|cx| cx.global_mut::<PendingModeChanges>().0 -= 1);
+                if matches!(result, yard_settings::WriteOutcome::Refused(_)) {
+                    return;
+                }
+            }
+            if !matches!(name, yard_settings::WriteOutcome::Refused(_)) {
+                tracing::debug!(field, mode, "theme chosen");
+            }
         }
-    }
-    tracing::debug!(field, mode, "theme chosen");
+        .instrument(span)
+        .await
+    })
+    .detach();
 }

@@ -1,3 +1,4 @@
+use futures::FutureExt as _;
 use gpui::{
     AppContext, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId,
     HeadlessAppContext, HeadlessAtlas, InteractiveElement, LineLayout, Modifiers, NoopTextSystem,
@@ -326,9 +327,12 @@ fn has_focus_ring_on(visual: &mut VisualTestContext, target: Bounds<gpui::Pixels
 }
 
 fn set_locale(cx: &mut TestAppContext, tag: &str) {
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
-    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
     cx.run_until_parked();
+    assert_eq!(
+        task.now_or_never(),
+        Some(yard_settings::WriteOutcome::Written)
+    );
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));
 }
 

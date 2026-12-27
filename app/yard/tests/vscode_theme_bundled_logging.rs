@@ -62,6 +62,7 @@ fn bundled_recoverable_problem_warns_and_broken_asset_errors(cx: &mut TestAppCon
         assert!(!list.iter().any(|entry| entry.name == "Broken Bundled"));
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Recoverable Bundled"));
+    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_ui::active_theme(cx), "Recoverable Bundled");
         assert_eq!(yard_ui::color("background", cx), Some(rgb(0x2468ac).into()));

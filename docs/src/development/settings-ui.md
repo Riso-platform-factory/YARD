@@ -61,9 +61,9 @@ ext.register_editable_settings::<MySettings>(cx);
 
 ## Changing a field
 
-- **`yard_settings::write::<T>(cx, field, value)`** is unchanged, and the editor uses it.
+- **`yard_settings::write::<T>(cx, field, value)`** is the editor's write. It returns a `Task<WriteOutcome>` and writes off the UI thread, in order ([settings](../settings.md#live-reload-and-programmatic-writes)).
 - **`yard_settings::reset::<T>(cx, field)`** is new.
-- **The editor's forms, `write_value` and `reset_value`, return a `WriteOutcome`:** `Written`, `Unchanged`, or `Refused(reason)`. The reason is a fixed category, never the value: unknown section, unknown field, type mismatch, the value does not fit the field, an unreadable `settings.json`, a failed write. The editor shows a short message for a refusal.
+- **`write`, `reset`, and the editor's forms, `write_value` and `reset_value`, resolve to a `WriteOutcome`,** from one function that publishes and logs every result: `Written`, `Unchanged`, or `Refused(reason)`. The reason is a fixed category, never the value: unknown section, unknown field, type mismatch, the value does not fit the field, an unreadable `settings.json`, a failed write. The editor shows a short message for a refusal.
   - It removes the field from the section in `settings.json`, so the default applies.
   - It removes the section when it is left empty.
   - It writes atomically, and keeps every other key and the order.

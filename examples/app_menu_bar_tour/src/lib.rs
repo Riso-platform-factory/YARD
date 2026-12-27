@@ -97,12 +97,13 @@ impl Render for Tour {
             } else {
                 "vi"
             };
-            let _ = yard_settings::write_value(
+            yard_settings::write_value(
                 cx,
                 "language",
                 "locale",
                 serde_json::Value::String(next.into()),
-            );
+            )
+            .detach();
         });
         Card::new()
             .id("app-menu-bar-tour-card")

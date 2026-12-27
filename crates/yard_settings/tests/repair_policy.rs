@@ -13,6 +13,19 @@ impl Drop for TempDir {
     }
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 fn repair<T: Settings + Serialize + schemars::JsonSchema>(
     cx: &mut TestAppContext,
     raw: &str,
@@ -26,7 +39,7 @@ fn repair<T: Settings + Serialize + schemars::JsonSchema>(
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("settings.json");
     std::fs::write(&path, raw).unwrap();
-    let result = cx.update(|cx| {
+    let task = cx.update(|cx| {
         yard_settings::init(cx);
         yard_settings::load(cx, path.clone());
         yard_settings::load_policies(cx, &policy::Source);
@@ -34,6 +47,7 @@ fn repair<T: Settings + Serialize + schemars::JsonSchema>(
         assert!(yard_settings::is_managed(cx, "theme", "mode"));
         yard_settings::repair_value(cx, "theme", None)
     });
+    let result = settle(cx, task);
     let bytes = std::fs::read(&path).unwrap();
     if matches!(result, WriteOutcome::Refused(_)) {
         assert_eq!(

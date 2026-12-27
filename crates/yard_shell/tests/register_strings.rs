@@ -68,7 +68,19 @@ fn extension_registers_strings_under_its_own_namespace(cx: &mut TestAppContext) 
         assert_eq!(t(cx, "notes.title").as_str(), "Notes");
     });
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        slot.borrow_mut().take().expect("task did not complete")
+    };
     assert_eq!(outcome, WriteOutcome::Written);
 
     cx.read(|cx| {

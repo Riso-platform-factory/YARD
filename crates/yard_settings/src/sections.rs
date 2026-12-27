@@ -1,11 +1,18 @@
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::{BoxFuture, Shared, select},
+};
 use gpui::{App, Global, Subscription, Task};
 use serde_json::{Map, Value};
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeSet,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
-use tracing::Instrument;
+use tracing::{Instrument, instrument::WithSubscriber};
 use yard_paths::{FileCheck, FileState, read_file_state};
 
 /// A section whose defaults provide every setting's initial value.
@@ -33,6 +40,7 @@ struct Store {
     check: Option<FileCheck>,
     path: Option<PathBuf>,
     watcher: Option<Task<()>>,
+    writes: WriteQueue,
     content: Map<String, Value>,
     loaded: bool,
     policies: Map<String, Value>,
@@ -44,7 +52,9 @@ impl Global for Store {}
 pub fn init(cx: &mut App) {
     let _group = tracing::info_span!("settings-init").entered();
     assert!(!cx.has_global::<Store>(), "yard_settings::init runs once");
+    let writes = WriteQueue::new(cx);
     cx.set_global(Store {
+        writes,
         entries: Vec::new(),
         check: None,
         path: None,
@@ -55,6 +65,184 @@ pub fn init(cx: &mut App) {
         policies_loaded: false,
     });
     tracing::debug!("store created");
+}
+
+type Signal<T = ()> = Shared<oneshot::Receiver<T>>;
+
+struct WriteQueue {
+    jobs: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
+    shutdown: Signal,
+    last: Option<Signal<crate::WriteOutcome>>,
+    failed: Rc<Cell<bool>>,
+    gate: Rc<RefCell<Option<Signal>>>,
+}
+
+impl WriteQueue {
+    fn new(cx: &mut App) -> Self {
+        let (jobs, mut requests) = mpsc::unbounded::<BoxFuture<'static, ()>>();
+        let worker = cx.background_executor().spawn(async move {
+            while let Some(request) = requests.next().await {
+                request.await;
+            }
+        });
+        let (quit, shutdown) = oneshot::channel();
+        let mut drain = Some((quit, worker));
+        cx.on_app_quit(move |cx| {
+            // GPUI holds the App borrow throughout final shutdown. Finish disk
+            // work even when foreground publication can no longer run.
+            cx.global::<Store>().writes.jobs.close_channel();
+            let drain = drain.take();
+            async move {
+                if let Some((quit, worker)) = drain {
+                    let _ = quit.send(());
+                    worker.await;
+                }
+            }
+        })
+        .detach();
+        Self {
+            jobs,
+            shutdown: shutdown.shared(),
+            last: None,
+            failed: Rc::default(),
+            gate: Rc::default(),
+        }
+    }
+
+    fn pending(&self) -> Option<Signal<crate::WriteOutcome>> {
+        self.last
+            .clone()
+            .filter(|last| last.clone().now_or_never().is_none())
+    }
+}
+
+/// Wait for publication and consume any I/O failure since the last completed drain.
+/// A timeout drops the future without clearing the failure.
+#[doc(hidden)]
+pub fn pending_writes(cx: &App) -> Option<impl Future<Output = bool> + use<>> {
+    let writes = &cx.try_global::<Store>()?.writes;
+    let last = writes.pending();
+    let failed = writes.failed.clone();
+    (last.is_some() || failed.get()).then_some(async move {
+        if let Some(last) = last {
+            let _ = last.await;
+        }
+        !failed.replace(false)
+    })
+}
+
+pub(crate) fn record_write_failure(cx: &App) {
+    cx.global::<Store>().writes.failed.set(true);
+}
+
+fn stopped_write(failed: &Cell<bool>) -> crate::WriteOutcome {
+    failed.set(true);
+    log::warn!("settings write could not finish because the queue stopped");
+    crate::WriteOutcome::Refused(crate::WriteRefusal::WriteFailed)
+}
+
+pub(crate) fn enqueue_write<R: Send + 'static>(
+    cx: &mut App,
+    span: tracing::Span,
+    work: impl FnOnce() -> R + Send + 'static,
+    complete: impl FnOnce(&mut App, R) -> crate::WriteOutcome + 'static,
+) -> Task<crate::WriteOutcome> {
+    let queue = &mut cx.global_mut::<Store>().writes;
+    let gate = queue.gate.borrow().clone();
+    let shutdown = queue.shutdown.clone();
+    let (send, result) = oneshot::channel();
+    let (reply, outcome) = oneshot::channel();
+    let outcome = outcome.shared();
+    let published = outcome.clone();
+    let failed = queue.failed.clone();
+    let disk = async move {
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
+        work()
+    }
+    .instrument(span.clone())
+    .with_current_subscriber();
+    if queue
+        .jobs
+        .unbounded_send(
+            async move {
+                let _ = send.send(disk.await);
+                // Start the next request only after the previous snapshot is live.
+                select(published, shutdown).await;
+            }
+            .boxed(),
+        )
+        .is_err()
+    {
+        return Task::ready(span.in_scope(|| stopped_write(&failed)));
+    }
+    queue.last = Some(outcome.clone());
+
+    let subscriber = tracing::dispatcher::get_default(Clone::clone);
+    let completion_span = span.clone();
+    let completion_failed = failed.clone();
+    cx.spawn(async move |cx| {
+        let saved = async move {
+            match result.await {
+                Ok(result) => cx.update(|cx| complete(cx, result)),
+                Err(_) => stopped_write(&completion_failed),
+            }
+        }
+        .instrument(completion_span)
+        .with_subscriber(subscriber)
+        .await;
+        let _ = reply.send(saved);
+    })
+    .detach();
+    cx.spawn(async move |_| {
+        outcome
+            .await
+            .unwrap_or_else(|_| span.in_scope(|| stopped_write(&failed)))
+    })
+}
+
+/// Holds writes submitted by a test until released or dropped.
+#[doc(hidden)]
+pub struct WriteGate {
+    slot: Rc<RefCell<Option<Signal>>>,
+    wait: Signal,
+    _release: oneshot::Sender<()>,
+}
+
+impl WriteGate {
+    pub fn release(self, _cx: &mut App) {
+        drop(self);
+    }
+}
+
+impl Drop for WriteGate {
+    fn drop(&mut self) {
+        // Dropping the sender also releases jobs that cloned this signal.
+        let mut slot = self.slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|current| current.ptr_eq(&self.wait))
+        {
+            *slot = None;
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn hold_writes(cx: &mut App) -> Option<WriteGate> {
+    if !cx.is_test() || !is_initialized(cx) {
+        return None;
+    }
+    let (send, wait) = oneshot::channel();
+    let wait = wait.shared();
+    let slot = cx.global::<Store>().writes.gate.clone();
+    *slot.borrow_mut() = Some(wait.clone());
+    Some(WriteGate {
+        slot,
+        wait,
+        _release: send,
+    })
 }
 
 /// Reads the user's settings file once, before sections are registered.
@@ -447,11 +635,15 @@ pub(crate) fn file_path(cx: &App) -> Option<PathBuf> {
 
 pub(crate) fn record_written_bytes(cx: &mut App, bytes: Vec<u8>) {
     cx.default_global::<WriteCount>().0 += 1;
+    record_snapshot(cx, FileState::Bytes(bytes));
+}
+
+pub(crate) fn record_snapshot(cx: &mut App, state: FileState) {
     cx.global_mut::<Store>()
         .check
         .as_mut()
         .expect("the settings file is loaded before a write")
-        .set_baseline(FileState::Bytes(bytes));
+        .set_baseline(state);
 }
 
 #[allow(dead_code, reason = "used by the write part while it is in dev")]
@@ -496,6 +688,10 @@ pub fn watch(cx: &mut App) {
                     .spawn(async move { read_file_state(&read_path) }.in_current_span())
                     .await;
                 cx.update(|cx| {
+                    // A check can finish between rename and publication.
+                    if cx.global::<Store>().writes.pending().is_some() {
+                        return;
+                    }
                     let state = cx
                         .global_mut::<Store>()
                         .check

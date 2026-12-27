@@ -13,6 +13,7 @@ use std::{
     path::Path,
     rc::Rc,
 };
+use tracing::Instrument;
 use yard_i18n::{t, t_with, try_t};
 use yard_settings::{DescribedSection, WriteOutcome, WriteRefusal};
 use yard_shell::Extension;
@@ -160,6 +161,12 @@ struct PublishedInput {
     is_null: bool,
 }
 
+#[derive(Default)]
+struct PendingWrites {
+    latest: usize,
+    remaining: usize,
+}
+
 /// The settings editor modal opened by [`Open`].
 ///
 /// Element IDs and GPUI debug selectors use the same names.
@@ -191,6 +198,7 @@ pub struct SettingsEditor {
     field_values: HashMap<String, Value>,
     inputs: HashMap<Rc<str>, FieldInput>,
     errors: HashMap<Rc<str>, FieldError>,
+    pending_writes: HashMap<String, PendingWrites>,
     _locale_subscription: Subscription,
     _theme_subscription: Subscription,
     _observe: Vec<Subscription>,
@@ -262,6 +270,7 @@ impl SettingsEditor {
             field_values: HashMap::new(),
             inputs: HashMap::new(),
             errors: HashMap::new(),
+            pending_writes: HashMap::new(),
             _observe: observe,
             _locale_subscription: locale_subscription,
             _theme_subscription: theme_subscription,
@@ -357,7 +366,10 @@ impl SettingsEditor {
         };
         let text = input.input.read(cx).text();
         let clearing = input.control.nullable && text.is_empty() && !input.published.is_null;
-        if text == input.published.text && !clearing {
+        if text == input.published.text
+            && !clearing
+            && !self.pending_writes.contains_key(&input_key)
+        {
             if matches!(
                 self.errors.get(input_key.as_str()),
                 Some(FieldError::Write(WriteRefusal::Invalid(_)))
@@ -367,7 +379,8 @@ impl SettingsEditor {
             }
             return;
         }
-        let _group = tracing::info_span!("settings-editor-change", section, field).entered();
+        let span = tracing::info_span!("settings-editor-change", section, field);
+        let _group = span.enter();
         let value = if clearing {
             Ok(None)
         } else {
@@ -378,8 +391,9 @@ impl SettingsEditor {
         };
         match value {
             Ok(value) => {
-                let outcome = save(section, field, value, cx);
-                self.record_outcome(&input_key, outcome, cx);
+                let task = save(section, field, value, cx);
+                drop(_group);
+                self.await_write(input_key, task, span, cx, |_, _, _| {});
             }
             Err(reason) => {
                 tracing::info!(?reason, "refused");
@@ -412,7 +426,76 @@ impl SettingsEditor {
         cx.notify();
     }
 
-    fn record_outcome(&mut self, field: &str, outcome: WriteOutcome, cx: &mut Context<Self>) {
+    fn await_write(
+        &mut self,
+        key: String,
+        task: gpui::Task<WriteOutcome>,
+        span: tracing::Span,
+        cx: &mut Context<Self>,
+        finish: impl FnOnce(&mut Self, WriteOutcome, &mut Context<Self>) + 'static,
+    ) {
+        let pending = self.pending_writes.entry(key.clone()).or_default();
+        pending.latest += 1;
+        pending.remaining += 1;
+        let token = pending.latest;
+        cx.spawn(async move |view, cx| {
+            async move {
+                let outcome = task.await;
+                let _ = view.update(cx, |this, cx| {
+                    this.record_outcome(&key, token, outcome, cx);
+                    finish(this, outcome, cx);
+                });
+            }
+            .instrument(span)
+            .await
+        })
+        .detach();
+    }
+
+    fn reset_field(
+        &mut self,
+        section: &'static str,
+        field: &str,
+        task: gpui::Task<WriteOutcome>,
+        cx: &mut Context<Self>,
+    ) {
+        let field = field.to_owned();
+        self.await_write(
+            format!("{section}.{field}"),
+            task,
+            tracing::Span::none(),
+            cx,
+            move |this, outcome, cx| {
+                if !matches!(outcome, WriteOutcome::Refused(_)) {
+                    this.discard_field_draft(section, &field, cx);
+                    this.announce_reset(section, &field);
+                    this.pending_focus = Some(format!("field:{section}.{field}"));
+                }
+            },
+        );
+    }
+
+    fn record_outcome(
+        &mut self,
+        field: &str,
+        token: usize,
+        outcome: WriteOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self
+            .pending_writes
+            .get_mut(field)
+            .expect("write registered before completion");
+        let latest = token == pending.latest;
+        pending.remaining -= 1;
+        if pending.remaining == 0 {
+            self.pending_writes.remove(field);
+        }
+        // Scalar drafts supersede one another. Structured edits to the same
+        // field can target different items, each with its own finish callback.
+        if !latest && self.inputs.contains_key(field) {
+            return;
+        }
         if let WriteOutcome::Refused(reason) = outcome {
             tracing::info!(?reason, "refused");
             self.show_error(field, FieldError::Write(reason), cx);
@@ -575,12 +658,11 @@ impl SettingsEditor {
         let change = {
             let field = field.clone();
             move |value, cx: &mut App| {
-                let _group =
-                    tracing::info_span!("settings-editor-change", section = key, field = %field)
-                        .entered();
-                let outcome = save(key, &field, value, cx);
+                let span =
+                    tracing::info_span!("settings-editor-change", section = key, field = %field);
+                let task = span.in_scope(|| save(key, &field, value, cx));
                 let _ = view.update(cx, |this, cx| {
-                    this.record_outcome(&format!("{key}.{field}"), outcome, cx)
+                    this.await_write(format!("{key}.{field}"), task, span, cx, |_, _, _| {});
                 });
             }
         };
@@ -784,15 +866,9 @@ impl SettingsEditor {
                         let view = cx.weak_entity();
                         let field = field.clone();
                         move |_, cx| {
-                            let outcome = save(key, &field, None, cx);
+                            let task = save(key, &field, None, cx);
                             let _ = view.update(cx, |this, cx| {
-                                let accepted = !matches!(outcome, WriteOutcome::Refused(_));
-                                this.record_outcome(&format!("{key}.{field}"), outcome, cx);
-                                if accepted {
-                                    this.discard_field_draft(key, &field, cx);
-                                    this.announce_reset(key, &field);
-                                }
-                                this.pending_focus = Some(format!("field:{key}.{field}"));
+                                this.reset_field(key, &field, task, cx);
                             });
                         }
                     }),
@@ -1075,7 +1151,12 @@ fn default_choice_label(options: &[String], cx: &App) -> SharedString {
         .expect("finite option list")
 }
 
-fn save(section: &str, field: &str, value: Option<Value>, cx: &mut App) -> WriteOutcome {
+fn save(
+    section: &str,
+    field: &str,
+    value: Option<Value>,
+    cx: &mut App,
+) -> gpui::Task<WriteOutcome> {
     match value {
         Some(value) => yard_settings::write_value(cx, section, field, value),
         None => yard_settings::reset_value(cx, section, field),

@@ -1,13 +1,16 @@
-use gpui::TestAppContext;
+use gpui::{Task, TestAppContext};
 use serde_json::json;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
-        Mutex,
+        Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    thread::{self, ThreadId},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_settings::{Settings, get, init, load, register, write};
@@ -72,8 +75,9 @@ struct Captured {
     next_id: u64,
     next_seq: u64,
     spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
+    entered: Vec<(ThreadId, Vec<u64>)>,
     entered_groups: BTreeSet<u64>,
+    file_writes: Vec<Option<u64>>,
     groups: Vec<Group>,
     events: Vec<Event>,
     diagnostics: Vec<Diagnostic>,
@@ -88,6 +92,7 @@ impl Captured {
             spans: BTreeMap::new(),
             entered: Vec::new(),
             entered_groups: BTreeSet::new(),
+            file_writes: Vec::new(),
             groups: Vec::new(),
             events: Vec::new(),
             diagnostics: Vec::new(),
@@ -101,7 +106,11 @@ impl Captured {
     }
 
     fn current_settings_group(&self) -> Option<u64> {
+        let tid = thread::current().id();
         self.entered
+            .iter()
+            .find(|(id, _)| *id == tid)
+            .map(|(_, stack)| stack)?
             .iter()
             .rev()
             .copied()
@@ -109,7 +118,25 @@ impl Captured {
     }
 }
 
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
+
+fn trace_lock() -> MutexGuard<'static, ()> {
+    TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn settle<T: 'static>(cx: &mut TestAppContext, task: Task<T>) -> T {
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
 
 #[ctor::ctor(unsafe)]
 fn install_logger() {
@@ -204,6 +231,13 @@ impl tracing::Subscriber for Trace {
         captured.raw.push(format!("{} {fields:?}", metadata.name()));
         let id = captured.next_id;
         captured.next_id += 1;
+        if metadata.name() == "file-write" {
+            let parent = attributes
+                .parent()
+                .map(tracing::span::Id::into_u64)
+                .or_else(|| captured.current_settings_group());
+            captured.file_writes.push(parent);
+        }
         if target.starts_with("yard_settings") {
             let seq = captured.next_sequence();
             let parent = captured.current_settings_group();
@@ -254,11 +288,24 @@ impl tracing::Subscriber for Trace {
         if captured.spans[&id].starts_with("yard_settings") {
             captured.entered_groups.insert(id);
         }
-        captured.entered.push(id);
+        let tid = thread::current().id();
+        if let Some((_, stack)) = captured.entered.iter_mut().find(|(id, _)| *id == tid) {
+            stack.push(id);
+        } else {
+            captured.entered.push((tid, vec![id]));
+        }
     }
 
     fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(CAPTURED.lock().unwrap().entered.pop(), Some(id.into_u64()));
+        let tid = thread::current().id();
+        let popped = CAPTURED
+            .lock()
+            .unwrap()
+            .entered
+            .iter_mut()
+            .find(|(id, _)| *id == tid)
+            .and_then(|(_, stack)| stack.pop());
+        assert_eq!(popped, Some(id.into_u64()));
     }
 }
 
@@ -449,6 +496,7 @@ fn assert_diagnostic_reason(
 // Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
     let temp = TempDir::new();
 
     tracing::subscriber::with_default(Trace, || {
@@ -474,14 +522,21 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
             )
         };
 
-        // A write opens `settings-write{section, field}` around `written{path}` and
-        // the `settings-reload` of the new content, with its `changed` lines.
-        cx.update(|cx| write::<First>(cx, "size", json!(4)));
+        // A write opens `settings-write{section, field}` around `file-write`, `written{path}`,
+        // and the `settings-reload` of the new content, with its `changed` lines.
+        let file_writes_cursor = CAPTURED.lock().unwrap().file_writes.len();
+        let task = cx.update(|cx| write::<First>(cx, "size", json!(4)));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<First>(cx).size, 4));
         {
             let captured = CAPTURED.lock().unwrap();
             let groups = groups_since(&captured, groups_cursor, 2);
             assert_write_group(&groups[0], &captured.entered_groups, "first", "size");
+            assert_eq!(
+                &captured.file_writes[file_writes_cursor..],
+                &[Some(groups[0].id)],
+                "file-write must stay nested inside settings-write across the async work"
+            );
             assert_reload_group(&groups[1], &captured.entered_groups, &path, groups[0].id);
             let events = events_since(&captured, events_cursor, 3);
             assert_written_event(events[0], groups[0].id, &path);
@@ -498,7 +553,8 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
         }
 
         // The same value logs `unchanged`: no `written`, no reload, no diagnostic.
-        cx.update(|cx| write::<First>(cx, "size", json!(4)));
+        let task = cx.update(|cx| write::<First>(cx, "size", json!(4)));
+        let _ = settle(cx, task);
         {
             let captured = CAPTURED.lock().unwrap();
             let groups = groups_since(&captured, groups_cursor, 1);
@@ -513,7 +569,8 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
 
         // A file that cannot be read warns inside the write's group.
         fs::write(&path, r#"{"first": "#).unwrap();
-        cx.update(|cx| write::<First>(cx, "size", json!(9)));
+        let task = cx.update(|cx| write::<First>(cx, "size", json!(9)));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<First>(cx).size, 4));
         {
             let captured = CAPTURED.lock().unwrap();
@@ -534,7 +591,8 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
 
         // A section that is not a JSON object warns the same way.
         fs::write(&path, r#"{"first": 42, "b": 1}"#).unwrap();
-        cx.update(|cx| write::<First>(cx, "size", json!(9)));
+        let task = cx.update(|cx| write::<First>(cx, "size", json!(9)));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<First>(cx).size, 4));
         {
             let captured = CAPTURED.lock().unwrap();
@@ -555,7 +613,8 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
 
         // A value of the wrong type is the code's mistake: an ERROR.
         fs::write(&path, r#"{"first": {"size": 4, "greeting": "hi"}, "b": 1}"#).unwrap();
-        cx.update(|cx| write::<First>(cx, "size", json!("big")));
+        let task = cx.update(|cx| write::<First>(cx, "size", json!("big")));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<First>(cx).size, 4));
         {
             let captured = CAPTURED.lock().unwrap();
@@ -575,7 +634,8 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
         }
 
         // A field that is not one of the section's.
-        cx.update(|cx| write::<First>(cx, "nope", json!(1)));
+        let task = cx.update(|cx| write::<First>(cx, "nope", json!(1)));
+        let _ = settle(cx, task);
         {
             let captured = CAPTURED.lock().unwrap();
             let groups = groups_since(&captured, groups_cursor, 1);
@@ -594,7 +654,8 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
         }
 
         // A section that is not registered.
-        cx.update(|cx| write::<Second>(cx, "label", json!("x")));
+        let task = cx.update(|cx| write::<Second>(cx, "label", json!("x")));
+        let _ = settle(cx, task);
         {
             let captured = CAPTURED.lock().unwrap();
             let groups = groups_since(&captured, groups_cursor, 1);
@@ -648,7 +709,19 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
             events_cursor = captured.events.len();
             diagnostics_cursor = captured.diagnostics.len();
         }
-        app.update(|cx| write::<First>(cx, "size", json!(8)));
+        let task = app.update(|cx| write::<First>(cx, "size", json!(8)));
+        {
+            let slot = Rc::new(RefCell::new(None));
+            let out = slot.clone();
+            app.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            app.run_until_parked();
+            let _ = slot.borrow_mut().take().expect("task did not complete");
+        }
         app.read(|cx| assert_eq!(get::<First>(cx).size, 7));
         {
             let captured = CAPTURED.lock().unwrap();
@@ -686,19 +759,46 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
             fs::create_dir(target.parent().unwrap()).unwrap();
             fs::rename(&path, &target).unwrap();
             symlink(&target, &path).unwrap();
-            let cursor = CAPTURED.lock().unwrap().raw.len();
-            cx.update(|cx| write::<First>(cx, "size", json!(13)));
+            let (cursor, file_writes_cursor, groups_before_link) = {
+                let captured = CAPTURED.lock().unwrap();
+                (
+                    captured.raw.len(),
+                    captured.file_writes.len(),
+                    captured.groups.len(),
+                )
+            };
+            let task = cx.update(|cx| write::<First>(cx, "size", json!(13)));
+            let _ = settle(cx, task);
             assert!(path.is_symlink());
             let updated: serde_json::Value =
                 serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
             assert_eq!(updated["first"]["size"], 13);
-            cx.update(|cx| yard_settings::reset::<First>(cx, "size"));
+            let task = cx.update(|cx| yard_settings::reset::<First>(cx, "size"));
+            let _ = settle(cx, task);
             cx.read(|cx| assert_eq!(get::<First>(cx).size, First::default().size));
+            // Verify settings-write and settings-reset stayed open around file-write across the async work.
+            {
+                let captured = CAPTURED.lock().unwrap();
+                let write_group = captured.groups[groups_before_link..]
+                    .iter()
+                    .find(|g| g.name == "settings-write")
+                    .expect("settings-write group must open");
+                let reset_group = captured.groups[groups_before_link..]
+                    .iter()
+                    .find(|g| g.name == "settings-reset")
+                    .expect("settings-reset group must open");
+                assert_eq!(
+                    &captured.file_writes[file_writes_cursor..],
+                    &[Some(write_group.id), Some(reset_group.id)],
+                    "file-write must stay nested inside settings-write and settings-reset across the async work"
+                );
+            }
             // A failed write through a resolvable link must also keep the
             // target out of diagnostic messages.
             fs::write(&target, b"{").unwrap();
             let before_warning = CAPTURED.lock().unwrap().diagnostics.len();
-            cx.update(|cx| write::<First>(cx, "size", json!(15)));
+            let task = cx.update(|cx| write::<First>(cx, "size", json!(15)));
+            let _ = settle(cx, task);
             let raw = {
                 let captured = CAPTURED.lock().unwrap();
                 assert_eq!(
@@ -728,10 +828,14 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
                 events_cursor = captured.events.len();
                 diagnostics_cursor = captured.diagnostics.len();
             }
-            cx.update(|cx| {
-                write::<First>(cx, "greeting", json!(secret));
-                yard_settings::reset::<First>(cx, "greeting");
+            let (write_task, reset_task) = cx.update(|cx| {
+                (
+                    write::<First>(cx, "greeting", json!(secret)),
+                    yard_settings::reset::<First>(cx, "greeting"),
+                )
             });
+            let _ = settle(cx, write_task);
+            let _ = settle(cx, reset_task);
             let captured = CAPTURED.lock().unwrap();
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 2);
             let groups = groups_since(&captured, groups_cursor, 2);
@@ -748,11 +852,27 @@ fn write_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppCont
                 assert!(!rendered.contains(private), "{rendered}");
             }
         }
+        cx.quit();
+        let (groups, diagnostics) = {
+            let captured = CAPTURED.lock().unwrap();
+            (captured.groups.len(), captured.diagnostics.len())
+        };
+        let task = cx.update(|cx| write::<First>(cx, "size", json!(22)));
+        assert_eq!(
+            settle(cx, task),
+            yard_settings::WriteOutcome::Refused(yard_settings::WriteRefusal::WriteFailed)
+        );
+        let captured = CAPTURED.lock().unwrap();
+        let group = &groups_since(&captured, groups, 1)[0];
+        assert_write_group(group, &captured.entered_groups, "first", "size");
+        let warning = &diagnostics_since(&captured, diagnostics, 1)[0];
+        assert_eq!(warning.level, log::Level::Warn);
+        assert_eq!(warning.group, Some(group.id));
     });
 
     let captured = CAPTURED.lock().unwrap();
     assert!(
-        captured.entered.is_empty(),
+        captured.entered.iter().all(|(_, stack)| stack.is_empty()),
         "spans still entered: {:?}",
         captured.entered
     );

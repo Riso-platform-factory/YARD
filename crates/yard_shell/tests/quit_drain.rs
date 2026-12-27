@@ -76,6 +76,41 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
+#[gpui::test]
+fn quit_waits_for_settings_even_without_a_window(cx: &mut TestAppContext) {
+    use yard_i18n::LanguageSettings;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let finished = Rc::new(Cell::new(false));
+    let done = finished.clone();
+    let gate = cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, path.clone());
+        yard_settings::register::<LanguageSettings>(cx);
+        let gate = yard_settings::hold_writes(cx).unwrap();
+        drop(yard_settings::write::<LanguageSettings>(
+            cx,
+            "locale",
+            json!("vi"),
+        ));
+        shell::prepare_to_quit(cx, move |cx| {
+            assert_eq!(read_json(&path)["language"]["locale"], "vi");
+            assert_eq!(
+                yard_settings::get::<LanguageSettings>(cx).locale.as_deref(),
+                Some("vi")
+            );
+            done.set(true);
+        });
+        gate
+    });
+    cx.run_until_parked();
+    assert!(!finished.get());
+    cx.update(|cx| gate.release(cx));
+    cx.run_until_parked();
+    assert!(finished.get());
+}
+
 // 7. A debounced session change made just before Quit is written before `finish` runs.
 #[gpui::test]
 fn debounced_session_change_is_written_before_finish_runs(cx: &mut TestAppContext) {
@@ -233,4 +268,74 @@ fn shutdown_fallback_retries_a_vetoed_quit_and_changes_after_capture(cx: &mut Te
             "shutdown must retry the unsaved version (veto={veto})"
         );
     }
+}
+
+#[gpui::test]
+fn failed_settings_write_stops_quit_even_before_a_later_success(cx: &mut TestAppContext) {
+    use yard_i18n::LanguageSettings;
+    for later_success in [false, true] {
+        let app = cx.new_app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        app.update(|cx| {
+            yard_settings::init(cx);
+            yard_settings::load(cx, path.clone());
+            yard_settings::register::<LanguageSettings>(cx);
+            fs::write(&path, "{").unwrap();
+            yard_settings::write::<LanguageSettings>(cx, "locale", json!("vi")).detach();
+        });
+        if later_success {
+            app.run_until_parked();
+            fs::write(&path, "{}").unwrap();
+            app.update(|cx| {
+                yard_settings::write::<LanguageSettings>(cx, "locale", json!("en")).detach()
+            });
+            app.run_until_parked();
+            assert_eq!(read_json(&path)["language"]["locale"], "en");
+        }
+        app.update(|cx| shell::prepare_to_quit(cx, move |_| done.set(true)));
+        app.run_until_parked();
+        assert!(!finished.get(), "an I/O failure must stop the drain");
+        let retry = finished.clone();
+        app.update(|cx| shell::prepare_to_quit(cx, move |_| retry.set(true)));
+        app.run_until_parked();
+        assert!(finished.get(), "the next drain starts with a clean result");
+    }
+}
+
+#[gpui::test]
+fn managed_settings_refusal_does_not_stop_quit(cx: &mut TestAppContext) {
+    use futures::FutureExt as _;
+    struct Policy;
+    impl yard_settings::PolicySource for Policy {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+        fn read(&self) -> yard_settings::PolicyRead {
+            yard_settings::PolicyRead::Loaded([("ThemeMode".into(), json!("dark"))].into())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let finished = Rc::new(Cell::new(false));
+    let done = finished.clone();
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, dir.path().join("settings.json"));
+        yard_settings::load_policies(cx, &Policy);
+        yard_ui::init(cx);
+        yard_ui::apply_theme_setting(cx);
+        yard_ui::describe_theme_settings(cx);
+        let result = yard_settings::write_value(cx, "theme", "mode", json!("light"));
+        assert_eq!(
+            result.now_or_never(),
+            Some(yard_settings::WriteOutcome::Refused(
+                yard_settings::WriteRefusal::Managed
+            ))
+        );
+        shell::prepare_to_quit(cx, move |_| done.set(true));
+    });
+    cx.run_until_parked();
+    assert!(finished.get());
 }

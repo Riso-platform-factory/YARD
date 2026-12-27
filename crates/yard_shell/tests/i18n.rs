@@ -7,6 +7,7 @@
 //! via `yard_i18n` `translated` trace events during tab bar render plus the
 //! resolved catalog text.
 
+use futures::FutureExt as _;
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
     GlyphId, IntoElement, LineLayout, Modifiers, NoopTextSystem, Pixels, PlatformTextSystem,
@@ -20,7 +21,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -31,7 +32,6 @@ use yard_shell as shell;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOG_INIT: Once = Once::new();
 static I18N_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 struct I18nWarnings;
@@ -53,11 +53,13 @@ impl log::Log for I18nWarnings {
     fn flush(&self) {}
 }
 
+#[ctor::ctor(unsafe)]
+fn install_logger() {
+    log::set_logger(&I18nWarnings).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+}
+
 fn lock() -> MutexGuard<'static, ()> {
-    LOG_INIT.call_once(|| {
-        log::set_logger(&I18nWarnings).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
-    });
     let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     I18N_WARNINGS
         .lock()
@@ -338,9 +340,9 @@ fn open_shell(cx: &mut TestAppContext) -> WindowHandle<shell::Shell> {
 }
 
 fn set_locale(cx: &mut TestAppContext, tag: &str) {
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
-    assert_eq!(outcome, WriteOutcome::Written);
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
     cx.run_until_parked();
+    assert_eq!(task.now_or_never(), Some(WriteOutcome::Written));
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));
 }
 

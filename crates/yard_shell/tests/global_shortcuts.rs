@@ -759,13 +759,15 @@ fn extension_state_teardown_and_settings_reregister_release_old_first_and_leave_
         let last_error = last_error.clone();
         let setting_presses = setting_presses.clone();
         move |cx: &mut TestAppContext, value: serde_json::Value| {
-            cx.update(|cx| {
-                yard_settings::write::<QuickCaptureSettings>(cx, "global_shortcut", value);
+            let task = cx.update(|cx| {
+                let task =
+                    yard_settings::write::<QuickCaptureSettings>(cx, "global_shortcut", value);
                 // Release old registration first.
                 let previous = active_slot.borrow_mut().take();
                 drop(previous);
+                task
             });
-            cx.run_until_parked();
+            assert_eq!(resolve(task, cx), yard_settings::WriteOutcome::Written);
 
             let configured = cx.read(|cx| {
                 yard_settings::get::<QuickCaptureSettings>(cx)

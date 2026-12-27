@@ -493,6 +493,7 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
         //    inside it, and `theme chosen` inside the choice with
         //    field=light and mode=light.
         cx.update(|cx| choose_theme(cx, "One Light"));
+        cx.run_until_parked();
         {
             let captured = CAPTURED.lock().unwrap();
             assert_only_choice_groups(&captured, groups_cursor);
@@ -525,6 +526,7 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
         // 3. A name the list never offered: theme-choose{name=Solarized} alone,
         //    the ERROR inside it, and nothing written.
         cx.update(|cx| choose_theme(cx, "Solarized"));
+        cx.run_until_parked();
         {
             let captured = CAPTURED.lock().unwrap();
             let choose = choose_group(&captured, groups_cursor, "Solarized");
@@ -555,6 +557,7 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
         });
         (groups_cursor, events_cursor, diagnostics_cursor) = cursors(&CAPTURED.lock().unwrap());
         app.update(|cx| choose_theme(cx, "One Dark"));
+        app.run_until_parked();
         {
             let captured = CAPTURED.lock().unwrap();
             assert_only_choice_groups(&captured, groups_cursor);

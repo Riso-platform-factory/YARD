@@ -89,6 +89,19 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 #[gpui::test]
 fn a_relative_link_survives_a_typed_write_and_the_watcher_follows_a_retarget(
     cx: &mut TestAppContext,
@@ -97,11 +110,12 @@ fn a_relative_link_survives_a_typed_write_and_the_watcher_follows_a_retarget(
     seed(&files.target, 0o600);
     symlink("real/user.json", &files.settings).unwrap();
     files.load(cx);
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         watch(cx);
-        write::<Sample>(cx, "a", json!(2));
-        assert_eq!(get::<Sample>(cx).a, 2);
+        write::<Sample>(cx, "a", json!(2))
     });
+    let _ = settle(cx, task);
+    cx.read(|cx| assert_eq!(get::<Sample>(cx).a, 2));
     files.assert_target(json!({"x":{"a":2},"other":7}));
     assert_eq!(
         fs::read_link(&files.settings).unwrap(),
@@ -127,7 +141,8 @@ fn an_absolute_link_survives_a_reset(cx: &mut TestAppContext) {
     files.load(cx);
     // Only the target's directory can accept the temporary file.
     fs::set_permissions(&config, fs::Permissions::from_mode(0o555)).unwrap();
-    let outcome = cx.update(|cx| reset_value(cx, "x", "a"));
+    let task = cx.update(|cx| reset_value(cx, "x", "a"));
+    let outcome = settle(cx, task);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(outcome, WriteOutcome::Written);
     cx.read(|cx| assert_eq!(get::<Sample>(cx).a, 0));
@@ -143,7 +158,8 @@ fn a_chain_of_links_resolves_to_the_final_file(cx: &mut TestAppContext) {
     symlink("user.json", &middle).unwrap();
     symlink("real/middle", &files.settings).unwrap();
     files.load(cx);
-    cx.update(|cx| assert_eq!(write_value(cx, "x", "a", json!(3)), WriteOutcome::Written));
+    let task = cx.update(|cx| write_value(cx, "x", "a", json!(3)));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     files.assert_target(json!({"x":{"a":3},"other":7}));
     assert_eq!(fs::read_link(middle).unwrap(), Path::new("user.json"));
     assert_eq!(
@@ -157,13 +173,13 @@ fn a_regular_file_keeps_its_mode_on_write_and_reset(cx: &mut TestAppContext) {
     let files = Files::new();
     seed(&files.settings, 0o600);
     files.load(cx);
-    cx.update(|cx| {
-        assert_eq!(write_value(cx, "x", "a", json!(2)), WriteOutcome::Written);
-        assert_eq!(mode(&files.settings), 0o600);
-        fs::set_permissions(&files.settings, fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(reset_value(cx, "x", "a"), WriteOutcome::Written);
-        assert_eq!(mode(&files.settings), 0o640);
-    });
+    let task = cx.update(|cx| write_value(cx, "x", "a", json!(2)));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
+    assert_eq!(mode(&files.settings), 0o600);
+    fs::set_permissions(&files.settings, fs::Permissions::from_mode(0o640)).unwrap();
+    let task = cx.update(|cx| reset_value(cx, "x", "a"));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
+    assert_eq!(mode(&files.settings), 0o640);
 }
 
 #[gpui::test]
@@ -172,12 +188,16 @@ fn a_broken_link_refuses_both_reset_and_write(cx: &mut TestAppContext) {
     symlink("real/user.json", &files.settings).unwrap();
     files.load(cx);
     let failed = WriteOutcome::Refused(WriteRefusal::WriteFailed);
-    cx.update(|cx| {
-        let reset = reset_value(cx, "x", "a");
-        let write = write_value(cx, "x", "a", json!(2));
-        assert_eq!((reset, write), (failed, failed));
-        assert_eq!(get::<Sample>(cx).a, 0);
+    let (reset_task, write_task) = cx.update(|cx| {
+        (
+            reset_value(cx, "x", "a"),
+            write_value(cx, "x", "a", json!(2)),
+        )
     });
+    let reset = settle(cx, reset_task);
+    let write = settle(cx, write_task);
+    assert_eq!((reset, write), (failed, failed));
+    cx.read(|cx| assert_eq!(get::<Sample>(cx).a, 0));
     assert_eq!(
         fs::read_link(&files.settings).unwrap(),
         Path::new("real/user.json")

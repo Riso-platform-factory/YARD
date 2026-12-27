@@ -761,9 +761,9 @@ fn locked_rows_show_effective_values_localized_description_and_no_controls() {
                     json!(false)
                 )
             });
-            f.cx.update(|cx| {
-                yard_settings::write_value(cx, section, "enabled", json!(true));
-            });
+            let task =
+                f.cx.update(|cx| yard_settings::write_value(cx, section, "enabled", json!(true)));
+            assert_eq!(settle(&f.cx, task), WriteOutcome::Written);
             f.draw();
             f.click(reset);
             let saved: serde_json::Value =
@@ -778,18 +778,23 @@ fn refused_other_caller_and_external_file_reload_keep_policy_values_in_rows() {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = Fixture::new("en");
     let before = fs::read(&f.path).unwrap();
+
     for (section, field) in [("theme", "mode"), ("network", "proxy")] {
-        f.cx.update(|cx| {
+        let (write_task, reset_task) = f.cx.update(|cx| {
             assert!(yard_settings::is_managed(cx, section, field));
-            assert_eq!(
+            (
                 yard_settings::write_value(cx, section, field, json!("light")),
-                WriteOutcome::Refused(WriteRefusal::Managed)
-            );
-            assert_eq!(
                 yard_settings::reset_value(cx, section, field),
-                WriteOutcome::Refused(WriteRefusal::Managed)
-            );
+            )
         });
+        assert_eq!(
+            settle(&f.cx, write_task),
+            WriteOutcome::Refused(WriteRefusal::Managed)
+        );
+        assert_eq!(
+            settle(&f.cx, reset_task),
+            WriteOutcome::Refused(WriteRefusal::Managed)
+        );
     }
     assert_eq!(fs::read(&f.path).unwrap(), before);
     fs::write(
@@ -1175,17 +1180,22 @@ fn editor_logging_redacts_policy_inputs_over_twenty_runs() {
                 f.click(section);
                 f.lines();
             }
-            f.cx.update(|cx| {
-                assert_eq!(
-                    yard_settings::write_value(
-                        cx,
-                        "network",
-                        "proxy",
-                        json!("outside-value-canary")
-                    ),
-                    WriteOutcome::Refused(WriteRefusal::Managed)
-                );
+            let task = f.cx.update(|cx| {
+                yard_settings::write_value(cx, "network", "proxy", json!("outside-value-canary"))
             });
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            f.cx.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            f.cx.run_until_parked();
+            assert_eq!(
+                slot.borrow_mut().take().expect("task did not complete"),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
             fs::write(&f.path, r#"{"network":{"proxy":"outside-value-canary"}}"#).unwrap();
             f.cx.executor().advance_clock(Duration::from_secs(1));
             f.cx.run_until_parked();
@@ -1488,4 +1498,17 @@ fn managed_rows_expose_readable_values_on_every_system_in_vietnamese() {
             },
         ],
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

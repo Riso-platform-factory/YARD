@@ -131,7 +131,7 @@ A section only read by code, never shown to the user, uses `ext.register_setting
 - Read the current value with `yard_settings::get::<MySettings>(cx) -> &MySettings`.
 - Observe live changes with `yard_settings::observe::<MySettings>(cx, |cx| { ... })` (returns a `gpui::Subscription`).
 - A section can refuse a value before it is written by implementing `Settings::validate`, which returns a catalog key for the editor to show ([proxy-credentials](../development/proxy-credentials.md)).
-- Update a single field and write `settings.json` atomically with `yard_settings::write::<MySettings>(cx, "limit", serde_json::json!(20))`. `write` requires `T: Settings + serde::Serialize` and validates that the field exists in serialized `T::default()` and deserializes cleanly before writing (see [Settings](../settings.md#live-reload-and-programmatic-writes)).
+- Update a single field and write `settings.json` atomically with `yard_settings::write::<MySettings>(cx, "limit", serde_json::json!(20))`. `write` requires `T: Settings + serde::Serialize` and validates that the field exists in serialized `T::default()` and deserializes cleanly before writing. It returns a `gpui::Task<WriteOutcome>`: the write runs off the UI thread, and observers see the new value once it is saved (see [Settings](../settings.md#live-reload-and-programmatic-writes)).
 
 ## Saved State
 

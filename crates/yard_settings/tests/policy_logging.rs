@@ -816,35 +816,45 @@ fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
         });
 
         let snap = capture_scoped(|| {
-            assert_eq!(
-                app.update(|cx| write_value(
+            let task = app.update(|cx| {
+                write_value(
                     cx,
                     "network",
                     "proxy",
-                    json!(format!("http://{PLANTED_WRITE_PROXY_HOST}:3128"))
-                )),
-                WriteOutcome::Refused(WriteRefusal::Managed)
-            );
-            assert_eq!(
-                app.update(|cx| reset_value(cx, "network", "proxy")),
-                WriteOutcome::Refused(WriteRefusal::Managed)
-            );
-            assert_eq!(
-                app.update(|cx| write_value(cx, "theme", "mode", json!("light"))),
-                WriteOutcome::Refused(WriteRefusal::Managed)
-            );
-            assert_eq!(
-                app.update(|cx| reset_value(cx, "theme", "mode")),
-                WriteOutcome::Refused(WriteRefusal::Managed)
-            );
-            app.update(|cx| {
-                write::<NetworkSettings>(
-                    cx,
-                    "proxy",
-                    json!(format!("http://{PLANTED_TYPED_PROXY_HOST}:3128")),
-                );
-                reset::<NetworkSettings>(cx, "proxy");
+                    json!(format!("http://{PLANTED_WRITE_PROXY_HOST}:3128")),
+                )
             });
+            assert_eq!(
+                settle(&app, task),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
+            let task = app.update(|cx| reset_value(cx, "network", "proxy"));
+            assert_eq!(
+                settle(&app, task),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
+            let task = app.update(|cx| write_value(cx, "theme", "mode", json!("light")));
+            assert_eq!(
+                settle(&app, task),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
+            let task = app.update(|cx| reset_value(cx, "theme", "mode"));
+            assert_eq!(
+                settle(&app, task),
+                WriteOutcome::Refused(WriteRefusal::Managed)
+            );
+            let (write_task, reset_task) = app.update(|cx| {
+                (
+                    write::<NetworkSettings>(
+                        cx,
+                        "proxy",
+                        json!(format!("http://{PLANTED_TYPED_PROXY_HOST}:3128")),
+                    ),
+                    reset::<NetworkSettings>(cx, "proxy"),
+                )
+            });
+            let _ = settle(&app, write_task);
+            let _ = settle(&app, reset_task);
         });
 
         let write_group_ids: BTreeSet<u64> = snap
@@ -1130,4 +1140,17 @@ fn refused_policy_entries_warn_in_trace_and_diagnostic_log(cx: &mut TestAppConte
         ],
         "refused entries without lifecycle tracing",
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

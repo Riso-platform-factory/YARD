@@ -57,6 +57,7 @@ fn jsonc_hex_and_filename_work_beside_native_families(cx: &mut TestAppContext) {
         );
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Native Example"));
+    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_ui::active_theme(cx), "Native Example");
         expect_rgb(cx, "background", 0xeaeaea);
@@ -199,6 +200,7 @@ fn includes_overlay_remove_inherit_type_and_keep_the_one_light_base(cx: &mut Tes
         base
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Include Child"));
+    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_ui::active_theme(cx), "Include Child");
         expect_rgb(cx, "text", 0x304050);
@@ -269,6 +271,7 @@ fn unrelated_themes_field_is_ignored_at_top_level_and_in_include(cx: &mut TestAp
         expect_rgb(cx, "background", 0x314159);
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Includes Unrelated"));
+    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_ui::active_theme(cx), "Includes Unrelated");
         expect_rgb(cx, "background", 0x314159);
@@ -329,32 +332,52 @@ fn registered_colors_use_only_yard_colors_and_resolve_with_overrides(cx: &mut Te
         assert_eq!(color("future.unregistered", cx), None);
         assert_eq!(color("editor.drop", cx), None);
     });
-    cx.update(|cx| {
-        assert_eq!(
-            yard_settings::write_value(
-                cx,
-                "theme",
-                "color_customizations",
-                json!({
-                    "editor.badge": "#a1b2c3",
-                    "[Include Child]": {"editor.badge": "#c3b2a1"}
-                }),
-            ),
-            yard_settings::WriteOutcome::Written
-        );
+    let task = cx.update(|cx| {
+        yard_settings::write_value(
+            cx,
+            "theme",
+            "color_customizations",
+            json!({
+                "editor.badge": "#a1b2c3",
+                "[Include Child]": {"editor.badge": "#c3b2a1"}
+            }),
+        )
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        slot.borrow_mut().take().expect("task did not complete"),
+        yard_settings::WriteOutcome::Written
+    );
     cx.read(|cx| {
         expect_rgb(cx, "editor.badge", 0xc3b2a1);
         expect_rgb(cx, "editor.alias", 0xc3b2a1);
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Native Example"));
+    cx.run_until_parked();
     cx.read(|cx| expect_rgb(cx, "editor.badge", 0xa1b2c3));
+    let task =
+        cx.update(|cx| yard_settings::write_value(cx, "theme", "color_customizations", json!({})));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
     cx.update(|cx| {
-        assert_eq!(
-            yard_settings::write_value(cx, "theme", "color_customizations", json!({})),
-            yard_settings::WriteOutcome::Written
-        );
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
     });
+    cx.run_until_parked();
+    assert_eq!(
+        slot.borrow_mut().take().expect("task did not complete"),
+        yard_settings::WriteOutcome::Written
+    );
     cx.read(|cx| {
         expect_rgb(cx, "editor.badge", 0xabbccd);
         expect_rgb(cx, "future.badge", 0x070707);
@@ -409,6 +432,7 @@ fn appearance_and_contrast_of_each_type_drive_registered_defaults(cx: &mut TestA
             );
             yard_ui::choose_theme(cx, name);
         });
+        cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(yard_ui::active_theme(cx), name);
             expect_rgb(cx, "sample.tone", normal);
@@ -434,6 +458,7 @@ fn user_vscode_themes_shadow_a_bundled_theme_and_earlier_native_file(cx: &mut Te
         expect_rgb(cx, "background", 0x9abcde);
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Shared Sample"));
+    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_ui::active_theme(cx), "Shared Sample");
         expect_rgb(cx, "background", 0x222222);

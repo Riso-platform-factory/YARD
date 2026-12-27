@@ -63,6 +63,7 @@ fn theme_watcher_logs_reconciliation_and_one_snapshot_per_active_change(cx: &mut
         assert_eq!(group_count(trace, "color-snapshot"), 0);
     });
     cx.update(|cx| yard_ui::choose_theme(cx, "Logged Theme"));
+    cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_ui::active_theme(cx), "Logged Theme"));
 
     write("#284a6c");
@@ -158,6 +159,7 @@ fn unchanged_include_warning_is_only_logged_again_after_the_include_changes(
         write_child("#242424");
         tick(cx);
         cx.update(|cx| yard_ui::choose_theme(cx, "Child Warning"));
+        cx.run_until_parked();
         assert_eq!(warning_count(), 1);
         for (value, rgb_value) in [
             ("#252525", 0x252525),

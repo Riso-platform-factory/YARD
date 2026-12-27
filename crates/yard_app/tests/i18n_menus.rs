@@ -273,9 +273,9 @@ fn changing_language_setting_rebuilds_menus_in_new_language(cx: &mut TestAppCont
     });
 
     // Live change via `yard_settings::write_value`: `en` -> `vi`.
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
         let shown = cx.get_menus().expect("GPUI App stores the menus");
@@ -438,10 +438,10 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
     #[cfg(not(target_os = "macos"))]
     {
         run_test();
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| {
             let shown = cx.get_menus().expect("GPUI App stores the menus");
             let names: Vec<&str> = shown.iter().map(|menu| menu.name.as_ref()).collect();
@@ -458,10 +458,10 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
             run_test();
 
             trace.clear();
-            let outcome =
+            let task =
                 cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+            let outcome = settle(cx, task);
             assert_eq!(outcome, WriteOutcome::Written);
-            cx.run_until_parked();
 
             // GPUI's macOS platform identifies the OS Windows menu by literal `name == "Window"`,
             // so `Menu.name` must stay `"Window"` while sibling menus and items translate.
@@ -500,4 +500,17 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
             });
         });
     }
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

@@ -110,6 +110,7 @@ fn configured_extension_theme_is_ready_at_startup(cx: &mut TestAppContext) {
             );
         }
         cx.update(|cx| yard_ui::choose_theme(cx, "Extension Light"));
+        cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(active_theme(cx), "Extension Light");
             expect(cx, "background", 0x789abc);

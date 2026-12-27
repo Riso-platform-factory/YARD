@@ -34,9 +34,22 @@ fn writing_show_done_through_settings_editor_hides_completed_tasks_live() {
         assert_titles_in_order(&mut app, &["Open task", "Completed task"]);
         let window = app.window;
 
-        let outcome = app
+        let task = app
             .cx
             .update(|cx| yard_settings::write_value(cx, "tasks", "show_done", json!(false)));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        app.cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        app.cx.run_until_parked();
+        let outcome = slot
+            .borrow_mut()
+            .take()
+            .expect("settings write task did not complete");
         assert_eq!(outcome, yard_settings::WriteOutcome::Written);
         app.wait_until(
             "completed tasks disappear after the Settings write",

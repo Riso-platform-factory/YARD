@@ -60,11 +60,25 @@ impl Drop for Fixture {
     }
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 #[gpui::test]
 fn rejected_value_returns_reason_and_preserves_file_bytes(cx: &mut TestAppContext) {
     let before = b"{ \"checked\": { \"sibling\": true }, \"unrelated\": [1, 2] }\n";
     let f = Fixture::new(before, cx);
-    let result = cx.update(|cx| write_value(cx, "checked", "blocked", json!(true)));
+    let task = cx.update(|cx| write_value(cx, "checked", "blocked", json!(true)));
+    let result = settle(cx, task);
     assert_eq!(result, WriteOutcome::Refused(WriteRefusal::Invalid(REASON)));
     assert_eq!(fs::read(&f.0).unwrap(), before);
     cx.read(|cx| {
@@ -78,18 +92,14 @@ fn invalid_saved_value_loads_and_reset_bypasses_validation(cx: &mut TestAppConte
     let f = Fixture::new(br#"{"checked":{"blocked":true,"sibling":true}}"#, cx);
     cx.read(|cx| assert!(get::<Checked>(cx).blocked));
     // Reset a sibling while the section remains invalid: reset must not validate.
-    assert_eq!(
-        cx.update(|cx| reset_value(cx, "checked", "sibling")),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| reset_value(cx, "checked", "sibling"));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     cx.read(|cx| {
         assert!(get::<Checked>(cx).blocked);
         assert!(!get::<Checked>(cx).sibling);
     });
-    assert_eq!(
-        cx.update(|cx| reset_value(cx, "checked", "blocked")),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| reset_value(cx, "checked", "blocked"));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     cx.read(|cx| assert!(!get::<Checked>(cx).blocked));
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&f.0).unwrap()).unwrap();
     assert!(saved.get("checked").is_none());
@@ -98,14 +108,10 @@ fn invalid_saved_value_loads_and_reset_bypasses_validation(cx: &mut TestAppConte
 #[gpui::test]
 fn section_without_validate_writes_as_before(cx: &mut TestAppContext) {
     let f = Fixture::new(b"{}\n", cx);
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "plain", "enabled", json!(true))),
-        WriteOutcome::Written
-    );
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "plain", "enabled", json!(true))),
-        WriteOutcome::Unchanged
-    );
+    let task = cx.update(|cx| write_value(cx, "plain", "enabled", json!(true)));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
+    let task = cx.update(|cx| write_value(cx, "plain", "enabled", json!(true)));
+    assert_eq!(settle(cx, task), WriteOutcome::Unchanged);
     cx.read(|cx| assert!(get::<Plain>(cx).enabled));
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&f.0).unwrap()).unwrap();
     assert_eq!(saved["plain"]["enabled"], json!(true));

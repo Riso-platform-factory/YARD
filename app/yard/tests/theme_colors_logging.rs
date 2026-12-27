@@ -173,6 +173,7 @@ fn disabled_extension_leaves_its_customization_in_settings_and_warns_once(cx: &m
 
         cx.read(|cx| assert_eq!(color("disabled.badge", cx), None));
         cx.update(|cx| yard_ui::choose_theme(cx, "One Light"));
+        cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(yard_ui::active_theme(cx), "One Light");
             assert_eq!(color("disabled.badge", cx), None);

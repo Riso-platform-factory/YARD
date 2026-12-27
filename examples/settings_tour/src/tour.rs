@@ -158,7 +158,8 @@ impl Render for Card {
                                             cx,
                                             "size",
                                             serde_json::json!(size + 1),
-                                        );
+                                        )
+                                        .detach();
                                     },
                                 ))
                                 .into_any_element(),
@@ -192,7 +193,8 @@ impl Render for Card {
                                                 cx,
                                                 "size",
                                                 serde_json::json!("big"),
-                                            );
+                                            )
+                                            .detach();
                                         },
                                     ))
                                     .into_any_element(),

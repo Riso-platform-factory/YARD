@@ -239,7 +239,7 @@ fn language_button(
 ) -> impl IntoElement {
     CardScroll::focus_target(div().debug_selector(move || id.into()).child(
         Button::new(id, label).on_click(move |_, cx| {
-            yard_settings::write::<LanguageSettings>(cx, "locale", locale.into());
+            yard_settings::write::<LanguageSettings>(cx, "locale", locale.into()).detach();
         }),
     ))
 }

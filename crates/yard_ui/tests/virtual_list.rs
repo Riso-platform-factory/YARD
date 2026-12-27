@@ -1231,10 +1231,21 @@ fn empty_list_shows_localized_message_in_en_and_vi_and_supports_custom_text(
     );
 
     // Switch locale to Vietnamese: empty text updates dynamically.
-    let outcome =
+    let task =
         visual.update(|_, cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        visual.update(|_, cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        visual.run_until_parked();
+        slot.borrow_mut().take().expect("task did not complete")
+    };
     assert_eq!(outcome, WriteOutcome::Written);
-    visual.run_until_parked();
     let expected_vi = visual.read(|cx| {
         assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
         yard_i18n::t(cx, "yard_ui.no_items")

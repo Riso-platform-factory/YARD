@@ -154,9 +154,21 @@ fn search_placeholder_updates_when_language_changes_while_page_is_open() {
         ("vi", "Tìm cài đặt", "Search settings"),
         ("en", "Search settings", "Tìm cài đặt"),
     ] {
-        let outcome = f.visual.update(|_, cx| {
+        let task = f.visual.update(|_, cx| {
             yard_settings::write_value(cx, "language", "locale", serde_json::json!(locale))
         });
+        let outcome = {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            f.visual.update(|_, cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            f.visual.run_until_parked();
+            slot.borrow_mut().take().expect("task did not complete")
+        };
         assert_eq!(outcome, yard_settings::WriteOutcome::Written);
         f.draw();
         assert_eq!(f.visual.read(yard_shell::open_pages), pages);

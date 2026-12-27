@@ -1549,15 +1549,19 @@ fn windows_overlay_colors_follow_named_theme_roles_and_system_contrast_seam(
     );
 
     // Apply a custom palette override for the named theme roles.
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         yard_settings::write_value(
             cx,
             "theme",
             "color_customizations",
             serde_json::json!({"text": "#123456", "element_background": "#654321"}),
-        );
+        )
     });
     cx.run_until_parked();
+    assert_eq!(
+        task.now_or_never(),
+        Some(yard_settings::WriteOutcome::Written)
+    );
 
     let custom_roles = cx.read(|cx| resolve_overlay_colors(cx, false, system_contrast));
     assert_eq!(custom_roles.0, hsla_to_rgba_bytes(rgb(0x123456).into()));
@@ -1697,11 +1701,15 @@ fn macos_tile_colors_follow_named_theme_roles_and_system_contrast_seam(cx: &mut 
         }]}"##,
     )
     .unwrap();
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         assert_eq!(yard_ui::load_user_themes(cx, &themes_dir), 1);
-        yard_settings::write_value(cx, "theme", "dark", serde_json::json!("Custom Tile"));
+        yard_settings::write_value(cx, "theme", "dark", serde_json::json!("Custom Tile"))
     });
     cx.run_until_parked();
+    assert_eq!(
+        task.now_or_never(),
+        Some(yard_settings::WriteOutcome::Written)
+    );
 
     let custom_theme_tile = cx.read(|cx| resolve_tile_colors(cx, false, system_contrast));
     assert_eq!(
@@ -1720,15 +1728,19 @@ fn macos_tile_colors_follow_named_theme_roles_and_system_contrast_seam(cx: &mut 
     assert_ne!(custom_theme_tile.error, default_tile.error);
 
     // User color_customizations overrides track and accent on top of the active theme.
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         yard_settings::write_value(
             cx,
             "theme",
             "color_customizations",
             serde_json::json!({"element_background": "#112233", "text_accent": "#44bbff"}),
-        );
+        )
     });
     cx.run_until_parked();
+    assert_eq!(
+        task.now_or_never(),
+        Some(yard_settings::WriteOutcome::Written)
+    );
 
     let customized_tile = cx.read(|cx| resolve_tile_colors(cx, false, system_contrast));
     assert_eq!(

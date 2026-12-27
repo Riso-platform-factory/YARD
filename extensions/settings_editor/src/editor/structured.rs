@@ -100,21 +100,8 @@ impl SettingsEditor {
             Operation::DraftItem => "add",
             Operation::Draft | Operation::DraftValue => "draft",
         };
-        let _group = tracing::info_span!("settings-editor-change", kind).entered();
-        let text = match &edit {
-            ScalarEdit::Text(text) => text.as_str(),
-            ScalarEdit::Value(_) => "",
-        };
-        let Some(value) = yard_settings::described_sections(cx)
-            .into_iter()
-            .find(|s| s.key == section)
-            .map(|s| s.value[field].clone())
-        else {
-            return;
-        };
-        let Some(mut value) = value.pointer(pointer).cloned() else {
-            return;
-        };
+        let span = tracing::info_span!("settings-editor-change", kind);
+        let _group = span.enter();
         let parsed = match &edit {
             ScalarEdit::Value(value) => Ok(value.clone()),
             ScalarEdit::Text(text) => parse_scalar(text, &schema),
@@ -127,66 +114,63 @@ impl SettingsEditor {
                 return;
             }
         };
-        let mut save_value = true;
         match operation {
-            Operation::At(_, _) => unreachable!("one collection target"),
-            Operation::Item(index) => {
-                if let Some(item) = value.as_array_mut().and_then(|items| items.get_mut(*index)) {
-                    *item = parsed.clone();
-                }
-            }
-            Operation::Value(key) => {
-                if let Some(item) = value.get_mut(key) {
-                    *item = parsed.clone();
-                }
-            }
-            Operation::Path(path) => {
-                if let Some(item) = value.pointer_mut(path) {
-                    *item = parsed.clone();
-                }
-            }
-            Operation::Rename(key) => {
-                if text != *key && value.get(text).is_some() {
-                    self.show_error(
-                        &format!("{section}.{field}"),
-                        FieldError::Write(WriteRefusal::Invalid(
-                            "settings_editor.error.duplicate_key",
-                        )),
-                        cx,
-                    );
-                    return;
-                }
-                if let Some(map) = value.as_object_mut()
-                    && let Some(item) = map.remove(key)
-                {
-                    map.insert(text.to_owned(), item);
-                }
-            }
-            Operation::DraftItem => {
-                if let Some(items) = value.as_array_mut() {
-                    let item = parsed.clone();
-                    items.push(item);
-                }
-            }
             Operation::DraftValue => {
-                self.map_drafts.insert(base.clone(), parsed);
-                save_value = false;
+                self.map_drafts.insert(base, parsed);
                 cx.notify();
+                return;
             }
-            Operation::Draft => save_value = false,
+            Operation::Draft => return,
+            _ => {}
         }
-        if save_value {
-            let outcome = save_at(section, field, pointer, value, cx);
+        let operation = operation.clone();
+        let task = save_at(section, field, pointer, cx, move |value| {
+            let missing = WriteRefusal::ConcurrentChange;
+            match &operation {
+                Operation::Item(index) => *value.get_mut(*index).ok_or(missing)? = parsed.clone(),
+                Operation::Value(key) => *value.get_mut(key).ok_or(missing)? = parsed.clone(),
+                Operation::Path(path) => *value.pointer_mut(path).ok_or(missing)? = parsed.clone(),
+                Operation::Rename(key) => {
+                    let ScalarEdit::Text(text) = &edit else {
+                        return Err(WriteRefusal::InvalidValue);
+                    };
+                    let map = value.as_object_mut().ok_or(missing)?;
+                    if text != key && map.contains_key(text) {
+                        return Err(WriteRefusal::Invalid("settings_editor.error.duplicate_key"));
+                    }
+                    let item = map.remove(key).ok_or(missing)?;
+                    map.insert(text.clone(), item);
+                }
+                Operation::DraftItem => value.as_array_mut().ok_or(missing)?.push(parsed.clone()),
+                Operation::DraftValue | Operation::Draft | Operation::At(..) => unreachable!(),
+            }
+            Ok(())
+        });
+        drop(_group);
+        self.finish_structured(format!("{section}.{field}"), task, span, Some(base), cx);
+    }
+
+    fn finish_structured(
+        &mut self,
+        key: String,
+        task: gpui::Task<WriteOutcome>,
+        span: tracing::Span,
+        draft: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.await_write(key, task, span, cx, move |this, outcome, _| {
             tracing::debug!(
                 kind = outcome_kind(&outcome),
                 count = 1,
                 "structured commit completed"
             );
-            if !matches!(outcome, WriteOutcome::Refused(_)) {
-                self.drafts.remove(&base);
+            if !matches!(outcome, WriteOutcome::Refused(_))
+                && let Some(base) = draft
+            {
+                this.drafts.remove(&base);
+                this.map_drafts.remove(&base);
             }
-            self.record_outcome(&format!("{section}.{field}"), outcome, cx);
-        }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -527,6 +511,8 @@ impl SettingsEditor {
                     ("Move down", "move-down", 1),
                     ("Remove", "remove", 0),
                 ] {
+                    let at_boundary =
+                        (delta < 0 && index == 0) || (delta > 0 && index + 1 == items.len());
                     let pointer = pointer.to_owned();
                     let field = field.to_owned();
                     let button = self.structured_button(
@@ -535,32 +521,37 @@ impl SettingsEditor {
                         window,
                         cx,
                         move |this, _, cx| {
-                            let _group =
-                                tracing::info_span!("settings-editor-change", kind = "list_action")
-                                    .entered();
-                            if let Some(mut value) = current_at(section, &field, &pointer, cx)
-                                && let Some(items) = value.as_array_mut()
-                            {
-                                if delta == 0 {
-                                    if index < items.len() {
-                                        items.remove(index);
-                                    }
-                                } else {
-                                    let other = index as i32 + delta;
-                                    if other >= 0 && (other as usize) < items.len() {
-                                        items.swap(index, other as usize);
-                                    } else {
-                                        return;
-                                    }
-                                }
-                                let outcome = save_at(section, &field, &pointer, value, cx);
-                                tracing::debug!(
-                                    kind = outcome_kind(&outcome),
-                                    count = 1,
-                                    "structured commit completed"
-                                );
-                                this.record_outcome(&format!("{section}.{field}"), outcome, cx);
+                            if at_boundary {
+                                return;
                             }
+                            let span =
+                                tracing::info_span!("settings-editor-change", kind = "list_action");
+                            let task = span.in_scope(|| {
+                                save_at(section, &field, &pointer, cx, move |value| {
+                                    let items = value
+                                        .as_array_mut()
+                                        .ok_or(WriteRefusal::ConcurrentChange)?;
+                                    if index >= items.len() {
+                                        return Err(WriteRefusal::ConcurrentChange);
+                                    }
+                                    if delta == 0 {
+                                        items.remove(index);
+                                    } else if let Some(other) =
+                                        index.checked_add_signed(delta as isize)
+                                        && other < items.len()
+                                    {
+                                        items.swap(index, other);
+                                    }
+                                    Ok(())
+                                })
+                            });
+                            this.finish_structured(
+                                format!("{section}.{field}"),
+                                task,
+                                span,
+                                None,
+                                cx,
+                            );
                         },
                     );
                     row = row.child(button);
@@ -639,21 +630,18 @@ impl SettingsEditor {
                     window,
                     cx,
                     move |this, _, cx| {
-                        if let Some(mut value) = current_at(section, &field, &pointer, cx)
-                            && let Some(map) = value.as_object_mut()
-                        {
-                            let _group =
-                                tracing::info_span!("settings-editor-change", kind = "remove")
-                                    .entered();
-                            map.remove(&key);
-                            let outcome = save_at(section, &field, &pointer, value, cx);
-                            tracing::debug!(
-                                kind = outcome_kind(&outcome),
-                                count = 1,
-                                "structured commit completed"
-                            );
-                            this.record_outcome(&format!("{section}.{field}"), outcome, cx);
-                        }
+                        let span = tracing::info_span!("settings-editor-change", kind = "remove");
+                        let key = key.clone();
+                        let task = span.in_scope(|| {
+                            save_at(section, &field, &pointer, cx, move |value| {
+                                value
+                                    .as_object_mut()
+                                    .ok_or(WriteRefusal::ConcurrentChange)?
+                                    .remove(&key);
+                                Ok(())
+                            })
+                        });
+                        this.finish_structured(format!("{section}.{field}"), task, span, None, cx);
                     },
                 ));
                 rows.push(row.into_any_element());
@@ -699,60 +687,54 @@ impl SettingsEditor {
                                 .map(|state| state.input.read(cx).text().to_owned())
                                 .unwrap_or_default()
                         };
-                        let _group =
-                            tracing::info_span!("settings-editor-change", kind = "add").entered();
+                        let span = tracing::info_span!("settings-editor-change", kind = "add");
+                        let _group = span.enter();
                         let key = text("new-key");
                         let text = text("new-value");
-                        if let Some(mut value) = current_at(section, &field, &pointer, cx)
-                            && let Some(map) = value.as_object_mut()
-                        {
-                            if map.contains_key(&key) {
+                        let parsed = if matches!(
+                            field_control(&item_schema, &item_schema).kind,
+                            FieldKind::Choice(_) | FieldKind::Switch
+                        ) {
+                            Ok(this
+                                .map_drafts
+                                .get(&base)
+                                .cloned()
+                                .unwrap_or_else(|| schema_initial(&item_schema)))
+                        } else {
+                            parse_scalar(&text, &item_schema)
+                        };
+                        let parsed = match parsed {
+                            Ok(value) => value,
+                            Err(error) => {
+                                tracing::info!(kind = "number", count = 0, "refused");
                                 this.show_error(
                                     &format!("{section}.{field}"),
-                                    FieldError::Write(WriteRefusal::Invalid(
-                                        "settings_editor.error.duplicate_key",
-                                    )),
+                                    FieldError::Number(error),
                                     cx,
                                 );
                                 return;
                             }
-                            let parsed = if matches!(
-                                field_control(&item_schema, &item_schema).kind,
-                                FieldKind::Choice(_) | FieldKind::Switch
-                            ) {
-                                Ok(this
-                                    .map_drafts
-                                    .get(&base)
-                                    .cloned()
-                                    .unwrap_or_else(|| schema_initial(&item_schema)))
-                            } else {
-                                parse_scalar(&text, &item_schema)
-                            };
-                            let parsed = match parsed {
-                                Ok(value) => value,
-                                Err(error) => {
-                                    tracing::info!(kind = "number", count = 0, "refused");
-                                    this.show_error(
-                                        &format!("{section}.{field}"),
-                                        FieldError::Number(error),
-                                        cx,
-                                    );
-                                    return;
-                                }
-                            };
-                            map.insert(key, parsed);
-                            let outcome = save_at(section, &field, &pointer, value, cx);
-                            tracing::debug!(
-                                kind = outcome_kind(&outcome),
-                                count = 1,
-                                "structured commit completed"
-                            );
-                            if !matches!(outcome, WriteOutcome::Refused(_)) {
-                                this.drafts.remove(&base);
-                                this.map_drafts.remove(&base);
+                        };
+                        let task = save_at(section, &field, &pointer, cx, move |value| {
+                            let map = value
+                                .as_object_mut()
+                                .ok_or(WriteRefusal::ConcurrentChange)?;
+                            if map.contains_key(&key) {
+                                return Err(WriteRefusal::Invalid(
+                                    "settings_editor.error.duplicate_key",
+                                ));
                             }
-                            this.record_outcome(&format!("{section}.{field}"), outcome, cx);
-                        }
+                            map.insert(key.clone(), parsed.clone());
+                            Ok(())
+                        });
+                        drop(_group);
+                        this.finish_structured(
+                            format!("{section}.{field}"),
+                            task,
+                            span,
+                            Some(base.clone()),
+                            cx,
+                        );
                     },
                 ));
             }
@@ -804,13 +786,6 @@ fn parse_scalar(text: &str, schema: &Value) -> Result<Value, fields::NumberError
         _ => serde_json::from_str(text).unwrap_or(Value::String(text.into())),
     })
 }
-fn current_value(section: &str, field: &str, cx: &App) -> Option<Value> {
-    yard_settings::described_sections(cx)
-        .into_iter()
-        .find(|s| s.key == section)
-        .map(|s| s.value[field].clone())
-}
-
 impl SettingsEditor {
     pub(super) fn repair_controls(
         &mut self,
@@ -856,14 +831,8 @@ impl SettingsEditor {
                 window,
                 cx,
                 move |this, _, cx| {
-                    let outcome = yard_settings::repair_value(cx, key, Some(&field));
-                    let accepted = !matches!(outcome, WriteOutcome::Refused(_));
-                    this.record_outcome(&format!("{key}.{field}"), outcome, cx);
-                    if accepted {
-                        this.discard_field_draft(key, &field, cx);
-                        this.announce_reset(key, &field);
-                        this.pending_focus = Some(format!("field:{key}.{field}"));
-                    }
+                    let task = yard_settings::repair_value(cx, key, Some(&field));
+                    this.reset_field(key, &field, task, cx);
                 },
             ));
         }
@@ -896,27 +865,34 @@ impl SettingsEditor {
                     } else {
                         bad
                     };
-                    let outcome = yard_settings::repair_value(cx, key, None);
-                    if !matches!(outcome, WriteOutcome::Refused(_)) {
-                        for field in fields {
-                            if !yard_settings::is_managed(cx, key, &field) {
-                                this.discard_field_draft(key, &field, cx);
+                    let task = yard_settings::repair_value(cx, key, None);
+                    this.await_write(
+                        key.into(),
+                        task,
+                        tracing::Span::none(),
+                        cx,
+                        move |this, outcome, cx| {
+                            if !matches!(outcome, WriteOutcome::Refused(_)) {
+                                for field in fields {
+                                    if !yard_settings::is_managed(cx, key, &field) {
+                                        this.discard_field_draft(key, &field, cx);
+                                    }
+                                }
+                                this.repair_section = None;
+                                this.announcements.push(yard_ui::Toast::localized(
+                                    yard_ui::ToastKind::Info,
+                                    move |cx| {
+                                        t_with(
+                                            cx,
+                                            "settings_editor.announcement.repair",
+                                            &[("title", &section_title_for_key(key, cx))],
+                                        )
+                                    },
+                                ));
+                                this.pending_focus = Some(format!("repair-page:{key}"));
                             }
-                        }
-                        this.repair_section = None;
-                        this.announcements.push(yard_ui::Toast::localized(
-                            yard_ui::ToastKind::Info,
-                            move |cx| {
-                                t_with(
-                                    cx,
-                                    "settings_editor.announcement.repair",
-                                    &[("title", &section_title_for_key(key, cx))],
-                                )
-                            },
-                        ));
-                        this.pending_focus = Some(format!("repair-page:{key}"));
-                    }
-                    this.record_outcome(key, outcome, cx);
+                        },
+                    );
                 },
             ));
             controls.push(self.structured_button(
@@ -1044,19 +1020,20 @@ fn selector_suffix(pointer: &str) -> String {
         .map(|part| format!(".{}", part.replace("~1", "/").replace("~0", "~")))
         .collect()
 }
-fn current_at(section: &str, field: &str, pointer: &str, cx: &App) -> Option<Value> {
-    current_value(section, field, cx)?.pointer(pointer).cloned()
-}
-fn save_at(section: &str, field: &str, pointer: &str, value: Value, cx: &mut App) -> WriteOutcome {
-    if pointer.is_empty() {
-        return save(section, field, Some(value), cx);
-    }
-    let Some(mut root) = current_value(section, field, cx) else {
-        return WriteOutcome::Refused(WriteRefusal::UnknownField);
-    };
-    let Some(target) = root.pointer_mut(pointer) else {
-        return WriteOutcome::Refused(WriteRefusal::UnknownField);
-    };
-    *target = value;
-    save(section, field, Some(root), cx)
+// Resolve the pointer against the root read by the queued operation. A
+// second edit can be submitted before the first one has published.
+fn save_at(
+    section: &str,
+    field: &str,
+    pointer: &str,
+    cx: &mut App,
+    edit: impl Fn(&mut Value) -> Result<(), WriteRefusal> + Send + 'static,
+) -> gpui::Task<WriteOutcome> {
+    let pointer = pointer.to_owned();
+    yard_settings::update_value(cx, section, field, move |root| {
+        edit(
+            root.pointer_mut(&pointer)
+                .ok_or(WriteRefusal::ConcurrentChange)?,
+        )
+    })
 }

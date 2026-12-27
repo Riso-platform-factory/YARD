@@ -620,12 +620,22 @@ fn theme_change_under_a_row_parent_shapes_every_block_again_then_nothing(cx: &mu
     fixture.notify_host();
 
     let before = fixture.blocks_laid_out();
-    fixture.visual.update(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(cx, "theme", "mode", serde_json::json!("light")),
-            yard_settings::WriteOutcome::Written
-        );
+    let task = fixture.visual.update(|_, cx| {
+        yard_settings::write_value(cx, "theme", "mode", serde_json::json!("light"))
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    fixture.visual.update(|_, cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    fixture.visual.run_until_parked();
+    assert_eq!(
+        slot.borrow_mut().take().expect("task did not complete"),
+        yard_settings::WriteOutcome::Written
+    );
     fixture.settle();
     let after_theme = fixture.blocks_laid_out();
     // 20 paragraphs, 3 items, 6 cells, 1 code block and the last paragraph.

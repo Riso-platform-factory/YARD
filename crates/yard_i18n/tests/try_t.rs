@@ -145,7 +145,17 @@ fn boot(cx: &mut TestAppContext) -> PathBuf {
 }
 
 fn set_locale(cx: &mut TestAppContext, tag: &str) {
-    cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let _ = slot.borrow_mut().take().expect("task did not complete");
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));
 }
 

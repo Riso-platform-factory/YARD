@@ -55,12 +55,19 @@ The `extensions` section turns off an extension that the application was built w
 
 YARD checks `settings.json` once every second while the application runs; the file is read off the UI thread. A read that was still running when the application wrote the file is dropped, so an in-app write never reloads itself, and a change made right after it (even putting back the old contents) is still seen. When the file changes, YARD re-reads it and notifies observers only for sections whose parsed JSON value actually changed. Removing `settings.json` resets sections back to their defaults.
 
-Changes made from inside the application (such as choosing a theme through a picker) update `settings.json` through `yard_settings::write`:
+Changes made from inside the application (such as choosing a theme through a picker) update `settings.json` through `yard_settings::write`. It returns a `Task<WriteOutcome>` (`Written`, `Unchanged`, or `Refused(reason)`) and never blocks the UI thread:
+
+- Writes are queued and run one at a time, in the order they were made, on the background executor; a blocked disk does not stop drawing. Dropping the task does not cancel the write.
+- The new value is published to the section's observers only once it is saved. A write that fails publishes nothing, so the application never shows a value that is not on disk.
+- Quitting waits for the queued writes within the same limit as the other saves, and offers Retry or Quit Anyway when one fails or the limit passes. A write made after quitting has begun is refused as a failed write, with one `WARN`.
+
+Each write:
+
 
 - Re-reads `settings.json` from disk before changing it, or creates the file if it does not exist.
 - Leaves malformed JSON files, non-object files, and non-object sections untouched (logging a `WARN`).
 - Skips writing when the field already holds the requested value.
-- Changes only the bytes of the edited value: comments, trailing commas, line endings, spacing, key order, other sections, and unknown keys stay byte for byte. Removing a value removes only its key and keeps the comments around it; a new value follows the file's indentation. A new file is two-space pretty-printed JSON with a trailing newline. The file is replaced atomically, then the change applies immediately.
+- Changes only the bytes of the edited value: comments, trailing commas, line endings, spacing, key order, other sections, and unknown keys stay byte for byte. Removing a value removes only its key and keeps the comments around it; a new value follows the file's indentation. A new file is two-space pretty-printed JSON with a trailing newline. The file is replaced atomically, then the change applies.
 - Makes the written bytes the watcher's new baseline, so a later change on disk is always seen, even one that puts back the bytes the file had before the write.
 - Validates the write against the registered section: a writable field must exist in serialized `T::default()`, and the edited field merged with the valid saved fields must decode into `T` and pass `Settings::validate`. An unrelated invalid field does not block the write, and its bytes stay on disk. Calling `write` for an unregistered section, unknown field, or value that fails decoding logs an `ERROR` and writes nothing; a value that fails `validate` is refused and nothing is written.
 

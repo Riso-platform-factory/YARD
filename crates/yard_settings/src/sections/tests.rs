@@ -1180,3 +1180,37 @@ fn watch_reads_the_file_as_load_left_it(cx: &mut gpui::TestAppContext) {
     cx.read(|cx| assert_eq!(get::<First>(cx).greeting, "between"));
     assert_eq!(calls.get(), 1);
 }
+
+#[gpui::test]
+fn dropping_a_write_gate_clears_only_that_gate(cx: &mut gpui::TestAppContext) {
+    cx.update(init);
+    let first = cx.update(hold_writes).unwrap();
+    let second = cx.update(hold_writes).unwrap();
+    drop(first);
+    cx.run_until_parked();
+    cx.read(|cx| assert!(cx.global::<Store>().writes.gate.borrow().is_some()));
+    drop(second);
+    cx.run_until_parked();
+    cx.read(|cx| assert!(cx.global::<Store>().writes.gate.borrow().is_none()));
+}
+
+#[gpui::test]
+fn a_dropped_job_reports_failure_instead_of_panicking(cx: &mut gpui::TestAppContext) {
+    cx.update(init);
+    let (jobs, requests) = mpsc::unbounded();
+    let task = cx.update(|cx| {
+        cx.global_mut::<Store>().writes.jobs = jobs;
+        enqueue_write(cx, tracing::Span::none(), || (), |_, _| unreachable!())
+    });
+    drop(requests);
+    cx.run_until_parked();
+    assert_eq!(
+        task.now_or_never(),
+        Some(crate::WriteOutcome::Refused(
+            crate::WriteRefusal::WriteFailed
+        ))
+    );
+    let drained = cx.read(pending_writes).unwrap();
+    assert_eq!(drained.now_or_never(), Some(false));
+    assert!(cx.read(pending_writes).is_none());
+}

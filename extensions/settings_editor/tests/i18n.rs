@@ -400,9 +400,9 @@ fn settings_editor_opens_in_vietnamese_and_switches_live_to_english_without_reop
     }
 
     // Switch to English while the settings editor stays open (without reopening).
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = settle(&cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
@@ -565,9 +565,9 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
         "language section in vi",
     );
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = settle(&cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
@@ -585,9 +585,9 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
     );
 
     // 2. Built-in `theme` section renders in Vietnamese and switches live to English.
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = settle(&cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
 
     click(&mut visual, "settings-nav:appearance");
@@ -602,9 +602,9 @@ fn builtin_language_and_theme_sections_show_vietnamese_and_switch_live() {
         "theme section in vi",
     );
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = settle(&cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
@@ -756,15 +756,14 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
     );
 
     // Switch live to English while the editor stays open and retains the same TextInput.
-    let outcome = cx.update(|cx| {
-        assert_eq!(
+    let (proxy_task, locale_task) = cx.update(|cx| {
+        (
             yard_settings::write_value(cx, "network", "proxy", json!(updated_proxy)),
-            WriteOutcome::Written,
-        );
-        yard_settings::write_value(cx, "language", "locale", json!("en"))
+            yard_settings::write_value(cx, "language", "locale", json!("en")),
+        )
     });
-    assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
+    assert_eq!(settle(&cx, proxy_task), WriteOutcome::Written);
+    assert_eq!(settle(&cx, locale_task), WriteOutcome::Written);
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "en"));
     draw_frames(window, &mut cx, 1);
     assert!(
@@ -785,9 +784,8 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
     );
 
     // Switch live back to Vietnamese to confirm repeated live updates on the same retained input.
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
-    assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    assert_eq!(settle(&cx, task), WriteOutcome::Written);
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), "vi"));
     draw_frames(window, &mut cx, 1);
     assert_eq!(
@@ -800,4 +798,17 @@ fn retained_text_input_accessible_name_follows_live_language_switch() {
         vi_proxy,
         "after switching live back to vi, retained TextInput accessible name must return to Vietnamese"
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

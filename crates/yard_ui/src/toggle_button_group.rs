@@ -2,14 +2,14 @@
 
 use crate::{
     ButtonSize, ButtonStyle, Icon, IconName, Label, TextColor, Tooltip,
-    button::{FieldAccessibility, TooltipBuilder, style_forced_button},
+    button::{FieldAccessibility, TooltipBuilder, stateful_div_mut, style_forced_button},
     h_flex,
     radio_group::{radio_focus, write_radio_option},
     toolbar::{Activate, RovingGroup, RovingKind},
 };
 use gpui::{
-    AnyView, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    AnyElement, AnyView, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, Node, Orientation, Role},
     div,
     prelude::FluentBuilder,
@@ -223,16 +223,19 @@ impl ToggleButtonGroup {
         (self.group_node(), self.row(cx))
     }
 
-    fn row(mut self, cx: &App) -> Stateful<Div> {
-        let tooltip = self.tooltip.take();
-        let entry = self
-            .selected
+    fn entry(&self) -> Option<usize> {
+        self.selected
             .filter(|&index| {
                 self.options
                     .get(index)
                     .is_some_and(|choice| !choice.disabled)
             })
-            .or_else(|| self.options.iter().position(|choice| !choice.disabled));
+            .or_else(|| self.options.iter().position(|choice| !choice.disabled))
+    }
+
+    fn row(mut self, cx: &App) -> Stateful<Div> {
+        let tooltip = self.tooltip.take();
+        let entry = self.entry();
         let group = Rc::new(self);
         let mut row = h_flex()
             .id(group.id.clone())
@@ -301,14 +304,26 @@ struct ToggleOption {
     entry: bool,
 }
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn debug_render_toggle_option_with_root(
+    group: ToggleButtonGroup,
+    index: usize,
+    root: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    ToggleOption {
+        entry: group.entry() == Some(index),
+        group: Rc::new(group),
+        index,
+    }
+    .decorate(root.into_element(), window, cx)
+}
+
 impl RenderOnce for ToggleOption {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            group,
-            index,
-            entry,
-        } = self;
-        let choice = &group.options[index];
+        let choice = &self.group.options[self.index];
         if choice.label.is_empty()
             && cx
                 .default_global::<MissingLabels>()
@@ -317,23 +332,8 @@ impl RenderOnce for ToggleOption {
         {
             tracing::warn!("toggle button option has no label");
         }
-        let enabled = !group.disabled && !choice.disabled;
-        let selected = group.selected == Some(index);
-        let activate: Activate = {
-            let group = group.clone();
-            Rc::new(move |window, cx| group.activate(index, false, window, cx))
-        };
-        let focus = group.arrows.then(|| {
-            radio_focus(
-                &choice.id,
-                group.focus.as_ref(),
-                enabled,
-                entry,
-                activate.clone(),
-                window,
-                cx,
-            )
-        });
+        let enabled = !self.group.disabled && !choice.disabled;
+        let selected = self.group.selected == Some(self.index);
         let color = if !enabled {
             TextColor::Disabled
         } else if selected {
@@ -357,12 +357,46 @@ impl RenderOnce for ToggleOption {
                 }),
             None => button.child(Label::new(choice.label.clone()).color(color)),
         };
+        let element = button.render(window, cx).into_element();
+        self.decorate(element, window, cx)
+    }
+}
+
+impl ToggleOption {
+    fn decorate(
+        self,
+        mut element: impl gpui::Element,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         // The pinned ButtonLike exposes no public square-middle rounding or
         // radio metadata. Decorate its root, keeping just one interactive node.
-        let mut element = button.render(window, cx).into_element();
-        let root = (&mut element as &mut dyn std::any::Any)
-            .downcast_mut::<Stateful<Div>>()
-            .expect("Zed button root");
+        let Some(root) = stateful_div_mut(&mut element, "toggle_button_group", cx) else {
+            return element.into_any_element();
+        };
+        let Self {
+            group,
+            index,
+            entry,
+        } = self;
+        let choice = &group.options[index];
+        let enabled = !group.disabled && !choice.disabled;
+        let selected = group.selected == Some(index);
+        let activate: Activate = {
+            let group = group.clone();
+            Rc::new(move |window, cx| group.activate(index, false, window, cx))
+        };
+        let focus = group.arrows.then(|| {
+            radio_focus(
+                &choice.id,
+                group.focus.as_ref(),
+                enabled,
+                entry,
+                activate.clone(),
+                window,
+                cx,
+            )
+        });
         if crate::forced_colors_active(cx) {
             style_forced_button(ButtonStyle::Subtle, !enabled, selected, cx)(root);
         }
@@ -400,11 +434,13 @@ impl RenderOnce for ToggleOption {
                     button.on_a11y_action(Action::Click, move |_, window, cx| click(window, cx))
                 })
         };
-        button.when(
-            enabled
-                && focus.is_some_and(|focus| focus.is_focused(window))
-                && window.last_input_was_keyboard(),
-            |button| button.relative().child(crate::button::focus_ring(cx)),
-        )
+        button
+            .when(
+                enabled
+                    && focus.is_some_and(|focus| focus.is_focused(window))
+                    && window.last_input_was_keyboard(),
+                |button| button.relative().child(crate::button::focus_ring(cx)),
+            )
+            .into_any_element()
     }
 }

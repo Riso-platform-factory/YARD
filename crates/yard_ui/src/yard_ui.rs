@@ -135,6 +135,8 @@ pub use theming::*;
 pub use title_bar::*;
 pub use toast_layer::*;
 pub use toggle_button_group::ToggleButtonGroup;
+#[cfg(feature = "test-support")]
+pub use toggle_button_group::debug_render_toggle_option_with_root;
 pub use toolbar::Toolbar;
 pub use tooltip::*;
 pub use tree_view::*;

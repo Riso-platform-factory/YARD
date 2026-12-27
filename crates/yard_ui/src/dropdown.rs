@@ -259,10 +259,9 @@ impl RenderOnce for Dropdown {
                     })
             });
         let mut trigger = trigger.render(window, cx).into_element();
-        if crate::forced_colors_active(cx) {
-            let root = (&mut trigger as &mut dyn std::any::Any)
-                .downcast_mut::<gpui::Stateful<gpui::Div>>()
-                .expect("Zed button root");
+        if crate::forced_colors_active(cx)
+            && let Some(root) = crate::button::stateful_div_mut(&mut trigger, "dropdown", cx)
+        {
             crate::button::style_forced_button(crate::ButtonStyle::Subtle, !enabled, expanded, cx)(
                 root,
             );

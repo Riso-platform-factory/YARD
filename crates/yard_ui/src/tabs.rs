@@ -36,11 +36,10 @@ struct TransparentTabBar(ui::TabBar);
 impl RenderOnce for TransparentTabBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut element = self.0.render(window, cx).into_element();
-        let root = (&mut element as &mut dyn std::any::Any)
-            .downcast_mut::<Stateful<Div>>()
-            .expect("Zed tab bar root");
-        root.style().background = None;
-        element
+        if let Some(root) = crate::button::stateful_div_mut(&mut element, "tabs", cx) {
+            root.style().background = None;
+        }
+        element.into_any_element()
     }
 }
 

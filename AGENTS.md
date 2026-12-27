@@ -146,6 +146,40 @@ Every change to the YARD platform itself follows these steps in order. No step i
 - Integration tests in `tests/` for a dev part start with `#![cfg(feature = "dev")]` and drop that attribute upon promotion, so `cargo test --workspace --no-default-features` runs production tests alone and passes.
 - Test files (`tests.rs`, `*_tests.rs`, `testing.rs`, `tests/`), `examples/`, workspace tooling (`tooling/`, such as `cargo xtask`), and developer applications under `app/<name>/` (other than `app/yard/`) have no stage.
 
+### Writing the Code
+
+These rules come from a review of YARD's core against Zed (2026-12-22): most of its complexity was where YARD invented a structure and then patched it, while Zed had a simpler one. New code follows them. Older code is brought in line by the core rounds of the [stability roadmap](docs/src/development/stability-roadmap.md), not in changes that do not need it.
+
+**Design and review**
+
+1. Before designing or fixing a component, read Zed's counterpart at the pin, and name its state owner and structure in the proposal. A difference from Zed needs a reason.
+2. After two review rounds that patch the same part, stop patching: compare its structure with Zed's and simplify it before adding another fix. A reviewer first asks what can be removed. An edge case of low priority becomes an issue, not another round.
+
+**State and structure**
+
+3. State that belongs to a window lives in an entity owned by that window's root view. A `Global` holds only what the whole application shares.
+4. A function that acts on a window takes `&mut Window` (or a window handle in async code). It never looks up a current window.
+5. Prefer `Entity<T>` with `cx.notify`, `cx.subscribe`, and stored `Subscription`s over `Rc<RefCell<T>>` shared through closures.
+6. Never keep two maps with the same key that must be cleaned together; keep one struct per key.
+7. `render` only reads state: no entity update, notify, global write, toast, or focus change. Do that work in the event, observer, or subscription that caused it.
+8. A behaviour that every control needs (focus, disabled, accessibility, forced colours) is written once in the shared control wrapper. A component's file holds only its own look and value.
+9. Components ask for colours by role and state from one function. No component branches on the theme's kind or indexes a palette by number.
+10. Two components that edit, select, or lay out the same kind of data share one engine with a mode. They never carry parallel copies of its methods.
+11. When a function takes a `bool` or compares a name to choose its behaviour in more than two places, split it into types or data that the caller supplies.
+
+**Errors, logs, and tests**
+
+12. Never discard a `Result` with `let _ =`. Propagate it, log it (a `WARN` for a handled problem, an `ERROR` for a failure), or use `.ok()` with a comment that says why the failure is expected.
+13. Code that only tests call is behind `#[cfg(any(test, feature = "test-support"))]`. Production carries no counter, snapshot, or global for a test.
+14. Tests check what a user or a caller can observe. Log tests check only that a main operation opens its group and reports failures at the right level.
+15. Report an event once, where it is handled: a lower layer returns a typed error, and its caller logs it inside the span that already holds the ids.
+
+**Threads, comments, and commits**
+
+16. Do not run blocking work on the foreground thread: `std::process::Command`, file or network IO, `block_on`, or `thread::sleep`. Run it on the background executor.
+17. A comment gives a reason that the code cannot show. Remove comments that restate the code, the contract, or the review history.
+18. One commit does one thing. A refactor goes in its own commit, before the feature that needs it, and changes no behaviour.
+
 ---
 
 ## Running

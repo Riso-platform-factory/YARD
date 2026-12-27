@@ -94,7 +94,7 @@ Status is one of: done, in progress, planned (with a contract ready when one is 
 
 ## Next
 
-Next is fixing YARD's core against Zed: the open issues from comparing YARD's core with Zed's, in waves, starting with data migrations. The rest of wave 2c (#87 `child-processes`, #88 `code-view`, #89 `canvas`) and end-app #1 wait for it. The stability work continues in the [stability roadmap](./stability-roadmap.md).
+Next is fixing YARD's core against Zed: the open issues from comparing YARD's core with Zed's, in the core rounds of the [stability roadmap](./stability-roadmap.md#fixing-the-core-against-zed). Round C1 is done; C2 (the GPUI pin move) and C3 (saving and settings) are in progress. The rest of wave 2c (#87 `child-processes`, #88 `code-view`, #89 `canvas`) and end-app #1 wait for it. The stability work continues in the [stability roadmap](./stability-roadmap.md).
 
 #40 `bidi-rtl` waits for GPUI. Nothing is released and no developer account is bought, so the release slices (#2–#7), #12, #13, #16, and #23 are deferred.
 

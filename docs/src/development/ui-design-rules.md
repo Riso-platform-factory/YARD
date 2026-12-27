@@ -6,7 +6,7 @@ YARD draws its UI with GPUI and wraps parts of Zed's `ui` crate, but its own par
 - menus and popovers use their own sizes and shadows;
 - custom controls use fixed pixels.
 
-This page is the set of rules every YARD part and every tour follows. It is written from Zed's `ui` crate at the pin (`ddb90e5`): `crates/ui/src/styles` (spacing, typography, color, elevation, animation) and the components and screens built on them (`settings_ui`, `title_bar`, `command_palette`, `picker`, `project_panel`, `welcome`, `onboarding`). The research behind it, with a source for every value, is kept by the lead. Zed's crate is GPL: YARD follows its rules and reuses its components only through `yard_ui`.
+This page is the set of rules every YARD part and every tour follows. It is written from Zed's `ui` crate at `ddb90e5`, the pin when it was written (the pin is now `51241d4560`): `crates/ui/src/styles` (spacing, typography, color, elevation, animation) and the components and screens built on them (`settings_ui`, `title_bar`, `command_palette`, `picker`, `project_panel`, `welcome`, `onboarding`). The research behind it, with a source for every value, is kept by the lead. Zed's crate is GPL: YARD follows its rules and reuses its components only through `yard_ui`.
 
 ## Rules
 

@@ -1490,7 +1490,7 @@ fn theme_schema_suggests_catalog_names_and_allows_future_names(cx: &mut TestAppC
     ] {
         fs::write(theme_dir.join(file), document.to_string()).unwrap();
     }
-    cx.update(|cx| {
+    let tasks = cx.update(|cx| {
         yard_settings::init(cx);
         yard_settings::load(cx, settings.clone());
         yard_ui::init(cx);
@@ -1498,6 +1498,7 @@ fn theme_schema_suggests_catalog_names_and_allows_future_names(cx: &mut TestAppC
         yard_ui::apply_theme_setting(cx);
         yard_ui::describe_theme_settings(cx);
         let schema = yard_settings::json_schema(cx);
+        let mut tasks = Vec::new();
         for (field, appropriate, opposite) in [
             ("dark", "Schema Dark", "Schema Light"),
             ("light", "Schema Light", "Schema Dark"),
@@ -1510,12 +1511,30 @@ fn theme_schema_suggests_catalog_names_and_allows_future_names(cx: &mut TestAppC
                 accepts_theme_name(field_schema, "Not Installed Yet"),
                 "{field} schema restricts names: {hints}"
             );
-            assert_eq!(
-                yard_settings::write_value(cx, "theme", field, json!("Not Installed Yet")),
-                yard_settings::WriteOutcome::Written
-            );
+            tasks.push(yard_settings::write_value(
+                cx,
+                "theme",
+                field,
+                json!("Not Installed Yet"),
+            ));
         }
+        tasks
     });
+    for task in tasks {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            slot.borrow_mut().take().expect("task did not complete"),
+            yard_settings::WriteOutcome::Written
+        );
+    }
     let saved = read_json(&settings);
     assert_eq!(saved["theme"]["dark"], "Not Installed Yet");
     assert_eq!(saved["theme"]["light"], "Not Installed Yet");

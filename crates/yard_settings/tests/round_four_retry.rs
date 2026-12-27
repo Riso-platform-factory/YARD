@@ -46,6 +46,19 @@ impl tracing::Subscriber for Retry {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 #[gpui::test]
 fn retry_of_field_repair_preserves_a_new_wrong_shaped_section(cx: &mut TestAppContext) {
     let _serial = SERIAL
@@ -64,7 +77,8 @@ fn retry_of_field_repair_preserves_a_new_wrong_shaped_section(cx: &mut TestAppCo
     *retry.replacement.lock().unwrap() =
         Some(Box::new(move || std::fs::write(other, fresh).unwrap()));
     let outcome = tracing::subscriber::with_default(retry.clone(), || {
-        cx.update(|cx| yard_settings::repair_value(cx, "sample", Some("folders")))
+        let task = cx.update(|cx| yard_settings::repair_value(cx, "sample", Some("folders")));
+        settle(cx, task)
     });
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();
@@ -109,9 +123,10 @@ fn a_mode_only_change_before_rename_retries_the_linked_write(cx: &mut TestAppCon
         fs::set_permissions(other, fs::Permissions::from_mode(0o600)).unwrap();
     }));
     let outcome = tracing::subscriber::with_default(retry.clone(), || {
-        cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "sample", "greeting", serde_json::json!("after"))
-        })
+        });
+        settle(cx, task)
     });
     let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();

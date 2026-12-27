@@ -255,9 +255,18 @@ fn setup_with_app_language(cx: &mut TestAppContext, backend: &SpellcheckBackend)
 }
 
 fn set_app_language(cx: &mut TestAppContext, tag: &str) {
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
-    assert_eq!(outcome, WriteOutcome::Written);
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
     cx.run_until_parked();
+    let outcome = slot.borrow_mut().take().expect("task did not complete");
+    assert_eq!(outcome, WriteOutcome::Written);
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));
 }
 

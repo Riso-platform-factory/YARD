@@ -594,10 +594,10 @@ fn logging_covers_formatter_init_trace_fallback_warnings_and_privacy(cx: &mut Te
         assert_only_trace_events(&step);
 
         // 4. Language change (`en` -> `vi`) logs fixed status in `locale-apply` and rebuilds on next format.
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "vi"));
         let step = trace.take_step();
         let _ = assert_locale_apply_fixed_status(&trace, &step, "matched");
@@ -700,10 +700,10 @@ fn logging_covers_formatter_init_trace_fallback_warnings_and_privacy(cx: &mut Te
         assert_no_errors(&step);
 
         // Switching to `en` gives one fresh WARN for (en, date), and 0 on further styles.
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         let _ = trace.take_step();
 
         cx.read(|cx| {
@@ -736,21 +736,21 @@ fn logging_covers_formatter_init_trace_fallback_warnings_and_privacy(cx: &mut Te
 
         // 6. `locale-apply` with planted configured and system tags logs fixed status and never
         //    leaks the raw tag (including in the deferred "no catalog" notice).
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", json!("vi-x-sntl99"))
         });
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "vi"));
         let step = trace.take_step();
         let _ = assert_locale_apply_fixed_status(&trace, &step, "matched");
         assert_no_errors(&step);
 
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", json!("fr-x-secret42"))
         });
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
         let step = trace.take_step();
         let _ = assert_locale_apply_fixed_status(&trace, &step, "fallback");
@@ -764,11 +764,11 @@ fn logging_covers_formatter_init_trace_fallback_warnings_and_privacy(cx: &mut Te
         );
         assert_no_errors(&step);
 
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", json!("not-a-tag-SECRET77"))
         });
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         let step = trace.take_step();
         let apply_span = step
             .spans
@@ -789,10 +789,10 @@ fn logging_covers_formatter_init_trace_fallback_warnings_and_privacy(cx: &mut Te
         assert_no_errors(&step);
 
         // Reset setting to Follow system with a planted unsupported system tag.
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(null)));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         let step = trace.take_step();
         let _ = assert_locale_apply_fixed_status(&trace, &step, "default");
         assert_no_errors(&step);
@@ -960,11 +960,22 @@ fn privacy_through_lookups_hides_private_use_active_tag_in_listener_and_redraw(
     tracing::subscriber::with_default(trace.clone(), || {
         tracing::callsite::rebuild_interest_cache();
 
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", json!("vi-x-sntl99"))
         });
+        let outcome = {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            slot.borrow_mut().take().expect("task did not complete")
+        };
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
 
         cx.read(|cx| {
             assert_eq!(locale(cx).as_str(), "vi-x-sntl99");
@@ -1136,11 +1147,11 @@ fn locale_apply_logs_deferred_fallback_event_and_invalid_status(cx: &mut TestApp
 
         // 1. Unsupported valid tag: deferred no-catalog INFO event must exist inside
         //    `locale-apply` with `status = "fallback"` and `source = "setting"`.
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", json!("fr-x-secret91"))
         });
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
 
         let step = trace.take_step();
@@ -1174,11 +1185,11 @@ fn locale_apply_logs_deferred_fallback_event_and_invalid_status(cx: &mut TestApp
         assert_no_errors(&step);
 
         // 2. Malformed tag: `locale-apply` must record `status = "invalid"` and `source = "setting"`.
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", json!("bad!tag-SECRET92"))
         });
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
 
         let step = trace.take_step();
@@ -1215,4 +1226,17 @@ fn locale_apply_logs_deferred_fallback_event_and_invalid_status(cx: &mut TestApp
         "every entered span must exit cleanly: {:?}",
         captured.entered
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

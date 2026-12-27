@@ -277,16 +277,24 @@ fn decode_failures_in_write_write_value_and_reload_never_log_values(cx: &mut Tes
         cx.run_until_parked();
 
         // 2. `write` with undecodable sentinel values.
-        cx.update(|cx| {
-            write::<Sample>(cx, "page_size", json!(SENTINEL_WRITE_NUM));
-            write::<Sample>(cx, "sort", json!(SENTINEL_WRITE_ENUM));
+        let (first, second) = cx.update(|cx| {
+            (
+                write::<Sample>(cx, "page_size", json!(SENTINEL_WRITE_NUM)),
+                write::<Sample>(cx, "sort", json!(SENTINEL_WRITE_ENUM)),
+            )
         });
+        let _ = (first, second);
+        cx.run_until_parked();
 
         // 3. `write_value` with undecodable sentinel values.
-        cx.update(|cx| {
-            let _ = write_value(cx, "sample", "page_size", json!(SENTINEL_WRITE_VALUE_NUM));
-            let _ = write_value(cx, "sample", "sort", json!(SENTINEL_WRITE_VALUE_ENUM));
+        let (third, fourth) = cx.update(|cx| {
+            (
+                write_value(cx, "sample", "page_size", json!(SENTINEL_WRITE_VALUE_NUM)),
+                write_value(cx, "sample", "sort", json!(SENTINEL_WRITE_VALUE_ENUM)),
+            )
         });
+        let _ = (third, fourth);
+        cx.run_until_parked();
 
         // 4. Reloading `settings.json` holding undecodable sentinel values.
         fs::write(

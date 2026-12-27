@@ -206,12 +206,15 @@ fn update_settings_defaults_on_and_policy_locks_it(cx: &mut TestAppContext) {
         assert!(!get::<UpdateSettings>(cx).automatic);
         assert!(is_managed(cx, "updates", "automatic"));
     });
+
+    let task = cx.update(|cx| write_value(cx, "updates", "automatic", json!(true)));
     assert_eq!(
-        cx.update(|cx| write_value(cx, "updates", "automatic", json!(true))),
+        settle(cx, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
+    let task = cx.update(|cx| reset_value(cx, "updates", "automatic"));
     assert_eq!(
-        cx.update(|cx| reset_value(cx, "updates", "automatic")),
+        settle(cx, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
 
@@ -343,4 +346,17 @@ fn automatic_updates_on_by_policy_never_enables_updates_on_unsupported_system(
         0,
         "AutomaticUpdates=true must never enable updates on a system that has none"
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

@@ -115,7 +115,8 @@ fn lookup_arguments_plurals_and_fallbacks_follow_the_selected_language(cx: &mut 
         assert_eq!(t_count(cx, "app.items", 5).as_str(), "5 items");
     });
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
 
     cx.read(|cx| {
@@ -151,7 +152,8 @@ fn lookup_arguments_plurals_and_fallbacks_follow_the_selected_language(cx: &mut 
         assert_eq!(t_count(cx, "app.missing", 3).as_str(), "app.missing");
     });
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
     cx.read(|cx| {
         assert_eq!(locale(cx).as_str(), "en");
@@ -173,7 +175,8 @@ fn setting_overrides_system_locale_set_for_tests(cx: &mut TestAppContext) {
         assert_eq!(t(cx, "app.close").as_str(), "Đóng");
     });
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
     cx.read(|cx| {
         assert_eq!(locale(cx).as_str(), "en");
@@ -296,8 +299,8 @@ fn lookup_walks_parent_locales_before_english(cx: &mut TestAppContext) {
         register(cx, "ext", "vi-VN", r#"{"y": "Tiếng Việt Nam Y"}"#).unwrap();
     });
 
-    let outcome =
-        cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi-VN")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi-VN")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
 
     cx.read(|cx| {
@@ -539,4 +542,17 @@ fn t_with_keeps_unknown_placeholders_unmatched_braces_and_argument_braces_litera
         );
         assert_eq!(t_with(cx, "app.self_arg", &[("x", "{x}")]).as_str(), "{x}");
     });
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

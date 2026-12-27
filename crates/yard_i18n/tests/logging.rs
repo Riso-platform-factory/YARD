@@ -337,11 +337,12 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
 
         // 0. Before any catalog is registered, requesting `en` or `en-US` must never
         //    emit the "no catalog" info message.
+
         for tag in ["en", "en-US"] {
-            let outcome =
+            let task =
                 cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+            let outcome = settle(cx, task);
             assert_eq!(outcome, WriteOutcome::Written);
-            cx.run_until_parked();
             let step = trace.take_step();
             let info_events: Vec<_> = step
                 .lifecycle_events
@@ -354,10 +355,10 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
             );
             assert_no_errors(&step.events, &step.diagnostics);
         }
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(null)));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         let _ = trace.take_step();
 
         // 1. catalog-register{namespace, locale, keys} with `keys` as an opening field
@@ -605,8 +606,9 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
         let _ = trace.take_step();
 
         // 4. locale-apply{source, status} with debug!("applied").
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "vi"));
         let step = trace.take_step();
@@ -723,8 +725,9 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
 
         // 8. Switching locale to `en` gives one fresh diagnostic warning for ("en", "app.nowhere")
         //    and 3 lifecycle warnings over 3 lookups.
-        let outcome =
+        let task =
             cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+        let outcome = settle(cx, task);
         assert_eq!(outcome, WriteOutcome::Written);
         cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
         let _ = trace.take_step();
@@ -791,4 +794,17 @@ fn logging_covers_registration_locale_apply_and_missing_key_warnings(cx: &mut Te
         "every entered span must exit cleanly: {:?}",
         captured.entered
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

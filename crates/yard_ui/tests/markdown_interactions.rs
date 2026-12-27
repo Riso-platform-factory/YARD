@@ -2080,6 +2080,30 @@ fn open_cache_scene(
     (harness, scene, md)
 }
 
+fn write_theme_setting(
+    harness: &mut scene_support::SceneHarness,
+    field: &str,
+    value: serde_json::Value,
+) -> (yard_settings::WriteOutcome, scene_support::SceneSnapshot) {
+    let field = field.to_owned();
+    let task =
+        harness.update_window(|_, cx| yard_settings::write_value(cx, "theme", &field, value));
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    harness.update_window(|_, cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    let scene = harness.settle();
+    let outcome = slot
+        .borrow_mut()
+        .take()
+        .expect("settings write task did not complete");
+    (outcome, scene)
+}
+
 #[gpui::test]
 fn shaping_cache_invalidates_on_text_accent_change(_cx: &mut TestAppContext) {
     let (mut harness, scene_initial, md) =
@@ -2103,18 +2127,12 @@ fn shaping_cache_invalidates_on_text_accent_change(_cx: &mut TestAppContext) {
         harness.update_window(|_, cx| (TextColor::Default.hsla(cx), TextColor::Accent.hsla(cx)));
     assert!(has_glyph_color(&scene_initial, "link_tok", accent_0));
 
-    harness.update_window(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(
-                cx,
-                "theme",
-                "color_customizations",
-                serde_json::json!({ "text_accent": "#ff2266" }),
-            ),
-            yard_settings::WriteOutcome::Written
-        );
-    });
-    let scene_accent = harness.draw();
+    let (outcome, scene_accent) = write_theme_setting(
+        &mut harness,
+        "color_customizations",
+        serde_json::json!({ "text_accent": "#ff2266" }),
+    );
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
     let (default_text_1, accent_1, laid_accent) = harness.update_window(|_, cx| {
         (
             TextColor::Default.hsla(cx),
@@ -2159,18 +2177,12 @@ fn shaping_cache_invalidates_on_element_background_change(_cx: &mut TestAppConte
     });
     assert!(has_quad_with_fill(&scene_initial, root, chip_0));
 
-    harness.update_window(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(
-                cx,
-                "theme",
-                "color_customizations",
-                serde_json::json!({ "element_background": "#1266aa" }),
-            ),
-            yard_settings::WriteOutcome::Written
-        );
-    });
-    let scene_chip = harness.draw();
+    let (outcome, scene_chip) = write_theme_setting(
+        &mut harness,
+        "color_customizations",
+        serde_json::json!({ "element_background": "#1266aa" }),
+    );
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
     let (default_text_1, chip_1, laid_after) = harness.update_window(|_, cx| {
         (
             TextColor::Default.hsla(cx),
@@ -2209,23 +2221,17 @@ fn shaping_cache_invalidates_on_appearance_change_with_unchanged_default_text(
     let root = harness.box_bounds("scene-md");
 
     // 1. Pin all four text/accent/chip colors so ONLY theme appearance changes (Dark -> Light).
-    harness.update_window(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(
-                cx,
-                "theme",
-                "color_customizations",
-                serde_json::json!({
-                    "text": "#d0d0d0",
-                    "text_muted": "#909090",
-                    "text_accent": "#ff2266",
-                    "element_background": "#1266aa",
-                }),
-            ),
-            yard_settings::WriteOutcome::Written
-        );
-    });
-    let _ = harness.draw();
+    let (outcome, _) = write_theme_setting(
+        &mut harness,
+        "color_customizations",
+        serde_json::json!({
+            "text": "#d0d0d0",
+            "text_muted": "#909090",
+            "text_accent": "#ff2266",
+            "element_background": "#1266aa",
+        }),
+    );
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
     let (appear_before, text_pinned, laid_before_appear) = harness.update_window(|_, cx| {
         (
             cx.theme().appearance(),
@@ -2235,13 +2241,8 @@ fn shaping_cache_invalidates_on_appearance_change_with_unchanged_default_text(
     });
     assert_eq!(appear_before, Appearance::Dark);
 
-    harness.update_window(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(cx, "theme", "mode", serde_json::json!("light")),
-            yard_settings::WriteOutcome::Written
-        );
-    });
-    let _ = harness.draw();
+    let (outcome, _) = write_theme_setting(&mut harness, "mode", serde_json::json!("light"));
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
     let (appear_after, text_after_appear, laid_after_appear) = harness.update_window(|_, cx| {
         (
             cx.theme().appearance(),
@@ -2257,18 +2258,12 @@ fn shaping_cache_invalidates_on_appearance_change_with_unchanged_default_text(
     );
 
     // 2. Pin ONLY default text color and switch Light -> Dark: link & code chip draw One Dark's colors.
-    harness.update_window(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(
-                cx,
-                "theme",
-                "color_customizations",
-                serde_json::json!({ "text": "#d0d0d0" }),
-            ),
-            yard_settings::WriteOutcome::Written
-        );
-    });
-    let _ = harness.draw();
+    let (outcome, _) = write_theme_setting(
+        &mut harness,
+        "color_customizations",
+        serde_json::json!({ "text": "#d0d0d0" }),
+    );
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
     let (light_accent, light_chip, laid_light) = harness.update_window(|_, cx| {
         (
             TextColor::Accent.hsla(cx),
@@ -2276,13 +2271,9 @@ fn shaping_cache_invalidates_on_appearance_change_with_unchanged_default_text(
             md.read(cx).blocks_laid_out(),
         )
     });
-    harness.update_window(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(cx, "theme", "mode", serde_json::json!("dark")),
-            yard_settings::WriteOutcome::Written
-        );
-    });
-    let scene_dark = harness.draw();
+    let (outcome, scene_dark) =
+        write_theme_setting(&mut harness, "mode", serde_json::json!("dark"));
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
     let (dark_text, dark_accent, dark_chip, laid_dark) = harness.update_window(|_, cx| {
         (
             TextColor::Default.hsla(cx),
@@ -2351,13 +2342,22 @@ fn shaping_cache_invalidates_on_ui_font_change_and_stays_cached_when_unchanged(
     );
 
     recorder.clear();
+    let task = fixture.visual.update(|_, cx| {
+        yard_settings::write_value(cx, "theme", "ui_font_family", serde_json::json!("Menlo"))
+    });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
     fixture.visual.update(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(cx, "theme", "ui_font_family", serde_json::json!("Menlo")),
-            yard_settings::WriteOutcome::Written
-        );
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
     });
     fixture.settle();
+    assert_eq!(
+        slot.borrow_mut().take().expect("task did not complete"),
+        yard_settings::WriteOutcome::Written
+    );
 
     let (text_after, font_after, laid_after) = fixture.visual.read(|cx| {
         (

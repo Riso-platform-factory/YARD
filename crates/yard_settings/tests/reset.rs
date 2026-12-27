@@ -215,6 +215,19 @@ fn read_object(path: &Path) -> Map<String, Value> {
     serde_json::from_str(&text).unwrap()
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 #[gpui::test]
 fn reset_removes_field_preserves_key_order_removes_empty_section_and_updates_store(
     cx: &mut TestAppContext,
@@ -244,7 +257,8 @@ fn reset_removes_field_preserves_key_order_removes_empty_section_and_updates_sto
         );
     });
 
-    cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let _ = settle(cx, task);
 
     let after_first = read_object(&path);
     assert_eq!(
@@ -266,7 +280,8 @@ fn reset_removes_field_preserves_key_order_removes_empty_section_and_updates_sto
         );
     });
 
-    cx.update(|cx| reset::<Sample>(cx, "page_size"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "page_size"));
+    let _ = settle(cx, task);
 
     let after_second = read_object(&path);
     assert_eq!(
@@ -299,7 +314,8 @@ fn unknown_field_is_refused_and_missing_field_does_not_write(cx: &mut TestAppCon
     });
 
     // A field the section does not have is refused and leaves the file untouched.
-    cx.update(|cx| reset::<Sample>(cx, "unknown_field"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "unknown_field"));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), before_bytes);
     assert_eq!(
         fs::metadata(&path).unwrap().modified().unwrap(),
@@ -316,7 +332,8 @@ fn unknown_field_is_refused_and_missing_field_does_not_write(cx: &mut TestAppCon
     });
 
     // A valid field missing from the file succeeds without rewriting the file.
-    cx.update(|cx| reset::<Sample>(cx, "page_size"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "page_size"));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), before_bytes);
     assert_eq!(
         fs::metadata(&path).unwrap().modified().unwrap(),
@@ -351,9 +368,8 @@ fn write_value_and_reset_value_update_the_file_and_published_section(cx: &mut Te
         describe::<Sample>(cx);
     });
 
-    cx.update(|cx| {
-        let _ = reset_value(cx, "sample", "preview");
-    });
+    let task = cx.update(|cx| reset_value(cx, "sample", "preview"));
+    let _ = settle(cx, task);
     let after_reset = read_object(&path);
     assert_eq!(
         after_reset.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -374,9 +390,8 @@ fn write_value_and_reset_value_update_the_file_and_published_section(cx: &mut Te
         );
     });
 
-    cx.update(|cx| {
-        let _ = write_value(cx, "sample", "page_size", json!(30));
-    });
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(30)));
+    let _ = settle(cx, task);
     let after_write = read_object(&path);
     assert_eq!(
         after_write.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -397,9 +412,8 @@ fn write_value_and_reset_value_update_the_file_and_published_section(cx: &mut Te
         );
     });
 
-    cx.update(|cx| {
-        let _ = reset_value(cx, "sample", "page_size");
-    });
+    let task = cx.update(|cx| reset_value(cx, "sample", "page_size"));
+    let _ = settle(cx, task);
     let after_clear = read_object(&path);
     assert_eq!(
         after_clear.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -439,20 +453,20 @@ fn malformed_settings_json_stays_byte_for_byte_after_write_reset_write_value_and
     let broken = b"{ not json";
     fs::write(&path, broken).unwrap();
 
-    cx.update(|cx| write::<Sample>(cx, "page_size", json!(30)));
+    let task = cx.update(|cx| write::<Sample>(cx, "page_size", json!(30)));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), broken);
 
-    cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), broken);
 
-    cx.update(|cx| {
-        let _ = write_value(cx, "sample", "page_size", json!(30));
-    });
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(30)));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), broken);
 
-    cx.update(|cx| {
-        let _ = reset_value(cx, "sample", "preview");
-    });
+    let task = cx.update(|cx| reset_value(cx, "sample", "preview"));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), broken);
 
     cx.read(|cx| {
@@ -470,23 +484,23 @@ fn malformed_settings_json_stays_byte_for_byte_after_write_reset_write_value_and
     let fresh_path = temp.path().join("broken-at-load.json");
     fs::write(&fresh_path, broken).unwrap();
     let app = cx.new_app();
-    app.update(|cx| {
+    let task = app.update(|cx| {
         init(cx);
         load(cx, fresh_path.clone());
         register::<Sample>(cx);
         describe::<Sample>(cx);
-        write::<Sample>(cx, "page_size", json!(30));
+        write::<Sample>(cx, "page_size", json!(30))
     });
+    let _ = settle(&app, task);
     assert_eq!(fs::read(&fresh_path).unwrap(), broken);
-    app.update(|cx| reset::<Sample>(cx, "preview"));
+    let task = app.update(|cx| reset::<Sample>(cx, "preview"));
+    let _ = settle(&app, task);
     assert_eq!(fs::read(&fresh_path).unwrap(), broken);
-    app.update(|cx| {
-        let _ = write_value(cx, "sample", "page_size", json!(30));
-    });
+    let task = app.update(|cx| write_value(cx, "sample", "page_size", json!(30)));
+    let _ = settle(&app, task);
     assert_eq!(fs::read(&fresh_path).unwrap(), broken);
-    app.update(|cx| {
-        let _ = reset_value(cx, "sample", "preview");
-    });
+    let task = app.update(|cx| reset_value(cx, "sample", "preview"));
+    let _ = settle(&app, task);
     assert_eq!(fs::read(&fresh_path).unwrap(), broken);
     app.read(|cx| assert_eq!(get::<Sample>(cx), &Sample::default()));
 }
@@ -510,7 +524,8 @@ fn dollar_schema_at_top_is_kept_by_write_and_reset(cx: &mut TestAppContext) {
     });
     cx.read(|cx| assert!(get::<Sample>(cx).preview));
 
-    cx.update(|cx| write::<Sample>(cx, "page_size", json!(25)));
+    let task = cx.update(|cx| write::<Sample>(cx, "page_size", json!(25)));
+    let _ = settle(cx, task);
     let after_write = read_object(&path);
     assert_eq!(
         after_write.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -524,7 +539,8 @@ fn dollar_schema_at_top_is_kept_by_write_and_reset(cx: &mut TestAppContext) {
         })
     );
 
-    cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let _ = settle(cx, task);
     let after_reset = read_object(&path);
     assert_eq!(
         after_reset.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -538,7 +554,8 @@ fn dollar_schema_at_top_is_kept_by_write_and_reset(cx: &mut TestAppContext) {
         })
     );
 
-    cx.update(|cx| reset::<Sample>(cx, "page_size"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "page_size"));
+    let _ = settle(cx, task);
     let after_empty_section = read_object(&path);
     assert_eq!(
         after_empty_section
@@ -559,13 +576,14 @@ fn disk_edits_between_yard_writes_and_resets_are_kept(cx: &mut TestAppContext) {
     let temp = TempDir::new();
     let path = temp.path().join("settings.json");
 
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
         register::<Sample>(cx);
         describe::<Sample>(cx);
-        write::<Sample>(cx, "preview", json!(true));
+        write::<Sample>(cx, "preview", json!(true))
     });
+    let _ = settle(cx, task);
 
     // External edit on disk between two YARD writes (with no watch tick).
     fs::write(
@@ -574,9 +592,8 @@ fn disk_edits_between_yard_writes_and_resets_are_kept(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    cx.update(|cx| {
-        let _ = write_value(cx, "sample", "page_size", json!(40));
-    });
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(40)));
+    let _ = settle(cx, task);
     assert_eq!(
         Value::Object(read_object(&path)),
         json!({
@@ -608,9 +625,8 @@ fn disk_edits_between_yard_writes_and_resets_are_kept(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    cx.update(|cx| {
-        let _ = reset_value(cx, "sample", "preview");
-    });
+    let task = cx.update(|cx| reset_value(cx, "sample", "preview"));
+    let _ = settle(cx, task);
     assert_eq!(
         Value::Object(read_object(&path)),
         json!({
@@ -662,7 +678,8 @@ fn describe_and_reset_refuse_wrong_type_registered_under_same_key(cx: &mut TestA
         );
     });
 
-    cx.update(|cx| reset::<Impostor>(cx, "preview"));
+    let task = cx.update(|cx| reset::<Impostor>(cx, "preview"));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), before);
     cx.read(|cx| assert!(get::<Sample>(cx).preview));
 }
@@ -684,8 +701,10 @@ fn reset_against_non_object_section_refuses_and_logs_exactly_one_warn(cx: &mut T
     let non_object = br#"{"sample": 5}"#;
     fs::write(&path, non_object).unwrap();
 
-    let (outcome, reset_value_logs) =
-        capture_logs(|| cx.update(|cx| reset_value(cx, "sample", "preview")));
+    let (outcome, reset_value_logs) = capture_logs(|| {
+        let task = cx.update(|cx| reset_value(cx, "sample", "preview"));
+        settle(cx, task)
+    });
     assert!(
         matches!(outcome, WriteOutcome::Refused(_)),
         "reset_value against non-object section must refuse, got {outcome:?}"
@@ -712,7 +731,10 @@ fn reset_against_non_object_section_refuses_and_logs_exactly_one_warn(cx: &mut T
         reset_value_logs.diagnostics
     );
 
-    let ((), reset_logs) = capture_logs(|| cx.update(|cx| reset::<Sample>(cx, "preview")));
+    let (_outcome, reset_logs) = capture_logs(|| {
+        let task = cx.update(|cx| reset::<Sample>(cx, "preview"));
+        settle(cx, task)
+    });
     assert_eq!(fs::read(&path).unwrap(), non_object);
     let typed_warns: Vec<_> = reset_logs
         .diagnostics
@@ -772,7 +794,10 @@ fn register_describe_type_mismatch_refuses_with_no_warn(cx: &mut TestAppContext)
         describe_logs.traces
     );
 
-    let ((), reset_logs) = capture_logs(|| cx.update(|cx| reset::<Impostor>(cx, "preview")));
+    let (_outcome, reset_logs) = capture_logs(|| {
+        let task = cx.update(|cx| reset::<Impostor>(cx, "preview"));
+        settle(cx, task)
+    });
     assert_eq!(fs::read(&path).unwrap(), before);
     cx.read(|cx| assert!(get::<Sample>(cx).preview));
     assert!(

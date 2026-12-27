@@ -113,9 +113,10 @@ impl Render for Card {
                                                     Some("vi") => Value::Null,
                                                     _ => json!("en"),
                                                 };
-                                                let _ = yard_settings::write_value(
+                                                yard_settings::write_value(
                                                     cx, "language", "locale", next,
-                                                );
+                                                )
+                                                .detach();
                                             }),
                                     )
                                     .into_any_element(),

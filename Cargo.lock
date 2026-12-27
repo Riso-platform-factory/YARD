@@ -9614,6 +9614,7 @@ name = "yard_settings"
 version = "0.1.0"
 dependencies = [
  "ctor",
+ "futures",
  "gpui",
  "gpui_http_client",
  "jsonc-parser",

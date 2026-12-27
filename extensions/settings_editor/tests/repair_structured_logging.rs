@@ -125,27 +125,46 @@ fn lifecycle_groups_surround_structured_writes_and_repairs_with_safe_fields(
         );
         repair.open();
         repair.click("settings-nav:app:sample");
-        repair.visual.update(|_, cx| {
-            assert_eq!(
-                yard_settings::repair_value(cx, "sample", Some("folders")),
-                yard_settings::WriteOutcome::Written
-            );
-            assert_eq!(
-                yard_settings::repair_value(cx, "sample", None),
-                yard_settings::WriteOutcome::Unchanged
-            );
-        });
+        let settle_visual =
+            |visual: &mut gpui::VisualTestContext,
+             task: gpui::Task<yard_settings::WriteOutcome>| {
+                let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let out = slot.clone();
+                visual.update(|_, cx| {
+                    cx.spawn(async move |_| {
+                        *out.borrow_mut() = Some(task.await);
+                    })
+                    .detach();
+                });
+                visual.run_until_parked();
+                slot.borrow_mut().take().expect("task did not complete")
+            };
+        let task = repair
+            .visual
+            .update(|_, cx| yard_settings::repair_value(cx, "sample", Some("folders")));
+        assert_eq!(
+            settle_visual(&mut repair.visual, task),
+            yard_settings::WriteOutcome::Written
+        );
+        let task = repair
+            .visual
+            .update(|_, cx| yard_settings::repair_value(cx, "sample", None));
+        assert_eq!(
+            settle_visual(&mut repair.visual, task),
+            yard_settings::WriteOutcome::Unchanged
+        );
         let mut refused_app = cx.new_app();
         let mut refused = Fixture::new(&mut refused_app, r#"{"sample":{"folders":42}}"#);
         refused.open();
         std::fs::remove_file(&refused.path).unwrap();
         std::fs::create_dir(&refused.path).unwrap();
-        refused.visual.update(|_, cx| {
-            assert!(matches!(
-                yard_settings::repair_value(cx, "sample", None),
-                yard_settings::WriteOutcome::Refused(_)
-            ))
-        });
+        let task = refused
+            .visual
+            .update(|_, cx| yard_settings::repair_value(cx, "sample", None));
+        assert!(matches!(
+            settle_visual(&mut refused.visual, task),
+            yard_settings::WriteOutcome::Refused(_)
+        ));
         let mut numeric_app = cx.new_app();
         let mut numeric = Fixture::with(&mut numeric_app, "{}", schema::register);
         numeric.open();

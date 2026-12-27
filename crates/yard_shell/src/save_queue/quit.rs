@@ -192,6 +192,8 @@ async fn flush(cx: &mut AsyncApp, start: Instant) -> Result<(), DrainError> {
                     .map(|file| async move { file.await.then_some(()).ok_or(DrainError::Failed) }),
             )
             .await?;
+        } else if let Some(writes) = cx.update(|cx| yard_settings::pending_writes(cx)) {
+            writes.await;
         } else if let Some(database) = cx.update(|cx| pending_database(cx)) {
             wait_for_database(cx, database, start).await?;
         } else {

@@ -97,7 +97,7 @@ fn duplicate_target_members_refuse_repair_and_write_without_leaks(cx: &mut TestA
         std::fs::write(&path, raw).unwrap();
         let trace = Trace::default();
         let outcome = tracing::subscriber::with_default(trace.clone(), || {
-            app.update(|cx| {
+            let task = app.update(|cx| {
                 yard_settings::init(cx);
                 yard_settings::load(cx, path.clone());
                 yard_settings::register_described::<Sample>(cx);
@@ -106,7 +106,17 @@ fn duplicate_target_members_refuse_repair_and_write_without_leaks(cx: &mut TestA
                 } else {
                     yard_settings::write_value(cx, "sample", "greeting", json!("replacement"))
                 }
-            })
+            });
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            app.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            app.run_until_parked();
+            slot.borrow_mut().take().expect("task did not complete")
         });
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(path).unwrap();

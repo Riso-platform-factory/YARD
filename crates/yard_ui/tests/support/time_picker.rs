@@ -374,13 +374,23 @@ impl Fixture {
     }
 
     pub fn set_locale(&mut self, tag: &str) {
+        let task = self
+            .visual
+            .update(|_, cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
         self.visual.update(|_, cx| {
-            let outcome = yard_settings::write_value(cx, "language", "locale", json!(tag));
-            assert!(
-                matches!(outcome, WriteOutcome::Written | WriteOutcome::Unchanged),
-                "setting locale to {tag} returned {outcome:?}"
-            );
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
         });
+        self.visual.run_until_parked();
+        let outcome = slot.borrow_mut().take().expect("task did not complete");
+        assert!(
+            matches!(outcome, WriteOutcome::Written | WriteOutcome::Unchanged),
+            "setting locale to {tag} returned {outcome:?}"
+        );
         self.step_frames(3);
         self.visual.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_str(), tag);

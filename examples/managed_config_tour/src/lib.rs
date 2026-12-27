@@ -4,6 +4,7 @@ use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     Window, div,
 };
+use tracing::Instrument;
 use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
@@ -105,30 +106,40 @@ impl Render for Card {
                             .child(CardScroll::focus_target(
                                 Button::new("managed-config-tour-try-change", "Change theme mode")
                                     .on_click(move |_, cx| {
-                                        let _group =
-                                            tracing::info_span!("managed-config-tour-change")
-                                                .entered();
+                                        let span =
+                                            tracing::info_span!("managed-config-tour-change");
+                                        let _group = span.enter();
                                         let outcome = yard_settings::write_value(
                                             cx,
                                             "theme",
                                             "mode",
                                             serde_json::json!("light"),
                                         );
-                                        let _ = view.update(cx, |card, cx| {
-                                            card.status = Some(match outcome {
-                                                yard_settings::WriteOutcome::Refused(
-                                                    yard_settings::WriteRefusal::Managed,
-                                                ) => {
-                                                    tracing::info!(
-                                                        reason = "managed",
-                                                        "change refused"
-                                                    );
-                                                    "Managed by your organization"
-                                                }
-                                                _ => "Change was not refused by policy",
-                                            });
-                                            cx.notify();
-                                        });
+                                        let view = view.clone();
+                                        drop(_group);
+                                        cx.spawn(async move |cx| {
+                                            async move {
+                                                let outcome = outcome.await;
+                                                let _ = view.update(cx, |card, cx| {
+                                                    card.status = Some(match outcome {
+                                                        yard_settings::WriteOutcome::Refused(
+                                                            yard_settings::WriteRefusal::Managed,
+                                                        ) => {
+                                                            tracing::info!(
+                                                                reason = "managed",
+                                                                "change refused"
+                                                            );
+                                                            "Managed by your organization"
+                                                        }
+                                                        _ => "Change was not refused by policy",
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            }
+                                            .instrument(span)
+                                            .await
+                                        })
+                                        .detach();
                                     }),
                             )),
                     ),

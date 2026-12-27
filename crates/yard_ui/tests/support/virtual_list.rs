@@ -163,21 +163,33 @@ pub fn init_scale_settings(cx: &mut App) -> ScaleSettings {
 /// Updates UI density and UI font size through `yard_settings::write_value` and
 /// `window.set_rem_size` on an `App` initialized with [`init_scale_settings`].
 pub fn set_scale(visual: &mut VisualTestContext, density: &str, font: f32) {
+    let (density_task, font_task) = visual.update(|_, cx| {
+        (
+            yard_settings::write_value(cx, "theme", "ui_density", serde_json::json!(density)),
+            yard_settings::write_value(cx, "theme", "ui_font_size", serde_json::json!(font)),
+        )
+    });
+    let outcomes = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = outcomes.clone();
     visual.update(|_, cx| {
-        let density_outcome =
-            yard_settings::write_value(cx, "theme", "ui_density", serde_json::json!(density));
-        assert!(
-            !matches!(density_outcome, yard_settings::WriteOutcome::Refused(_)),
-            "writing theme.ui_density={density:?} failed: {density_outcome:?}"
-        );
-        let font_outcome =
-            yard_settings::write_value(cx, "theme", "ui_font_size", serde_json::json!(font));
-        assert!(
-            !matches!(font_outcome, yard_settings::WriteOutcome::Refused(_)),
-            "writing theme.ui_font_size={font} failed: {font_outcome:?}"
-        );
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some((density_task.await, font_task.await));
+        })
+        .detach();
     });
     visual.run_until_parked();
+    let (density_outcome, font_outcome) = outcomes
+        .borrow_mut()
+        .take()
+        .expect("tasks did not complete");
+    assert!(
+        !matches!(density_outcome, yard_settings::WriteOutcome::Refused(_)),
+        "writing theme.ui_density={density:?} failed: {density_outcome:?}"
+    );
+    assert!(
+        !matches!(font_outcome, yard_settings::WriteOutcome::Refused(_)),
+        "writing theme.ui_font_size={font} failed: {font_outcome:?}"
+    );
     visual.update(|window, cx| {
         assert_eq!(yard_ui::ui_font_size(cx), px(font));
         window.set_rem_size(px(font));

@@ -40,11 +40,22 @@ fn locale_menu_install_updates_the_baseline_for_the_next_keymap_reload(cx: &mut 
         });
         assert_eq!(trace.0.lock().unwrap().menu_installs_since(install_mark), 0);
 
-        let outcome = cx.update(|cx| {
+        let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", serde_json::json!("vi"))
         });
+        let outcome = {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            slot.borrow_mut().take().expect("task did not complete")
+        };
         assert_eq!(outcome, WriteOutcome::Written);
-        cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
             assert_menu_installed(cx);

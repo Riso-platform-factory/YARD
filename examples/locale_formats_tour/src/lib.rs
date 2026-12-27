@@ -173,7 +173,7 @@ fn language_button(
     focus_target(
         id,
         Button::new(id, label).on_click(move |_, cx| {
-            yard_settings::write::<LanguageSettings>(cx, "locale", locale.into());
+            yard_settings::write::<LanguageSettings>(cx, "locale", locale.into()).detach();
         }),
     )
 }

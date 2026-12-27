@@ -61,6 +61,19 @@ impl Settings for Sample {
     const KEY: &'static str = "sample";
 }
 
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
+}
+
 #[gpui::test]
 fn writing_a_user_setting_does_not_add_schema(cx: &mut TestAppContext) {
     let temp = TempDir::new();
@@ -70,16 +83,14 @@ fn writing_a_user_setting_does_not_add_schema(cx: &mut TestAppContext) {
         "{\n  \"sample\": {\n    \"preview\": false\n  }\n}\n",
     )
     .unwrap();
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
         register::<Sample>(cx);
         describe::<Sample>(cx);
-        assert_eq!(
-            write_value(cx, "sample", "preview", json!(true)),
-            WriteOutcome::Written
-        );
+        write_value(cx, "sample", "preview", json!(true))
     });
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     let written = fs::read_to_string(path).unwrap();
     let value: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(value["sample"]["preview"], true);
@@ -95,16 +106,14 @@ fn writing_a_user_setting_preserves_a_hand_written_schema(cx: &mut TestAppContex
     let path = temp.path().join("settings.json");
     let before = "{\n  \"$schema\": \"https://example.test/my-settings.schema.json\",\n  \"sample\": {\n    \"preview\": false\n  },\n  \"unknown\": 7\n}\n";
     fs::write(&path, before).unwrap();
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         init(cx);
         load(cx, path.clone());
         register::<Sample>(cx);
         describe::<Sample>(cx);
-        assert_eq!(
-            write_value(cx, "sample", "preview", json!(true)),
-            WriteOutcome::Written
-        );
+        write_value(cx, "sample", "preview", json!(true))
     });
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     assert_eq!(
         fs::read(path).unwrap(),
         before.replace("false", "true").as_bytes()
@@ -152,44 +161,55 @@ fn write_value_and_reset_value_report_written_unchanged_and_refusals(cx: &mut Te
     });
 
     // Written, then Unchanged on the same value.
-    let written = cx.update(|cx| write_value(cx, "sample", "page_size", json!(25)));
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(25)));
+    let written = settle(cx, task);
     assert_eq!(written, WriteOutcome::Written);
     cx.read(|cx| assert_eq!(get::<Sample>(cx).page_size, 25));
 
-    let unchanged_write = cx.update(|cx| write_value(cx, "sample", "page_size", json!(25)));
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(25)));
+    let unchanged_write = settle(cx, task);
     assert_eq!(unchanged_write, WriteOutcome::Unchanged);
 
     // Resetting an overridden field reports Written; resetting a missing field reports Unchanged.
-    let reset_written = cx.update(|cx| reset_value(cx, "sample", "page_size"));
+    let task = cx.update(|cx| reset_value(cx, "sample", "page_size"));
+    let reset_written = settle(cx, task);
     assert_eq!(reset_written, WriteOutcome::Written);
     cx.read(|cx| assert_eq!(get::<Sample>(cx).page_size, 10));
 
-    let reset_unchanged = cx.update(|cx| reset_value(cx, "sample", "page_size"));
+    let task = cx.update(|cx| reset_value(cx, "sample", "page_size"));
+    let reset_unchanged = settle(cx, task);
     assert_eq!(reset_unchanged, WriteOutcome::Unchanged);
 
     let before = fs::read(&path).unwrap();
 
     // Unknown section.
-    let unknown_section_write = cx.update(|cx| write_value(cx, "unknown", "page_size", json!(20)));
+    let task = cx.update(|cx| write_value(cx, "unknown", "page_size", json!(20)));
+    let unknown_section_write = settle(cx, task);
     assert_refused(unknown_section_write, None);
-    let unknown_section_reset = cx.update(|cx| reset_value(cx, "unknown", "page_size"));
+    let task = cx.update(|cx| reset_value(cx, "unknown", "page_size"));
+    let unknown_section_reset = settle(cx, task);
     assert_refused(unknown_section_reset, None);
 
     // Undescribed section (registered with plain `register`, not `describe`).
-    let undescribed_write = cx.update(|cx| write_value(cx, "plain", "enabled", json!(true)));
+    let task = cx.update(|cx| write_value(cx, "plain", "enabled", json!(true)));
+    let undescribed_write = settle(cx, task);
     assert_refused(undescribed_write, None);
-    let undescribed_reset = cx.update(|cx| reset_value(cx, "plain", "enabled"));
+    let task = cx.update(|cx| reset_value(cx, "plain", "enabled"));
+    let undescribed_reset = settle(cx, task);
     assert_refused(undescribed_reset, None);
 
     // Unknown field.
-    let unknown_field_write = cx.update(|cx| write_value(cx, "sample", "no_such_field", json!(1)));
+    let task = cx.update(|cx| write_value(cx, "sample", "no_such_field", json!(1)));
+    let unknown_field_write = settle(cx, task);
     assert_refused(unknown_field_write, None);
-    let unknown_field_reset = cx.update(|cx| reset_value(cx, "sample", "no_such_field"));
+    let task = cx.update(|cx| reset_value(cx, "sample", "no_such_field"));
+    let unknown_field_reset = settle(cx, task);
     assert_refused(unknown_field_reset, None);
 
     // Value that does not decode (string for `page_size: u32`).
     let sentinel = "not-a-u32-sentinel-value";
-    let decode_refused = cx.update(|cx| write_value(cx, "sample", "page_size", json!(sentinel)));
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(sentinel)));
+    let decode_refused = settle(cx, task);
     assert_refused(decode_refused, Some(sentinel));
 
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -222,17 +242,21 @@ fn malformed_settings_json_refuses_write_value_and_reset_value_leaving_bytes_int
     let broken = b"{ not json";
     fs::write(&path, broken).unwrap();
 
-    cx.update(|cx| write::<Sample>(cx, "page_size", json!(20)));
+    let task = cx.update(|cx| write::<Sample>(cx, "page_size", json!(20)));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), broken);
 
-    cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let task = cx.update(|cx| reset::<Sample>(cx, "preview"));
+    let _ = settle(cx, task);
     assert_eq!(fs::read(&path).unwrap(), broken);
 
-    let write_outcome = cx.update(|cx| write_value(cx, "sample", "page_size", json!(20)));
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(20)));
+    let write_outcome = settle(cx, task);
     assert_refused(write_outcome, Some("not json"));
     assert_eq!(fs::read(&path).unwrap(), broken);
 
-    let reset_outcome = cx.update(|cx| reset_value(cx, "sample", "preview"));
+    let task = cx.update(|cx| reset_value(cx, "sample", "preview"));
+    let reset_outcome = settle(cx, task);
     assert_refused(reset_outcome, Some("not json"));
     assert_eq!(fs::read(&path).unwrap(), broken);
 }
@@ -256,7 +280,8 @@ fn write_finding_value_already_on_disk_returns_unchanged_and_updates_store(
     // External write after load with no watch tick.
     fs::write(&path, r#"{"sample": {"preview": true, "page_size": 42}}"#).unwrap();
 
-    let outcome = cx.update(|cx| write_value(cx, "sample", "page_size", json!(42)));
+    let task = cx.update(|cx| write_value(cx, "sample", "page_size", json!(42)));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Unchanged);
     cx.read(|cx| {
         assert_eq!(

@@ -67,7 +67,17 @@ fn setup(cx: &mut TestAppContext, locales: &[&str]) -> TempDir {
 
 fn set_language(cx: &mut TestAppContext, tag: Option<&str>) {
     let value = tag.map_or_else(|| json!(null), |tag| json!(tag));
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", value));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", value));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    let outcome = slot.borrow_mut().take().expect("task did not complete");
     assert_eq!(outcome, WriteOutcome::Written);
 }
 

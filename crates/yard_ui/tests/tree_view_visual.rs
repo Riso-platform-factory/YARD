@@ -402,12 +402,22 @@ fn default_labels_truncate_and_empty_text_follows_locale_until_replaced(cx: &mut
     assert!(shaped.lock().unwrap().iter().any(|text| text == "No items"));
 
     shaped.lock().unwrap().clear();
-    visual.update(|_, cx| {
-        assert_eq!(
-            yard_settings::write_value(cx, "language", "locale", serde_json::json!("vi")),
-            yard_settings::WriteOutcome::Written
-        );
+    let task = visual.update(|_, cx| {
+        yard_settings::write_value(cx, "language", "locale", serde_json::json!("vi"))
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    visual.update(|_, cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        slot.borrow_mut().take().expect("task did not complete"),
+        yard_settings::WriteOutcome::Written
+    );
     draw(&mut visual);
     assert!(
         shaped

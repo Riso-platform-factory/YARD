@@ -1,5 +1,6 @@
 use gpui::{App, Global, SharedString};
 use theme::{Appearance, SystemAppearance, ThemeRegistry};
+use tracing::Instrument;
 
 use crate::{
     theme_catalog::Catalog,
@@ -124,7 +125,8 @@ pub fn theme_picker_list(cx: &App) -> Vec<ThemeEntry> {
 
 /// Writes the theme setting so that `name` shows, as Zed's selector does.
 pub fn choose_theme(cx: &mut App, name: &str) {
-    let _group = tracing::info_span!("theme-choose", name).entered();
+    let span = tracing::info_span!("theme-choose", name);
+    let _group = span.enter();
     let Ok(theme) = ThemeRegistry::global(cx).get(name) else {
         log::error!("theme {name} is not registered");
         return;
@@ -137,15 +139,25 @@ pub fn choose_theme(cx: &mut App, name: &str) {
     let keep_system = matches!(yard_settings::get::<ThemeSettings>(cx).mode, Mode::System)
         && appearance == SystemAppearance::global(cx).0;
     let mode = if keep_system { "system" } else { field };
-    yard_settings::write::<ThemeSettings>(cx, field, serde_json::json!(name));
-    if serde_json::json!(yard_settings::get::<ThemeSettings>(cx))[field] != name {
-        return;
-    }
-    if !keep_system {
-        yard_settings::write::<ThemeSettings>(cx, "mode", serde_json::json!(mode));
-        if yard_settings::get::<ThemeSettings>(cx).mode.to_string() != mode {
-            return;
+    let write_name = yard_settings::write::<ThemeSettings>(cx, field, serde_json::json!(name));
+    drop(_group);
+    cx.spawn(async move |cx| {
+        async move {
+            if matches!(write_name.await, yard_settings::WriteOutcome::Refused(_)) {
+                return;
+            }
+            if !keep_system {
+                let write_mode = cx.update(|cx| {
+                    yard_settings::write::<ThemeSettings>(cx, "mode", serde_json::json!(mode))
+                });
+                if matches!(write_mode.await, yard_settings::WriteOutcome::Refused(_)) {
+                    return;
+                }
+            }
+            tracing::debug!(field, mode, "theme chosen");
         }
-    }
-    tracing::debug!(field, mode, "theme chosen");
+        .instrument(span)
+        .await
+    })
+    .detach();
 }

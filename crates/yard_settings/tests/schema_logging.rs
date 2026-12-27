@@ -478,7 +478,8 @@ fn schema_and_reset_operations_log_contract_groups_and_never_log_values(cx: &mut
         }
 
         // Write a second distinctive greeting, then reset it so both write_value and reset run on it.
-        cx.update(|cx| write_value(cx, "sample", "greeting", json!(SECOND_GREETING)));
+        let task = cx.update(|cx| write_value(cx, "sample", "greeting", json!(SECOND_GREETING)));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, SECOND_GREETING));
         {
             let captured = CAPTURED.lock().unwrap();
@@ -487,7 +488,8 @@ fn schema_and_reset_operations_log_contract_groups_and_never_log_values(cx: &mut
         }
 
         // 3. `settings-reset{section, field}` with `reset`
-        cx.update(|cx| reset::<Sample>(cx, "greeting"));
+        let task = cx.update(|cx| reset::<Sample>(cx, "greeting"));
+        let _ = settle(cx, task);
         cx.read(|cx| assert_eq!(get::<Sample>(cx).greeting, "hi"));
         {
             let captured = CAPTURED.lock().unwrap();
@@ -520,7 +522,8 @@ fn schema_and_reset_operations_log_contract_groups_and_never_log_values(cx: &mut
         }
 
         // 4. `settings-reset{section, field}` refused (`info` `refused` with `reason`) for unknown field & unknown section
-        cx.update(|cx| reset::<Sample>(cx, "no_such_field"));
+        let task = cx.update(|cx| reset::<Sample>(cx, "no_such_field"));
+        let _ = settle(cx, task);
         {
             let captured = CAPTURED.lock().unwrap();
             let groups = &captured.groups[groups_cursor..];
@@ -555,8 +558,10 @@ fn schema_and_reset_operations_log_contract_groups_and_never_log_values(cx: &mut
             events_cursor = captured.events.len();
         }
 
-        cx.update(|cx| reset::<Unregistered>(cx, "flag"));
-        cx.update(|cx| reset_value(cx, "unregistered", "flag"));
+        let task = cx.update(|cx| reset::<Unregistered>(cx, "flag"));
+        let _ = settle(cx, task);
+        let task = cx.update(|cx| reset_value(cx, "unregistered", "flag"));
+        let _ = settle(cx, task);
         {
             let captured = CAPTURED.lock().unwrap();
             let groups = &captured.groups[groups_cursor..];
@@ -591,4 +596,17 @@ fn schema_and_reset_operations_log_contract_groups_and_never_log_values(cx: &mut
         captured.entered
     );
     assert_no_secret_logged(&captured);
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

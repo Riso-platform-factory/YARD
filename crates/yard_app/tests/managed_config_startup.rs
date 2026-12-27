@@ -326,11 +326,13 @@ fn startup_reads_policies_once_before_first_setting_and_applies_theme_and_update
     });
 
     // Writes to locked fields are refused without touching the user file.
+    let task = cx.update(|cx| write_value(cx, "theme", "mode", json!("light")));
     assert_eq!(
-        cx.update(|cx| write_value(cx, "theme", "mode", json!("light"))),
+        settle(cx, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
-    cx.update(|cx| write::<UpdateSettings>(cx, "automatic", json!(true)));
+    let task = cx.update(|cx| write::<UpdateSettings>(cx, "automatic", json!(true)));
+    let _ = settle(cx, task);
     cx.read(|cx| assert!(!get::<UpdateSettings>(cx).automatic));
     assert_eq!(
         fs::read_to_string(paths.settings_file()).unwrap(),
@@ -640,4 +642,17 @@ fn startup_writes_updates_automatic_into_settings_schema(cx: &mut TestAppContext
         schema["properties"]["updates"]["properties"]["automatic"]["type"], "boolean",
         "startup schema must include updates.automatic"
     );
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

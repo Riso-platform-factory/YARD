@@ -41,6 +41,7 @@ fn polls_includes_edits_and_broken_files_and_restores_an_active_light_theme(
     write(&child, child_document.clone());
     tick(cx);
     cx.update(|cx| yard_ui::choose_theme(cx, "Live Light"));
+    cx.run_until_parked();
     cx.read(|cx| expect(cx, "Live Light", 0x243648));
 
     write(
@@ -99,6 +100,7 @@ fn user_file_edit_and_removal_reveal_the_earlier_same_name_theme(cx: &mut TestAp
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     cx.update(|cx| yard_ui::choose_theme(cx, "Shadowed"));
+    cx.run_until_parked();
     cx.read(|cx| expect(cx, "Shadowed", 0x223344));
     write(&later, theme("#334455"));
     tick(cx);
@@ -138,6 +140,7 @@ fn schema_is_only_rewritten_when_theme_name_suggestions_change(cx: &mut TestAppC
     let original_mtime = mtime();
 
     cx.update(|cx| yard_ui::choose_theme(cx, "Suggested Before"));
+    cx.run_until_parked();
     write(&path, theme("Suggested Before", "#345678"));
     tick(cx);
     cx.read(|cx| expect(cx, "Suggested Before", 0x345678));

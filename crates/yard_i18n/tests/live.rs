@@ -255,15 +255,15 @@ fn changing_language_through_settings_write_redraws_view_and_updates_locale(
 
     // Writing `language.locale` updates `locale(cx)` and refreshes windows so
     // the cached child view re-renders with the new language without a restart.
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| assert_eq!(locale(cx).as_str(), "vi"));
     assert_eq!(shown_text(&greeting, cx).as_str(), "Xin chào");
 
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(null)));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(null)));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     cx.read(|cx| assert_eq!(locale(cx).as_str(), "en"));
     assert_eq!(shown_text(&greeting, cx).as_str(), "Hello");
 }
@@ -309,9 +309,9 @@ fn on_locale_change_runs_once_per_effective_change_and_skips_unchanged_publicati
     assert!(seen.borrow().is_empty());
 
     // Setting publication that keeps the effective locale at "en" does not fire the listener.
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("en")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     assert!(
         seen.borrow().is_empty(),
         "unchanged effective locale (null -> en) must not run listener: {:?}",
@@ -319,9 +319,9 @@ fn on_locale_change_runs_once_per_effective_change_and_skips_unchanged_publicati
     );
 
     // Unsupported language still resolves to "en".
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("fr")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("fr")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     assert!(
         seen.borrow().is_empty(),
         "unchanged effective locale (en -> fr/en) must not run listener: {:?}",
@@ -329,16 +329,15 @@ fn on_locale_change_runs_once_per_effective_change_and_skips_unchanged_publicati
     );
 
     // Effective change: "en" -> "vi".
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     assert_eq!(*seen.borrow(), ["vi"]);
 
     // Regional setting that still resolves to "vi" does not fire the listener again.
-    let outcome =
-        cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi-VN")));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi-VN")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     assert_eq!(*seen.borrow(), ["vi"]);
 
     // File reload with unchanged locale does not fire the listener.
@@ -348,9 +347,9 @@ fn on_locale_change_runs_once_per_effective_change_and_skips_unchanged_publicati
     assert_eq!(*seen.borrow(), ["vi"]);
 
     // Effective change back: "vi" -> "en".
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(null)));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(null)));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
     assert_eq!(*seen.borrow(), ["vi", "en"]);
 }
 
@@ -415,4 +414,17 @@ fn locale_apply_runs_on_settings_file_reload(cx: &mut TestAppContext) {
             "expected debug!(\"applied\") inside locale-apply on reset file reload, got {events:#?}"
         );
     });
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

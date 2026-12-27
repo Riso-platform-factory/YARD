@@ -227,8 +227,10 @@ fn changing_one_field_leaves_all_other_bytes_unchanged(cx: &mut TestAppContext) 
         );
     });
 
-    let (outcome, _logs, spans) =
-        capture_logs(|| cx.update(|cx| write_value(cx, "sample", "size", json!(28))));
+    let (outcome, _logs, spans) = capture_logs(|| {
+        let task = cx.update(|cx| write_value(cx, "sample", "size", json!(28)));
+        settle(cx, task)
+    });
     assert_eq!(outcome, WriteOutcome::Written);
     assert_expected_spans(&spans);
 
@@ -240,7 +242,8 @@ fn changing_one_field_leaves_all_other_bytes_unchanged(cx: &mut TestAppContext) 
     );
 
     // Also edit a multibyte string value itself to verify UTF-8 byte spans.
-    let outcome = cx.update(|cx| write_value(cx, "sample", "greeting", json!("xin chào café")));
+    let task = cx.update(|cx| write_value(cx, "sample", "greeting", json!("xin chào café")));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
     let after_greeting = fs::read_to_string(&path).unwrap();
     let expected_greeting = expected.replacen("\"café Tiếng Việt\"", "\"xin chào café\"", 1);
@@ -281,10 +284,8 @@ fn reset_and_repair_remove_only_the_target_key_and_keep_comments(cx: &mut TestAp
     });
 
     // Remove first key.
-    assert_eq!(
-        app.update(|cx| reset_value(cx, "sample", "greeting")),
-        WriteOutcome::Written
-    );
+    let task = app.update(|cx| reset_value(cx, "sample", "greeting"));
+    assert_eq!(settle(&app, task), WriteOutcome::Written);
     let after_first = fs::read_to_string(&path_trailing).unwrap();
     for comment in [
         "// keep other",
@@ -332,10 +333,8 @@ fn reset_and_repair_remove_only_the_target_key_and_keep_comments(cx: &mut TestAp
         register::<Sample>(cx);
         describe::<Sample>(cx);
     });
-    assert_eq!(
-        app_middle.update(|cx| reset_value(cx, "sample", "size")),
-        WriteOutcome::Written
-    );
+    let task = app_middle.update(|cx| reset_value(cx, "sample", "size"));
+    assert_eq!(settle(&app_middle, task), WriteOutcome::Written);
     let after_middle = fs::read_to_string(&path_middle).unwrap();
     for comment in [
         "// keep other",
@@ -360,10 +359,8 @@ fn reset_and_repair_remove_only_the_target_key_and_keep_comments(cx: &mut TestAp
     );
 
     // Remove last key WITH trailing comma.
-    assert_eq!(
-        app.update(|cx| reset_value(cx, "sample", "enabled")),
-        WriteOutcome::Written
-    );
+    let task = app.update(|cx| reset_value(cx, "sample", "enabled"));
+    assert_eq!(settle(&app, task), WriteOutcome::Written);
     let after_last_trailing = fs::read_to_string(&path_trailing).unwrap();
     for comment in [
         "// keep other",
@@ -387,10 +384,8 @@ fn reset_and_repair_remove_only_the_target_key_and_keep_comments(cx: &mut TestAp
     );
 
     // Remove last remaining key so the section becomes empty and is removed entirely.
-    assert_eq!(
-        app.update(|cx| reset_value(cx, "sample", "size")),
-        WriteOutcome::Written
-    );
+    let task = app.update(|cx| reset_value(cx, "sample", "size"));
+    assert_eq!(settle(&app, task), WriteOutcome::Written);
     let after_empty = fs::read_to_string(&path_trailing).unwrap();
     assert!(after_empty.contains("// keep other"));
     assert!(after_empty.contains("\"other\": { \"keep\": [1,  2] }, // keep other"));
@@ -421,10 +416,8 @@ fn reset_and_repair_remove_only_the_target_key_and_keep_comments(cx: &mut TestAp
         register::<Sample>(cx);
         describe::<Sample>(cx);
     });
-    assert_eq!(
-        app_no_comma.update(|cx| reset_value(cx, "sample", "size")),
-        WriteOutcome::Written
-    );
+    let task = app_no_comma.update(|cx| reset_value(cx, "sample", "size"));
+    assert_eq!(settle(&app_no_comma, task), WriteOutcome::Written);
     let after_no_comma = fs::read_to_string(&path_no_comma).unwrap();
     for comment in [
         "// keep other",
@@ -466,8 +459,10 @@ fn reset_and_repair_remove_only_the_target_key_and_keep_comments(cx: &mut TestAp
         register::<Sample>(cx);
         describe::<Sample>(cx);
     });
-    let (outcome, _logs, spans) =
-        capture_logs(|| app_repair.update(|cx| repair_value(cx, "sample", Some("size"))));
+    let (outcome, _logs, spans) = capture_logs(|| {
+        let task = app_repair.update(|cx| repair_value(cx, "sample", Some("size")));
+        settle(&app_repair, task)
+    });
     assert_eq!(outcome, WriteOutcome::Written);
     assert_expected_spans(&spans);
     let after_repair = fs::read_to_string(&path_repair).unwrap();
@@ -520,10 +515,8 @@ fn adding_a_field_or_section_keeps_existing_comments_and_trailing_commas(cx: &mu
         register::<Sample>(cx);
         describe::<Sample>(cx);
     });
-    assert_eq!(
-        app_field.update(|cx| write_value(cx, "sample", "enabled", json!(false))),
-        WriteOutcome::Written
-    );
+    let task = app_field.update(|cx| write_value(cx, "sample", "enabled", json!(false)));
+    assert_eq!(settle(&app_field, task), WriteOutcome::Written);
     let after_field = fs::read_to_string(&path_field).unwrap();
     for snippet in [
         "// file header",
@@ -564,10 +557,8 @@ fn adding_a_field_or_section_keeps_existing_comments_and_trailing_commas(cx: &mu
         register::<Sample>(cx);
         describe::<Sample>(cx);
     });
-    assert_eq!(
-        app_section.update(|cx| write_value(cx, "sample", "size", json!(25))),
-        WriteOutcome::Written
-    );
+    let task = app_section.update(|cx| write_value(cx, "sample", "size", json!(25)));
+    assert_eq!(settle(&app_section, task), WriteOutcome::Written);
     let after_section = fs::read_to_string(&path_section).unwrap();
     for snippet in [
         "// header",
@@ -598,7 +589,8 @@ fn creating_a_new_file_writes_two_space_json_with_trailing_newline(cx: &mut Test
     assert!(!path.exists());
     load_sample(cx, &path);
 
-    let outcome = cx.update(|cx| write_value(cx, "sample", "size", json!(22)));
+    let task = cx.update(|cx| write_value(cx, "sample", "size", json!(22)));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -648,7 +640,7 @@ fn duplicate_keys_with_comments_are_still_refused(cx: &mut TestAppContext) {
 
         let app = cx.new_app();
         let (outcomes, logs, spans) = capture_logs(|| {
-            app.update(|cx| {
+            let (w, r, p) = app.update(|cx| {
                 init(cx);
                 load(cx, path.clone());
                 register::<Sample>(cx);
@@ -657,7 +649,8 @@ fn duplicate_keys_with_comments_are_still_refused(cx: &mut TestAppContext) {
                 let r = reset_value(cx, "sample", "greeting");
                 let p = repair_value(cx, "sample", None);
                 (w, r, p)
-            })
+            });
+            (settle(&app, w), settle(&app, r), settle(&app, p))
         });
         assert_expected_spans(&spans);
         assert!(
@@ -753,7 +746,8 @@ fn a_symlinked_settings_file_is_edited_in_place_through_the_link(cx: &mut TestAp
 
     load_sample(cx, &link);
 
-    let outcome = cx.update(|cx| write_value(cx, "sample", "size", json!(99)));
+    let task = cx.update(|cx| write_value(cx, "sample", "size", json!(99)));
+    let outcome = settle(cx, task);
     assert_eq!(outcome, WriteOutcome::Written);
     assert!(link.is_symlink());
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("real/user.json"));
@@ -772,7 +766,8 @@ fn a_symlinked_settings_file_is_edited_in_place_through_the_link(cx: &mut TestAp
         }
     }
 
-    let reset_outcome = cx.update(|cx| reset_value(cx, "sample", "size"));
+    let task = cx.update(|cx| reset_value(cx, "sample", "size"));
+    let reset_outcome = settle(cx, task);
     assert_eq!(reset_outcome, WriteOutcome::Written);
     assert!(link.is_symlink());
     assert_eq!(
@@ -784,4 +779,17 @@ fn a_symlinked_settings_file_is_edited_in_place_through_the_link(cx: &mut TestAp
     assert!(after_reset.contains("/* edit in place */"));
     assert!(after_reset.contains("\"other\" : { \"keep\": true, }, // untouched"));
     cx.read(|cx| assert_eq!(get::<Sample>(cx).size, 14));
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

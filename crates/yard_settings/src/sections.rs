@@ -1,3 +1,8 @@
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::{BoxFuture, Shared, select},
+};
 use gpui::{App, Global, Subscription, Task};
 use serde_json::{Map, Value};
 use std::{
@@ -5,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tracing::Instrument;
+use tracing::{Instrument, instrument::WithSubscriber};
 use yard_paths::{FileCheck, FileState, read_file_state};
 
 /// A section whose defaults provide every setting's initial value.
@@ -33,6 +38,7 @@ struct Store {
     check: Option<FileCheck>,
     path: Option<PathBuf>,
     watcher: Option<Task<()>>,
+    writes: WriteQueue,
     content: Map<String, Value>,
     loaded: bool,
     policies: Map<String, Value>,
@@ -44,7 +50,9 @@ impl Global for Store {}
 pub fn init(cx: &mut App) {
     let _group = tracing::info_span!("settings-init").entered();
     assert!(!cx.has_global::<Store>(), "yard_settings::init runs once");
+    let writes = WriteQueue::new(cx);
     cx.set_global(Store {
+        writes,
         entries: Vec::new(),
         check: None,
         path: None,
@@ -55,6 +63,131 @@ pub fn init(cx: &mut App) {
         policies_loaded: false,
     });
     tracing::debug!("store created");
+}
+
+type Signal<T = ()> = Shared<oneshot::Receiver<T>>;
+
+struct WriteQueue {
+    jobs: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
+    shutdown: Signal,
+    last: Option<Signal<crate::WriteOutcome>>,
+    gate: Option<Signal>,
+}
+
+impl WriteQueue {
+    fn new(cx: &mut App) -> Self {
+        let (jobs, mut requests) = mpsc::unbounded::<BoxFuture<'static, ()>>();
+        let worker = cx.background_executor().spawn(async move {
+            while let Some(request) = requests.next().await {
+                request.await;
+            }
+        });
+        let (quit, shutdown) = oneshot::channel();
+        let mut drain = Some((quit, worker));
+        cx.on_app_quit(move |cx| {
+            // GPUI holds the App borrow throughout final shutdown. Finish disk
+            // work even when foreground publication can no longer run.
+            cx.global::<Store>().writes.jobs.close_channel();
+            let drain = drain.take();
+            async move {
+                if let Some((quit, worker)) = drain {
+                    let _ = quit.send(());
+                    worker.await;
+                }
+            }
+        })
+        .detach();
+        Self {
+            jobs,
+            shutdown: shutdown.shared(),
+            last: None,
+            gate: None,
+        }
+    }
+}
+
+/// Wait for all settings edits submitted so far, including publication.
+#[doc(hidden)]
+pub fn pending_writes(cx: &App) -> Option<impl Future<Output = ()> + use<>> {
+    let last = cx.try_global::<Store>()?.writes.last.clone()?;
+    last.clone()
+        .now_or_never()
+        .is_none()
+        .then(|| last.map(drop))
+}
+
+pub(crate) fn enqueue_write<R: Send + 'static>(
+    cx: &mut App,
+    span: tracing::Span,
+    work: impl FnOnce() -> R + Send + 'static,
+    complete: impl FnOnce(&mut App, R) -> crate::WriteOutcome + 'static,
+) -> Task<crate::WriteOutcome> {
+    let queue = &mut cx.global_mut::<Store>().writes;
+    let gate = queue.gate.clone();
+    let shutdown = queue.shutdown.clone();
+    let (send, result) = oneshot::channel();
+    let (reply, outcome) = oneshot::channel();
+    let outcome = outcome.shared();
+    let published = outcome.clone();
+    queue.last = Some(outcome.clone());
+    let disk = async move {
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
+        work()
+    }
+    .instrument(span.clone())
+    .with_current_subscriber();
+    queue
+        .jobs
+        .unbounded_send(
+            async move {
+                let _ = send.send(disk.await);
+                // Start the next request only after the previous snapshot is live.
+                select(published, shutdown).await;
+            }
+            .boxed(),
+        )
+        .expect("settings queue active until shutdown");
+
+    let subscriber = tracing::dispatcher::get_default(Clone::clone);
+    cx.spawn(async move |cx| {
+        let saved = async move {
+            let result = result.await.expect("settings worker returned a result");
+            cx.update(|cx| complete(cx, result))
+        }
+        .instrument(span)
+        .with_subscriber(subscriber)
+        .await;
+        let _ = reply.send(saved);
+    })
+    .detach();
+    cx.spawn(async move |_| {
+        outcome
+            .await
+            .expect("settings completion returned an outcome")
+    })
+}
+
+/// Holds writes submitted by a test until released or dropped.
+#[doc(hidden)]
+pub struct WriteGate(oneshot::Sender<()>);
+
+impl WriteGate {
+    pub fn release(self, cx: &mut App) {
+        cx.global_mut::<Store>().writes.gate = None;
+        let _ = self.0.send(());
+    }
+}
+
+#[doc(hidden)]
+pub fn hold_writes(cx: &mut App) -> Option<WriteGate> {
+    if !cx.is_test() || !is_initialized(cx) {
+        return None;
+    }
+    let (send, wait) = oneshot::channel();
+    cx.global_mut::<Store>().writes.gate = Some(wait.shared());
+    Some(WriteGate(send))
 }
 
 /// Reads the user's settings file once, before sections are registered.
@@ -447,11 +580,15 @@ pub(crate) fn file_path(cx: &App) -> Option<PathBuf> {
 
 pub(crate) fn record_written_bytes(cx: &mut App, bytes: Vec<u8>) {
     cx.default_global::<WriteCount>().0 += 1;
+    record_snapshot(cx, FileState::Bytes(bytes));
+}
+
+pub(crate) fn record_snapshot(cx: &mut App, state: FileState) {
     cx.global_mut::<Store>()
         .check
         .as_mut()
         .expect("the settings file is loaded before a write")
-        .set_baseline(FileState::Bytes(bytes));
+        .set_baseline(state);
 }
 
 #[allow(dead_code, reason = "used by the write part while it is in dev")]
@@ -496,6 +633,10 @@ pub fn watch(cx: &mut App) {
                     .spawn(async move { read_file_state(&read_path) }.in_current_span())
                     .await;
                 cx.update(|cx| {
+                    // A check can finish between rename and publication.
+                    if pending_writes(cx).is_some() {
+                        return;
+                    }
                     let state = cx
                         .global_mut::<Store>()
                         .check

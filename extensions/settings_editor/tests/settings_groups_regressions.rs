@@ -594,7 +594,7 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
 
     // Populate color_customizations so tabbing to the bottom pushes Advanced above the viewport,
     // then verify Shift-Tab back up onto Advanced scrolls it up just enough without jumping to top.
-    let outcome = f.visual.update(|_, cx| {
+    let task = f.visual.update(|_, cx| {
         yard_settings::write_value(
             cx,
             "theme",
@@ -611,6 +611,18 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
             }),
         )
     });
+    let outcome = {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        f.visual.update(|_, cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        f.visual.run_until_parked();
+        slot.borrow_mut().take().expect("task did not complete")
+    };
     assert!(matches!(outcome, yard_settings::WriteOutcome::Written));
     f.draw();
 

@@ -460,10 +460,8 @@ fn a_valid_sibling_can_be_written_and_reset_while_another_field_is_invalid(
         assert_eq!(get::<Sample>(cx).size, 14);
     });
 
-    assert_eq!(
-        cx.update(|cx| write_value(cx, "sample", "greeting", json!("after"))),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| write_value(cx, "sample", "greeting", json!("after")));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     let after_write: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(after_write["sample"]["greeting"], json!("after"));
     assert_eq!(after_write["sample"]["size"], json!("bad-size"));
@@ -474,16 +472,15 @@ fn a_valid_sibling_can_be_written_and_reset_while_another_field_is_invalid(
     });
 
     let before_refused = fs::read(&path).unwrap();
+    let task = cx.update(|cx| write_value(cx, "sample", "greeting", json!(999)));
     assert_eq!(
-        cx.update(|cx| write_value(cx, "sample", "greeting", json!(999))),
+        settle(cx, task),
         WriteOutcome::Refused(WriteRefusal::InvalidValue)
     );
     assert_eq!(fs::read(&path).unwrap(), before_refused);
 
-    assert_eq!(
-        cx.update(|cx| reset_value(cx, "sample", "greeting")),
-        WriteOutcome::Written
-    );
+    let task = cx.update(|cx| reset_value(cx, "sample", "greeting"));
+    assert_eq!(settle(cx, task), WriteOutcome::Written);
     let after_reset: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(after_reset["sample"].get("greeting").is_none());
     assert_eq!(after_reset["sample"]["size"], json!("bad-size"));
@@ -531,15 +528,14 @@ fn a_write_runs_validate_on_the_edited_field_but_loading_does_not(cx: &mut TestA
         load(cx, clean_path.clone());
         register_described::<Checked>(cx);
     });
+    let task = clean_app.update(|cx| write_value(cx, Checked::KEY, "blocked", json!(true)));
     assert_eq!(
-        clean_app.update(|cx| write_value(cx, Checked::KEY, "blocked", json!(true))),
+        settle(&clean_app, task),
         WriteOutcome::Refused(WriteRefusal::Invalid(BLOCKED_REASON))
     );
     assert_eq!(fs::read(&clean_path).unwrap(), clean_raw);
-    assert_eq!(
-        clean_app.update(|cx| write_value(cx, Checked::KEY, "blocked", json!(false))),
-        WriteOutcome::Written
-    );
+    let task = clean_app.update(|cx| write_value(cx, Checked::KEY, "blocked", json!(false)));
+    assert_eq!(settle(&clean_app, task), WriteOutcome::Written);
 }
 
 #[gpui::test]
@@ -657,7 +653,8 @@ fn load_and_repair_agree_on_every_value_in_the_table(cx: &mut TestAppContext) {
             );
         });
 
-        let outcome = app.update(|cx| repair_value(cx, Sample::KEY, None));
+        let task = app.update(|cx| repair_value(cx, Sample::KEY, None));
+        let outcome = settle(&app, task);
         if expect_written {
             assert_eq!(
                 outcome,
@@ -706,10 +703,8 @@ fn load_and_repair_agree_on_every_value_in_the_table(cx: &mut TestAppContext) {
         assert_eq!(theme.dark, "User Dark");
         assert!(invalid_fields(cx, "theme").is_empty());
     });
-    assert_eq!(
-        policy_app.update(|cx| repair_value(cx, "theme", None)),
-        WriteOutcome::Unchanged
-    );
+    let task = policy_app.update(|cx| repair_value(cx, "theme", None));
+    assert_eq!(settle(&policy_app, task), WriteOutcome::Unchanged);
     assert_eq!(fs::read(&policy_path).unwrap(), policy_raw);
 
     // Policy-locked bad field alongside an unlocked bad sibling.
@@ -733,10 +728,8 @@ fn load_and_repair_agree_on_every_value_in_the_table(cx: &mut TestAppContext) {
         assert_eq!(theme.ui_font_size, 0);
         assert_eq!(invalid_fields(cx, "theme"), vec!["ui_font_size"]);
     });
-    assert_eq!(
-        mixed_app.update(|cx| repair_value(cx, "theme", None)),
-        WriteOutcome::Written
-    );
+    let task = mixed_app.update(|cx| repair_value(cx, "theme", None));
+    assert_eq!(settle(&mixed_app, task), WriteOutcome::Written);
     let repaired: Value = serde_json::from_slice(&fs::read(&mixed_path).unwrap()).unwrap();
     assert_eq!(repaired["theme"], json!({"mode": 42, "dark": "User Dark"}));
 }
@@ -766,10 +759,8 @@ fn a_value_serde_accepts_is_never_reported_invalid(cx: &mut TestAppContext) {
             "serde accepts any string for greeting; schema pattern must not diagnose it invalid"
         );
     });
-    assert_eq!(
-        cx.update(|cx| repair_value(cx, Sample::KEY, None)),
-        WriteOutcome::Unchanged
-    );
+    let task = cx.update(|cx| repair_value(cx, Sample::KEY, None));
+    assert_eq!(settle(cx, task), WriteOutcome::Unchanged);
     assert_eq!(fs::read(&path).unwrap(), raw);
 }
 
@@ -836,8 +827,9 @@ fn a_non_object_section_still_falls_back_and_respects_policy(cx: &mut TestAppCon
         assert_eq!(get::<policy::DarkFirst>(cx).mode, "dark");
         assert_eq!(invalid_fields(cx, "theme"), vec!["theme"]);
     });
+    let task = policy_app.update(|cx| repair_value(cx, "theme", None));
     assert_eq!(
-        policy_app.update(|cx| repair_value(cx, "theme", None)),
+        settle(&policy_app, task),
         WriteOutcome::Refused(WriteRefusal::Managed)
     );
     assert_eq!(fs::read(&policy_path).unwrap(), policy_raw);
@@ -1023,4 +1015,17 @@ fn a_deeply_nested_value_is_bounded_without_stack_overflow() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task did not complete")
 }

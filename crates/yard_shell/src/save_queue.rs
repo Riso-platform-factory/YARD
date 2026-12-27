@@ -64,7 +64,9 @@ struct SaveQueues {
 impl Global for SaveQueues {}
 
 pub(super) fn has_saves(cx: &App) -> bool {
-    !queues(cx).is_empty() || crate::data::pending_database(cx).is_some()
+    !queues(cx).is_empty()
+        || crate::data::pending_database(cx).is_some()
+        || yard_settings::pending_writes(cx).is_some()
 }
 
 fn queues(cx: &App) -> Vec<SaveQueue> {

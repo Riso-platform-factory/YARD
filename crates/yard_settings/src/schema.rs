@@ -1,5 +1,5 @@
 use crate::{Settings, WriteOutcome, WriteRefusal, get, observe, sections, write};
-use gpui::{App, Global, SharedString, Subscription};
+use gpui::{App, Global, SharedString, Subscription, Task};
 use schemars::{Schema, generate::SchemaSettings, transform::transform_subschemas};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -32,11 +32,11 @@ struct Description {
     schema: Schema,
     defaults: Value,
     read: fn(&App) -> Option<Value>,
-    write: fn(&mut App, &str, Value) -> WriteOutcome,
-    reset: fn(&mut App, &str) -> WriteOutcome,
+    write: fn(&mut App, &str, write::Edit) -> Task<WriteOutcome>,
+    reset: fn(&mut App, &str) -> Task<WriteOutcome>,
     observe: fn(&mut App, ChangeListener) -> Subscription,
     invalid: fn(&App, &Value) -> Vec<String>,
-    repair: fn(&mut App, Option<&str>, Value) -> WriteOutcome,
+    repair: fn(&mut App, Option<&str>, Value) -> Task<WriteOutcome>,
 }
 
 #[derive(Default)]
@@ -112,8 +112,8 @@ pub fn describe_with_schema<T: Settings + Serialize + schemars::JsonSchema>(
         schema,
         defaults,
         read: |cx| serde_json::to_value(get::<T>(cx)).ok(),
-        write: write::write_outcome::<T>,
-        reset: reset_outcome::<T>,
+        write: write::write_edit::<T>,
+        reset: reset::<T>,
         observe: |cx, callback| observe::<T>(cx, move |cx| callback(cx)),
         invalid: invalid_for::<T>,
         repair: repair_for::<T>,
@@ -294,66 +294,34 @@ pub fn write_schema_file(cx: &App, path: &Path) -> io::Result<SchemaWrite> {
 }
 
 /// Removes a field override and republishes the effective settings.
-pub fn reset<T: Settings + Serialize>(cx: &mut App, field: &str) {
-    reset_outcome::<T>(cx, field);
-}
-
-fn reset_outcome<T: Settings + Serialize>(cx: &mut App, field: &str) -> WriteOutcome {
+pub fn reset<T: Settings + Serialize>(cx: &mut App, field: &str) -> Task<WriteOutcome> {
     use WriteRefusal::*;
     let section = T::KEY;
-    let _group = tracing::info_span!("settings-reset", section, field).entered();
+    let span = tracing::info_span!("settings-reset", section, field);
     let policy = sections::policy_fields(cx, section);
     let defaults = sections::field_defaults(cx, section).cloned();
-    let result = write::update_field::<T>(cx, field, |mut content| {
-        let Some(value) = content.get_mut(section) else {
-            return Ok(None);
-        };
-        let fields = value.as_object_mut().ok_or(NonObjectSection)?;
-        if fields.shift_remove(field).is_none() {
-            return Ok(None);
-        }
-        if fields.is_empty() {
-            content.shift_remove(section);
-        } else {
-            sections::decode_with_policy::<T>(fields, policy.as_ref(), defaults.as_ref())
-                .value
-                .map_err(|_| InvalidValue)?;
-        }
-        Ok(Some(content))
-    });
-    match result {
-        Ok(write::FieldUpdate {
-            path,
-            content,
-            written: true,
-        }) => {
-            tracing::debug!("reset");
-            write::publish(cx, &path, content);
-            WriteOutcome::Written
-        }
-        Ok(write::FieldUpdate {
-            path,
-            content,
-            written: false,
-        }) => {
-            tracing::debug!("unchanged");
-            write::publish_if_changed(cx, &path, content);
-            WriteOutcome::Unchanged
-        }
-        Err(write::UpdateError::BrokenLink) => write::broken_link_refusal(),
-        Err(write::UpdateError::Refused(reason)) => {
-            match reason {
-                UnknownSection | UnknownField | TypeMismatch | Managed => {
-                    tracing::info!(?reason, "refused")
-                }
-                _ => {
-                    tracing::warn!(?reason, "settings could not be reset");
-                    log::warn!("settings could not be reset for {section}.{field}: {reason:?}");
-                }
+    write::update::<T>(
+        cx,
+        span,
+        write::Operation::Reset(field.to_owned()),
+        move |mut content, field| {
+            let Some(value) = content.get_mut(section) else {
+                return Ok(None);
+            };
+            let fields = value.as_object_mut().ok_or(NonObjectSection)?;
+            if fields.shift_remove(field).is_none() {
+                return Ok(None);
             }
-            WriteOutcome::Refused(reason)
-        }
-    }
+            if fields.is_empty() {
+                content.shift_remove(section);
+            } else {
+                sections::decode_with_policy::<T>(fields, policy.as_ref(), defaults.as_ref())
+                    .value
+                    .map_err(|_| InvalidValue)?;
+            }
+            Ok(Some(content))
+        },
+    )
 }
 
 /// Returns the published values and schemas for the described sections.
@@ -395,21 +363,36 @@ pub fn settings_path(cx: &App) -> Option<PathBuf> {
     sections::file_path(cx)
 }
 
-pub fn write_value(cx: &mut App, section: &str, field: &str, value: Value) -> WriteOutcome {
+pub fn write_value(cx: &mut App, section: &str, field: &str, value: Value) -> Task<WriteOutcome> {
+    write_edit(cx, section, field, write::Edit::Set(value))
+}
+
+/// Applies a structured edit to the latest effective field on every write attempt.
+/// The callback runs in the background and must be safe to repeat after a conflict.
+pub fn update_value(
+    cx: &mut App,
+    section: &str,
+    field: &str,
+    edit: impl Fn(&mut Value) -> Result<(), WriteRefusal> + Send + 'static,
+) -> Task<WriteOutcome> {
+    write_edit(cx, section, field, write::Edit::Modify(Box::new(edit)))
+}
+
+fn write_edit(cx: &mut App, section: &str, field: &str, edit: write::Edit) -> Task<WriteOutcome> {
     if let Some(write) = descriptions(cx)
         .iter()
         .find(|entry| entry.key == section)
         .map(|entry| entry.write)
     {
-        write(cx, field, value)
+        write(cx, field, edit)
     } else {
         let _group = tracing::info_span!("settings-write", section, field).entered();
         tracing::info!(reason = "section is not described", "refused");
-        WriteOutcome::Refused(WriteRefusal::UnknownSection)
+        Task::ready(WriteOutcome::Refused(WriteRefusal::UnknownSection))
     }
 }
 
-pub fn reset_value(cx: &mut App, section: &str, field: &str) -> WriteOutcome {
+pub fn reset_value(cx: &mut App, section: &str, field: &str) -> Task<WriteOutcome> {
     if let Some(reset) = descriptions(cx)
         .iter()
         .find(|entry| entry.key == section)
@@ -419,7 +402,7 @@ pub fn reset_value(cx: &mut App, section: &str, field: &str) -> WriteOutcome {
     } else {
         let _group = tracing::info_span!("settings-reset", section, field).entered();
         tracing::info!(reason = "section is not described", "refused");
-        WriteOutcome::Refused(WriteRefusal::UnknownSection)
+        Task::ready(WriteOutcome::Refused(WriteRefusal::UnknownSection))
     }
 }
 
@@ -442,13 +425,13 @@ pub fn invalid_fields(cx: &App, section: &str) -> Vec<String> {
         .map_or_else(Vec::new, |s| (s.invalid)(cx, &s.defaults))
 }
 /// Removes only the diagnosed bad overrides selected by the user.
-pub fn repair_value(cx: &mut App, section: &str, field: Option<&str>) -> WriteOutcome {
+pub fn repair_value(cx: &mut App, section: &str, field: Option<&str>) -> Task<WriteOutcome> {
     descriptions(cx)
         .iter()
         .find(|s| s.key == section)
         .map(|s| (s.repair, s.defaults.clone()))
         .map_or(
-            WriteOutcome::Refused(WriteRefusal::UnknownSection),
+            Task::ready(WriteOutcome::Refused(WriteRefusal::UnknownSection)),
             |(repair, defaults)| repair(cx, field, defaults),
         )
 }
@@ -456,12 +439,12 @@ fn repair_for<T: Settings + Serialize>(
     cx: &mut App,
     field: Option<&str>,
     defaults: Value,
-) -> WriteOutcome {
-    let _group = tracing::info_span!(
+) -> Task<WriteOutcome> {
+    let span = tracing::info_span!(
         "settings-repair",
         kind = if field.is_some() { "field" } else { "section" }
-    )
-    .entered();
+    );
+    let _group = span.enter();
     let bad: std::collections::BTreeSet<_> = invalid_fields(cx, T::KEY)
         .into_iter()
         .filter(|key| field.is_none_or(|field| field == key))
@@ -470,70 +453,55 @@ fn repair_for<T: Settings + Serialize>(
     let locked = sections::policy_fields(cx, T::KEY).unwrap_or_default();
     if field.is_some_and(|field| locked.contains_key(field)) {
         tracing::info!(kind = "refused", "repair completed");
-        return WriteOutcome::Refused(WriteRefusal::Managed);
+        return Task::ready(WriteOutcome::Refused(WriteRefusal::Managed));
     }
-    match write::update_section::<T>(cx, |mut content| {
-        // A failed load also leaves no diagnosed fields. Validate the fresh
-        // snapshot before treating an empty selection as a successful no-op.
-        if bad.is_empty() {
-            return Ok(None);
-        }
-        if let Some(saved) = content.get_mut(T::KEY) {
-            if let Some(fields) = saved.as_object_mut() {
-                let fresh =
-                    sections::decode_with_policy::<T>(fields, Some(&locked), Some(&defaults))
-                        .invalid_fields;
-                let mut removed = false;
-                for key in fresh {
-                    if bad.contains(&key) {
-                        fields.shift_remove(&key);
-                        removed = true;
+    let single_field = field.is_some();
+    drop(_group);
+    write::update::<T>(
+        cx,
+        span,
+        write::Operation::Repair(bad.len()),
+        move |mut content, _| {
+            // A failed load also leaves no diagnosed fields. Validate the fresh
+            // snapshot before treating an empty selection as a successful no-op.
+            if bad.is_empty() {
+                return Ok(None);
+            }
+            if let Some(saved) = content.get_mut(T::KEY) {
+                if let Some(fields) = saved.as_object_mut() {
+                    let fresh =
+                        sections::decode_with_policy::<T>(fields, Some(&locked), Some(&defaults))
+                            .invalid_fields;
+                    let mut removed = false;
+                    for key in fresh {
+                        if bad.contains(&key) {
+                            fields.shift_remove(&key);
+                            removed = true;
+                        }
                     }
-                }
-                if !removed {
-                    return Ok(None);
-                }
-                if fields.is_empty() {
+                    if !removed {
+                        return Ok(None);
+                    }
+                    if fields.is_empty() {
+                        content.shift_remove(T::KEY);
+                    }
+                } else {
+                    // A field diagnosis never authorizes removal of a newly invalid section.
+                    // Returning the fresh snapshot also refreshes the editor's diagnosis.
+                    if single_field {
+                        return Ok(None);
+                    }
+                    if !locked.is_empty() {
+                        return Err(WriteRefusal::Managed);
+                    }
                     content.shift_remove(T::KEY);
                 }
             } else {
-                // A field diagnosis never authorizes removal of a newly invalid section.
-                // Returning the fresh snapshot also refreshes the editor's diagnosis.
-                if field.is_some() {
-                    return Ok(None);
-                }
-                if !locked.is_empty() {
-                    return Err(WriteRefusal::Managed);
-                }
-                content.shift_remove(T::KEY);
+                return Ok(None);
             }
-        }
-        Ok(Some(content))
-    }) {
-        Ok(result) => {
-            let outcome = if result.written {
-                WriteOutcome::Written
-            } else {
-                WriteOutcome::Unchanged
-            };
-            tracing::debug!(
-                kind = if result.written {
-                    "written"
-                } else {
-                    "unchanged"
-                },
-                count = bad.len(),
-                "repair completed"
-            );
-            write::publish(cx, &result.path, result.content);
-            outcome
-        }
-        Err(write::UpdateError::BrokenLink) => write::broken_link_refusal(),
-        Err(write::UpdateError::Refused(reason)) => {
-            tracing::info!(kind = "refused", "repair completed");
-            WriteOutcome::Refused(reason)
-        }
-    }
+            Ok(Some(content))
+        },
+    )
 }
 
 pub(crate) fn described_field(cx: &App, section: &str, field: &str) -> bool {

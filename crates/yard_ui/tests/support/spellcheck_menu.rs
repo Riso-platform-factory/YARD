@@ -234,15 +234,34 @@ pub fn setup_env(cx: &mut TestAppContext, backend: &SpellcheckBackend) -> TempDi
 }
 
 pub fn set_app_locale_in_cx(cx: &mut TestAppContext, tag: &str) {
-    let outcome = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
-    assert_eq!(outcome, WriteOutcome::Written);
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
     cx.run_until_parked();
+    let outcome = slot.borrow_mut().take().expect("task did not complete");
+    assert_eq!(outcome, WriteOutcome::Written);
     cx.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));
 }
 
 pub fn set_app_locale(view: &mut VisualTestContext, tag: &str) {
-    let outcome =
+    let task =
         view.update(|_, cx| yard_settings::write_value(cx, "language", "locale", json!(tag)));
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    view.update(|_, cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    view.run_until_parked();
+    let outcome = slot.borrow_mut().take().expect("task did not complete");
     assert_eq!(outcome, WriteOutcome::Written);
     draw_frame(view);
     view.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), tag));

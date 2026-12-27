@@ -56,6 +56,7 @@ fn six_bundled_themes_are_selectable_with_their_appearance_and_contrast(cx: &mut
             );
             yard_ui::choose_theme(cx, name);
         });
+        cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(active_theme(cx), name);
             assert_eq!(

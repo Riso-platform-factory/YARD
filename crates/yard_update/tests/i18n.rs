@@ -258,10 +258,20 @@ fn open_app_in_locale(
         yard_shell::bind_default_keys(cx);
         Extension::new(cx, "update").unwrap()
     });
-    let outcome =
-        cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(locale)));
+    let task = cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!(locale)));
+    let outcome = {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        slot.borrow_mut().take().expect("task did not complete")
+    };
     assert_eq!(outcome, WriteOutcome::Written);
-    cx.run_until_parked();
 
     let window = {
         let __yard_open =

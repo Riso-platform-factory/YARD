@@ -407,6 +407,12 @@
     },
     "promoted": "2026-12-15"
   },
+  "yard_shell/file_notice": {
+    "files": {
+      "crates/yard_shell/src/file_notice.rs": "da7319a6611aa9cd"
+    },
+    "promoted": "2026-12-28"
+  },
   "yard_shell/file_watch": {
     "files": {
       "crates/yard_shell/src/file_watch.rs": "7cbbadd27c7b1a66",
@@ -448,12 +454,6 @@
       "crates/yard_shell/src/instance.rs": "4dcdd9927937d18d"
     },
     "promoted": "2026-12-27"
-  },
-  "yard_shell/keymap_notice": {
-    "files": {
-      "crates/yard_shell/src/keymap_notice.rs": "89648a52c06a09f8"
-    },
-    "promoted": "2026-12-24"
   },
   "yard_shell/menu_bar": {
     "files": {

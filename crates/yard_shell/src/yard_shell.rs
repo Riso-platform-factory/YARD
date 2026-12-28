@@ -39,6 +39,9 @@ pub use external_open::*;
 
 mod file_dialog;
 
+mod file_notice;
+pub use file_notice::install_keymap_notice;
+
 mod file_watch;
 pub use file_watch::*;
 
@@ -59,9 +62,6 @@ pub use http_streams::*;
 
 mod instance;
 pub use instance::*;
-
-mod keymap_notice;
-pub use keymap_notice::install_keymap_notice;
 
 mod menu_bar;
 pub use menu_bar::{

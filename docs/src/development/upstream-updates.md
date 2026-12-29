@@ -85,3 +85,4 @@ The runner checks gain a case per system: clone YARD at the commit before the cu
 - Taking only some YARD changes: an update takes a whole YARD commit.
 - Repositories made before `cargo xtask update` exists.
 - Pushing, opening a pull request, or merging into the developer's branch.
+- Moving YARD's own GPUI and Zed pin, which is a change to YARD and not to an application: [zed-pin-procedure](./zed-pin-procedure.md).

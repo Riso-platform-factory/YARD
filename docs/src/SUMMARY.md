@@ -45,6 +45,7 @@
   - [Platform Roadmap](./development/platform-roadmap.md)
   - [Stability Roadmap (Phase 3)](./development/stability-roadmap.md)
   - [Upstream Updates](./development/upstream-updates.md)
+  - [Zed Pin Procedure](./development/zed-pin-procedure.md)
   - [File Dialogs](./development/file-dialogs.md)
   - [OS Notifications](./development/os-notifications.md)
   - [Log Privacy](./development/log-privacy.md)

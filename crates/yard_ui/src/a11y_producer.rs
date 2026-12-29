@@ -108,7 +108,9 @@ pub fn debug_production_a11y_snapshot(window: &Window, cx: &App) -> TreeUpdate {
         .unwrap_or_default();
     update(nodes)
 }
-// TODO(a11y-headless-capture): tests see the nodes yard_ui hands to GPUI, not the tree GPUI publishes. Needs GPUI test-window support to activate and drain real updates.
+// TODO(a11y-headless-capture): Tests still record YARD's input nodes. Switch to
+// VisualTestContext::simulate_accessibility_activation (gpui/src/app/test_context.rs)
+// and read GPUI's last frame with Window::debug_a11y_tree_json (gpui/src/window.rs).
 // https://github.com/Riso-platform-factory/YARD/issues/82
 #[doc(hidden)]
 pub fn debug_enable_production_a11y(window: &mut Window, cx: &mut App) {
@@ -124,7 +126,9 @@ pub fn debug_enable_production_a11y(window: &mut Window, cx: &mut App) {
     );
     window.refresh();
 }
-// TODO(a11y-headless-capture): tests see the nodes yard_ui hands to GPUI, not the tree GPUI publishes. Needs GPUI test-window support to activate and drain real updates.
+// TODO(a11y-headless-capture): Tests still drain YARD's queue. After simulated
+// activation, read Window::last_a11y_tree_update (gpui/src/window/a11y.rs)
+// after each draw because GPUI retains only the last frame.
 // https://github.com/Riso-platform-factory/YARD/issues/82
 #[doc(hidden)]
 pub fn debug_take_production_a11y_updates(window: &mut Window, cx: &mut App) -> Vec<TreeUpdate> {

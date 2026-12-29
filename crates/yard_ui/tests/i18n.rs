@@ -1,13 +1,9 @@
 //! Acceptance tests for `yard_ui`'s localized strings in English and Vietnamese.
 //!
-//! GPUI's `TestPlatform` at `ddb90e5` never activates AccessKit
-//! (`window.is_a11y_active() == false`, `window.debug_a11y_tree_json() == None`),
-//! so shown text (`Dropdown` empty label, `List` empty message, `Tab` close
-//! tooltip) is verified directly via a recording `PlatformTextSystem`, while
-//! accessibility-only labels (`Modal` close button, `ToastLayer` dismiss button,
-//! `Tab` close button `aria_label`, `WindowButtons`, and `WindowsWindowButtons`)
-//! are verified by rendering each component in isolation and asserting the
-//! `yard_i18n` `translated` trace events plus resolved catalog text.
+//! These tests leave accessibility inactive. A recording `PlatformTextSystem`
+//! captures visible text. For accessibility-only labels, each component renders
+//! in isolation so its `yard_i18n` translation events can be checked against
+//! the resolved catalog text.
 
 use gpui::{
     AppContext as _, Bounds, Context, DevicePixels, Entity, Font, FontId, FontMetrics, FontRun,

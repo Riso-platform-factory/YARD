@@ -1615,9 +1615,8 @@ fn delete_buttons_have_task_named_accessible_labels_and_short_tooltips() {
         let delete_id_0 = format!("task-delete-{id_0}");
         let delete_id_1 = format!("task-delete-{id_1}");
 
-        // GPUI's TestPlatform at ddb90e5 does not activate AccessKit (`is_a11y_active() == false`),
-        // so we assert that invariant and verify the per-row `tasks.delete_named` translation
-        // lookups, resolved localized names, task-keyed IconButton IDs, and concise hover tooltip.
+        // This test leaves AccessKit inactive, so it checks each delete button's
+        // localized name through the tasks.delete_named translation lookup.
         AnyWindowHandle::from(app.window)
             .update(&mut app.cx, |_, window, _| {
                 assert!(!window.is_a11y_active());

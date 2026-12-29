@@ -5,8 +5,8 @@
 //!
 //! Uses a recording `PlatformTextSystem` (as `crates/yard_shell/tests/i18n.rs`
 //! does) to inspect the rendered toast message and "Show folder" button text.
-//! Because GPUI's `TestPlatform::reveal_path` is `unimplemented!()` at rev
-//! `ddb90e5`, clicking the action button is not simulated here.
+//! The test skips the click because `TestPlatform::reveal_path` in
+//! `gpui/src/platform/test/platform.rs` still calls `unimplemented!()`.
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,

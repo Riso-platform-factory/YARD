@@ -2184,7 +2184,9 @@ impl<E: Element> Element for InputAccessibility<E> {
         let input = self.input.read(cx);
         let value = input.accessible_value();
         parent.set_value(value.to_string());
-        // TODO(atspi-editable-text): Linux AT-SPI has no EditableText for a text input; the pinned AccessKit adapter does not implement it. Unblocked by an AccessKit release with EditableText, through a GPUI update.
+        // TODO(atspi-editable-text): accesskit_unix 0.24.2 registers EditableText
+        // with only set_text_contents implemented (src/atspi/interfaces/editable_text.rs).
+        // Update when insert, copy, cut, delete and paste stop returning NotSupported.
         // https://github.com/Riso-platform-factory/YARD/issues/83
         let run_id = self.synthetic_node_id("text-run");
         let source = input.editing.committed_text();

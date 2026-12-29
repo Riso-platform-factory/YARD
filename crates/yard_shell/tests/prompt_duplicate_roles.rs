@@ -127,10 +127,9 @@ fn reordered_ok_answers_keep_their_original_indices_through_windows_native_ids(
             .iter()
             .position(|button| button.label().as_ref() == labels[original_index])
             .unwrap();
-        // Pinned GPUI Windows adapter (ddb90e5 gpui_windows/src/window.rs):
-        // Ok => IDOK (1), Cancel => IDCANCEL (2), Other => -(position + 1).
-        // Returned IDs are resolved to the first matching input. This models
-        // that adapter deterministically; it does not launch a native dialog.
+        // Model task_dialog in gpui_platform_windows/src/dialog.rs without
+        // opening a native dialog. Ok and Cancel share IDs across duplicates,
+        // so the first matching button wins. Other IDs encode the position.
         let ids: Vec<_> = shown
             .iter()
             .enumerate()

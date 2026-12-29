@@ -656,16 +656,16 @@ fn activate_main_window(cx: &mut App) {
         tracing::debug!("the main window closed meanwhile");
         return;
     }
-    // GPUI's `activate` does nothing on Linux or Windows; there,
+    // GPUI's `App::activate` does nothing on Linux or Windows. There,
     // `activate_window` alone asks for the focus. On Windows it restores a
     // minimized window and asks for the foreground. The later start called
     // `AllowSetForegroundWindow` for this process, and Windows may still
     // refuse it.
-    // TODO(linux-app-activate): on Linux the window manager or compositor
-    // decides whether `activate_window` takes the focus: on X11 it sends
-    // `_NET_ACTIVE_WINDOW`, and on Wayland it asks for an `xdg_activation_v1`
-    // token, granted only with a recent input serial. A GPUI that implements
-    // `activate` on Linux unblocks it.
+    // TODO(linux-app-activate): gpui_platform_linux/src/linux/platform.rs still
+    // ignores Platform::activate. Revisit when GPUI supports app activation.
+    // PlatformWindow::activate in x11/window.rs sends _NET_ACTIVE_WINDOW.
+    // In wayland/window.rs it requests a token even without the recent input
+    // serial the compositor needs to grant focus.
     // https://github.com/Riso-platform-factory/YARD/issues/13
     cx.activate(true);
     tracing::debug!("activation requested");

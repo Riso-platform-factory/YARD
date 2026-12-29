@@ -32,7 +32,11 @@ pub(crate) struct Source {
     pub message_starts_with: Option<&'static str>,
 }
 
-// TODO(gpui-active-status-after-close): This entry tolerates GPUI's active-status callback for an already closed window, on macOS and on Windows. Remove it when GPUI is bumped to a revision that drops the callback with the window.
+// TODO(gpui-active-status-after-close): In gpui_platform_macos/src/window.rs,
+// window_did_change_key_status queues activate_callback, which can run after
+// close. Keep this until MacWindow::drop clears it. In gpui_platform_windows/src/window.rs,
+// WindowsWindow::drop already unregisters and clears active_status_change.
+// Verify the fix on the Windows runner.
 // https://github.com/Riso-platform-factory/YARD/issues/2
 pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
     KnownError {
@@ -46,7 +50,9 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         reason: "Both platforms run GPUI's active-status callback (gpui/src/window.rs:2446-2476) in a task, so a change reported before the window is removed can run after it, and the callback finds no window. GPUI's close callback only queues the removal. On macOS, window_did_change_key_status queues the activate callback (gpui_platform_macos/src/window.rs:3639 and 3718-3721). When AppKit closes the window, close_window runs the close callback and then [super close] (gpui_platform_macos/src/window.rs:3740-3765), and the resign-key it causes queues the callback after the queued removal. When GPUI removes the window first, MacWindow::drop clears the delegate before it schedules the native close (gpui_platform_macos/src/window.rs:1506-1542), so that close sends nothing, but a key change queued earlier still runs after the removal; the drop clears the visibility callback and not the activate one. On Windows, handle_activate_msg handles WM_ACTIVATE (gpui_platform_windows/src/window/events.rs:860), and WindowsWindow::drop now clears active_status_change after unregistering (gpui_platform_windows/src/window.rs:931-936). Zed closes its windows the same way and gets the same line on macOS. Fixed upstream by dropping the active-status callback with the window, or by skipping it for a closed window.",
         tracking: None,
     },
-    // TODO(gpui-hover-status-after-close): This entry tolerates GPUI's hover-status callback for an already closed window on Windows. Remove it when GPUI clears the hover-status callback with the window.
+    // TODO(gpui-hover-status-after-close): In gpui_platform_windows/src/window/events.rs,
+    // handle_mouse_leave_msg and start_tracking_mouse can still report hover after
+    // close. Remove this when WindowsWindow::drop clears hovered_status_change.
     // https://github.com/Riso-platform-factory/YARD/issues/63
     KnownError {
         slug: "gpui-hover-status-after-close",
@@ -56,7 +62,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
             "window not found",
         ],
         sources: &[],
-        reason: "This close-time race is Windows only. GPUI's hover-status callback updates the window synchronously and logs when it is missing (gpui/src/window.rs:2493-2508). After GPUI removes the window (gpui/src/app.rs:3458-3464), Drop for WindowsWindow hides it, clears active_status_change, visibility_change, and request_frame (not hovered_status_change), and keeps the native window alive in a task until DestroyWindow runs (gpui_platform_windows/src/window.rs:927-955). A WM_MOUSELEAVE or WM_MOUSEMOVE delivered in that gap still invokes the hover-status callback synchronously (gpui_platform_windows/src/window/events.rs:288 and 333), which finds no window. On macOS, on_hover_status_change is a no-op (gpui_platform_macos/src/window.rs:2275). Linux removes the window and its pointer focus synchronously during drop (gpui_platform_linux/src/linux/wayland/window.rs:786; x11/window.rs:924), so normal close does not leave this gap. Fixed upstream by clearing the hover-status callback with the window, or by skipping it for a closed window.",
+        reason: "This close-time race is Windows only. GPUI's hover-status callback updates the window synchronously and logs when it is missing (gpui/src/window.rs:2493-2509). After GPUI removes the window (gpui/src/app.rs:3457-3458), WindowsWindow::drop clears active_status_change, visibility_change and request_frame, leaves hovered_status_change in place, hides the native window and schedules DestroyWindow in a task (gpui_platform_windows/src/window.rs:931-950). In that gap, WM_MOUSELEAVE can trigger handle_mouse_leave_msg and WM_MOUSEMOVE can trigger start_tracking_mouse via handle_mouse_move_msg. Both paths can invoke the hover-status callback synchronously for the missing window (gpui_platform_windows/src/window/events.rs:349-350 and 1694-1695, respectively). On macOS, on_hover_status_change is a no-op (gpui_platform_macos/src/window.rs:2275). Linux removes the window and its pointer focus synchronously during drop (gpui_platform_linux/src/linux/wayland/window.rs:829 and x11/window.rs:949), so normal close does not leave this gap. GPUI could clear the hover-status callback on drop or skip it for a closed window.",
         tracking: Some("Riso-platform-factory/YARD#2"),
     },
     // TODO(gpui-windows-redraw-after-destroy): This entry tolerates GPUI's vsync thread redrawing a window that was just destroyed. Remove it when gpui_platform_windows is verified on the Windows runner.
@@ -72,7 +78,10 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
         reason: "Before GPUI ae352876, the vsync thread called RedrawWindow on every tracked window while DestroyWindow ran before the window left the registry, failing with ERROR_INVALID_WINDOW_HANDLE. At ae352876, RedrawWindow is called at gpui_platform_windows/src/window/registry.rs:151 (logged via log_err at line 153) and Drop for WindowsWindow calls self.inner.unregister() synchronously before DestroyWindow (gpui_platform_windows/src/window.rs:931). Keep this entry until the Windows runner verifies it can be removed.",
         tracking: None,
     },
-    // TODO(wgpu-gl-probe-without-drm): This entry tolerates EGL failing to start where there is no DRM device. Remove it when gpui_wgpu stops asking wgpu for the GL backend whenever Vulkan is available, or lets the application choose the backends.
+    // TODO(wgpu-gl-probe-without-drm): In gpui_renderer_wgpu/src/wgpu_context.rs,
+    // new_with_surface falls back to WgpuContext::instance (Vulkan and GL)
+    // without hardware Vulkan. Remove this when software Vulkan can run
+    // without probing EGL on systems with no DRM device.
     // https://github.com/Riso-platform-factory/YARD/issues/9
     KnownError {
         slug: "wgpu-egl-initialize-without-drm",
@@ -82,7 +91,7 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
             "DRI2: failed to load driver",
         ],
         sources: &[],
-        reason: "gpui_wgpu's WgpuContext::instance asks wgpu for Backends::VULKAN | Backends::GL. On a system without a DRM device, such as a CI runner with Xorg's dummy driver, wgpu-hal's GL backend calls eglInitialize, Mesa cannot load a DRI2 driver, and EGL reports EGL_NOT_INITIALIZED (0x3001) through wgpu-hal's EGL debug callback as an error. wgpu then chooses the Vulkan adapter (llvmpipe), which renders correctly, so nothing fails. Fixed by not probing GL when a Vulkan adapter is found, or by letting the application choose the backends.",
+        reason: "When no hardware Vulkan adapter is available, WgpuContext::new_with_surface falls back to WgpuContext::instance, which requests Backends::VULKAN | Backends::GL (gpui_renderer_wgpu/src/wgpu_context.rs:552-558 and 483-485). On a system without a DRM device, such as a CI runner with Xorg's dummy driver, wgpu-hal's GL backend calls eglInitialize, Mesa cannot load a DRI2 driver, and EGL reports EGL_NOT_INITIALIZED (0x3001) through wgpu-hal's EGL debug callback as an error. wgpu then chooses the Vulkan adapter (llvmpipe), which renders correctly, so nothing fails. Fixed by not probing GL when a Vulkan adapter is found, or by letting the application choose the backends.",
         tracking: None,
     },
     // TODO(x11-no-xinput-pointer): This entry tolerates an X display without a pointer device. Remove it when gpui_platform_linux logs a display without pointers below the error level.
@@ -99,7 +108,9 @@ pub(crate) const KNOWN_ERRORS: &[KnownError] = &[
     GPUI_WINDOWS_TOAST_REENTRANCY,
 ];
 
-// TODO(gpui-windows-toast-reentrancy): This entry tolerates GPUI reentering a borrowed App while posting or dismissing a toast. Remove it when GPUI moves the toast calls off the UI thread.
+// TODO(gpui-windows-toast-reentrancy): In gpui_platform_windows/src/system_notifications.rs,
+// Toasts::run now uses a dedicated COM thread. Remove this once the Windows
+// runner confirms that toast operations no longer reenter the borrowed App.
 // https://github.com/Riso-platform-factory/YARD/issues/1
 #[cfg_attr(
     not(any(test, target_os = "windows")),

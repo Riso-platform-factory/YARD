@@ -232,9 +232,9 @@ fn dropdown_exposes_named_checked_options_and_selects_on_click(cx: &mut TestAppC
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         step_frames(&mut visual, 2);
 
-        // GPUI's test platform at ddb90e5 never activates AccessKit (`is_a11y_active() == false`),
-        // so `ComboBox` `expanded` without `toggled` is verified on the live OS tree; here we check
-        // collapsed vs expanded deployment, named `ContextMenu` items, and the checked entry.
+        // This test leaves AccessKit inactive and checks the menu directly.
+        // To inspect GPUI's ComboBox node, call VisualTestContext::simulate_accessibility_activation
+        // (gpui/src/app/test_context.rs) before drawing.
         visual.update(|window, _| {
             assert!(!window.is_a11y_active());
             assert!(window.debug_a11y_tree_json().is_none());

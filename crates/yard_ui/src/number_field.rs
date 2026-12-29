@@ -562,9 +562,10 @@ impl NumberField {
             .flex_none()
             .justify_center()
             .child(Icon::new(icon).size(IconSize::Small).tint(color))
-            // TODO(accesskit-disabled-buttons-atspi): The pinned AccessKit adapter announces
-            // disabled buttons as enabled on Linux. A compatible GPUI pin carrying the
-            // corrected upstream AT-SPI mapping unblocks it.
+            // TODO(accesskit-disabled-buttons-atspi): In accesskit_atspi_common 0.21.2,
+            // NodeWrapper::state (src/node.rs) now omits Enabled and Sensitive for
+            // disabled nodes. Keep this until the Linux runner confirms disabled
+            // stepper buttons are announced as disabled.
             // https://github.com/Riso-platform-factory/YARD/issues/27
             .when(disabled, |button| {
                 button.a11y_synthetic_children(|builder| {

@@ -492,7 +492,8 @@ fn clicking_open_menu_button_closes_its_menu(cx: &mut TestAppContext) {
 fn control_click_opens_when_control_is_released_before_mouse_up(cx: &mut TestAppContext) {
     let mut fixture = open(cx);
     let at = fixture.bounds("context-target").center();
-    // gpui_macos translates the down to Right, but the up has no Control to translate.
+    // handle_view_event in gpui_platform_macos/src/window.rs checks Control
+    // on each event, so only the press becomes a right click here.
     fixture
         .visual
         .simulate_mouse_down(at, MouseButton::Right, Modifiers::default());

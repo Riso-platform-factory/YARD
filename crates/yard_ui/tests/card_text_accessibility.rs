@@ -5,10 +5,9 @@ use gpui::{
 };
 use yard_ui::{Headline, HeadlineSize, StatusLine};
 
-// TODO(a11y-test-activation): Assert the live AccessKit tree when GPUI's
-// TestPlatform can activate accessibility. Until then inspect the real render
-// builder's Element properties, as the tour SectionHeader tests do. These
-// assertions cover node construction, not delivery to a native screen reader.
+// TODO(a11y-test-activation): This builds a node from Element properties.
+// Call VisualTestContext::simulate_accessibility_activation, draw the component
+// and inspect the last frame via Window::last_a11y_tree_update (gpui/src/window/a11y.rs).
 // https://github.com/Riso-platform-factory/YARD/issues/49
 fn semantics(component: impl RenderOnce, cx: &mut TestAppContext) -> Option<Node> {
     let window = cx.open_window(size(px(500.), px(300.)), |_, cx| {

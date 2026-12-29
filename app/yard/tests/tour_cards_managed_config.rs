@@ -254,9 +254,9 @@ fn each_case_uses_the_shared_card_template() {
 fn placed_card_main_landmark_uses_the_card_title() {
     let _lock = lock_tests();
     let _env = environment(Some("locked"));
-    // TODO(a11y-test-activation): Inspect yard-body's live AccessKit label once
-    // GPUI TestPlatform can activate accessibility. Until then inspect the
-    // real render snapshot; this does not verify native accessibility delivery.
+    // TODO(a11y-test-activation): This checks a render snapshot. Call
+    // VisualTestContext::simulate_accessibility_activation and check yard-body's
+    // label in the last frame via Window::last_a11y_tree_update (gpui/src/window/a11y.rs).
     // https://github.com/Riso-platform-factory/YARD/issues/49
     let shell: String = include_str!("../../../crates/yard_shell/src/shell.rs")
         .chars()

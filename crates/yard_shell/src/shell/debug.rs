@@ -40,8 +40,9 @@ pub(super) fn record(label: Option<SharedString>, window: &mut Window) {
 /// Returns the real main landmark label from this window's last drawn frame.
 /// Returns `None` for an unnamed or absent landmark. Available only with debug
 /// assertions or the `test-support` feature; this does not inspect native AccessKit.
-// TODO(a11y-test-activation): Replace this render snapshot with live AccessKit
-// assertions once GPUI TestPlatform supports accessibility activation.
+// TODO(a11y-test-activation): Retire this snapshot once tests call
+// VisualTestContext::simulate_accessibility_activation and read the last
+// frame's Main label via Window::last_a11y_tree_update (gpui/src/window/a11y.rs).
 // https://github.com/Riso-platform-factory/YARD/issues/49
 #[doc(hidden)]
 pub fn debug_main_landmark_label(window: &Window) -> Option<SharedString> {

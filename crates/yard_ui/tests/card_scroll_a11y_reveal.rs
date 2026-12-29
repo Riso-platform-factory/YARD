@@ -1,19 +1,9 @@
-//! Reproduces the accessibility defect when `CardScroll` reveals a focused control below the fold
-//! (tracked as a known platform issue in YARD#32: https://github.com/Riso-platform-factory/YARD/issues/32).
-//! Both tests are ignored by default; run with `--ignored` to reproduce.
+//! Regression tests for revealing a focused control below the fold in `CardScroll`.
+//! See https://github.com/Riso-platform-factory/YARD/issues/32.
 //!
-//! GPUI's `TestPlatform` at `ddb90e5` does not override `PlatformWindow::a11y_init`, so
-//! `window.is_a11y_enabled()` is `true` while `window.is_a11y_active()` stays `false` in headless
-//! tests (and `yard_ui` cannot implement a custom `PlatformWindow` without `raw-window-handle`).
-//! However, when accessibility is active, GPUI's `Drawable::prepaint` pushes an AccessKit node for
-//! every element with an `id` and `a11y_role()` (including every `yard_ui::Button`, `VirtualList`,
-//! and `VirtualList` row) and `Interactivity::prepaint` calls `window.a11y.set_focus` for the
-//! focused element. Because `Window::transact` does not roll back `window.a11y`, prepainting a
-//! card's subtree twice in a single draw frame pushes duplicate AccessKit `NodeId`s (a debug panic
-//! in `A11yNodeBuilder::can_push`, or dropped nodes in release) and calls `set_focus` twice.
-//!
-//! Test (a) uses only plain `yard_ui::Button` controls (no `VirtualList`).
-//! Test (b) adds a `VirtualList` (and its rows) above the revealed `yard_ui::Button`.
+//! These tests count prepaints without calling `VisualTestContext::simulate_accessibility_activation`.
+//! A repeated prepaint alone cannot prove duplicate AccessKit nodes. In `gpui/src/window.rs`,
+//! `Window::transact` now rolls back active accessibility state on a failed attempt.
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Element, ElementId, Entity, FocusHandle,

@@ -1,11 +1,8 @@
 //! Acceptance tests for `yard_shell`'s localized strings in English and Vietnamese.
 //!
-//! GPUI's `TestPlatform` at `ddb90e5` never activates AccessKit
-//! (`window.is_a11y_active() == false`, `window.debug_a11y_tree_json() == None`),
-//! so the item tabs `+` button's tooltip is verified directly via a recording
-//! `PlatformTextSystem`, while its accessibility name (`aria_label`) is verified
-//! via `yard_i18n` `translated` trace events during tab bar render plus the
-//! resolved catalog text.
+//! These tests leave accessibility inactive. A recording `PlatformTextSystem`
+//! captures the item tabs `+` button's tooltip. The label check uses `yard_i18n`
+//! translation events during tab bar render and the resolved catalog text.
 
 use futures::FutureExt as _;
 use gpui::{
@@ -400,9 +397,8 @@ fn item_tabs_new_button_aria_label_and_tooltip_follow_language() {
         let window = open_shell(&mut cx);
         let mut visual = VisualTestContext::from_window(window.into(), &cx);
 
-        // GPUI's TestPlatform at ddb90e5 never activates AccessKit, so the live
-        // a11y tree is unavailable here; verify that invariant and check the
-        // unhovered '+' button render trace plus resolved label and tooltip.
+        // Without VisualTestContext::simulate_accessibility_activation
+        // (gpui/src/app/test_context.rs), the window starts without a tree.
         visual.update(|window, _| {
             assert!(!window.is_a11y_active());
             assert!(window.debug_a11y_tree_json().is_none());

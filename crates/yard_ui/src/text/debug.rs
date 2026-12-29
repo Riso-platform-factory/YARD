@@ -45,9 +45,10 @@ pub(super) fn record(id: GlobalElementId, text: SharedString, node: &Node, windo
 }
 
 /// Returns every text accessibility node from this window's last drawn frame.
-/// This records render properties even when headless GPUI cannot activate AccessKit.
-// TODO(a11y-test-activation): Assert the live AccessKit tree when TestPlatform
-// can activate accessibility, then remove this render-only snapshot seam.
+/// This records render properties even when accessibility is inactive.
+// TODO(a11y-test-activation): Retire this snapshot once tests call
+// VisualTestContext::simulate_accessibility_activation and check the last
+// frame's text nodes via Window::last_a11y_tree_update (gpui/src/window/a11y.rs).
 // https://github.com/Riso-platform-factory/YARD/issues/49
 #[doc(hidden)]
 pub fn debug_text_a11y_nodes(window: &Window) -> Vec<DebugTextA11yNode> {

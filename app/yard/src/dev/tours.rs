@@ -592,7 +592,7 @@ static TOURS: &[Tour] = &[
         group: "data-and-files",
         variable: "SETTINGS_TOUR",
         kind: TourKind::Page,
-        cases: &["card", "twice", "guest", "write", "themes"],
+        cases: &["card", "twice", "guest", "write", "themes", "broken"],
         init: init_settings_tour,
     },
     Tour {

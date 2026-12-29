@@ -2,6 +2,7 @@ use crate::{Settings, edit::Document, sections};
 use gpui::{App, Task};
 use serde_json::{Map, Value};
 use std::{
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -11,6 +12,148 @@ pub enum WriteOutcome {
     Written,
     Unchanged,
     Refused(WriteRefusal),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FileResetOutcome {
+    Reset { backup: String },
+    Unchanged,
+    Refused(WriteRefusal),
+}
+
+/// Backs up a still-invalid file and resets it. The backup name is relative
+/// to the configured file's directory, even if that file is a symbolic link.
+pub fn reset_file(cx: &mut App) -> Task<FileResetOutcome> {
+    let span = tracing::info_span!("settings-repair", kind = "file");
+    let Some(path) = sections::file_path(cx) else {
+        span.in_scope(|| tracing::info!("no settings file configured"));
+        return Task::ready(FileResetOutcome::Refused(WriteRefusal::UnreadableFile));
+    };
+    sections::enqueue(
+        cx,
+        span,
+        move || reset_file_impl(path),
+        |cx, result| match result {
+            Ok((update, backup)) => {
+                let outcome = match backup {
+                    Some(backup) => {
+                        tracing::debug!("written");
+                        FileResetOutcome::Reset { backup }
+                    }
+                    None => {
+                        tracing::debug!("unchanged");
+                        FileResetOutcome::Unchanged
+                    }
+                };
+                publish(cx, update, false);
+                outcome
+            }
+            Err(error) => {
+                let reason = match error {
+                    UpdateError::BrokenLink => WriteRefusal::WriteFailed,
+                    UpdateError::Refused(reason) => reason,
+                };
+                sections::record_write_failure(cx);
+                log::warn!("the settings file could not be reset: {reason:?}");
+                FileResetOutcome::Refused(reason)
+            }
+        },
+        FileResetOutcome::Refused,
+    )
+}
+
+fn reset_file_impl(path: PathBuf) -> Result<(FieldUpdate, Option<String>), UpdateError> {
+    let target = write_target(&path)?;
+    let before = snapshot(&target)?;
+    if let Ok(content) = parse_snapshot(before.0.as_deref()) {
+        return Ok((
+            FieldUpdate {
+                path,
+                content,
+                written: false,
+                bytes: before.0,
+            },
+            None,
+        ));
+    }
+    let bytes = before.0.as_deref().expect("a missing file parses as empty");
+    let backup = backup_file(&path, bytes).map_err(|_| WriteRefusal::WriteFailed)?;
+    tracing::debug!("backup written");
+    let empty = b"{}".to_vec();
+    let replaced = replace_snapshot(&path, &target, &before, &empty);
+    if !matches!(replaced, Ok(true)) {
+        remove_backup(&path.with_file_name(&backup));
+        replaced?;
+        return Err(WriteRefusal::ConcurrentChange.into());
+    }
+    Ok((
+        FieldUpdate {
+            path,
+            content: Map::new(),
+            written: true,
+            bytes: Some(empty),
+        },
+        Some(backup.to_string_lossy().into_owned()),
+    ))
+}
+
+#[allow(clippy::disallowed_methods, reason = "background settings write queue")]
+fn backup_file(path: &Path, bytes: &[u8]) -> io::Result<OsString> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut name = path
+        .file_name()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .to_owned();
+    name.push(".bak");
+    let mut candidate = name.clone();
+    let mut next = 2;
+    loop {
+        let backup = path.with_file_name(&candidate);
+        match options.open(&backup) {
+            Ok(mut file) => {
+                let written = file.write_all(bytes).and_then(|()| file.sync_all());
+                drop(file);
+                written.inspect_err(|_| remove_backup(&backup))?;
+                // The atomic replacement may sync a different directory through a symlink.
+                #[cfg(unix)]
+                {
+                    let parent = backup
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."));
+                    if let Err(error) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+                        tracing::debug!(kind = ?error.kind(), "backup folder not synced");
+                    }
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = name.clone();
+                candidate.push(format!(".{next}"));
+                next += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "background settings write queue")]
+fn remove_backup(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!(
+            "could not remove the unused settings backup: {:?}",
+            error.kind()
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,12 +351,7 @@ fn complete(
             return WriteOutcome::Refused(reason);
         }
     };
-    let FieldUpdate {
-        path,
-        content,
-        written,
-        bytes,
-    } = update;
+    let written = update.written;
     match operation {
         Operation::Repair(count) => tracing::debug!(
             kind = if written { "written" } else { "unchanged" },
@@ -221,9 +359,19 @@ fn complete(
             "repair completed"
         ),
         _ if !written => tracing::debug!("unchanged"),
-        Operation::Write(_) => tracing::debug!(path = %path.display(), "written"),
+        Operation::Write(_) => tracing::debug!(path = %update.path.display(), "written"),
         Operation::Reset(_) => tracing::debug!("reset"),
     }
+    publish(cx, update, true)
+}
+
+fn publish(cx: &mut App, update: FieldUpdate, log_path: bool) -> WriteOutcome {
+    let FieldUpdate {
+        path,
+        content,
+        written,
+        bytes,
+    } = update;
     let outcome = if written {
         sections::record_written_bytes(cx, bytes.expect("a replacement has bytes"));
         WriteOutcome::Written
@@ -235,7 +383,8 @@ fn complete(
         WriteOutcome::Unchanged
     };
     if !sections::content_matches(cx, &content) {
-        let _reload = tracing::info_span!("settings-reload", path = %path.display()).entered();
+        let path = log_path.then(|| tracing::field::display(path.display()));
+        let _reload = tracing::info_span!("settings-reload", path).entered();
         sections::apply_content(cx, content);
     }
     outcome
@@ -355,14 +504,7 @@ fn update_field_impl(
             if parse_snapshot(Some(&bytes))? != content {
                 return Err(WriteFailed.into());
             }
-            let mut checked = Ok(false);
-            let written = yard_paths::write_atomic_if_keeping_mode(&target, &bytes, || {
-                checked = snapshot_matches(&path, &target, &before);
-                Ok(matches!(checked, Ok(true)))
-            })
-            .map_err(|_| WriteFailed)?;
-            checked?;
-            if written {
+            if replace_snapshot(&path, &target, &before, &bytes)? {
                 return Ok(FieldUpdate {
                     path,
                     content,
@@ -380,6 +522,22 @@ fn update_field_impl(
         }
     }
     Err(ConcurrentChange.into())
+}
+
+fn replace_snapshot(
+    path: &Path,
+    target: &Path,
+    before: &Snapshot,
+    bytes: &[u8],
+) -> Result<bool, UpdateError> {
+    let mut checked = Ok(false);
+    let written = yard_paths::write_atomic_if_keeping_mode(target, bytes, || {
+        checked = snapshot_matches(path, target, before);
+        Ok(matches!(checked, Ok(true)))
+    })
+    .map_err(|_| WriteRefusal::WriteFailed)?;
+    checked?;
+    Ok(written)
 }
 
 fn snapshot_matches(path: &Path, target: &Path, before: &Snapshot) -> Result<bool, UpdateError> {

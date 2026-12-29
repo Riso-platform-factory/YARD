@@ -445,6 +445,36 @@ fn restoring_the_published_value_updates_disk_without_reloading(cx: &mut TestApp
     });
 }
 
+#[gpui::test]
+fn reset_preserves_an_intervening_edit_and_removes_only_its_own_backup(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    let previous = temp.path().join("settings.json.bak");
+    let candidate = temp.path().join("settings.json.bak.2");
+    fs::write(&path, b"{ broken").unwrap();
+    fs::write(&previous, b"old backup").unwrap();
+
+    let edited = path.clone();
+    let pending = candidate.clone();
+    let external = br#"{"other": 42}"#;
+    let hook: OnFileWriteHook = Arc::new(Mutex::new(Some(Box::new(move || {
+        assert_eq!(fs::read(pending).unwrap(), b"{ broken");
+        fs::write(edited, external).unwrap();
+    }))));
+    capture_trace(Some(hook), || {
+        cx.update(|cx| setup(cx, &path));
+        let task = cx.update(yard_settings::reset_file);
+        assert_eq!(
+            settle(cx, task),
+            yard_settings::FileResetOutcome::Refused(WriteRefusal::ConcurrentChange)
+        );
+    });
+    assert_eq!(fs::read(path).unwrap(), external);
+    assert_eq!(fs::read(previous).unwrap(), b"old backup");
+    assert!(!candidate.exists());
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn cas_retry_and_symlink_rules_still_hold_off_the_ui_thread(cx: &mut TestAppContext) {

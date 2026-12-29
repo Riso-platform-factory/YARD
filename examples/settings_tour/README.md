@@ -78,6 +78,25 @@ The tour declares its section with `ext.register_settings`, whose key must be th
 | Click `wrong type` | Nothing changes. The `ERROR` `section settings_tour cannot take size: …`. |
 | Break the file by hand (delete a brace), then click `size +1` | The file is left as broken. The `WARN` `the settings file is not written: …`. The card keeps the last good value. |
 
+## Feature 6: broken-file
+
+`SETTINGS_TOUR=broken` shows the card as in `card`, with **Break settings.json** in its own group, "Broken settings file". The button writes `{`, a line `"a": ?`, and `}` to the tour's real `config/settings.json`: an error at line 2, column 8. Use a fresh home each time, for example `YARD_HOME=.temp/yard-settings-broken`.
+
+| Command and action | What to look for |
+|---|---|
+| Write `not json` to `config/settings.json`, then `SETTINGS_TOUR=broken cargo run dev` | As soon as the window opens, one warning toast: `settings.json has an error at line 1, column 1. Your settings are not applied.`, with **Open file**. The card shows the defaults. The `WARN` `the settings file cannot be read: …` inside `settings-load`. |
+| Start with no file, then click **Break settings.json** | Within a second, the toast `settings.json has an error at line 2, column 8. …`. |
+| Click **Open file** on the toast | The file opens in the system's app for `.json` files. `external-open{kind=open}` with `handed off`. |
+| Open Settings (Cmd+, or Ctrl+,) | At the top of every section, a warning: `settings.json has an error`, `Line 2, column 8. Your settings are not applied, and changes made here are not saved until the file is fixed.`, with **Open file**, and **Reset file** under it. |
+| Change any setting on the page | It is refused with `Could not read settings.json.`; the file is unchanged. |
+| Click **Reset file**, then **Cancel** | **Confirm reset**, **Cancel**, and `The current file is kept as a backup beside it.` appear, then go. Nothing changes on disk, and focus returns to **Reset file**. |
+| Click **Reset file**, then **Confirm reset** | The warning and the toast go. `settings.json` holds `{}`, `settings.json.bak` holds the broken bytes, and a message says `settings.json was reset. The old file was kept as settings.json.bak.` Focus is on the section's entry in the Settings navigation. `settings-repair{kind=file}` with `backup written` and `written`; no line of it names a path or a file. |
+| Click **Break settings.json** again, then reset again | The new backup is `settings.json.bak.2`; `settings.json.bak` is unchanged. |
+| Break the file, fix it by hand in an editor, and save | Within a second, the warning and the toast go, and the file's values apply. |
+| Break the file, click **Reset file**, fix the file by hand, then click **Confirm reset** | `settings.json no longer has an error. Nothing was changed.` No backup is written, and the file keeps what you wrote. |
+| Make the folder read-only (`chmod 555 config`), break the file by hand first, then **Reset file** and **Confirm reset** (macOS and Linux) | `Could not reset settings.json.` The file is unchanged, no backup is left, focus stays on **Reset file**, and one `WARN` `the settings file could not be reset: …`. Restore the folder with `chmod 755 config`. |
+| Choose Tiếng Việt as the language in Settings, then click **Break settings.json** | The app stays in Vietnamese (a broken file keeps the values in use), and the toast and the warning are in Vietnamese: `settings.json có lỗi ở dòng 2, cột 8. …`. |
+
 ## Theme feature 6: user-themes
 
 The tour carries Zed's Ayu theme file in `fixtures/ayu.json`, with its license and `NOTICE`, for the user to copy into the themes folder.

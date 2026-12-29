@@ -2,6 +2,7 @@ use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     Window, div,
 };
+use tracing::Instrument;
 use yard_settings::{Settings, get};
 use yard_ui::{
     Button, Card as TourCard, CardScroll, Headline, HeadlineSize, Label, SectionHeader, Space,
@@ -31,6 +32,13 @@ impl Settings for TourSettings {
 }
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        ext.register_strings(cx, locale, catalog)
+            .expect("valid settings tour catalog");
+    }
     ext.register_settings::<TourSettings>(cx);
     let owner = ext.clone();
     crate::tour_page::register_with(
@@ -39,7 +47,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
         "settings_tour",
         "Settings",
         "SETTINGS_TOUR",
-        &["card", "twice", "guest", "write", "themes"],
+        &["card", "twice", "guest", "write", "themes", "broken"],
         move |selected_case, _window, cx| {
             let ext = &owner;
             let mut view = None;
@@ -56,15 +64,17 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                     |_| {},
                 ));
             }
-            let show_card = matches!(case.as_str(), "card" | "guest" | "twice");
-            let show_card = show_card || case == "write";
             match case.as_str() {
-                _ if show_card => {
-                    let write = case == "write";
+                "card" | "guest" | "twice" | "write" | "broken" => {
+                    let fixture = match case.as_str() {
+                        "write" => Some(Fixture::Write),
+                        "broken" => Some(Fixture::Broken),
+                        _ => None,
+                    };
                     view = Some({
                         let card = cx.new(|cx| {
                             let mut card = Card {
-                                write,
+                                fixture,
                                 _subscription: None,
                             };
                             card.resume(cx);
@@ -96,7 +106,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
                     }
                 }
                 _ => log::warn!(
-                    "unknown SETTINGS_TOUR case {case:?}; known cases: card, guest, twice, write, themes"
+                    "unknown SETTINGS_TOUR case {case:?}; known cases: card, guest, twice, write, themes, broken"
                 ),
             }
 
@@ -112,8 +122,61 @@ pub fn guest_init(cx: &mut App, ext: &yard_shell::Extension) {
     cx.set_global(Guest(ext.clone()));
 }
 
+#[derive(Clone, Copy)]
+enum Fixture {
+    Write,
+    Broken,
+}
+
+impl Fixture {
+    fn control(self, cx: &App) -> (gpui::SharedString, &'static str, Button) {
+        match self {
+            Self::Write => (
+                "Invalid write".into(),
+                "wrong-type",
+                Button::new("wrong-type", "wrong type").on_click(|_, cx| {
+                    yard_settings::write::<TourSettings>(cx, "size", serde_json::json!("big"))
+                        .detach();
+                }),
+            ),
+            Self::Broken => {
+                let path = yard_settings::settings_path(cx).expect("tour settings path");
+                let file = path
+                    .file_name()
+                    .expect("settings file name")
+                    .to_string_lossy();
+                let label = yard_i18n::t_with(cx, "settings_tour.break_file", &[("file", &file)]);
+                (
+                    yard_i18n::t(cx, "settings_tour.broken_fixture"),
+                    "settings-tour-break",
+                    Button::new("settings-tour-break", label).on_click(move |_, cx| {
+                        let path = path.clone();
+                        cx.background_executor()
+                            .spawn(
+                                async move {
+                                    #[allow(
+                                        clippy::disallowed_methods,
+                                        reason = "background tour fixture"
+                                    )]
+                                    match std::fs::write(path, b"{\n  \"a\": ?\n}") {
+                                        Ok(()) => tracing::debug!("broken fixture written"),
+                                        Err(error) => {
+                                            log::error!("could not write settings fixture: {error}")
+                                        }
+                                    }
+                                }
+                                .instrument(tracing::info_span!("settings-tour-break")),
+                            )
+                            .detach();
+                    }),
+                )
+            }
+        }
+    }
+}
+
 struct Card {
-    write: bool,
+    fixture: Option<Fixture>,
     _subscription: Option<gpui::Subscription>,
 }
 
@@ -145,7 +208,7 @@ impl Render for Card {
                             .debug_selector("settings-tour-group-0-heading"),
                     )
                     .child(Label::new(format!("greeting: {}", settings.greeting)))
-                    .children(self.write.then(|| {
+                    .children(matches!(self.fixture, Some(Fixture::Write)).then(|| {
                         let size = settings.size;
                         h_flex().child(CardScroll::focus_target(
                             gpui::div()
@@ -172,13 +235,14 @@ impl Render for Card {
                     )
                     .child(StatusLine::new(format!("enabled: {}", settings.enabled))),
             ))
-            .children(self.write.then(|| {
+            .children(self.fixture.map(|fixture| {
+                let (heading, selector, button) = fixture.control(cx);
                 CardScroll::reveal_group(
                     v_flex()
                         .debug_selector(|| "settings-tour-group-1".into())
                         .gap(Space::S8.rems(cx))
                         .child(
-                            SectionHeader::new("Invalid write")
+                            SectionHeader::new(heading)
                                 .debug_selector("settings-tour-group-1-heading"),
                         )
                         .child(
@@ -186,17 +250,8 @@ impl Render for Card {
                                 gpui::div()
                                     .flex()
                                     .self_start()
-                                    .debug_selector(|| "wrong-type".to_string())
-                                    .child(Button::new("wrong-type", "wrong type").on_click(
-                                        |_, cx| {
-                                            yard_settings::write::<TourSettings>(
-                                                cx,
-                                                "size",
-                                                serde_json::json!("big"),
-                                            )
-                                            .detach();
-                                        },
-                                    ))
+                                    .debug_selector(|| selector.to_owned())
+                                    .child(button)
                                     .into_any_element(),
                             )),
                         ),

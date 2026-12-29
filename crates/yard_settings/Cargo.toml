@@ -10,7 +10,7 @@ path = "src/yard_settings.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_paths/dev", "yard_product/dev"]
+dev = ["yard_paths/dev", "yard_product/dev", "yard_test/dev"]
 
 [dependencies]
 futures.workspace = true
@@ -37,6 +37,7 @@ windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Founda
 [dev-dependencies]
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+yard_test = { workspace = true, default-features = false }
 
 [lints]
 workspace = true

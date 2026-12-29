@@ -181,6 +181,7 @@ pub struct SettingsEditor {
     drafts: std::collections::HashSet<String>,
     map_drafts: HashMap<String, Value>,
     repair_section: Option<String>,
+    confirm_file_reset: bool,
     page: bool,
     search: Entity<TextInput>,
     controls: HashMap<String, FocusHandle>,
@@ -221,6 +222,17 @@ impl SettingsEditor {
                 cx.notify();
             }),
         );
+        observe.push(
+            cx.observe_global::<yard_settings::SettingsFileProblem>(|this, cx| {
+                this.confirm_file_reset = false;
+                if yard_settings::file_problem(cx).is_none() {
+                    this.errors.retain(|_, error| {
+                        !matches!(error, FieldError::Write(WriteRefusal::UnreadableFile))
+                    });
+                }
+                cx.notify();
+            }),
+        );
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let theme_subscription =
             cx.observe_global::<yard_ui::ThemeListChanged>(|_, cx| cx.notify());
@@ -250,6 +262,7 @@ impl SettingsEditor {
             drafts: std::collections::HashSet::new(),
             map_drafts: HashMap::new(),
             repair_section: None,
+            confirm_file_reset: false,
             page: false,
             controls: HashMap::new(),
             button_handles: HashMap::new(),
@@ -1400,6 +1413,7 @@ impl Render for SettingsEditor {
             matched.contains(&(section.key, name))
         };
         let mut fields = Vec::new();
+        fields.extend(self.file_repair_controls(window, cx));
         let mut result_count = 0;
         let mut row_index = 0;
         for page in &pages {

@@ -328,7 +328,7 @@ pub const EXPECTED: &[Expected] = &[
         "data-and-files",
         false,
         "SETTINGS_TOUR",
-        ["card", "twice", "guest", "write", "themes"]
+        ["card", "twice", "guest", "write", "themes", "broken"]
     ),
     entry!(
         "spellcheck_tour",

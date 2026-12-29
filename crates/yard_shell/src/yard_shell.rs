@@ -40,7 +40,7 @@ pub use external_open::*;
 mod file_dialog;
 
 mod file_notice;
-pub use file_notice::install_keymap_notice;
+pub use file_notice::{install_keymap_notice, install_settings_notice};
 
 mod file_watch;
 pub use file_watch::*;

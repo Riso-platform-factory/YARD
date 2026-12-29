@@ -48,6 +48,36 @@ struct Store {
 }
 impl Global for Store {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileProblem {
+    Parse(crate::edit::ParseError),
+    Unreadable,
+}
+
+impl FileProblem {
+    /// One-based line and column, when the parser could locate the error.
+    pub fn position(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Parse(error) => error.line().zip(error.column()),
+            Self::Unreadable => None,
+        }
+    }
+}
+
+/// Observe this global for changes to the file's error kind or position.
+pub struct SettingsFileProblem(pub Option<FileProblem>);
+impl Global for SettingsFileProblem {}
+
+pub fn file_problem(cx: &App) -> Option<FileProblem> {
+    cx.try_global::<SettingsFileProblem>()?.0
+}
+
+fn set_file_problem(cx: &mut App, problem: Option<FileProblem>) {
+    if file_problem(cx) != problem {
+        cx.set_global(SettingsFileProblem(problem));
+    }
+}
+
 /// Creates the store once, before any section is registered.
 pub fn init(cx: &mut App) {
     let _group = tracing::info_span!("settings-init").entered();
@@ -67,12 +97,12 @@ pub fn init(cx: &mut App) {
     tracing::debug!("store created");
 }
 
-type Signal<T = ()> = Shared<oneshot::Receiver<T>>;
+type Signal = Shared<oneshot::Receiver<()>>;
 
 struct WriteQueue {
     jobs: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
     shutdown: Signal,
-    last: Option<Signal<crate::WriteOutcome>>,
+    last: Option<Signal>,
     failed: Rc<Cell<bool>>,
     gate: Rc<RefCell<Option<Signal>>>,
 }
@@ -109,7 +139,7 @@ impl WriteQueue {
         }
     }
 
-    fn pending(&self) -> Option<Signal<crate::WriteOutcome>> {
+    fn pending(&self) -> Option<Signal> {
         self.last
             .clone()
             .filter(|last| last.clone().now_or_never().is_none())
@@ -135,25 +165,35 @@ pub(crate) fn record_write_failure(cx: &App) {
     cx.global::<Store>().writes.failed.set(true);
 }
 
-fn stopped_write(failed: &Cell<bool>) -> crate::WriteOutcome {
-    failed.set(true);
-    log::warn!("settings write could not finish because the queue stopped");
-    crate::WriteOutcome::Refused(crate::WriteRefusal::WriteFailed)
-}
-
 pub(crate) fn enqueue_write<R: Send + 'static>(
     cx: &mut App,
     span: tracing::Span,
     work: impl FnOnce() -> R + Send + 'static,
     complete: impl FnOnce(&mut App, R) -> crate::WriteOutcome + 'static,
 ) -> Task<crate::WriteOutcome> {
+    enqueue(cx, span, work, complete, crate::WriteOutcome::Refused)
+}
+
+pub(crate) fn enqueue<R: Send + 'static, O: 'static>(
+    cx: &mut App,
+    span: tracing::Span,
+    work: impl FnOnce() -> R + Send + 'static,
+    complete: impl FnOnce(&mut App, R) -> O + 'static,
+    refused: fn(crate::WriteRefusal) -> O,
+) -> Task<O> {
+    let stopped_write = move |failed: &Cell<bool>| {
+        failed.set(true);
+        log::warn!("settings write could not finish because the queue stopped");
+        refused(crate::WriteRefusal::WriteFailed)
+    };
     let queue = &mut cx.global_mut::<Store>().writes;
     let gate = queue.gate.borrow().clone();
     let shutdown = queue.shutdown.clone();
     let (send, result) = oneshot::channel();
     let (reply, outcome) = oneshot::channel();
-    let outcome = outcome.shared();
-    let published = outcome.clone();
+    let (publish, published) = oneshot::channel();
+    let published = published.shared();
+    let last = published.clone();
     let failed = queue.failed.clone();
     let disk = async move {
         if let Some(gate) = gate {
@@ -167,7 +207,8 @@ pub(crate) fn enqueue_write<R: Send + 'static>(
         .jobs
         .unbounded_send(
             async move {
-                let _ = send.send(disk.await);
+                // The foreground may have gone away during shutdown.
+                send.send(disk.await).ok();
                 // Start the next request only after the previous snapshot is live.
                 select(published, shutdown).await;
             }
@@ -177,7 +218,7 @@ pub(crate) fn enqueue_write<R: Send + 'static>(
     {
         return Task::ready(span.in_scope(|| stopped_write(&failed)));
     }
-    queue.last = Some(outcome.clone());
+    queue.last = Some(last);
 
     let subscriber = tracing::dispatcher::get_default(Clone::clone);
     let completion_span = span.clone();
@@ -192,7 +233,9 @@ pub(crate) fn enqueue_write<R: Send + 'static>(
         .instrument(completion_span)
         .with_subscriber(subscriber)
         .await;
-        let _ = reply.send(saved);
+        // The queue may have shut down and the caller may drop its task.
+        publish.send(()).ok();
+        reply.send(saved).ok();
     })
     .detach();
     cx.spawn(async move |_| {
@@ -255,28 +298,38 @@ pub fn load(cx: &mut App, path: PathBuf) {
     let state = check
         .check()
         .expect("the first check always gives the state");
-    store.content = match state {
-        FileState::Bytes(bytes) => match parse_content(&bytes) {
-            Ok(content) => {
-                tracing::debug!(sections = content.len(), "loaded");
-                content
-            }
-            Err(reason) => {
-                log::warn!("the settings file cannot be read: {reason}");
-                Map::new()
-            }
-        },
-        FileState::Missing => {
-            tracing::debug!("no settings file");
-            Map::new()
-        }
-        FileState::Unreadable(reason) => {
-            log::warn!("the settings file cannot be read: {reason}");
-            Map::new()
-        }
-    };
     store.path = Some(path);
     store.check = Some(check);
+    let missing = matches!(state, FileState::Missing);
+    if let Some(content) = read_content(cx, state) {
+        if missing {
+            tracing::debug!("no settings file");
+        } else {
+            tracing::debug!(sections = content.len(), "loaded");
+        }
+        cx.global_mut::<Store>().content = content;
+    }
+}
+
+fn read_content(cx: &mut App, state: FileState) -> Option<Map<String, Value>> {
+    let content = match state {
+        FileState::Bytes(bytes) => match crate::edit::parse_object(&bytes) {
+            Ok(content) => content,
+            Err(reason) => {
+                set_file_problem(cx, Some(FileProblem::Parse(reason)));
+                log::warn!("the settings file cannot be read: {reason}");
+                return None;
+            }
+        },
+        FileState::Missing => Map::new(),
+        FileState::Unreadable(reason) => {
+            set_file_problem(cx, Some(FileProblem::Unreadable));
+            log::warn!("the settings file cannot be read: {reason}");
+            return None;
+        }
+    };
+    set_file_problem(cx, None);
+    Some(content)
 }
 
 #[cfg(test)]
@@ -556,18 +609,9 @@ pub fn observe<T: Settings>(
 
 fn reload(cx: &mut App, path: &Path, state: FileState) {
     let _group = tracing::info_span!("settings-reload", path = %path.display()).entered();
-    let content = match state {
-        FileState::Missing => Ok(Map::new()),
-        FileState::Bytes(bytes) => parse_content(&bytes),
-        FileState::Unreadable(reason) => Err(reason),
-    };
-    let content = match content {
-        Ok(content) => content,
-        Err(reason) => {
-            log::warn!("the settings file cannot be read: {reason}");
-            tracing::debug!(changed = 0, "reloaded");
-            return;
-        }
+    let Some(content) = read_content(cx, state) else {
+        tracing::debug!(changed = 0, "reloaded");
+        return;
     };
     apply_content(cx, content);
 }
@@ -639,6 +683,7 @@ pub(crate) fn record_written_bytes(cx: &mut App, bytes: Vec<u8>) {
 }
 
 pub(crate) fn record_snapshot(cx: &mut App, state: FileState) {
+    set_file_problem(cx, None);
     cx.global_mut::<Store>()
         .check
         .as_mut()

@@ -1,4 +1,9 @@
 use super::*;
+use yard_settings::{FileProblem, FileResetOutcome};
+use yard_ui::{
+    Space, Toast, ToastKind,
+    feedback::{Callout, Severity},
+};
 
 pub(super) struct StructuredInput {
     pub input: Entity<TextInput>,
@@ -787,6 +792,151 @@ fn parse_scalar(text: &str, schema: &Value) -> Result<Value, fields::NumberError
     })
 }
 impl SettingsEditor {
+    pub(super) fn file_repair_controls(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let problem = yard_settings::file_problem(cx)?;
+        let path = yard_settings::settings_path(cx)?;
+        let file = path.file_name()?.to_string_lossy().into_owned();
+        let title = match problem {
+            FileProblem::Parse(_) => "settings_editor.file.error",
+            FileProblem::Unreadable => "settings_editor.file.unreadable",
+        };
+        let title = t_with(cx, title, &[("file", &file)]);
+        let body = match problem.position() {
+            Some((line, column)) => t_with(
+                cx,
+                "settings_editor.file.position",
+                &[("line", &line.to_string()), ("column", &column.to_string())],
+            ),
+            None => t(cx, "settings_editor.file.description"),
+        };
+        let ext = self.ext.clone();
+        let name = file.clone();
+        let open = Button::new("settings-file-open", t(cx, "settings_editor.file.open")).on_click(
+            move |window, cx| {
+                if ext.open_path(&path, cx).is_err() {
+                    let name = name.clone();
+                    ext.show_toast(
+                        Toast::localized(ToastKind::Error, move |cx| {
+                            t_with(cx, "settings_editor.file.open_failed", &[("file", &name)])
+                        }),
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
+        let callout = Callout::new("settings-file-problem", Severity::Warning, title.clone())
+            .body(body.clone())
+            .announce_politely()
+            .action(open)
+            .debug_action_selector("settings-file-open")
+            .render(window, cx)
+            .into_element();
+        let mut group = v_flex()
+            .gap(Space::S8.rems(cx))
+            .w_full()
+            .debug_selector(|| "settings-file-problem".into())
+            .child(yard_ui::production_a11y_element(
+                callout,
+                move |_, node, _, _| {
+                    node.set_label(title.as_ref());
+                    node.set_description(body.as_ref());
+                    Vec::new()
+                },
+            ))
+            .child(self.structured_button(
+                "settings-file-reset".into(),
+                &t(cx, "settings_editor.file.reset"),
+                window,
+                cx,
+                |this, _, cx| {
+                    this.confirm_file_reset = true;
+                    cx.notify();
+                },
+            ));
+        if self.confirm_file_reset {
+            group = group
+                .child(
+                    Label::caption(t(cx, "settings_editor.file.backup")).id("settings-file-backup"),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(Space::S8.rems(cx))
+                        .child(self.structured_button(
+                            "settings-file-reset-confirm".into(),
+                            "Confirm reset",
+                            window,
+                            cx,
+                            move |this, window, cx| this.reset_file(file.clone(), window, cx),
+                        ))
+                        .child(self.structured_button(
+                            "settings-file-reset-cancel".into(),
+                            "Cancel",
+                            window,
+                            cx,
+                            |this, window, cx| {
+                                this.confirm_file_reset = false;
+                                if let Some(focus) = this.controls.get("settings-file-reset") {
+                                    focus.focus(window, cx);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                );
+        }
+        Some(group.into_any_element())
+    }
+
+    fn reset_file(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_file_reset = false;
+        cx.notify();
+        let task = yard_settings::reset_file(cx);
+        cx.spawn_in(window, async move |view, cx| {
+            let outcome = task.await;
+            let refused = matches!(outcome, FileResetOutcome::Refused(_));
+            let kind = if refused {
+                ToastKind::Error
+            } else {
+                ToastKind::Info
+            };
+            let toast = Toast::localized(kind, move |cx| match &outcome {
+                FileResetOutcome::Reset { backup } => t_with(
+                    cx,
+                    "settings_editor.file.reset_done",
+                    &[("file", &file), ("backup", backup)],
+                ),
+                FileResetOutcome::Unchanged => {
+                    t_with(cx, "settings_editor.file.unchanged", &[("file", &file)])
+                }
+                FileResetOutcome::Refused(_) => {
+                    t_with(cx, "settings_editor.file.failed", &[("file", &file)])
+                }
+            });
+            // The user may have closed Settings while the write was pending.
+            view.update_in(cx, |this, window, cx| {
+                this.ext.show_toast(toast, window, cx);
+                let focus = if refused {
+                    this.controls.get("settings-file-reset")
+                } else {
+                    this.selected
+                        .as_ref()
+                        .and_then(|selected| this.controls.get(&format!("settings-nav:{selected}")))
+                };
+                if let Some(focus) = focus {
+                    focus.focus(window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn repair_controls(
         &mut self,
         section: &DescribedSection,

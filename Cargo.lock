@@ -9628,6 +9628,7 @@ dependencies = [
  "windows",
  "yard_paths",
  "yard_product",
+ "yard_test",
 ]
 
 [[package]]

@@ -4,6 +4,7 @@ use crate::{Extension, Shell};
 use gpui::{App, AppContext, Entity, Global, SharedString, WeakEntity};
 use std::path::PathBuf;
 use yard_keymap::KeymapProblems;
+use yard_settings::{FileProblem, SettingsFileProblem};
 use yard_ui::{Toast, ToastKind, ToastLayer};
 
 #[derive(Default)]
@@ -80,9 +81,45 @@ pub fn install_keymap_notice(cx: &mut App, path: PathBuf) {
             .localized_action(
                 |cx| yard_i18n::t(cx, "yard_shell.show_data_folder"),
                 move |_, cx| {
-                    let _ = Extension::shell().reveal_path(&folder, cx);
+                    // The folder may have disappeared. External open logs the refusal.
+                    Extension::shell().reveal_path(&folder, cx).ok();
                 },
             );
+        Some(toast)
+    });
+}
+
+/// Reports settings file errors until a successful read or reset.
+pub fn install_settings_notice(cx: &mut App, path: PathBuf) {
+    install_file_notice::<SettingsFileProblem>(cx, "yard_shell.settings", move |state| {
+        let problem = state.0?;
+        let path = path.clone();
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let toast = Toast::localized(ToastKind::Warning, move |cx| {
+            if let Some((line, column)) = problem.position() {
+                return yard_i18n::t_with(
+                    cx,
+                    "yard_shell.settings.position",
+                    &[
+                        ("file", &name),
+                        ("line", &line.to_string()),
+                        ("column", &column.to_string()),
+                    ],
+                );
+            }
+            let key = match problem {
+                FileProblem::Parse(_) => "yard_shell.settings.error",
+                FileProblem::Unreadable => "yard_shell.settings.unreadable",
+            };
+            yard_i18n::t_with(cx, key, &[("file", &name)])
+        })
+        .localized_action(
+            |cx| yard_i18n::t(cx, "yard_shell.settings.open"),
+            move |_, cx| {
+                // The file may have disappeared. External open logs the refusal.
+                Extension::shell().open_path(&path, cx).ok();
+            },
+        );
         Some(toast)
     });
 }

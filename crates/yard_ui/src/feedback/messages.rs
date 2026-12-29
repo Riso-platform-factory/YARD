@@ -64,6 +64,7 @@ pub struct Callout {
     title: SharedString,
     body: Option<SharedString>,
     action: Option<Button>,
+    action_selector: Option<&'static str>,
     dismiss: Option<Dismiss>,
     live: Option<Live>,
 }
@@ -80,6 +81,7 @@ impl Callout {
             title: title.into(),
             body: None,
             action: None,
+            action_selector: None,
             dismiss: None,
             live: None,
         }
@@ -92,6 +94,11 @@ impl Callout {
 
     pub fn action(mut self, action: Button) -> Self {
         self.action = Some(action);
+        self
+    }
+
+    pub fn debug_action_selector(mut self, selector: &'static str) -> Self {
+        self.action_selector = Some(selector);
         self
     }
 
@@ -161,8 +168,13 @@ impl RenderOnce for Callout {
                     .tint(icon_color),
             )
             .child(content);
-        let action =
-            action.map(|button| part(&self.id, "action").child(CardScroll::focus_target(button)));
+        let action = action.map(|button| {
+            part(&self.id, "action")
+                .when_some(self.action_selector, |part, selector| {
+                    part.debug_selector(|| selector.into())
+                })
+                .child(CardScroll::focus_target(button))
+        });
         let dismiss = self.dismiss.zip(dismiss_label).map(|(dismiss, label)| {
             let button = IconButton::new(dismiss_id.clone(), IconName::Close)
                 .style(ButtonStyle::Transparent)

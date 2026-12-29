@@ -29,7 +29,7 @@ The user changes settings inside the application, in Settings (Cmd+, on macOS, C
 ## Validation and Fallback
 
 - If `settings.json` does not exist, every section uses its defaults.
-- If `settings.json` is unreadable, invalid JSON (comments and trailing commas aside), not a JSON object, or has a duplicate key, YARD logs a `WARN` and uses defaults at startup (or keeps the previous valid values during a reload).
+- If `settings.json` is unreadable, invalid JSON (comments and trailing commas aside), not a JSON object, or has a duplicate key, YARD logs a `WARN` and uses defaults at startup (or keeps the previous valid values during a reload). The user is told, and can repair the file in the app (see [A Broken File](#a-broken-file)).
 - If a field in a section does not decode into its type, YARD logs a `WARN` naming the section and the field (never the value) and uses that field's default; the other valid fields of the section, and all other sections, still apply, and valid fields can still be changed and reset. A section that is not a JSON object, or whose fields only fail together, falls back to defaults at startup (or keeps its previous value during a reload). Sections registered without serializable defaults (plain `register`) keep that whole-section fallback for any invalid field.
 - Loading never calls `Settings::validate`: a saved value that decodes is applied as it is, and a type that needs a stricter rule enforces it in its own `Deserialize` or at write time.
 
@@ -73,6 +73,16 @@ Each write:
 
 For declaring and writing settings sections from Rust, see [Extensions](./building/extensions.md#settings-sections).
 
+## A Broken File
+
+When `settings.json` cannot be read, the application says so and offers a repair, as Zed does with its "Invalid user settings file" notification:
+
+- **A toast**, once the first window opens (or at once, when the file breaks while the application runs): `settings.json has an error at line 2, column 8. Your settings are not applied.`, with **Open file**, which opens the file in the system's app for it. The file name is the configured one. A file that is not UTF-8 has no position (`settings.json has an error. …`), and one that cannot be read at all says so (`settings.json cannot be read. …`). The toast closes after its usual time; it is shown again only when the error changes, and hidden when the file is fixed.
+- **A warning on the Settings page**, at the top of every section, while the file is broken: the line and column, **Open file**, and **Reset file**. Changes made on the page are refused until the file is fixed, as before.
+- **Reset file** asks first: **Confirm reset** and **Cancel** appear, with "The current file is kept as a backup beside it." On confirmation, on the background write queue, YARD reads the file again. If it is now valid, or gone, nothing is written ("settings.json no longer has an error. Nothing was changed."). Otherwise it copies the broken bytes to a new backup beside the configured path, `settings.json.bak`, or `settings.json.bak.2`, `.bak.3`, … when that name is taken (an existing file is never overwritten), syncs it, and only then replaces `settings.json` with `{}`, through a symbolic link and keeping the file's mode, as every write does. The message names the backup. If the backup cannot be written, or the file changed meanwhile, the reset is refused, the file is left as it was, no backup is left behind, and one `WARN` is logged.
+
+From Rust, `yard_settings::file_problem(cx)` gives the current problem (`FileProblem::Parse` with the parser's kind, line, and column, or `FileProblem::Unreadable`), and observing the `SettingsFileProblem` global tells when it changes; it is set only when the problem changes. `yard_settings::reset_file(cx)` returns a `Task<FileResetOutcome>`: `Reset { backup }`, `Unchanged`, or `Refused(reason)`. The application installs the toast with `yard_shell::install_settings_notice(cx, path)`, which `yard_app` does at startup.
+
 ## Reference
 
 ### Lifecycle Trace Groups
@@ -84,3 +94,4 @@ For declaring and writing settings sections from Rust, see [Extensions](./buildi
 | `settings-watch` | — | Starting the `settings.json` watcher |
 | `settings-reload` | `path` | Reloading `settings.json` after external change or programmatic write |
 | `settings-write` | `section`, `field` | Writing one field of a settings section |
+| `settings-repair` | `kind` (`field`, `section`, or `file`) | Repairing a bad field or section, or resetting a broken file. With `file`, DEBUG `backup written` and the result; no line names a path, a file, or its content |

@@ -56,7 +56,9 @@ pub fn watch_user_keymap(cx: &mut App, path: PathBuf) {
                     if let Some(state) = check.commit_if_current(generation, state) {
                         let _group =
                             tracing::info_span!("keymap-reload", path = %path.display()).entered();
-                        let keymap = match parse_user_keymap(cx, state) {
+                        let parsed = tracing::info_span!("keymap-load", path = %path.display())
+                            .in_scope(|| parse_user_keymap(cx, state));
+                        let keymap = match parsed {
                             Ok(keymap) => keymap,
                             Err(error) => {
                                 error.report(cx);

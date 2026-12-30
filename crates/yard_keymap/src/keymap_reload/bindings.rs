@@ -4,7 +4,7 @@
 use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeybindingKeystroke, Keystroke,
 };
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 /// Who registered a binding. Bindings are built in this order, so a later
 /// source wins over an earlier one on the same keys at the same context depth.
@@ -207,9 +207,14 @@ fn live_ids(cx: &App) -> Vec<BindingId> {
 struct Specs {
     kept: Vec<BindingSpec>,
     built: Vec<BindingId>,
+    warned_aliases: HashSet<&'static str>,
 }
 
 impl Global for Specs {}
+
+pub(crate) fn first_alias_use(cx: &mut App, alias: &'static str) -> bool {
+    cx.default_global::<Specs>().warned_aliases.insert(alias)
+}
 
 /// What runs after the bindings changed.
 struct AfterRebuild(Rc<dyn Fn(&mut App)>);

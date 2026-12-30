@@ -224,8 +224,7 @@ pub fn write_pair<T: Settings + serde::Serialize>(
                     return None;
                 }
                 let span = tracing::info_span!("settings-write", section = T::KEY, field);
-                let result =
-                    span.in_scope(|| update_field_impl(path?, T::KEY, Some(&field), change));
+                let result = span.in_scope(|| update_field_impl::<T>(path?, Some(&field), change));
                 refused.store(result.is_err(), Ordering::Release);
                 Some((span, result))
             },
@@ -443,7 +442,7 @@ pub(crate) fn update<T: Settings + serde::Serialize>(
     sections::enqueue_write(
         cx,
         span,
-        move || update_field_impl(path, T::KEY, field.as_deref(), change),
+        move || update_field_impl::<T>(path, field.as_deref(), change),
         move |cx, result| complete(cx, T::KEY, operation, result),
     )
 }
@@ -475,9 +474,8 @@ fn prepare<T: Settings + serde::Serialize>(
     sections::file_path(cx).ok_or(UnreadableFile)
 }
 
-fn update_field_impl(
+fn update_field_impl<T: Settings>(
     path: PathBuf,
-    key: &str,
     field: Option<&str>,
     mut change: impl FnMut(Content, &str) -> Result<Option<Content>, WriteRefusal>,
 ) -> Result<FieldUpdate, UpdateError> {
@@ -496,7 +494,7 @@ fn update_field_impl(
         };
         if let Some(content) = change(content, field.unwrap_or_default())? {
             let bytes = match document {
-                Some(document) => document.apply(key, field, &content),
+                Some(document) => document.apply(T::KEY, field, T::FIELD_ALIASES, &content),
                 None => format_content(&content),
             }
             .map_err(|_| WriteFailed)?;
@@ -599,7 +597,8 @@ fn change_content_with_policy<T: Settings>(
         .entry(T::KEY)
         .or_insert_with(|| Value::Object(Map::new()));
     let object = section.as_object_mut().ok_or(ChangeError::NotObject)?;
-    let unchanged = object.get(field) == Some(&value);
+    let unchanged =
+        !sections::remove_aliases::<T>(object, field) && object.get(field) == Some(&value);
     object.insert(field.to_owned(), value);
     let decoded = sections::decode_with_policy::<T>(object, policy, defaults);
     if decoded.skipped().any(|key| key == field) {

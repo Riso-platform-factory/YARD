@@ -73,7 +73,7 @@ fn parse_use_key_equivalents(section: &Map<String, Value>) -> Result<bool, Strin
     }
 }
 
-fn build_action(value: &Value, unbind: bool, cx: &App) -> Result<Box<dyn Action>, String> {
+fn build_action(value: &Value, unbind: bool, cx: &mut App) -> Result<Box<dyn Action>, String> {
     let (name, input) = match value {
         Value::Null if !unbind => return Ok(Box::new(NoAction)),
         Value::Null => return Err("cannot unbind null".into()),
@@ -85,14 +85,21 @@ fn build_action(value: &Value, unbind: bool, cx: &App) -> Result<Box<dyn Action>
         _ if unbind => return Err("expected an action name or `[name, input]`".into()),
         _ => return Err("expected `null`, an action name, or `[name, input]`".into()),
     };
+    let name = if let Some((&old, &new)) = cx
+        .deprecated_actions_to_preferred_actions()
+        .get_key_value(name)
+    {
+        tracing::warn!(old, new, "deprecated action name");
+        if crate::first_alias_use(cx, old) {
+            log::warn!("keymap.json: action {old} was renamed to {new}");
+        }
+        new
+    } else {
+        name
+    };
     if unbind {
         // Match the registered name even for actions that require input.
         // The input is irrelevant to an Unbind and need not deserialize.
-        let name = cx
-            .deprecated_actions_to_preferred_actions()
-            .get(name)
-            .copied()
-            .unwrap_or(name);
         if name == Unbind::name_for_type() {
             return Err(format!("cannot unbind {name}"));
         }
@@ -120,7 +127,10 @@ pub fn load_user_keymap(cx: &mut App, path: &Path) -> usize {
 }
 
 /// Validates a snapshot without changing any live or kept bindings.
-pub(crate) fn parse_user_keymap(cx: &App, state: FileState) -> Result<UserKeymap, KeymapFileError> {
+pub(crate) fn parse_user_keymap(
+    cx: &mut App,
+    state: FileState,
+) -> Result<UserKeymap, KeymapFileError> {
     let bytes = match state {
         FileState::Bytes(bytes) => bytes,
         FileState::Missing => return Ok(UserKeymap::Missing),

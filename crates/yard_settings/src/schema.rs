@@ -313,7 +313,8 @@ pub fn reset<T: Settings + Serialize>(cx: &mut App, field: &str) -> Task<WriteOu
                 return Ok(None);
             };
             let fields = value.as_object_mut().ok_or(NonObjectSection)?;
-            if fields.shift_remove(field).is_none() {
+            let removed_alias = sections::remove_aliases::<T>(fields, field);
+            if fields.shift_remove(field).is_none() && !removed_alias {
                 return Ok(None);
             }
             if fields.is_empty() {
@@ -455,7 +456,7 @@ fn repair_for<T: Settings + Serialize>(
         .collect();
     tracing::debug!(count = bad.len(), "diagnosed repair targets");
     let locked = sections::policy_fields(cx, T::KEY).unwrap_or_default();
-    if field.is_some_and(|field| locked.contains_key(field)) {
+    if field.is_some_and(|field| sections::is_managed(cx, T::KEY, field)) {
         tracing::info!(kind = "refused", "repair completed");
         return Task::ready(WriteOutcome::Refused(WriteRefusal::Managed));
     }

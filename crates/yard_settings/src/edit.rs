@@ -6,11 +6,18 @@ use jsonc_parser::{
     common::Ranged,
     tokens::{Token, TokenAndRange},
 };
-use serde::Serialize;
+use serde::{Serialize, ser::Error as _};
 use serde_json::{Map, Value};
 use std::{collections::HashSet, fmt};
 
 type Content = Map<String, Value>;
+pub(crate) type FieldAliases = &'static [(&'static str, &'static str)];
+
+pub(crate) fn former_names(aliases: FieldAliases, key: &str) -> impl Iterator<Item = &'static str> {
+    aliases
+        .iter()
+        .filter_map(move |&(old, new)| (new == key && old != new).then_some(old))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseErrorKind {
@@ -187,10 +194,11 @@ impl<'a> Document<'a> {
         &self,
         section: &str,
         field: Option<&str>,
+        aliases: FieldAliases,
         content: &Content,
     ) -> Result<Vec<u8>, serde_json::Error> {
         let Some(new_section) = content.get(section) else {
-            return Ok(self.remove_missing(&self.root, content));
+            return self.edit_object(&self.root, content, None);
         };
         let Some(object) = self.root.get_object(section) else {
             return self.append(&self.root, section, new_section);
@@ -201,17 +209,33 @@ impl<'a> Document<'a> {
         if let Some(key) = field
             && let Some(value) = fields.get(key)
         {
-            let Some(prop) = object.get(key) else {
+            // If only a former name was saved, reuse its position so the surrounding
+            // comments and the last sibling's comma stay where the user put them.
+            let Some(prop) = object.get(key).or_else(|| {
+                former_names(aliases, key)
+                    .filter(|old| !fields.contains_key(*old))
+                    .find_map(|old| object.get(old))
+            }) else {
+                if object
+                    .properties
+                    .iter()
+                    .any(|p| !fields.contains_key(p.name.as_str()))
+                {
+                    // Removing properties changes the offsets and the last separator for append.
+                    let bytes = self.edit_object(object, fields, None)?;
+                    let (trimmed, _) =
+                        Document::parse(&bytes).map_err(serde_json::Error::custom)?;
+                    let object = trimmed
+                        .root
+                        .get_object(section)
+                        .expect("only fields were removed");
+                    return trimmed.append(object, key, value);
+                }
                 return self.append(object, key, value);
             };
-            let mut result = self.text.to_owned();
-            result.replace_range(
-                prop.value.start()..prop.value.end(),
-                &serde_json::to_string(value)?,
-            );
-            return Ok(result.into_bytes());
+            return self.edit_object(object, fields, Some((prop.name.as_str(), key, value)));
         }
-        Ok(self.remove_missing(object, fields))
+        self.edit_object(object, fields, None)
     }
 
     fn comma_after(&self, prop: &ObjectProp) -> Option<usize> {
@@ -222,35 +246,45 @@ impl<'a> Document<'a> {
         matches!(next.token, Token::Comma).then(|| next.start())
     }
 
-    fn remove_missing(&self, object: &Object, kept: &Content) -> Vec<u8> {
+    fn edit_object(
+        &self,
+        object: &Object,
+        kept: &Content,
+        replacement: Option<(&str, &str, &Value)>,
+    ) -> Result<Vec<u8>, serde_json::Error> {
         let trailing = object
             .properties
             .last()
             .and_then(|p| self.comma_after(p))
             .is_some();
-        let last = object
-            .properties
-            .iter()
-            .rposition(|p| kept.contains_key(p.name.as_str()));
+        let keep = |p: &ObjectProp| {
+            kept.contains_key(p.name.as_str())
+                || replacement.is_some_and(|(old, _, _)| p.name.as_str() == old)
+        };
+        let last = object.properties.iter().rposition(keep);
         let mut result = String::with_capacity(self.text.len());
         let mut cursor = 0;
         for (index, prop) in object.properties.iter().enumerate() {
-            let remove = !kept.contains_key(prop.name.as_str());
-            if remove {
+            let remove = !keep(prop);
+            if let Some((old, new, value)) = replacement
+                && prop.name.as_str() == old
+            {
+                if old != new {
+                    result.push_str(&self.text[cursor..prop.name.start()]);
+                    result.push_str(&serde_json::to_string(new)?);
+                    cursor = prop.name.end();
+                }
+                result.push_str(&self.text[cursor..prop.value.start()]);
+                if old != new {
+                    self.keep_comments(&prop.value, &mut result);
+                }
+                result.push_str(&serde_json::to_string(value)?);
+                cursor = prop.value.end();
+            } else if remove {
                 result.push_str(&self.text[cursor..prop.start()]);
-                // A removed section may contain comments of its own. Drop
-                // its syntax, retaining the comments and their line breaks.
-                let start = self.tokens.partition_point(|t| t.start() < prop.start());
-                let tokens = self.tokens[start..]
-                    .iter()
-                    .take_while(|t| t.end() <= prop.end());
-                if tokens.clone().any(|t| is_comment(&t.token)) {
-                    cursor = prop.start();
-                    for token in tokens.filter(|t| !is_comment(&t.token)) {
-                        result.push_str(&self.text[cursor..token.start()]);
-                        cursor = token.end();
-                    }
-                } else if let Some(end) = self.remove_field_line(prop, &mut result) {
+                if !self.keep_comments(prop, &mut result)
+                    && let Some(end) = self.remove_field_line(prop, &mut result)
+                {
                     cursor = end;
                     continue;
                 }
@@ -266,7 +300,25 @@ impl<'a> Document<'a> {
             }
         }
         result.push_str(&self.text[cursor..]);
-        result.into_bytes()
+        Ok(result.into_bytes())
+    }
+
+    // A removed section or structured value may contain comments of its own.
+    // Drop its syntax, retaining the comments and their line breaks.
+    fn keep_comments(&self, range: &impl Ranged, result: &mut String) -> bool {
+        let start = self.tokens.partition_point(|t| t.start() < range.start());
+        let tokens = self.tokens[start..]
+            .iter()
+            .take_while(|t| t.end() <= range.end());
+        if !tokens.clone().any(|t| is_comment(&t.token)) {
+            return false;
+        }
+        let mut cursor = range.start();
+        for token in tokens.filter(|t| !is_comment(&t.token)) {
+            result.push_str(&self.text[cursor..token.start()]);
+            cursor = token.end();
+        }
+        true
     }
 
     fn remove_field_line(&self, prop: &ObjectProp, result: &mut String) -> Option<usize> {

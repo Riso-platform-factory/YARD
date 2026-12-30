@@ -1,3 +1,4 @@
+use crate::edit::{FieldAliases, former_names};
 use futures::{
     FutureExt, StreamExt,
     channel::{mpsc, oneshot},
@@ -19,6 +20,10 @@ use yard_paths::{FileCheck, FileState, read_file_state};
 pub trait Settings: serde::de::DeserializeOwned + Default + 'static {
     const KEY: &'static str;
 
+    /// Former and current JSON field names. The current name wins, followed by
+    /// the first former name in declaration order that is present in the file.
+    const FIELD_ALIASES: &'static [(&'static str, &'static str)] = &[];
+
     /// Checks the effective section before writing; loading does not call this.
     fn validate(&self) -> Result<(), &'static str> {
         Ok(())
@@ -30,6 +35,7 @@ impl<T: 'static> Global for Section<T> {}
 
 struct Entry {
     key: &'static str,
+    aliases: FieldAliases,
     applied: Option<Value>,
     defaults: Option<Value>,
     apply: fn(&Map<String, Value>, &mut App) -> Result<(), String>,
@@ -37,6 +43,7 @@ struct Entry {
 
 struct Store {
     entries: Vec<Entry>,
+    warned_aliases: BTreeSet<(&'static str, &'static str)>,
     check: Option<FileCheck>,
     path: Option<PathBuf>,
     watcher: Option<Task<()>>,
@@ -86,6 +93,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(Store {
         writes,
         entries: Vec::new(),
+        warned_aliases: BTreeSet::new(),
         check: None,
         path: None,
         watcher: None,
@@ -357,6 +365,7 @@ fn changed_sections(
 }
 
 fn apply<T: Settings>(content: &Map<String, Value>, cx: &mut App) -> Result<(), String> {
+    warn_aliases::<T>(cx, content.get(T::KEY));
     let defaults = field_defaults(cx, T::KEY);
     let value = effective_section::<T>(content, cx, defaults)?.unwrap_or_default();
     cx.set_global(Section(value));
@@ -373,14 +382,51 @@ fn decode_section<T: Settings>(content: &Map<String, Value>) -> Result<Option<T>
     }
 }
 
+fn warn_aliases<T: Settings>(cx: &mut App, section: Option<&Value>) {
+    let Some(fields) = section.and_then(Value::as_object) else {
+        return;
+    };
+    for &(old, new) in T::FIELD_ALIASES {
+        if fields.contains_key(old) {
+            tracing::warn!(section = T::KEY, old, new, "deprecated settings field");
+            if cx
+                .global_mut::<Store>()
+                .warned_aliases
+                .insert((T::KEY, old))
+            {
+                log::warn!("section {} field {old} was renamed to {new}", T::KEY);
+            }
+        }
+    }
+}
+
+fn current_name(aliases: FieldAliases, field: &str) -> &str {
+    aliases
+        .iter()
+        .find_map(|&(old, new)| (old == field).then_some(new))
+        .unwrap_or(field)
+}
+
+pub(crate) fn remove_aliases<T: Settings>(fields: &mut Map<String, Value>, field: &str) -> bool {
+    let mut removed = false;
+    for old in former_names(T::FIELD_ALIASES, field) {
+        removed |= fields.shift_remove(old).is_some();
+    }
+    removed
+}
+
 /// Whether the startup snapshot locks this field. Safe before settings initialization.
 pub fn is_managed(cx: &App, section: &str, field: &str) -> bool {
     cx.try_global::<Store>().is_some_and(|store| {
-        store
-            .policies
-            .get(section)
-            .and_then(Value::as_object)
-            .is_some_and(|fields| fields.contains_key(field))
+        let Some(locked) = store.policies.get(section).and_then(Value::as_object) else {
+            return false;
+        };
+        let aliases = store
+            .entries
+            .iter()
+            .find(|entry| entry.key == section)
+            .map_or(&[][..], |entry| entry.aliases);
+        locked.contains_key(current_name(aliases, field))
     })
 }
 
@@ -480,30 +526,38 @@ pub(crate) fn decode_with_policy<T: Settings>(
     let defaults = defaults
         .filter(|value| bounded_value(value))
         .and_then(Value::as_object);
-    let mut base = defaults.unwrap_or(fields).clone();
+    let mut base = defaults.cloned().unwrap_or_default();
     if let Some(policy) = policy {
         base.extend(policy.clone());
     }
     let mut merged = Value::Object(base);
-    if defaults.is_some() {
-        // Each field is tried independently so the order in the file cannot affect recovery.
-        let base = merged.clone();
-        for (key, value) in fields {
-            if policy.is_some_and(|locked| locked.contains_key(key)) {
-                continue;
-            }
+    // Try fields independently against the same defaults, retaining their saved names for repair.
+    let base = defaults.map(|_| merged.clone());
+    for (saved, value) in fields {
+        let key = current_name(T::FIELD_ALIASES, saved);
+        if policy.is_some_and(|locked| locked.contains_key(key)) {
+            continue;
+        }
+        if key != saved
+            && (fields.contains_key(key)
+                || former_names(T::FIELD_ALIASES, key).find(|old| fields.contains_key(*old))
+                    != Some(saved.as_str()))
+        {
+            continue;
+        }
+        if let Some(base) = &base {
             if !bounded_value(value) {
-                unbounded.push(key.clone());
+                unbounded.push(saved.clone());
                 continue;
             }
             let mut candidate = base.clone();
             candidate[key] = value.clone();
-            if serde_json::from_value::<T>(candidate).is_ok() {
-                merged[key] = value.clone();
-            } else {
-                invalid_fields.push(key.clone());
+            if serde_json::from_value::<T>(candidate).is_err() {
+                invalid_fields.push(saved.clone());
+                continue;
             }
         }
+        merged[key] = value.clone();
     }
     DecodedSection {
         value: serde_json::from_value(merged).map_err(|_| ()),
@@ -517,12 +571,9 @@ fn effective_section<T: Settings>(
     cx: &App,
     defaults: Option<&Value>,
 ) -> Result<Option<T>, String> {
-    let policy = cx
-        .global::<Store>()
-        .policies
-        .get(T::KEY)
-        .and_then(Value::as_object);
-    if defaults.is_none() && policy.is_none() {
+    let store = cx.global::<Store>();
+    let policy = store.policies.get(T::KEY).and_then(Value::as_object);
+    if defaults.is_none() && policy.is_none() && T::FIELD_ALIASES.is_empty() {
         return decode_section::<T>(content);
     }
     let empty = Map::new();
@@ -554,6 +605,21 @@ pub(crate) fn register_with_defaults<T: Settings>(cx: &mut App, defaults: Option
         .try_global::<Store>()
         .expect("yard_settings::init runs before a section is registered");
     let key = T::KEY;
+    debug_assert!(
+        T::FIELD_ALIASES
+            .iter()
+            .all(|&(_, target)| !T::FIELD_ALIASES.iter().any(|&(old, _)| old == target)),
+        "section {key} has a chained or self-referencing field alias"
+    );
+    debug_assert!(
+        T::FIELD_ALIASES
+            .iter()
+            .enumerate()
+            .all(|(i, &(old, _))| !T::FIELD_ALIASES[..i]
+                .iter()
+                .any(|&(previous, _)| old == previous)),
+        "section {key} has a duplicate former name"
+    );
     if store.entries.iter().any(|entry| entry.key == key) {
         log::error!("section {key} is already registered");
         return;
@@ -572,9 +638,11 @@ pub(crate) fn register_with_defaults<T: Settings>(cx: &mut App, defaults: Option
         }
     };
     let applied = store.content.get(key).cloned();
+    warn_aliases::<T>(cx, applied.as_ref());
     cx.set_global(Section(value));
     cx.global_mut::<Store>().entries.push(Entry {
         key,
+        aliases: T::FIELD_ALIASES,
         applied,
         defaults,
         apply: apply::<T>,

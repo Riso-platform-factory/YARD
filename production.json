@@ -108,11 +108,11 @@
   },
   "yard_keymap/keymap_reload": {
     "files": {
-      "crates/yard_keymap/src/keymap_reload.rs": "c858b52542a7c596",
-      "crates/yard_keymap/src/keymap_reload/bindings.rs": "88d4b548867f5eb8",
+      "crates/yard_keymap/src/keymap_reload.rs": "d886c16dcd7db328",
+      "crates/yard_keymap/src/keymap_reload/bindings.rs": "9af83c61997fe21c",
       "crates/yard_keymap/src/keymap_reload/layout.rs": "ab86473c75a3f305"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2026-12-30"
   },
   "yard_keymap/shortcuts": {
     "files": {
@@ -123,9 +123,9 @@
   },
   "yard_keymap/user_keymap": {
     "files": {
-      "crates/yard_keymap/src/user_keymap.rs": "64999687007ab631"
+      "crates/yard_keymap/src/user_keymap.rs": "5e44daddedc8739c"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2026-12-30"
   },
   "yard_layout/layers": {
     "files": {
@@ -265,9 +265,9 @@
   },
   "yard_settings/edit": {
     "files": {
-      "crates/yard_settings/src/edit.rs": "2fa90cfe9de425c3"
+      "crates/yard_settings/src/edit.rs": "6af907a3e4adb02b"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-30"
   },
   "yard_settings/policy": {
     "files": {
@@ -287,21 +287,21 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "707c4e54459d993d"
+      "crates/yard_settings/src/schema.rs": "9773096b9fbf8395"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2026-12-30"
   },
   "yard_settings/sections": {
     "files": {
-      "crates/yard_settings/src/sections.rs": "d9fce98533b8466d"
+      "crates/yard_settings/src/sections.rs": "4e0ca2dcdb024968"
     },
-    "promoted": "2026-12-28"
+    "promoted": "2026-12-30"
   },
   "yard_settings/write": {
     "files": {
-      "crates/yard_settings/src/write.rs": "20e1826cc1ecb5c5"
+      "crates/yard_settings/src/write.rs": "8b7046b46559ce71"
     },
-    "promoted": "2026-12-28"
+    "promoted": "2026-12-30"
   },
   "yard_shell/autostart": {
     "files": {

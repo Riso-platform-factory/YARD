@@ -147,7 +147,7 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "c86db6c61377e2cb"
+      "crates/yard_log/src/diagnostic_log.rs": "dba22d1a1721bdc3"
     },
     "promoted": "2026-12-30"
   },
@@ -156,8 +156,8 @@
       "crates/yard_log/src/lifecycle_trace.rs": "b4c19d1735171ed0",
       "crates/yard_log/src/lifecycle_trace/known_errors.rs": "eba864bcd43f6f39",
       "crates/yard_log/src/lifecycle_trace/lifecycle.rs": "547abaa803a05cb8",
-      "crates/yard_log/src/lifecycle_trace/record.rs": "ea754fdee914644c",
-      "crates/yard_log/src/lifecycle_trace/writer.rs": "f0d59cefcd7b085d"
+      "crates/yard_log/src/lifecycle_trace/record.rs": "6e319c8c5dcb72d3",
+      "crates/yard_log/src/lifecycle_trace/writer.rs": "7fbeafe2be3c72d2"
     },
     "promoted": "2026-12-30"
   },
@@ -899,12 +899,12 @@
   },
   "yard_ui/text_area": {
     "files": {
-      "crates/yard_ui/src/text_area.rs": "46bf6026faaae433",
+      "crates/yard_ui/src/text_area.rs": "a10df875e24ea6a3",
       "crates/yard_ui/src/text_area/element.rs": "9e0bc1eaa9721b91",
       "crates/yard_ui/src/text_area/layout.rs": "93a0e7d9c1f90209",
       "crates/yard_ui/src/text_area/runs.rs": "17e07fa27657dcde"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2026-12-30"
   },
   "yard_ui/text_field": {
     "files": {

@@ -892,7 +892,7 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _group = tracing::info_span!("text-area-edit", kind).entered();
+        let _group = tracing::trace_span!("text-area-edit", kind).entered();
         let before = self.text().len();
         let allow = self.completion_input.take().unwrap_or(
             matches!(edit, Edit::Typing | Edit::TypingStart)
@@ -903,7 +903,7 @@ impl TextArea {
         }
         let changed = self.editing.replace(range, text, edit);
         let after = self.text().len();
-        tracing::debug!(
+        tracing::trace!(
             inserted_len = text.len(),
             removed_len = before + text.len() - after,
             text_len = after,
@@ -1419,14 +1419,14 @@ impl TextArea {
             return;
         }
         let kind = if undo { "undo" } else { "redo" };
-        let _group = tracing::info_span!("text-area-edit", kind).entered();
+        let _group = tracing::trace_span!("text-area-edit", kind).entered();
         // The selection and the caret's row come back with the text.
         let done = if undo {
             self.editing.undo()
         } else {
             self.editing.redo()
         };
-        tracing::debug!(
+        tracing::trace!(
             text_len = self.text().len(),
             history_len = self.editing.history_bytes(),
             done,
@@ -1758,9 +1758,9 @@ impl EntityInputHandler for TextArea {
         if self.editing.marked().is_none() {
             return;
         }
-        let _group = tracing::info_span!("text-area-edit", kind = "ime").entered();
+        let _group = tracing::trace_span!("text-area-edit", kind = "ime").entered();
         self.editing.unmark();
-        tracing::debug!(text_len = self.text().len(), "composition ended");
+        tracing::trace!(text_len = self.text().len(), "composition ended");
         self.edited(false, true, window, cx);
     }
 
@@ -1826,7 +1826,7 @@ impl EntityInputHandler for TextArea {
         if self.read_only || self.disabled {
             return;
         }
-        let _group = tracing::info_span!("text-area-edit", kind = "ime").entered();
+        let _group = tracing::trace_span!("text-area-edit", kind = "ime").entered();
         let range = range_utf16.map(|range| self.range_from_utf16(&range));
         let replaced = range
             .clone()
@@ -1842,7 +1842,7 @@ impl EntityInputHandler for TextArea {
             .unwrap_or(self.editing.selection());
         let changed = self.editing.text()[target] != *text;
         self.editing.compose_bytes(range, &text, selected);
-        tracing::debug!(
+        tracing::trace!(
             marked_len = text.len(),
             text_len = self.text().len(),
             changed,

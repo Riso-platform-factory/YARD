@@ -35,9 +35,26 @@ pub enum Record {
         id: u64,
         outcome: Outcome,
     },
+    Cut {
+        t: u64,
+        file: String,
+    },
     RunEnd {
         t: u64,
     },
+}
+
+impl Record {
+    pub(super) fn timestamp(&self) -> u64 {
+        match self {
+            Self::RunStart { t, .. }
+            | Self::GroupStart { t, .. }
+            | Self::Line { t, .. }
+            | Self::GroupEnd { t, .. }
+            | Self::Cut { t, .. }
+            | Self::RunEnd { t } => *t,
+        }
+    }
 }
 
 /// Whether a group or any descendant logged an error.

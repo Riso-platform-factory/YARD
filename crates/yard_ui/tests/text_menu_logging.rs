@@ -471,10 +471,11 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
         assert!(
             capture.spans.iter().any(|span| {
                 span.name == "text-area-edit"
+                    && span.level == Level::TRACE
                     && span.field("kind") == Some("cut")
                     && span.spans.contains(&"menu-run")
             }),
-            "expected TextArea text-area-edit(kind=cut) inside menu-run"
+            "expected TextArea TRACE text-area-edit(kind=cut) inside menu-run"
         );
     }
 

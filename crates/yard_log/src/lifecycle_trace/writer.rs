@@ -1,11 +1,15 @@
 use super::{Outcome, Record};
+use crate::diagnostic_log::LIFECYCLE_PATH;
 use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, BufWriter, Write},
+    fs::{self, File},
+    io::{self, Write},
     sync::mpsc,
 };
+
+pub(crate) const OLD_FILE: &str = "lifecycle.old.jsonl";
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) enum Message {
     Record(Record),
@@ -16,7 +20,7 @@ pub(crate) enum Message {
 }
 
 pub(crate) fn run(rx: mpsc::Receiver<Message>, color: bool, name: &str) {
-    let mut file: Option<BufWriter<File>> = None;
+    let mut file: Option<TraceFile> = None;
     // Records that wait for the file. `None` once the file is decided.
     let mut waiting: Option<Vec<Record>> = Some(Vec::new());
     let mut groups = HashMap::<u64, (String, u64)>::new();
@@ -35,8 +39,7 @@ pub(crate) fn run(rx: mpsc::Receiver<Message>, color: bool, name: &str) {
             match message {
                 Message::Record(record) => {
                     if let Some(file) = &mut file {
-                        report(write_record(file, &record));
-                        report(file.flush());
+                        report(file.write_record(&record));
                     }
                     report(writeln!(stderr, "{}", console(&record, &mut groups, color)));
                     if let Some(waiting) = &mut waiting {
@@ -45,17 +48,16 @@ pub(crate) fn run(rx: mpsc::Receiver<Message>, color: bool, name: &str) {
                 }
                 Message::File(opened) => {
                     let records = waiting.take().unwrap_or_default();
-                    file = opened.map(BufWriter::new);
+                    file = opened.map(TraceFile::new);
                     if let Some(file) = &mut file {
                         for record in records {
-                            report(write_record(file, &record));
+                            report(file.write_record(&record));
                         }
-                        report(file.flush());
                     }
                 }
                 Message::Flush(ack) => {
                     if let Some(file) = &mut file {
-                        report(file.flush());
+                        report(file.output.flush());
                     }
                     report(stderr.flush());
                     // The caller may have timed out while the writer was blocked.
@@ -87,10 +89,61 @@ fn readable(message: &str) -> String {
     text
 }
 
-fn write_record(file: &mut BufWriter<File>, record: &Record) -> io::Result<()> {
-    serde_json::to_writer(&mut *file, record)
-        .map_err(io::Error::other)
-        .and_then(|()| file.write_all(b"\n"))
+struct TraceFile {
+    output: File,
+    bytes: u64,
+    line: Vec<u8>,
+    rotation_failed: bool,
+}
+
+impl TraceFile {
+    fn new(output: File) -> Self {
+        Self {
+            output,
+            bytes: 0,
+            line: Vec::new(),
+            rotation_failed: false,
+        }
+    }
+
+    fn write_record(&mut self, record: &Record) -> io::Result<()> {
+        self.line.clear();
+        serde_json::to_writer(&mut self.line, record)?;
+        self.line.push(b'\n');
+        if !self.rotation_failed && self.bytes + self.line.len() as u64 > MAX_BYTES {
+            match self.rotate() {
+                Ok(()) => {
+                    let cut = Record::Cut {
+                        t: record.timestamp(),
+                        file: OLD_FILE.into(),
+                    };
+                    let mut header = serde_json::to_vec(&cut)?;
+                    header.push(b'\n');
+                    self.output.write_all(&header)?;
+                    self.bytes = header.len() as u64;
+                }
+                Err(error) => {
+                    // Keep the open handle and avoid rotating the warning itself.
+                    self.rotation_failed = true;
+                    log::warn!("could not rotate the lifecycle log: {error}");
+                }
+            }
+        }
+        self.output.write_all(&self.line)?;
+        self.bytes += self.line.len() as u64;
+        Ok(())
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "runs on the lifecycle writer thread"
+    )]
+    fn rotate(&mut self) -> io::Result<()> {
+        let path = LIFECYCLE_PATH.get().expect("lifecycle file opened");
+        fs::rename(path, path.with_file_name(OLD_FILE))?;
+        self.output = File::create(path)?;
+        Ok(())
+    }
 }
 
 fn fields_text(fields: &Map<String, Value>) -> String {
@@ -126,6 +179,7 @@ fn console(record: &Record, groups: &mut HashMap<u64, (String, u64)>, color: boo
             format!("run-start {name} {version} {identifier} ({os})"),
         ),
         Record::RunEnd { t } => (*t, "run-end".into()),
+        Record::Cut { .. } => unreachable!("cuts are written directly to the file"),
         Record::GroupStart {
             t,
             id,

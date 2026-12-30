@@ -62,22 +62,40 @@ struct Captured {
     events: Vec<Entry>,
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
+#[derive(Clone)]
+struct Trace {
+    captured: Arc<Mutex<Captured>>,
+    max_level: Level,
+}
+
+impl Default for Trace {
+    fn default() -> Self {
+        Self::at_level(Level::TRACE)
+    }
+}
+
+impl Trace {
+    fn at_level(max_level: Level) -> Self {
+        Self {
+            captured: Arc::default(),
+            max_level,
+        }
+    }
+}
 
 impl Subscriber for Trace {
     fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
         Interest::sometimes()
     }
 
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= self.max_level
     }
 
     fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
         let mut values = Values::default();
         attributes.record(&mut values);
-        let mut data = self.0.lock().unwrap();
+        let mut data = self.captured.lock().unwrap();
         let id = data.spans.len() as u64 + 1;
         let parents = data.entered.clone();
         data.spans
@@ -88,7 +106,7 @@ impl Subscriber for Trace {
     fn record(&self, id: &span::Id, values: &span::Record<'_>) {
         let mut fields = Values::default();
         values.record(&mut fields);
-        self.0
+        self.captured
             .lock()
             .unwrap()
             .spans
@@ -103,18 +121,21 @@ impl Subscriber for Trace {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut fields = Values::default();
         event.record(&mut fields);
-        let mut data = self.0.lock().unwrap();
+        let mut data = self.captured.lock().unwrap();
         let parents = data.entered.clone();
         data.events
             .push(Entry::new(event.metadata(), fields, parents));
     }
 
     fn enter(&self, id: &span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+        self.captured.lock().unwrap().entered.push(id.into_u64());
     }
 
     fn exit(&self, id: &span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
+        assert_eq!(
+            self.captured.lock().unwrap().entered.pop(),
+            Some(id.into_u64())
+        );
     }
 }
 
@@ -171,7 +192,7 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
     });
 
     {
-        let data = trace.0.lock().unwrap();
+        let data = trace.captured.lock().unwrap();
         for name in ["text-area-set", "text-area-confirm"] {
             let groups: Vec<_> = data
                 .spans
@@ -201,19 +222,19 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
                 "missing text-area-edit group for {kind}"
             );
             assert!(
-                groups.iter().all(|id| data.spans[id].level == Level::INFO),
+                groups.iter().all(|id| data.spans[id].level == Level::TRACE),
                 "{kind}"
             );
             assert!(
                 data.events.iter().any(|event| {
-                    event.level == Level::DEBUG
+                    event.level == Level::TRACE
                         && event.parents.iter().any(|id| groups.contains(id))
                         && event.fields.iter().any(|(key, value)| {
                             (key.contains("len") || key.contains("bytes"))
                                 && value.parse::<usize>().is_ok()
                         })
                 }),
-                "missing byte lengths in a debug event for {kind}"
+                "missing byte lengths in a trace event for {kind}"
             );
         }
     }
@@ -221,7 +242,7 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
     f.set_text(&format!("{SET}\n{}", "several lines\n".repeat(8)));
     f.wheel(-10_000.);
     let (first_span, first_event) = {
-        let data = trace.0.lock().unwrap();
+        let data = trace.captured.lock().unwrap();
         (data.spans.len() as u64 + 1, data.events.len())
     };
     tracing::subscriber::with_default(trace.clone(), || {
@@ -237,7 +258,7 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         }
     });
     {
-        let data = trace.0.lock().unwrap();
+        let data = trace.captured.lock().unwrap();
         let mut frame_entries = data
             .spans
             .range(first_span..)
@@ -277,13 +298,13 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
     f.set_text(SELECTION);
     f.update(|area, window, _| area.a11y_runs(window));
     for (anchor, focus) in [((usize::MAX, 0), (0, 0)), ((0, 0), (0, usize::MAX))] {
-        let start = trace.0.lock().unwrap().events.len();
+        let start = trace.captured.lock().unwrap().events.len();
         tracing::subscriber::with_default(trace.clone(), || {
             assert!(
                 !f.update(|area, window, cx| area.set_a11y_selection(anchor, focus, window, cx))
             );
         });
-        let data = trace.0.lock().unwrap();
+        let data = trace.captured.lock().unwrap();
         assert!(
             data.events[start..]
                 .iter()
@@ -328,12 +349,12 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         f.read(yard_ui::TextArea::scroll_y),
         f.changed.get(),
     );
-    let start = trace.0.lock().unwrap().events.len();
+    let start = trace.captured.lock().unwrap().events.len();
     tracing::subscriber::with_default(trace.clone(), || {
         assert!(!f.update(|area, window, cx| area.set_a11y_selection_by_id(request, window, cx)));
     });
     assert!(
-        trace.0.lock().unwrap().events[start..]
+        trace.captured.lock().unwrap().events[start..]
             .iter()
             .any(|entry| { entry.target.contains("text_area") && entry.level == Level::INFO })
     );
@@ -411,7 +432,7 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         )
     };
     let before = state(&mut f);
-    let start = trace.0.lock().unwrap().events.len();
+    let start = trace.captured.lock().unwrap().events.len();
     tracing::subscriber::with_default(trace.clone(), || {
         assert!(
             !f.update(|area, window, cx| area.set_a11y_selection_by_id(old_request, window, cx)),
@@ -419,14 +440,14 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         );
     });
     assert!(
-        trace.0.lock().unwrap().events[start..]
+        trace.captured.lock().unwrap().events[start..]
             .iter()
             .any(|entry| { entry.target.contains("text_area") && entry.level == Level::INFO })
     );
     assert_eq!(state(&mut f), before);
     assert_eq!(f.text(), reflow_text);
 
-    let data = trace.0.lock().unwrap();
+    let data = trace.captured.lock().unwrap();
     let tracing_output = format!("{:?} {:?}", data.spans, data.events);
     let diagnostic_output = DIAGNOSTICS.lock().unwrap().join("\n");
     assert!(
@@ -449,6 +470,57 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
             diagnostic_output.contains(secret),
         );
     }
+    drop(data);
+
+    let info_trace = Trace::at_level(Level::INFO);
+    tracing::subscriber::with_default(info_trace.clone(), || {
+        f.set_text("info level check");
+        f.type_chunk("x");
+        f.keys("enter");
+        f.paste("y");
+        f.keys("backspace");
+        f.shortcut("a");
+        f.shortcut("x");
+        f.shortcut("z");
+        f.shortcut("shift-z");
+        f.mark("p");
+        f.commit("c");
+        f.shortcut("enter");
+    });
+    let info_data = info_trace.captured.lock().unwrap();
+    assert!(
+        info_data
+            .spans
+            .values()
+            .any(|span| span.name == "text-area-set" && span.level == Level::INFO),
+        "info capture must still see text-area-set"
+    );
+    assert!(
+        info_data
+            .spans
+            .values()
+            .any(|span| span.name == "text-area-confirm" && span.level == Level::INFO),
+        "info capture must still see text-area-confirm"
+    );
+    assert!(
+        info_data
+            .spans
+            .values()
+            .all(|span| span.name != "text-area-edit"),
+        "info capture must not see any text-area-edit group: {:?}",
+        info_data.spans
+    );
+    assert!(
+        info_data.events.iter().all(|event| {
+            event.level <= Level::INFO
+                && !matches!(
+                    event.fields.get("message").map(String::as_str),
+                    Some("edited" | "history" | "composing" | "composition ended")
+                )
+        }),
+        "info capture must not see text-area-edit step events: {:?}",
+        info_data.events
+    );
 }
 
 #[test]
@@ -481,7 +553,7 @@ fn native_set_value_trace_uses_the_a11y_kind_and_excludes_the_value() {
         entries.iter().any(|entry| {
             entry["kind"] == "line"
                 && entry["group"] == group["id"]
-                && entry["level"] == "DEBUG"
+                && entry["level"] == "TRACE"
                 && entry["fields"].as_object().is_some_and(|fields| {
                     fields.iter().any(|(key, value)| {
                         (key.contains("len") || key.contains("bytes"))
@@ -490,6 +562,6 @@ fn native_set_value_trace_uses_the_a11y_kind_and_excludes_the_value() {
                     })
                 })
         }),
-        "SetValue logs the byte length at debug inside the group"
+        "SetValue logs the byte length at trace inside the group"
     );
 }

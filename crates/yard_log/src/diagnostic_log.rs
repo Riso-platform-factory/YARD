@@ -15,17 +15,18 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tracing_subscriber::{EnvFilter, prelude::*};
 use yard_product::Product;
 use zlog::filter::{EnabledStatus, ScopeMap};
 
-static PRODUCT: OnceLock<Product> = OnceLock::new();
+static RUN: OnceLock<(Product, SystemTime)> = OnceLock::new();
+static RUNNING_MARKER: Mutex<Option<PathBuf>> = Mutex::new(None);
 static DIAGNOSTIC_PATH: OnceLock<PathBuf> = OnceLock::new();
 static EMERGENCY_PATH: OnceLock<PathBuf> = OnceLock::new();
 static ROTATED_PATH: OnceLock<PathBuf> = OnceLock::new();
-static LIFECYCLE_PATH: OnceLock<PathBuf> = OnceLock::new();
+pub(crate) static LIFECYCLE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LIFECYCLE: OnceLock<Arc<Lifecycle>> = OnceLock::new();
 
 // Append-only so the hook can check boundaries without waiting on a lock.
@@ -358,6 +359,13 @@ extern "C" fn at_exit() {
 /// Ends the lifecycle trace once (open groups end as interrupted, then `run-end`) and waits up to
 /// two seconds for the writer to flush both files. The exit hook and [`exit`] call this.
 pub fn finish() {
+    #[allow(clippy::disallowed_methods, reason = "at exit, after the event loop")]
+    if let Some(path) = RUNNING_MARKER.lock().unwrap().take()
+        && let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove the running marker: {error}");
+    }
     if let Some(lifecycle) = LIFECYCLE.get() {
         lifecycle.finish();
     }
@@ -375,8 +383,7 @@ pub fn start(product: Product) {
 /// Runs early process setup with both logs active, before spawning the
 /// lifecycle writer. Its channel queues the first records until then.
 pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
-    PRODUCT
-        .set(product)
+    RUN.set((product, SystemTime::now()))
         .unwrap_or_else(|_| panic!("{} logger initialized twice", product.name));
     let name = product.name;
     let app_version = product.version;
@@ -524,7 +531,8 @@ pub fn open_files(logs: &Path) {
         log::warn!("the log files are already open; a second call changes nothing");
         return;
     }
-    let name = PRODUCT.get().expect("start called before open_files").name;
+    let (product, started) = RUN.get().expect("start called before open_files");
+    let name = product.name;
     let mut problems = Vec::new();
     #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     if let Err(error) = fs::create_dir_all(logs) {
@@ -533,6 +541,14 @@ pub fn open_files(logs: &Path) {
     let diagnostic = DIAGNOSTIC_PATH.get_or_init(|| logs.join(format!("{name}.log")));
     let rotated = ROTATED_PATH.get_or_init(|| logs.join(format!("{name}.log.old")));
     let lifecycle_path = LIFECYCLE_PATH.get_or_init(|| logs.join("lifecycle.jsonl"));
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
+    if let Err(error) = fs::remove_file(logs.join(writer::OLD_FILE))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        problems.push(format!(
+            "could not remove the rotated lifecycle log: {error}"
+        ));
+    }
     match LIFECYCLE.get() {
         Some(lifecycle) => {
             #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
@@ -615,12 +631,52 @@ pub fn open_files(logs: &Path) {
     for problem in &problems {
         log::error!("{problem}");
     }
+    let marker = logs.join(format!("{name}.running"));
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
+    let previous = fs::read_to_string(&marker);
+    if let Ok(previous) = &previous {
+        report_unclean_run(previous);
+    }
+    let started = started
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let contents = format!("version={} started={started}\n", product.version);
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
+    match fs::write(&marker, contents) {
+        Ok(()) => {
+            *RUNNING_MARKER.lock().unwrap() = Some(marker);
+            if let Err(error) = previous
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("could not read the running marker: {error}");
+            }
+        }
+        Err(error) => log::warn!("could not create the running marker: {error}"),
+    }
     tracing::debug!(
         diagnostic = %diagnostic.display(),
         lifecycle = %lifecycle_path.display(),
         kept,
         "opened"
     );
+}
+
+fn report_unclean_run(previous: &str) {
+    // Never echo arbitrary file contents into either log.
+    if let Some((version, time)) = previous
+        .trim()
+        .strip_prefix("version=")
+        .and_then(|line| line.split_once(" started="))
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+        && let Ok(time) = time.parse::<u64>()
+    {
+        log::warn!("the previous run did not end cleanly (version={version} started={time})");
+    } else {
+        log::warn!("the previous run did not end cleanly");
+    }
 }
 
 /// Starts the shutdown phase and keeps the run open for the other quit handlers.

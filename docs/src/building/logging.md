@@ -13,10 +13,10 @@ Every crate in YARD logs from startup through `yard_log`. There are two separate
 An application initializes `yard_log` before any other engine:
 
 1. `yard_log::start(product)` installs both loggers immediately and buffers early records in memory before the logs directory is known. The lifecycle trace starts in the `app-startup` phase.
-2. `yard_log::open_files(paths.logs_dir())` opens `<Name>.log` (rotating an existing file to `<Name>.log.old`) and `lifecycle.jsonl`, then flushes buffered startup records.
+2. `yard_log::open_files(paths.logs_dir())` opens `<Name>.log` (rotating an existing file to `<Name>.log.old`) and `lifecycle.jsonl`, then flushes buffered startup records. It also writes `<logs>/<Name>.running` with the run's version and start time (see [A Run That Did Not End Cleanly](#a-run-that-did-not-end-cleanly)).
 3. `yard_log::init_app(cx)` hooks GPUI's `on_app_quit` to switch the lifecycle trace to the `app-shutdown` phase and flush both logs off the UI thread; the run stays open for the other quit handlers.
 4. `yard_log::startup_finished()` transitions the lifecycle trace from `app-startup` to `app-running`.
-5. `yard_log::finish()` ends the run once: it closes any still-open trace groups as `interrupted`, writes `run-end`, and waits up to 2 s for the writer thread to write both outputs. A second call adds nothing. The application calls it when GPUI's event loop returns (Linux and Windows); `yard_log::exit(code)` and an `atexit` handler call it too, so on macOS, where the loop never returns, the process exit ends the run.
+5. `yard_log::finish()` ends the run once: it closes any still-open trace groups as `interrupted`, writes `run-end`, removes `<Name>.running`, and waits up to 2 s for the writer thread to write both outputs. A second call adds nothing. The application calls it when GPUI's event loop returns (Linux and Windows); `yard_log::exit(code)` and an `atexit` handler call it too, so on macOS, where the loop never returns, the process exit ends the run.
 
 ## Diagnostic Log
 
@@ -26,13 +26,18 @@ An application initializes `yard_log` before any other engine:
 - Filter verbosity with `<PREFIX>_LOG` (for the sample app, `YARD_LOG`): a level (default `info`), then optional `module=level` entries, comma-separated. It is the only variable that does: `CI`, `RUST_LOG` and `ZED_LOG` do not change YARD's diagnostic log.
 - A panic hook writes the panic message and backtrace to the diagnostic log, marks the lifecycle trace as failed, flushes, and aborts the process, on every operating system and every thread. Panics that YARD catches on purpose (a `yard_data` request or a background job) are handled there and do not abort; they register with `yard_log::register_panic_boundary`, which the hook checks before it formats anything. A panic before `open_files` writes the buffered early lines and the panic to `<Name>.log` once startup knows the logs folder (after the profile lock is taken), so an early crash leaves a trace; a normal start writes nothing there before `open_files`.
 
+### A Run That Did Not End Cleanly
+
+`<logs>/<Name>.running` holds the run's version and start time (`version=<version> started=<unix seconds>`), never a path. `finish()` removes it. When `open_files` finds one from an earlier run (a native crash, a kill, a panic, or a power cut), it logs one `WARN` inside `log-open`, `the previous run did not end cleanly (version=… started=…)`, and writes the current run's file. A file it cannot create or remove is one `WARN`; a file already gone at exit is not.
+
 ## Lifecycle Trace
 
 The lifecycle trace is enabled in debug builds or whenever `<PREFIX>_LIFECYCLE` (for example, `YARD_LIFECYCLE`) is set and non-empty.
 
 - Default filter is `info` (an invalid filter string logs a `WARN` and falls back to `info`).
 - Output streams to `stderr` (colored on terminals) and to `<logs>/lifecycle.jsonl` via a dedicated background writer thread. The writer writes each record to the file before `stderr`, so the file is never behind what the terminal shows.
-- When the trace is disabled, any existing `lifecycle.jsonl` from a prior run is removed.
+- `lifecycle.jsonl` holds at most 64 MiB. When the next record would pass that, the writer renames the file to `lifecycle.old.jsonl` (replacing an older one) and starts a new `lifecycle.jsonl` with a `cut` record; no record is split or lost. A group started before the cut ends in the new file. `stderr` is not limited.
+- When a run opens its files, a `lifecycle.old.jsonl` from a prior run is removed. When the trace is disabled, any existing `lifecycle.jsonl` from a prior run is removed too.
 
 ### `lifecycle.jsonl` Format
 
@@ -42,6 +47,7 @@ Each line in `lifecycle.jsonl` is a JSON object tagged by `"kind"`:
 - `group-start`: `t`, `id`, `parent`, `name`, `fields`, `thread`.
 - `line`: `t`, `group`, `level`, `target`, `message`, optional `known`, `fields`.
 - `group-end`: `t`, `id`, `outcome` (`success`, `known-failure`, `failure`, or `interrupted`).
+- `cut`: `t`, `file` (`lifecycle.old.jsonl`, where the earlier records of this run are). Only the file has it, as the first record after a cut.
 - `run-end`: `t`.
 
 Three top-level phase groups span the process lifetime: `app-startup`, `app-running`, and `app-shutdown`.

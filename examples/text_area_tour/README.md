@@ -46,7 +46,7 @@ The keys below are macOS's. The contract's key table gives Windows and Linux.
 | Case | What to do | What to look for |
 |---|---|---|
 | Placeholder | Start the tour and click into Notes without typing. | The placeholder stays, muted, while the area is empty and focused. |
-| Typing and new lines | Type a few words, press `enter`, then type more. | The text wraps at the area's width. `enter` makes a new line. "Changed" grows by one for each real change. The trace has `text-area-edit{kind=type}` and `{kind=newline}` with byte lengths, and never the text. |
+| Typing and new lines | Type a few words, press `enter`, then type more. | The text wraps at the area's width. `enter` makes a new line. "Changed" grows by one for each real change. With `YARD_LIFECYCLE=info,yard_ui=trace`, the trace has `text-area-edit{kind=type}` and `{kind=newline}` with byte lengths, and never the text; at the default `info` it has no group per key. |
 | Confirm | Press `cmd-enter`. | "Confirmed" grows by one and no line is added. The trace has `text-area-confirm` and `text-area-tour-confirmed`. |
 | Movement | Use the arrows, `alt-left`/`alt-right`, `cmd-left`/`cmd-right`, `cmd-up`/`cmd-down`, `pageup`/`pagedown`, and the same with shift. | The caret moves by character, word, row, page, and text. Up and down keep the column across short rows. Up on the first row goes to the start, and down on the last row to the end. `home` and `end` scroll without moving the caret. |
 | Pointer | Click, shift-click, double-click a word, and drag past the bottom edge and hold still. | A double-click stops at a line end. A drag past the edge keeps scrolling while the pointer is held still. |

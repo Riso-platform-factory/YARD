@@ -143,8 +143,8 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
             let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
             assert_eq!(
                 names,
-                [product_name, "File", "Edit", "View", "Window"],
-                "sample app must expose App, File, Edit, View, and Window menus in order"
+                [product_name, "File", "Edit", "View", "Window", "Help"],
+                "sample app must expose App, File, Edit, View, Window, and Help menus in order"
             );
             assert!(
                 menus.iter().all(|menu| !menu.disabled),
@@ -386,6 +386,19 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 ],
                 "Window menu must list Minimize, Zoom, and Always on Top with their keys"
             );
+
+            // 6. Help menu: Copy System Information.
+            let help_entries = extract_entries(&menus[5], cx);
+            assert_eq!(
+                help_entries,
+                vec![action(
+                    "Copy System Information",
+                    "yard::CopySystemInfo",
+                    None,
+                    &[],
+                )],
+                "Help menu must contain Copy System Information mapped to yard::CopySystemInfo"
+            );
         });
 
         trace.assert_no_errors();
@@ -409,7 +422,7 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
                 .map(|menu| (menu.name.to_string(), extract_entries(menu, cx)))
                 .collect()
         });
-        assert_eq!(en_menus.len(), 5, "expected 5 standard menus");
+        assert_eq!(en_menus.len(), 6, "expected 6 standard menus");
 
         // Switch settings to Vietnamese and rebuild menus live.
         #[cfg(target_os = "macos")]
@@ -489,6 +502,25 @@ fn sample_app_menus_translate_to_vietnamese_while_keeping_macos_window_name(
             );
         }
 
+        // Help menu title: literal "Help" on macOS so macOS recognises it, translated elsewhere.
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            vi_menus[5].0, "Help",
+            "macOS Help menu must keep literal name \"Help\" even in Vietnamese"
+        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_ne!(
+                vi_menus[5].0, "Help",
+                "non-macOS Help menu title must translate into Vietnamese"
+            );
+            assert!(
+                !vi_menus[5].0.starts_with("app.") && !vi_menus[5].0.starts_with("yard_shell."),
+                "non-macOS Help menu title must not fall back to a raw key: {:?}",
+                vi_menus[5].0
+            );
+        }
+
         // Every menu preserves item structure, action names, OsActions, and keys while
         // translating every label into Vietnamese.
         for (menu_index, ((_, en_items), (_, vi_items))) in
@@ -557,7 +589,7 @@ fn sample_app_boots_directly_into_vietnamese_menus_and_keeps_macos_window_name(
         cx.read(|cx| {
             assert_eq!(yard_i18n::locale(cx).as_str(), "vi");
             let menus = cx.get_menus().expect("GPUI App stores the menus");
-            assert_eq!(menus.len(), 5, "expected 5 standard menus");
+            assert_eq!(menus.len(), 6, "expected 6 standard menus");
             assert_eq!(menus[0].name.as_ref(), product_name);
             #[cfg(target_os = "macos")]
             let settings_keys: &[&str] = &["cmd-,"];
@@ -585,6 +617,18 @@ fn sample_app_boots_directly_into_vietnamese_menus_and_keeps_macos_window_name(
                 "Window",
                 "non-macOS Window menu must translate at startup in vi"
             );
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                menus[5].name.as_ref(),
+                "Help",
+                "macOS Help menu must keep literal \"Help\" at startup in vi"
+            );
+            #[cfg(not(target_os = "macos"))]
+            assert_ne!(
+                menus[5].name.as_ref(),
+                "Help",
+                "non-macOS Help menu must translate at startup in vi"
+            );
         });
 
         #[cfg(target_os = "macos")]
@@ -599,4 +643,30 @@ fn sample_app_boots_directly_into_vietnamese_menus_and_keeps_macos_window_name(
 
         trace.assert_no_errors();
     });
+}
+
+#[test]
+fn help_menu_title_exists_in_english_and_vietnamese_catalogs() {
+    let en: serde_json::Value =
+        serde_json::from_str(include_str!("../locales/en.json")).expect("valid en.json");
+    let vi: serde_json::Value =
+        serde_json::from_str(include_str!("../locales/vi.json")).expect("valid vi.json");
+
+    assert_eq!(
+        en.get("menu.help").and_then(serde_json::Value::as_str),
+        Some("Help"),
+        "app/yard/locales/en.json must define menu.help"
+    );
+    let vi_value = vi
+        .get("menu.help")
+        .and_then(serde_json::Value::as_str)
+        .expect("app/yard/locales/vi.json must define menu.help");
+    assert!(
+        !vi_value.trim().is_empty(),
+        "app/yard/locales/vi.json menu.help must be non-empty"
+    );
+    assert_ne!(
+        vi_value, "Help",
+        "app/yard/locales/vi.json menu.help must be translated"
+    );
 }

@@ -308,7 +308,10 @@ fn window_menu_exposes_page_actions(cx: &mut TestAppContext) {
         .menus(yard::menus::menus)
         .boot(cx);
     let menus = cx.read(|cx| cx.get_menus().expect("native menus"));
-    let window = menus.last().expect("Window menu");
+    let window = menus
+        .iter()
+        .find(|menu| menu.name.as_ref() == "Window")
+        .expect("Window menu");
     for (label, action_name) in [
         ("Select Next Page", "yard::SelectNextPage"),
         ("Select Previous Page", "yard::SelectPreviousPage"),

@@ -22,6 +22,8 @@ pub use pages::{
 };
 pub(super) mod side_bars;
 pub use side_bars::*;
+mod system_info;
+pub use system_info::set_product;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
 
 gpui::actions!(
@@ -38,7 +40,8 @@ gpui::actions!(
         FocusNext,
         FocusPrevious,
         FocusToast,
-        NewWindow
+        NewWindow,
+        CopySystemInfo
     ]
 );
 
@@ -3918,6 +3921,7 @@ pub fn init(cx: &mut App) {
         return;
     }
     set_app_action_handler(cx, |_: &NewWindow, cx| new_window(cx));
+    set_app_action_handler(cx, |_: &CopySystemInfo, cx| system_info::copy(None, cx));
     #[cfg(target_os = "macos")]
     {
         set_app_action_handler(cx, |_: &HideApp, cx| {
@@ -9637,6 +9641,9 @@ impl Render for Shell {
                         .update(cx, |layer, cx| layer.focus_toast(window, cx));
                 }
             }))
+            .on_action(|_: &CopySystemInfo, window, cx| {
+                system_info::copy(Some(window), cx);
+            })
             .when(side_bar_state(cx, SideBar::Left).is_some(), |root| {
                 root.on_action(|_: &ToggleLeftSideBar, window, cx| {
                     side_bars::toggle(cx, window, SideBar::Left)

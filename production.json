@@ -1,10 +1,10 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "68197ccff7b3aa2b",
+      "extensions/command_palette/src/palette.rs": "214d25306be60cd0",
       "extensions/command_palette/src/palette/matching.rs": "8ac258c89d72a0c0"
     },
-    "promoted": "2026-12-22"
+    "promoted": "2026-12-30"
   },
   "settings_editor/editor": {
     "files": {
@@ -18,9 +18,9 @@
   },
   "yard/menus": {
     "files": {
-      "app/yard/src/menus.rs": "b1f3d92a232ed72c"
+      "app/yard/src/menus.rs": "a50d65d8c06f5ef0"
     },
-    "promoted": "2026-12-17"
+    "promoted": "2026-12-30"
   },
   "yard/startup": {
     "files": {
@@ -30,7 +30,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "22708e38a7facb26",
+      "crates/yard_app/src/startup.rs": "fe70d599d5d45e54",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
@@ -528,11 +528,12 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "1e3f53b62cef0ce6",
+      "crates/yard_shell/src/shell.rs": "a1a22cb7cbcc63f4",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
       "crates/yard_shell/src/shell/pages.rs": "78f7f914b48526d3",
-      "crates/yard_shell/src/shell/side_bars.rs": "ffb1994667b7047c"
+      "crates/yard_shell/src/shell/side_bars.rs": "ffb1994667b7047c",
+      "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6"
     },
     "promoted": "2026-12-30"
   },

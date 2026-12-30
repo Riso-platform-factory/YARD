@@ -667,6 +667,7 @@ fn init_app(
         yard_ui::load_user_themes(cx, &paths.themes_dir());
         yard_ui::register_theme_setting(cx);
         yard_ui::register_accessibility_setting(cx);
+        yard_shell::set_product(cx, app.product);
         yard_shell::set_print_product_name(cx, app.product.name);
         yard_shell::set_window_title(cx, app.product.name);
         yard_shell::set_url_scheme(cx, app.url_scheme);

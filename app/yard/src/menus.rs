@@ -50,6 +50,10 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
     let window_menu = Menu::new("Window");
     #[cfg(not(target_os = "macos"))]
     let window_menu = Menu::new(t(cx, "app.menu.window"));
+    #[cfg(target_os = "macos")]
+    let help_menu = Menu::new("Help");
+    #[cfg(not(target_os = "macos"))]
+    let help_menu = Menu::new(t(cx, "app.menu.help"));
 
     vec![
         Menu::new(product.name).items(app_items),
@@ -110,6 +114,10 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
                 yard_shell::ToggleAlwaysOnTop,
             ),
         ]),
+        help_menu.items(vec![MenuItem::action(
+            t(cx, "yard_shell.system_info.copy"),
+            yard_shell::CopySystemInfo,
+        )]),
     ]
 }
 
@@ -136,7 +144,7 @@ mod tests {
                 .iter()
                 .map(|menu| menu.name.as_ref())
                 .collect::<Vec<_>>(),
-            ["Example", "File", "Edit", "View", "Window"]
+            ["Example", "File", "Edit", "View", "Window", "Help"]
         );
         assert!(menus.iter().all(|menu| !menu.disabled));
         let actual: Vec<Vec<(&str, &str)>> = menus
@@ -206,6 +214,7 @@ mod tests {
                     ("Zoom", "yard::Zoom"),
                     ("Always on Top", "yard::ToggleAlwaysOnTop"),
                 ],
+                vec![("Copy System Information", "yard::CopySystemInfo")],
             ]
         );
     }

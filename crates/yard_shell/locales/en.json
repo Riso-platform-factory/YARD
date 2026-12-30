@@ -1,4 +1,6 @@
 {
+  "system_info.copy": "Copy System Information",
+  "system_info.copied": "System information copied",
   "recent.open": "Open Recent…",
   "recent.title": "Recent Documents",
   "recent.clear": "Clear Recent Documents",

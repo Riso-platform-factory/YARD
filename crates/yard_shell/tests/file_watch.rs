@@ -1592,7 +1592,12 @@ async fn real_ancestor_move_releases_old_folder(cx: &mut TestAppContext) {
         }
     };
 
-    wait_until(&mut app, real_wait, || {
+    // inotify does not report an ancestor's move; the 30 s check does.
+    #[cfg(target_os = "linux")]
+    let removed_wait = Duration::from_secs(40);
+    #[cfg(not(target_os = "linux"))]
+    let removed_wait = real_wait;
+    wait_until(&mut app, removed_wait, || {
         batches
             .borrow()
             .iter()

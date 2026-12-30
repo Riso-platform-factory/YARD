@@ -265,9 +265,9 @@
   },
   "yard_settings/edit": {
     "files": {
-      "crates/yard_settings/src/edit.rs": "8ad3706ef98248e5"
+      "crates/yard_settings/src/edit.rs": "2fa90cfe9de425c3"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2026-12-29"
   },
   "yard_settings/policy": {
     "files": {

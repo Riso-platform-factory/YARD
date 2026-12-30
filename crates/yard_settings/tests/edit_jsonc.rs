@@ -781,6 +781,248 @@ fn a_symlinked_settings_file_is_edited_in_place_through_the_link(cx: &mut TestAp
     cx.read(|cx| assert_eq!(get::<Sample>(cx).size, 14));
 }
 
+fn assert_no_whitespace_only_lines(text: &str, context: &str) {
+    for (index, line) in text.lines().enumerate() {
+        assert!(
+            !line.bytes().all(|b| matches!(b, b' ' | b'\t')),
+            "{context}: line {} is empty or whitespace-only ({line:?}) in:\n{text:?}",
+            index + 1,
+        );
+    }
+}
+
+fn assert_crlf_everywhere(text: &str, context: &str) {
+    let bytes = text.as_bytes();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte == b'\n' {
+            assert!(
+                index > 0 && bytes[index - 1] == b'\r',
+                "{context}: found bare LF at byte {index} in:\n{text:?}"
+            );
+        } else if byte == b'\r' {
+            assert!(
+                bytes.get(index + 1) == Some(&b'\n'),
+                "{context}: found bare CR at byte {index} in:\n{text:?}"
+            );
+        }
+    }
+}
+
+fn reset_fixture(cx: &mut TestAppContext, path: &Path, input: &str, field: &str) -> String {
+    fs::write(path, input.as_bytes()).unwrap();
+    let app = cx.new_app();
+    app.update(|cx| {
+        init(cx);
+        load(cx, path.to_owned());
+        register::<Sample>(cx);
+        describe::<Sample>(cx);
+    });
+    let task = app.update(|cx| reset_value(cx, "sample", field));
+    assert_eq!(settle(&app, task), WriteOutcome::Written);
+    fs::read_to_string(path).unwrap()
+}
+
+#[gpui::test]
+fn resetting_a_field_removes_its_entire_line_in_all_positions(cx: &mut TestAppContext) {
+    let _guard = test_lock();
+    let temp = TempDir::new();
+
+    // Representative exact outputs for LF (middle, first, last without trailing comma)
+    // and CRLF (middle with tab indentation).
+    let exact_cases = [
+        (
+            "lf_middle",
+            "{\n  \"sample\": {\n    \"greeting\": \"café\",\n    \"size\": 20,\n    \"enabled\": false\n  }\n}\n",
+            "size",
+            "{\n  \"sample\": {\n    \"greeting\": \"café\",\n    \"enabled\": false\n  }\n}\n",
+        ),
+        (
+            "lf_first_with_trailing",
+            "{\n  \"sample\": {\n    \"greeting\": \"café\",\n    \"size\": 20,\n    \"enabled\": false,\n  }\n}\n",
+            "greeting",
+            "{\n  \"sample\": {\n    \"size\": 20,\n    \"enabled\": false,\n  }\n}\n",
+        ),
+        (
+            "lf_last_without_trailing",
+            "{\n  \"sample\": {\n    \"greeting\": \"café\",\n    \"size\": 20,\n    \"enabled\": false\n  }\n}\n",
+            "enabled",
+            "{\n  \"sample\": {\n    \"greeting\": \"café\",\n    \"size\": 20\n  }\n}\n",
+        ),
+        (
+            "crlf_middle_tabs",
+            "{\r\n\t\"sample\": {\r\n\t\t\"greeting\": \"café\",\r\n\t\t\"size\": 20,\r\n\t\t\"enabled\": false,\r\n\t},\r\n}\r\n",
+            "size",
+            "{\r\n\t\"sample\": {\r\n\t\t\"greeting\": \"café\",\r\n\t\t\"enabled\": false,\r\n\t},\r\n}\r\n",
+        ),
+    ];
+    for (name, input, field, expected) in exact_cases {
+        let path = temp.path().join(format!("{name}.json"));
+        let actual = reset_fixture(cx, &path, input, field);
+        assert_eq!(actual, expected, "{name}");
+        assert_no_whitespace_only_lines(&actual, name);
+    }
+
+    // Matrix: first, middle, and last x with/without trailing comma x LF/CRLF.
+    for (eol_name, eol) in [("lf", "\n"), ("crlf", "\r\n")] {
+        for trailing in [false, true] {
+            let final_comma = if trailing { "," } else { "" };
+            let input = format!(
+                "{{{eol}  \"sample\": {{{eol}    \"greeting\": \"café\",{eol}    \"size\": 20,{eol}    \"enabled\": false{final_comma}{eol}  }}{eol}}}{eol}"
+            );
+            for (position, field, expected_sample) in [
+                ("first", "greeting", json!({ "size": 20, "enabled": false })),
+                (
+                    "middle",
+                    "size",
+                    json!({ "greeting": "café", "enabled": false }),
+                ),
+                ("last", "enabled", json!({ "greeting": "café", "size": 20 })),
+            ] {
+                let name = format!("{eol_name}_{position}_trailing_{trailing}");
+                let path = temp.path().join(format!("{name}.json"));
+                let actual = reset_fixture(cx, &path, &input, field);
+                assert_no_whitespace_only_lines(&actual, &name);
+                if eol == "\r\n" {
+                    assert_crlf_everywhere(&actual, &name);
+                } else {
+                    assert!(
+                        !actual.contains('\r'),
+                        "{name}: unexpected CR in {actual:?}"
+                    );
+                }
+                let parsed = yard_settings::edit::parse_object(actual.as_bytes()).unwrap();
+                assert_eq!(
+                    Value::Object(parsed),
+                    json!({ "sample": expected_sample }),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn resetting_a_field_preserves_neighbouring_and_inline_comments(cx: &mut TestAppContext) {
+    let _guard = test_lock();
+    let temp = TempDir::new();
+
+    // Comments directly above and below a removed field without an inline comment stay byte for byte,
+    // and the removed field's line disappears completely (both LF and CRLF).
+    for (eol_name, eol) in [("lf", "\n"), ("crlf", "\r\n")] {
+        let input = format!(
+            "{{{eol}  \"sample\": {{{eol}    \"greeting\": \"café\", // keep greeting{eol}    // above size{eol}    \"size\": 20,{eol}    // below size{eol}    \"enabled\": false // keep enabled{eol}  }}{eol}}}{eol}"
+        );
+        let expected = format!(
+            "{{{eol}  \"sample\": {{{eol}    \"greeting\": \"café\", // keep greeting{eol}    // above size{eol}    // below size{eol}    \"enabled\": false // keep enabled{eol}  }}{eol}}}{eol}"
+        );
+        let name = format!("comments_around_{eol_name}");
+        let path = temp.path().join(format!("{name}.json"));
+        let actual = reset_fixture(cx, &path, &input, "size");
+        assert_eq!(actual, expected, "{name}");
+        assert_no_whitespace_only_lines(&actual, &name);
+        if eol == "\r\n" {
+            assert_crlf_everywhere(&actual, &name);
+        }
+    }
+
+    // Inline comment on the removed field's own line stays on its own line without trailing spaces,
+    // while neighbouring lines and the comment above stay byte for byte.
+    for (name, field, inline_comment, expected_sample) in [
+        (
+            "inline_middle",
+            "size",
+            "// inline size",
+            json!({ "greeting": "café", "enabled": false }),
+        ),
+        (
+            "inline_last_no_comma",
+            "enabled",
+            "// inline last",
+            json!({ "greeting": "café", "size": 20 }),
+        ),
+    ] {
+        let input = concat!(
+            "{\n",
+            "  \"sample\": {\n",
+            "    \"greeting\": \"café\", // keep greeting\n",
+            "    // above size\n",
+            "    \"size\": 20, // inline size\n",
+            "    \"enabled\": false // inline last\n",
+            "  }\n",
+            "}\n",
+        );
+        let path = temp.path().join(format!("{name}.json"));
+        let actual = reset_fixture(cx, &path, input, field);
+        assert_no_whitespace_only_lines(&actual, name);
+        assert!(
+            actual.contains("    \"greeting\": \"café\", // keep greeting\n"),
+            "{name}: neighbouring line changed:\n{actual:?}"
+        );
+        assert!(
+            actual.contains("    // above size\n"),
+            "{name}: comment above changed:\n{actual:?}"
+        );
+        let comment_line = actual
+            .lines()
+            .find(|line| line.contains(inline_comment))
+            .unwrap_or_else(|| {
+                panic!("{name}: inline comment {inline_comment:?} lost:\n{actual:?}")
+            });
+        assert_eq!(comment_line, format!("    {inline_comment}"), "{name}");
+        assert!(
+            !comment_line.ends_with([' ', '\t']),
+            "{name}: comment line has trailing whitespace: {comment_line:?}"
+        );
+        let parsed = yard_settings::edit::parse_object(actual.as_bytes()).unwrap();
+        assert_eq!(
+            Value::Object(parsed),
+            json!({ "sample": expected_sample }),
+            "{name}"
+        );
+    }
+}
+
+#[gpui::test]
+fn resetting_a_field_in_a_one_line_object_keeps_braces_and_siblings(cx: &mut TestAppContext) {
+    let _guard = test_lock();
+    let temp = TempDir::new();
+
+    for (name, input, field, expected, expected_sample) in [
+        (
+            "one_line_first",
+            "{\"sample\": {\"greeting\": \"café\", \"size\": 20}}\n",
+            "greeting",
+            "{\"sample\": { \"size\": 20}}\n",
+            json!({ "size": 20 }),
+        ),
+        (
+            "one_line_last",
+            "{\"sample\": {\"greeting\": \"café\", \"size\": 20}}\n",
+            "size",
+            "{\"sample\": {\"greeting\": \"café\" }}\n",
+            json!({ "greeting": "café" }),
+        ),
+        (
+            "one_line_middle",
+            "{\"sample\": {\"greeting\": \"café\", \"size\": 20, \"enabled\": false}}\n",
+            "size",
+            "{\"sample\": {\"greeting\": \"café\",  \"enabled\": false}}\n",
+            json!({ "greeting": "café", "enabled": false }),
+        ),
+    ] {
+        let path = temp.path().join(format!("{name}.json"));
+        let actual = reset_fixture(cx, &path, input, field);
+        assert_eq!(actual, expected, "{name}");
+        assert_eq!(actual.lines().count(), 1, "{name}: must stay on one line");
+        let parsed = yard_settings::edit::parse_object(actual.as_bytes()).unwrap();
+        assert_eq!(
+            Value::Object(parsed),
+            json!({ "sample": expected_sample }),
+            "{name}"
+        );
+    }
+}
+
 fn settle<T: 'static>(cx: &TestAppContext, task: gpui::Task<T>) -> T {
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let out = slot.clone();

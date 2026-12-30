@@ -250,6 +250,9 @@ impl<'a> Document<'a> {
                         result.push_str(&self.text[cursor..token.start()]);
                         cursor = token.end();
                     }
+                } else if let Some(end) = self.remove_field_line(prop, &mut result) {
+                    cursor = end;
+                    continue;
                 }
                 cursor = prop.end();
             }
@@ -264,6 +267,32 @@ impl<'a> Document<'a> {
         }
         result.push_str(&self.text[cursor..]);
         result.into_bytes()
+    }
+
+    fn remove_field_line(&self, prop: &ObjectProp, result: &mut String) -> Option<usize> {
+        let indent = self.indent(prop.start())?;
+        let (tail, _) = self.text[prop.end()..].split_once('\n')?;
+        let end = prop.end() + tail.len();
+        let line = tail.strip_suffix('\r').unwrap_or(tail);
+        if line.contains('\r') || self.comma_after(prop).is_some_and(|offset| offset >= end) {
+            return None;
+        }
+        let start = self.tokens.partition_point(|t| t.start() < prop.end());
+        let mut comment = None;
+        for token in self.tokens[start..].iter().take_while(|t| t.start() < end) {
+            if is_comment(&token.token) && token.end() <= end && comment.is_none() {
+                comment = Some(token.text(self.text));
+            } else if !matches!(token.token, Token::Comma) {
+                return None;
+            }
+        }
+        if let Some(comment) = comment {
+            result.push_str(comment.trim_end_matches([' ', '\t']));
+            Some(prop.end() + line.len())
+        } else {
+            result.truncate(result.len() - indent.len());
+            Some(end + 1)
+        }
     }
 
     fn append(

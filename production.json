@@ -30,7 +30,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "c3c880728fc66d63",
+      "crates/yard_app/src/startup.rs": "22708e38a7facb26",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
@@ -527,13 +527,13 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "b813a3c9793279ba",
+      "crates/yard_shell/src/shell.rs": "1e3f53b62cef0ce6",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
       "crates/yard_shell/src/shell/pages.rs": "78f7f914b48526d3",
       "crates/yard_shell/src/shell/side_bars.rs": "ffb1994667b7047c"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-30"
   },
   "yard_shell/spellcheck": {
     "files": {
@@ -576,7 +576,7 @@
   },
   "yard_shell/window_bounds": {
     "files": {
-      "crates/yard_shell/src/window_bounds.rs": "ee12cee35d5af3b9"
+      "crates/yard_shell/src/window_bounds.rs": "4a48a498a8e155ab"
     },
     "promoted": "2026-12-30"
   },

@@ -41,9 +41,17 @@ pub(super) struct WindowPlacement {
 }
 
 impl WindowPlacement {
+    pub(super) fn seed(&self, bounds: Option<WindowBounds>) {
+        if let Some(WindowBounds::Maximized(normal)) = bounds {
+            self.normal.set(Some(normal));
+            self.normal_outer_size.set(Some(normal.size));
+        }
+    }
+
     pub(super) fn capture(&self, window: &Window) -> WindowBounds {
         let reported = window.window_bounds();
-        let outer_size = window.bounds().size;
+        let outer = window.bounds();
+        let outer_size = outer.size;
         if window.is_fullscreen() {
             let normal = match reported {
                 WindowBounds::Fullscreen(normal) => {
@@ -71,14 +79,24 @@ impl WindowPlacement {
         }
         // X11 can resize before confirming entry and clear the flag before
         // restoring the size. The outer size is independent of decoration insets.
-        let still_fullscreen_size = self.fullscreen_size.get() == Some(outer_size);
-        if self.fullscreen_target.get() == Some(true) || still_fullscreen_size {
-            return self.normal.get().map_or(reported, |normal| match reported {
-                WindowBounds::Maximized(_) => WindowBounds::Maximized(normal),
-                _ => WindowBounds::Windowed(normal),
-            });
+        let transitioning = self.fullscreen_target.get() == Some(true)
+            || self.fullscreen_size.get() == Some(outer_size);
+        if !transitioning {
+            self.fullscreen_size.set(None);
         }
-        self.fullscreen_size.set(None);
+        if let WindowBounds::Maximized(normal) = reported {
+            // TODO(gpui-x11-restore-bounds): Matching the current frame means GPUI X11
+            // supplied no restore rectangle. Remove when it keeps one.
+            // https://github.com/Riso-platform-factory/YARD/issues/234
+            if normal == outer {
+                return self.normal.get().map_or(reported, WindowBounds::Maximized);
+            }
+            self.seed(Some(reported));
+            return reported;
+        }
+        if transitioning {
+            return self.normal.get().map_or(reported, WindowBounds::Windowed);
+        }
         if matches!(reported, WindowBounds::Windowed(_)) || self.normal.get().is_none() {
             self.normal.set(Some(reported.get_bounds()));
             self.normal_outer_size.set(Some(outer_size));
@@ -154,6 +172,20 @@ impl From<&SavedBounds> for WindowBounds {
 
 /// The saved bounds and screen for the next window, or `None` for the default.
 pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, DisplayId)> {
+    let restored = load_window_bounds(cx, file);
+    // A standalone tracker can start before the shell, after the file was checked.
+    if let Some(files) = cx.try_global::<SavedFiles>() {
+        let mut pending = files.pending_window_bounds.borrow_mut();
+        if let Some((bounds @ WindowBounds::Maximized(_), _)) = restored {
+            pending.insert(file.to_owned(), bounds);
+        } else {
+            pending.remove(file);
+        }
+    }
+    restored
+}
+
+fn load_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, DisplayId)> {
     let _group = tracing::info_span!("window-bounds-restore", file = %file.display()).entered();
     let loaded = yard_migrate::load(file, &WINDOW_FORMAT, |value| {
         serde_json::from_value::<SavedWindow>(value).map_err(|error| error.to_string())
@@ -202,7 +234,15 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
     {
         saved_window_bounds(cx, &file);
     }
+    let restored = cx
+        .global::<SavedFiles>()
+        .pending_window_bounds
+        .borrow_mut()
+        .remove(&file);
     let placement = window_placement(window, cx).unwrap_or_default();
+    if placement.normal.get().is_none() {
+        placement.seed(restored);
+    }
     placement.capture(window);
     // A reopened main window can share the path of a still-running close
     // write. Keep the queue with the file, independent of either window.

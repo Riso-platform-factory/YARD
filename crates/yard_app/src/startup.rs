@@ -1528,7 +1528,7 @@ fn open_configured_window(
         return Task::ready(Err(error));
     }
     let window_open_span = tracing::info_span!("window-open");
-    let _group = window_open_span.enter();
+    let _group = window_open_span.clone().entered();
     let saved_file = window_file
         .as_ref()
         .and_then(|file| yard_shell::saved_window_bounds(cx, file));
@@ -1604,13 +1604,14 @@ fn open_configured_window(
     let pending = cx.open_window(options, move |window, cx| {
         let _span = builder_span.enter();
         yard_ui::follow_appearance(window, cx);
-        match (&session, startup_state) {
-            (Some(saved), Some(state)) => {
-                yard_shell::new_session_shell_with_state(window, cx, saved, state)
-            }
-            (Some(saved), None) => yard_shell::new_session_shell(window, cx, saved),
-            (None, _) => yard_shell::new_shell_with_title(window, cx, own_title),
-        }
+        yard_shell::create_shell(
+            window,
+            cx,
+            session.as_ref(),
+            own_title,
+            startup_state,
+            window_bounds,
+        )
     });
     cx.spawn(async move |cx| {
         async move {
@@ -1629,13 +1630,24 @@ fn open_configured_window(
                         yard_shell::track_window_bounds(window, cx, file);
                     }
                     yard_shell::activate_window(window, cx);
-                    // TODO(gpui-reopen-maximized): GPUI shows a window created maximized with SW_SHOW on Windows, and X11 ignores Maximized at open (#227). Remove when GPUI shows it maximized.
+                    // TODO(gpui-reopen-maximized): GPUI X11 ignores Maximized at open. On Windows the hidden HWND reports maximized until the deferred SW_SHOW can show it windowed. Remove when GPUI opens both maximized.
                     // https://github.com/Riso-platform-factory/YARD/issues/229
-                    if matches!(window_bounds, Some(WindowBounds::Maximized(_)))
-                        && !window.is_maximized()
-                    {
-                        tracing::debug!("requesting maximization after window activation");
-                        window.zoom_window();
+                    if matches!(window_bounds, Some(WindowBounds::Maximized(_))) {
+                        if !window.is_maximized() {
+                            request_maximization(window);
+                        } else if !window.is_visible() {
+                            let mut pending = Some(window_open_span);
+                            window
+                                .observe_window_visibility(move |visibility, window, _| {
+                                    if visibility.is_visible()
+                                        && let Some(span) = pending.take()
+                                        && !window.is_maximized()
+                                    {
+                                        span.in_scope(|| request_maximization(window));
+                                    }
+                                })
+                                .detach();
+                        }
                     }
                     if request_fullscreen {
                         window.dispatch_action(Box::new(yard_shell::ToggleFullScreen), cx);
@@ -1655,6 +1667,11 @@ fn open_configured_window(
         .instrument(completion_span)
         .await
     })
+}
+
+fn request_maximization(window: &gpui::Window) {
+    tracing::debug!("requesting maximization after window activation");
+    window.zoom_window();
 }
 
 fn platform_refused() -> WindowOpenError {

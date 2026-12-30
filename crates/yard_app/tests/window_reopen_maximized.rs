@@ -248,3 +248,234 @@ fn saved_windowed_fullscreen_or_missing_never_calls_zoom() {
         );
     }
 }
+
+#[test]
+fn saved_maximized_hidden_then_windowed_on_show_calls_zoom_once_after_show_and_preserves_state() {
+    let normal = rect(87., 64., 846., 553.);
+    let saved_session_json = Rc::new(RefCell::new(None::<Value>));
+    let saved_window_json = Rc::new(RefCell::new(None::<Value>));
+    let session_out = Rc::clone(&saved_session_json);
+    let window_out = Rc::clone(&saved_window_json);
+    let maximized_after = Rc::new(std::cell::Cell::new(false));
+    let maximized_out = Rc::clone(&maximized_after);
+
+    let fixture = Fixture::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let events_out = Rc::clone(&events);
+    run_with_window_platform(
+        PlatformConfig {
+            maximized_hidden_windowed_when_shown: true,
+            ..Default::default()
+        },
+        move |cx, control| {
+            init_app_with_memory_backends(cx, &fixture);
+            save_window(
+                &fixture.paths.window_file(),
+                &control.display_uuid(),
+                json!({
+                    "state": "maximized",
+                    "x": 87.,
+                    "y": 64.,
+                    "width": 846.,
+                    "height": 553.,
+                }),
+            );
+            let control_done = control.clone();
+            let events_done = Rc::clone(&events_out);
+            let paths = fixture.paths.clone();
+            let session_path = paths.session_file();
+            let window_path = paths.window_file();
+            yard_app::open_initial_windows_with_completion(cx, application(), &paths, move |cx| {
+                let windows = cx.windows();
+                assert_eq!(windows.len(), 1, "expected one initial window");
+                let handle = windows[0];
+                cx.spawn(async move |cx| {
+                    assert!(
+                        control_done.is_maximized(handle),
+                        "Windows-style double must report maximized while hidden"
+                    );
+                    control_done.show_window(handle);
+                    control_done.activate_window(handle);
+                    control_done.deactivate_window(handle);
+                    control_done.activate_window(handle);
+                    control_done.simulate_moved(handle);
+                    *events_done.borrow_mut() = control_done.events();
+                    maximized_out.set(control_done.is_maximized(handle));
+                    cx.update(|cx| {
+                        yard_shell::prepare_to_quit(cx, move |cx| {
+                            let _keep_fixture = &fixture;
+                            if session_path.exists() {
+                                *session_out.borrow_mut() = Some(read_saved_bounds(&session_path));
+                            }
+                            if window_path.exists() {
+                                *window_out.borrow_mut() = Some(read_saved_bounds(&window_path));
+                            }
+                            cx.quit();
+                        });
+                    });
+                })
+                .detach();
+            });
+        },
+    );
+
+    let events = events.borrow();
+    assert_eq!(
+        events.first(),
+        Some(&WindowEvent::OpenWindow {
+            window_bounds: WindowBounds::Maximized(normal),
+        }),
+        "open_window should receive the saved Maximized bounds; events={events:?}"
+    );
+    let show_index = events
+        .iter()
+        .position(|event| matches!(event, WindowEvent::Show))
+        .unwrap_or_else(|| panic!("expected Show event; events={events:?}"));
+    let zoom_positions: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| matches!(event, WindowEvent::Zoom).then_some(index))
+        .collect();
+    assert_eq!(
+        zoom_positions.len(),
+        1,
+        "expected zoom to be requested exactly once after Windows-style show; events={events:?}"
+    );
+    assert!(
+        zoom_positions[0] > show_index,
+        "expected zoom to be requested after the window is shown; events={events:?}"
+    );
+    assert!(
+        maximized_after.get(),
+        "window should end maximized after zoom request; events={events:?}"
+    );
+
+    let session_json = saved_session_json
+        .borrow()
+        .clone()
+        .expect("session.json written on quit");
+    assert_eq!(
+        session_json["windows"][0]["bounds"]["state"], "maximized",
+        "next session.json save must keep maximized state: {session_json}"
+    );
+    assert_eq!(session_json["windows"][0]["bounds"]["x"], 87.);
+    assert_eq!(session_json["windows"][0]["bounds"]["y"], 64.);
+    assert_eq!(session_json["windows"][0]["bounds"]["width"], 846.);
+    assert_eq!(session_json["windows"][0]["bounds"]["height"], 553.);
+
+    let window_json = saved_window_json
+        .borrow()
+        .clone()
+        .expect("window.json written on quit");
+    assert_eq!(
+        window_json["bounds"]["state"], "maximized",
+        "next window.json save must keep maximized state: {window_json}"
+    );
+    assert_eq!(window_json["bounds"]["x"], 87.);
+    assert_eq!(window_json["bounds"]["y"], 64.);
+    assert_eq!(window_json["bounds"]["width"], 846.);
+    assert_eq!(window_json["bounds"]["height"], 553.);
+}
+
+#[test]
+fn saved_windowed_on_windows_style_platform_never_calls_zoom() {
+    let normal = rect(87., 64., 846., 553.);
+    let events = run_startup(
+        PlatformConfig {
+            maximized_hidden_windowed_when_shown: true,
+            ..Default::default()
+        },
+        Some(("windowed", normal)),
+        |_, _, _| {},
+    );
+    assert!(
+        events.contains(&WindowEvent::Activate),
+        "expected Activate; events={events:?}"
+    );
+    assert!(
+        !events.contains(&WindowEvent::Zoom),
+        "must not call zoom when saved state is windowed; events={events:?}"
+    );
+}
+
+#[test]
+fn reopened_maximized_on_screen_bounds_startup_keeps_saved_bounds() {
+    let normal = rect(87., 64., 846., 553.);
+    let screen = rect(0., 0., 1920., 1080.);
+    let saved_window_json = Rc::new(RefCell::new(None::<Value>));
+    let window_out = Rc::clone(&saved_window_json);
+
+    let fixture = Fixture::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let events_out = Rc::clone(&events);
+    run_with_window_platform(
+        PlatformConfig {
+            honor_maximized_on_open: true,
+            x11_screen_maximized_bounds: true,
+            ..Default::default()
+        },
+        move |cx, control| {
+            init_app_with_memory_backends(cx, &fixture);
+            save_window(
+                &fixture.paths.window_file(),
+                &control.display_uuid(),
+                json!({
+                    "state": "maximized",
+                    "x": 87.,
+                    "y": 64.,
+                    "width": 846.,
+                    "height": 553.,
+                }),
+            );
+            let control_done = control.clone();
+            let events_done = Rc::clone(&events_out);
+            let paths = fixture.paths.clone();
+            let window_path = paths.window_file();
+            yard_app::open_initial_windows_with_completion(cx, application(), &paths, move |cx| {
+                let windows = cx.windows();
+                assert_eq!(windows.len(), 1, "expected one initial window");
+                let handle = windows[0];
+                assert!(control_done.is_maximized(handle));
+                assert_eq!(control_done.outer_bounds(handle), screen);
+                *events_done.borrow_mut() = control_done.events();
+                cx.spawn(async move |cx| {
+                    control_done.activate_window(handle);
+                    control_done.simulate_resize(handle, screen.size);
+                    control_done.simulate_moved(handle);
+                    cx.update(|cx| {
+                        yard_shell::prepare_to_quit(cx, move |cx| {
+                            let _keep_fixture = &fixture;
+                            if window_path.exists() {
+                                *window_out.borrow_mut() = Some(read_saved_bounds(&window_path));
+                            }
+                            cx.quit();
+                        });
+                    });
+                })
+                .detach();
+            });
+        },
+    );
+
+    let events = events.borrow();
+    assert_eq!(
+        events.first(),
+        Some(&WindowEvent::OpenWindow {
+            window_bounds: WindowBounds::Maximized(normal),
+        }),
+        "events={events:?}"
+    );
+    assert!(
+        !events.contains(&WindowEvent::Zoom),
+        "must not call zoom when platform already opened maximized; events={events:?}"
+    );
+    let window_json = saved_window_json
+        .borrow()
+        .clone()
+        .expect("window.json written on quit");
+    assert_eq!(window_json["bounds"]["state"], "maximized");
+    assert_eq!(window_json["bounds"]["x"], 87.);
+    assert_eq!(window_json["bounds"]["y"], 64.);
+    assert_eq!(window_json["bounds"]["width"], 846.);
+    assert_eq!(window_json["bounds"]["height"], 553.);
+}

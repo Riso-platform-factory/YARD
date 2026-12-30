@@ -33,6 +33,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowEvent {
     OpenWindow { window_bounds: WindowBounds },
+    Show,
     Activate,
     Zoom,
 }
@@ -47,6 +48,14 @@ pub struct PlatformConfig {
     /// `is_maximized()` true immediately. When false, it models Windows (#229)
     /// and X11 (#227) where the window opens unmaximized despite the request.
     pub honor_maximized_on_open: bool,
+    /// When true, a maximized window reports the screen rectangle in
+    /// `WindowBounds::Maximized(_)` instead of the pre-maximize restore rect
+    /// (modeling GPUI's X11 backend, #234).
+    pub x11_screen_maximized_bounds: bool,
+    /// When true, a window opened with `WindowBounds::Maximized(_)` starts
+    /// hidden while reporting `is_maximized() == true`, and becomes windowed
+    /// when first shown (modeling GPUI's Windows backend, #229).
+    pub maximized_hidden_windowed_when_shown: bool,
     /// When true, a fullscreen window reports ordinary `WindowBounds::Windowed`
     /// bounds while `is_fullscreen()` is true (modeling X11).
     pub x11_ordinary_fullscreen_bounds: bool,
@@ -60,6 +69,8 @@ impl Default for PlatformConfig {
             compositor_name: "",
             client_decorations: false,
             honor_maximized_on_open: false,
+            x11_screen_maximized_bounds: false,
+            maximized_hidden_windowed_when_shown: false,
             x11_ordinary_fullscreen_bounds: false,
             fullscreen_size: size(px(1920.), px(1080.)),
         }
@@ -72,6 +83,8 @@ impl PlatformConfig {
             compositor_name: "X11",
             client_decorations: true,
             honor_maximized_on_open: false,
+            x11_screen_maximized_bounds: false,
+            maximized_hidden_windowed_when_shown: false,
             x11_ordinary_fullscreen_bounds: true,
             fullscreen_size: size(px(1920.), px(1080.)),
         }
@@ -82,6 +95,8 @@ impl PlatformConfig {
             compositor_name: "X11",
             client_decorations: false,
             honor_maximized_on_open: false,
+            x11_screen_maximized_bounds: false,
+            maximized_hidden_windowed_when_shown: false,
             x11_ordinary_fullscreen_bounds: true,
             fullscreen_size: size(px(1920.), px(1080.)),
         }
@@ -96,6 +111,8 @@ struct WindowState {
     normal_bounds: Bounds<Pixels>,
     maximized: bool,
     fullscreen: bool,
+    visible: bool,
+    pending_show: bool,
     decorations: WindowDecorations,
     tiling: Tiling,
     /// `[left, right, top, bottom]` matching GPUI's X11 `last_insets`.
@@ -105,6 +122,7 @@ struct WindowState {
     on_resize: Option<ResizeCallback>,
     on_moved: Option<Box<dyn FnMut()>>,
     on_active_status_change: Option<Box<dyn FnMut(bool)>>,
+    on_visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
     on_should_close: Option<Box<dyn FnMut() -> bool>>,
 }
 
@@ -205,6 +223,137 @@ impl WindowStateControl {
             cb(true);
         }
         state.borrow_mut().on_active_status_change = cb;
+    }
+
+    /// Marks `handle` inactive and notifies GPUI if it was active.
+    pub fn deactivate_window(&self, handle: AnyWindowHandle) {
+        {
+            let mut active = self
+                .shared
+                .active_window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *active == Some(handle) {
+                *active = None;
+            }
+        }
+        let state = self.window_state(handle);
+        state.borrow_mut().active = false;
+        let mut cb = state.borrow_mut().on_active_status_change.take();
+        if let Some(cb) = cb.as_mut() {
+            cb(false);
+        }
+        state.borrow_mut().on_active_status_change = cb;
+    }
+
+    /// Completes the deferred first show of a hidden window (modeling Windows
+    /// `show_initially()`). When `maximized_hidden_windowed_when_shown` is set,
+    /// the window becomes windowed as it is shown.
+    pub fn show_window(&self, handle: AnyWindowHandle) {
+        let state = self.window_state(handle);
+        let (new_size, mut on_vis, mut on_resize) = {
+            let mut borrowed = state.borrow_mut();
+            if !borrowed.pending_show {
+                return;
+            }
+            borrowed.pending_show = false;
+            borrowed.visible = true;
+            if self.shared.config.maximized_hidden_windowed_when_shown {
+                borrowed.maximized = false;
+            }
+            (
+                borrowed.outer_bounds.size,
+                borrowed.on_visibility_change.take(),
+                borrowed.on_resize.take(),
+            )
+        };
+        self.shared
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(WindowEvent::Show);
+        if let Some(cb) = on_vis.as_mut() {
+            cb(WindowVisibility::Visible);
+        }
+        state.borrow_mut().on_visibility_change = on_vis;
+        if let Some(cb) = on_resize.as_mut() {
+            cb(new_size, 1.0);
+        }
+        state.borrow_mut().on_resize = on_resize;
+    }
+
+    /// Simulates the window manager entering/leaving maximization and firing
+    /// `on_resize`. When `outer_bounds` is supplied on un-maximize, the
+    /// platform reports that rectangle instead of the stored `normal_bounds`.
+    pub fn simulate_maximized(
+        &self,
+        handle: AnyWindowHandle,
+        maximized: bool,
+        outer_bounds: Option<Bounds<Pixels>>,
+    ) {
+        let screen_size = self.shared.config.fullscreen_size;
+        let x11_screen = self.shared.config.x11_screen_maximized_bounds;
+        let state = self.window_state(handle);
+        let (new_size, mut cb) = {
+            let mut borrowed = state.borrow_mut();
+            if borrowed.maximized != maximized {
+                borrowed.maximized = maximized;
+                if maximized {
+                    borrowed.normal_bounds = borrowed.outer_bounds;
+                    borrowed.last_insets = [px(0.); 4];
+                    if x11_screen {
+                        borrowed.outer_bounds = Bounds::new(Point::default(), screen_size);
+                    }
+                } else {
+                    let restored = outer_bounds.unwrap_or(borrowed.normal_bounds);
+                    borrowed.outer_bounds = restored;
+                    borrowed.normal_bounds = restored;
+                }
+            }
+            (borrowed.outer_bounds.size, borrowed.on_resize.take())
+        };
+        if let Some(cb) = cb.as_mut() {
+            cb(new_size, 1.0);
+        }
+        state.borrow_mut().on_resize = cb;
+    }
+
+    /// Models the system updating a maximized window's restore rectangle and
+    /// maximized outer frame (e.g. Win+Shift+Arrow to another monitor or a DPI
+    /// change) while the window stays maximized.
+    pub fn simulate_restore_bounds_moved(
+        &self,
+        handle: AnyWindowHandle,
+        new_normal: Bounds<Pixels>,
+        new_outer: Bounds<Pixels>,
+    ) {
+        let state = self.window_state(handle);
+        let (resized, mut on_resize, mut on_moved) = {
+            let mut borrowed = state.borrow_mut();
+            assert!(
+                borrowed.maximized,
+                "simulate_restore_bounds_moved requires a maximized window"
+            );
+            let resized = borrowed.outer_bounds.size != new_outer.size;
+            borrowed.normal_bounds = new_normal;
+            borrowed.outer_bounds = new_outer;
+            if resized {
+                (true, borrowed.on_resize.take(), None)
+            } else {
+                (false, None, borrowed.on_moved.take())
+            }
+        };
+        if resized {
+            if let Some(cb) = on_resize.as_mut() {
+                cb(new_outer.size, 1.0);
+            }
+            state.borrow_mut().on_resize = on_resize;
+        } else {
+            if let Some(cb) = on_moved.as_mut() {
+                cb();
+            }
+            state.borrow_mut().on_moved = on_moved;
+        }
     }
 
     /// Updates the outer size and delivers `on_resize`, triggering
@@ -397,25 +546,35 @@ impl WindowStateStubWindow {
             } else {
                 Bounds::new(point(px(90.), px(74.)), size(px(840.), px(540.)))
             };
-        let (maximized, fullscreen) = match params.window_bounds {
-            WindowBounds::Maximized(_) => (shared.config.honor_maximized_on_open, false),
-            WindowBounds::Fullscreen(_) => (false, true),
-            WindowBounds::Windowed(_) => (false, false),
+        let (maximized, fullscreen, visible, pending_show) = match params.window_bounds {
+            WindowBounds::Maximized(_) if shared.config.maximized_hidden_windowed_when_shown => {
+                (true, false, false, true)
+            }
+            WindowBounds::Maximized(_) => {
+                (shared.config.honor_maximized_on_open, false, true, false)
+            }
+            WindowBounds::Fullscreen(_) => (false, true, true, false),
+            WindowBounds::Windowed(_) => (false, false, true, false),
         };
         let decorations = if shared.config.client_decorations {
             WindowDecorations::Client
         } else {
             WindowDecorations::Server
         };
-        let state = Rc::new(RefCell::new(WindowState {
-            outer_bounds: if fullscreen {
-                Bounds::new(Point::default(), shared.config.fullscreen_size)
+        let screen_bounds = Bounds::new(Point::default(), shared.config.fullscreen_size);
+        let initial_outer =
+            if fullscreen || (maximized && shared.config.x11_screen_maximized_bounds) {
+                screen_bounds
             } else {
                 outer_bounds
-            },
+            };
+        let state = Rc::new(RefCell::new(WindowState {
+            outer_bounds: initial_outer,
             normal_bounds: outer_bounds,
             maximized,
             fullscreen,
+            visible,
+            pending_show,
             decorations,
             tiling: Tiling::default(),
             last_insets: [px(0.); 4],
@@ -424,6 +583,7 @@ impl WindowStateStubWindow {
             on_resize: None,
             on_moved: None,
             on_active_status_change: None,
+            on_visibility_change: None,
             on_should_close: None,
         }));
         shared
@@ -481,7 +641,11 @@ impl PlatformWindow for WindowStateStubWindow {
                 WindowBounds::Fullscreen(state.normal_bounds)
             }
         } else if state.maximized {
-            WindowBounds::Maximized(state.normal_bounds)
+            if self.shared.config.x11_screen_maximized_bounds {
+                WindowBounds::Maximized(state.outer_bounds)
+            } else {
+                WindowBounds::Maximized(state.normal_bounds)
+            }
         } else {
             WindowBounds::Windowed(state.outer_bounds)
         }
@@ -490,7 +654,12 @@ impl PlatformWindow for WindowStateStubWindow {
     fn inner_window_bounds(&self) -> WindowBounds {
         let state = self.state.borrow();
         if state.maximized {
-            return WindowBounds::Maximized(state.normal_bounds);
+            let bounds = if self.shared.config.x11_screen_maximized_bounds {
+                state.outer_bounds
+            } else {
+                state.normal_bounds
+            };
+            return WindowBounds::Maximized(bounds);
         }
         let [left, right, top, bottom] = state.last_insets;
         let outer = state.outer_bounds;
@@ -577,7 +746,11 @@ impl PlatformWindow for WindowStateStubWindow {
     }
 
     fn visibility(&self) -> WindowVisibility {
-        WindowVisibility::Visible
+        if self.state.borrow().visible {
+            WindowVisibility::Visible
+        } else {
+            WindowVisibility::Hidden
+        }
     }
 
     fn is_hovered(&self) -> bool {
@@ -601,8 +774,15 @@ impl PlatformWindow for WindowStateStubWindow {
             .unwrap_or_else(|e| e.into_inner())
             .push(WindowEvent::Zoom);
         let mut state = self.state.borrow_mut();
-        state.maximized = true;
-        state.last_insets = [px(0.); 4];
+        if !state.maximized {
+            state.normal_bounds = state.outer_bounds;
+            state.maximized = true;
+            state.last_insets = [px(0.); 4];
+            if self.shared.config.x11_screen_maximized_bounds {
+                state.outer_bounds =
+                    Bounds::new(Point::default(), self.shared.config.fullscreen_size);
+            }
+        }
     }
 
     fn toggle_fullscreen(&self) {
@@ -662,7 +842,9 @@ impl PlatformWindow for WindowStateStubWindow {
         self.state.borrow_mut().on_active_status_change = Some(callback);
     }
 
-    fn on_visibility_change(&self, _callback: Box<dyn FnMut(WindowVisibility)>) {}
+    fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>) {
+        self.state.borrow_mut().on_visibility_change = Some(callback);
+    }
 
     fn on_hover_status_change(&self, _callback: Box<dyn FnMut(bool)>) {}
 

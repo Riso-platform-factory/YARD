@@ -6441,6 +6441,7 @@ pub fn files_ready(cx: &mut App) {
 #[derive(Default)]
 pub(super) struct SavedFiles {
     permissions: RefCell<BTreeMap<PathBuf, SavePermission>>,
+    pub(super) pending_window_bounds: RefCell<BTreeMap<PathBuf, gpui::WindowBounds>>,
     startup_notice: RefCell<StartupNotice>,
 }
 
@@ -8701,7 +8702,7 @@ impl Shell {
 
 /// Creates the initial nodes once, parent before children, when the window opens.
 pub fn new_shell(window: &mut Window, cx: &mut App) -> Entity<Shell> {
-    create_shell(window, cx, None, None, None)
+    create_shell(window, cx, None, None, None, None)
 }
 
 /// Creates a shell with the title override supplied in the window's creation options.
@@ -8711,7 +8712,7 @@ pub fn new_shell_with_title(
     cx: &mut App,
     title: Option<SharedString>,
 ) -> Entity<Shell> {
-    create_shell(window, cx, None, title, None)
+    create_shell(window, cx, None, title, None, None)
 }
 
 fn request_window_close(window: &mut Window, cx: &mut App) {
@@ -8731,7 +8732,7 @@ pub fn new_session_shell(
     cx: &mut App,
     saved: &SessionWindow,
 ) -> Entity<Shell> {
-    create_shell(window, cx, Some(saved), None, None)
+    create_shell(window, cx, Some(saved), None, None, saved.bounds)
 }
 
 /// Creates a shell during startup session restore using that window's own
@@ -8743,15 +8744,18 @@ pub fn new_session_shell_with_state(
     saved: &SessionWindow,
     state: crate::SavedWindowState,
 ) -> Entity<Shell> {
-    create_shell(window, cx, Some(saved), None, Some(state.0))
+    create_shell(window, cx, Some(saved), None, Some(state), saved.bounds)
 }
 
-fn create_shell(
+/// Creates the shell with the resolved bounds passed to GPUI, before the session captures it.
+#[doc(hidden)]
+pub fn create_shell(
     window: &mut Window,
     cx: &mut App,
     saved: Option<&SessionWindow>,
     opening_title: Option<SharedString>,
-    explicit_state: Option<yard_state::WindowStates>,
+    explicit_state: Option<crate::SavedWindowState>,
+    opening_bounds: Option<gpui::WindowBounds>,
 ) -> Entity<Shell> {
     init(cx);
     refresh_always_on_top_menus(cx, Some(window));
@@ -8766,6 +8770,7 @@ fn create_shell(
             default.default_fixed = true;
         }
         let mut state = WindowState::new(default.tree.borrow().current().clone());
+        state.placement.seed(opening_bounds);
         state.extension_root = default.extension_root.clone();
         if !registry.ever_opened {
             state.zoomed = default.zoomed.clone();
@@ -8809,7 +8814,7 @@ fn create_shell(
         window.window_handle(),
         saved.is_some(),
         owned_state.borrow().main,
-        explicit_state,
+        explicit_state.map(|state| state.0),
     );
     let _window = window_scope(window, cx);
     if let Some(saved) = saved {

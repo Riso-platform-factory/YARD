@@ -38,6 +38,16 @@ An extension declares GPUI actions in a namespace matching its extension name:
 gpui::actions!(my_ext, [DoSomething, Ping]);
 ```
 
+### Renaming an Action
+
+Users' `keymap.json` files name actions. To rename one, keep its former name with GPUI's `deprecated_aliases`, so their bindings keep working (see [Key Bindings](../key-bindings.md#precedence-and-validation)):
+
+```rust
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = my_ext, deprecated_aliases = ["my_ext::OldName"])]
+struct NewName;
+```
+
 ### Binding Default Keys
 
 ```rust
@@ -130,6 +140,7 @@ A section only read by code, never shown to the user, uses `ext.register_setting
 - `T::KEY` must equal the extension's name; otherwise registration is refused with an `ERROR`. Registering a duplicate section key logs an `ERROR` and retains the first registration.
 - Read the current value with `yard_settings::get::<MySettings>(cx) -> &MySettings`.
 - Observe live changes with `yard_settings::observe::<MySettings>(cx, |cx| { ... })` (returns a `gpui::Subscription`).
+- To rename a field, list its former names in `Settings::FIELD_ALIASES`, as `(former, current)` pairs: `const FIELD_ALIASES: &'static [(&'static str, &'static str)] = &[("max", "limit")];`. A field renamed twice lists both former names with its current name; a former name never points at another former name. The user's file is read under either name and renamed when the user next changes that field ([Renamed Fields](../settings.md#renamed-fields)).
 - A section can refuse a value before it is written by implementing `Settings::validate`, which returns a catalog key for the editor to show ([proxy-credentials](../development/proxy-credentials.md)).
 - Update a single field and write `settings.json` atomically with `yard_settings::write::<MySettings>(cx, "limit", serde_json::json!(20))`. `write` requires `T: Settings + serde::Serialize` and validates that the field exists in serialized `T::default()` and deserializes cleanly before writing. It returns a `gpui::Task<WriteOutcome>`: the write runs off the UI thread, and observers see the new value once it is saved (see [Settings](../settings.md#live-reload-and-programmatic-writes)).
 

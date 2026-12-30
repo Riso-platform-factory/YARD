@@ -26,6 +26,16 @@ The user changes settings inside the application, in Settings (Cmd+, on macOS, C
 - Missing fields inside a section fall back to that section's defaults.
 - Unknown top-level keys (for example, settings belonging to an extension not loaded in this build) are ignored on read and preserved when the application writes to `settings.json`.
 
+### Renamed Fields
+
+A section may rename a field and keep reading the user's file under the former name (`Settings::FIELD_ALIASES`, see [Extensions](./building/extensions.md#settings-sections)):
+
+- A value saved under a former name applies to the field under its current name. When the current name is also in the file, it wins; when several former names are, the one the section lists first wins. A field locked by a managed policy stays locked under either name.
+- Reading and reloading never write the file. The next time the user changes or resets that field in Settings, the former key is renamed in place: its position, its comments, and every other byte stay; other former names of the field are removed.
+- A wrong value under a former name is reported by the name in the file, and only that field falls back to its default; repairing it removes the key.
+- The published schema lists only current names.
+- The diagnostic log has one `WARN` per section and former name per run, `section <section> field <old> was renamed to <new>`, never the value; the lifecycle trace has a `WARN` each time the section is read.
+
 ## Validation and Fallback
 
 - If `settings.json` does not exist, every section uses its defaults.

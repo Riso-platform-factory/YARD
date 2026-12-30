@@ -110,7 +110,7 @@ Every loader below goes through `yard_migrate::load`, with `current = 1` and no 
 
 - **`session.json` embeds layout operations** without a version of their own. Its version moves with `yard_layout`'s: when `yard_layout` adds a step, the session format adds one that applies it to each embedded layer. A test pins this rule: the two formats' `current` are equal.
 - **A skipped save** is an `INFO` inside the saver's group, `save skipped {file}`, logged once, not at every debounced save.
-- **What stays as it is:** `settings.json` and `keymap.json` (written by the user, with no version), `settings.schema.json` (regenerated), `themes/`, and `data.sqlite` (it has its own migrations).
+- **What stays as it is:** `settings.json` and `keymap.json` (written by the user, with no version; a renamed settings field or action keeps its former name instead, see [Renamed Fields](../settings.md#renamed-fields) and [Key Bindings](../key-bindings.md#precedence-and-validation)), `settings.schema.json` (regenerated), `themes/`, and `data.sqlite` (it has its own migrations).
 
 ### Telling the user
 
@@ -146,7 +146,7 @@ For each file, through `yard_test`'s `TestApp` where a window is needed:
 
 ## Not in this slice
 
-- **Migrating `settings.json` and `keymap.json`**, keeping the user's comments and formatting (the MIT `jsonc-parser`, already named by `TODO(settings-ui)`). It comes with the first real rename of a setting or key.
+- **Versioned migrations of `settings.json` and `keymap.json`.** A renamed field or action is read under its former name (#186), and a settings field is renamed in the file, in place, when the user next changes it. A change that a name table cannot express (a value that changes shape, a field split in two) waits for the first one an application needs.
 - **A "Backup and Update" banner** in the settings editor, as Zed's.
 - **Migrations of an extension's own keys** in `store/<extension>.json` (`Extension::migrate_store`).
 - **`data.sqlite`,** which already migrates per extension.

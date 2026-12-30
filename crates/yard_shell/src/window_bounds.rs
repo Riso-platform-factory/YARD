@@ -42,7 +42,7 @@ pub(super) struct WindowPlacement {
 
 impl WindowPlacement {
     pub(super) fn capture(&self, window: &Window) -> WindowBounds {
-        let reported = window.inner_window_bounds();
+        let reported = window.window_bounds();
         let outer_size = window.bounds().size;
         if window.is_fullscreen() {
             let normal = match reported {

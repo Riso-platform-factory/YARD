@@ -9449,6 +9449,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tracing",

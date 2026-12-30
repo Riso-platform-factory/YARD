@@ -1628,6 +1628,14 @@ fn open_configured_window(
                         yard_shell::track_window_bounds(window, cx, file);
                     }
                     yard_shell::activate_window(window, cx);
+                    // TODO(gpui-reopen-maximized): GPUI shows a window created maximized with SW_SHOW on Windows, and X11 ignores Maximized at open (#227). Remove when GPUI shows it maximized.
+                    // https://github.com/Riso-platform-factory/YARD/issues/229
+                    if matches!(window_bounds, Some(WindowBounds::Maximized(_)))
+                        && !window.is_maximized()
+                    {
+                        tracing::debug!("requesting maximization after window activation");
+                        window.zoom_window();
+                    }
                     if request_fullscreen {
                         window.dispatch_action(Box::new(yard_shell::ToggleFullScreen), cx);
                     }

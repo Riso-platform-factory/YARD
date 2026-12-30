@@ -393,12 +393,36 @@ fn advance(tour: &mut BootedTour, duration: Duration) {
     tour.redraw();
 }
 
-fn wait_until(tour: &mut BootedTour, mut ready: impl FnMut() -> bool) {
+#[track_caller]
+fn wait_until(
+    tour: &mut BootedTour,
+    trace: &Trace,
+    condition: &str,
+    mut ready: impl FnMut() -> bool,
+) {
     // Only the loopback round trip may depend on real I/O. Bound the wait even
     // when a regression leaves a request parked forever.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !ready() {
-        assert!(std::time::Instant::now() < deadline, "tour did not settle");
+        if std::time::Instant::now() >= deadline {
+            let groups: Vec<_> = trace
+                .groups()
+                .into_iter()
+                .filter(|group| {
+                    matches!(group.name.as_str(), "image-load" | "http-request")
+                        || group.name.starts_with("images-tour")
+                })
+                .collect();
+            let lines: Vec<_> = trace
+                .lines()
+                .into_iter()
+                .filter(|line| {
+                    line.message.starts_with("images-tour")
+                        || groups.iter().any(|group| line.group == Some(group.id))
+                })
+                .collect();
+            panic!("Timed out waiting for {condition}\nGroups: {groups:#?}\nLines: {lines:#?}");
+        }
         std::thread::sleep(Duration::from_millis(5));
         tour.visual().run_until_parked();
         tour.redraw();
@@ -431,7 +455,9 @@ fn remote_uses_loopback_and_reloads_from_cache_even_after_the_server_stops() {
         assert_same_size(&initial[0], &placeholder[0]);
 
         advance(&mut tour, Duration::from_secs(1));
-        wait_until(&mut tour, || probe.waiting_cache_publications().len() == 2);
+        wait_until(&mut tour, trace, "two pending cache publications", || {
+            probe.waiting_cache_publications().len() == 2
+        });
         let cache = tour.app.paths().cache_dir();
         let root = cache.join("images/v1");
         for (staging, final_path) in probe.waiting_cache_publications() {
@@ -440,7 +466,7 @@ fn remote_uses_loopback_and_reloads_from_cache_even_after_the_server_stops() {
             assert_in_test_home(cache, &staging);
         }
         probe.resume_cache_publications();
-        wait_until(&mut tour, || {
+        wait_until(&mut tour, trace, "two rasters and three fallbacks", || {
             let [slow, good, wrong_type, too_large, redirect] = snapshots(&probe, REMOTE);
             [slow, good]
                 .iter()
@@ -497,20 +523,20 @@ fn remote_uses_loopback_and_reloads_from_cache_even_after_the_server_stops() {
             assert!(labels.iter().any(|line| line == label), "missing {label}");
         }
         click(&mut tour.visual(), RELOAD);
-        wait_until(&mut tour, || {
-            cached() >= before_reload + 2 && completed() >= before_completed + REMOTE.len()
-        });
+        wait_until(
+            &mut tour,
+            trace,
+            "online reload with two cache hits",
+            || cached() >= before_reload + 2 && completed() >= before_completed + REMOTE.len(),
+        );
 
         click(&mut tour.visual(), OFFLINE);
-        wait_until(&mut tour, || {
-            trace
-                .lines()
-                .iter()
-                .any(|line| line.message == "images-tour-server-stopped")
+        wait_until(&mut tour, trace, "Go offline to stop the server", || {
+            server_stopped(trace)
         });
         let before_offline_reload = cached();
         click(&mut tour.visual(), RELOAD);
-        wait_until(&mut tour, || {
+        wait_until(&mut tour, trace, "offline cache hits and fallback", || {
             cached() >= before_offline_reload + 2
                 && probe
                     .snapshot("images-tour-uncached")
@@ -647,7 +673,9 @@ fn remote_stops_listening_when_the_card_is_dropped() {
         tour.visual().update(|window, cx| {
             window.replace_root(cx, |_, _| EmptyView);
         });
-        wait_until(&mut tour, || server_stopped(trace));
+        wait_until(&mut tour, trace, "card drop to stop the server", || {
+            server_stopped(trace)
+        });
         assert!(TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err());
     });
 }
@@ -722,7 +750,9 @@ fn offline_returns_promptly_while_a_client_leaves_headers_incomplete() {
             started.elapsed() < Duration::from_millis(500),
             "Go offline waited for a client that had not finished its request"
         );
-        wait_until(&mut tour, || server_stopped(trace));
+        wait_until(&mut tour, trace, "shutdown with incomplete headers", || {
+            server_stopped(trace)
+        });
         assert!(TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err());
         drop(client);
     });

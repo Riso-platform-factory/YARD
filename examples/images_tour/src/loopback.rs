@@ -1,9 +1,10 @@
 use super::LANDSCAPE;
 use gpui::App;
 use std::{
+    cell::Cell,
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -27,13 +28,13 @@ const ACCEPT_INTERVAL: Duration = Duration::from_millis(5);
 pub(super) struct Server {
     address: SocketAddr,
     listener: Arc<Mutex<Option<Listener>>>,
-    worker: thread::Thread,
+    worker: Cell<Option<thread::JoinHandle<()>>>,
     transport: RemoteTransport,
 }
 
 struct Listener {
     socket: TcpListener,
-    active: Option<TcpStream>,
+    active: Vec<Weak<TcpStream>>,
 }
 
 impl Server {
@@ -54,11 +55,11 @@ impl Server {
         ensure_remote_images_for_test(cx, extension.http_client(cx), cache_root);
         let listener = Arc::new(Mutex::new(Some(Listener {
             socket,
-            active: None,
+            active: Vec::new(),
         })));
         let worker = thread::Builder::new().name("images-tour".into()).spawn({
             let listener = listener.clone();
-            move || run(&listener, address)
+            move || thread::scope(|scope| run(scope, &listener, address))
         })?;
         tracing::debug!(%address, "images-tour-server-listening");
 
@@ -114,7 +115,7 @@ impl Server {
         Ok(Self {
             address,
             listener,
-            worker: worker.thread().clone(),
+            worker: Cell::new(Some(worker)),
             transport,
         })
     }
@@ -132,16 +133,23 @@ impl Server {
     }
 
     pub(super) fn stop(&self) {
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
         // The worker only takes this lock for nonblocking accept and socket bookkeeping.
         let listener = self.listener.lock().unwrap().take();
         if let Some(Listener { socket, active }) = listener {
             drop(socket);
-            if let Some(active) = active {
-                let _ = active.shutdown(Shutdown::Both);
+            for stream in active.iter().filter_map(Weak::upgrade) {
+                // A client can finish while the listener is shutting down.
+                stream.shutdown(Shutdown::Both).ok();
             }
-            self.worker.unpark();
-            tracing::debug!(address = %self.address, "images-tour-server-stopped");
         }
+        worker.thread().unpark();
+        if worker.join().is_err() {
+            log::error!("Images tour server thread panicked");
+        }
+        tracing::debug!(address = %self.address, "images-tour-server-stopped");
     }
 }
 
@@ -151,35 +159,31 @@ impl Drop for Server {
     }
 }
 
-fn run(state: &Mutex<Option<Listener>>, address: SocketAddr) {
+fn run<'scope>(
+    scope: &'scope thread::Scope<'scope, '_>,
+    state: &Mutex<Option<Listener>>,
+    address: SocketAddr,
+) {
     loop {
         let accepted = {
             let mut state = state.lock().unwrap();
             let Some(listener) = state.as_mut() else {
                 return;
             };
-            listener.socket.accept().and_then(|(socket, _)| {
-                listener.active = Some(socket.try_clone()?);
-                Ok(socket)
+            listener.socket.accept().map(|(socket, _)| {
+                let socket = Arc::new(socket);
+                listener.active.retain(|stream| stream.strong_count() > 0);
+                listener.active.push(Arc::downgrade(&socket));
+                socket
             })
         };
         match accepted {
             Ok(socket) => {
-                if let Err(error) = serve(socket, address)
-                    && !matches!(
-                        error.kind(),
-                        io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::NotConnected
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::WouldBlock
-                    )
+                if let Err(error) = thread::Builder::new()
+                    .name("images-tour-request".into())
+                    .spawn_scoped(scope, move || serve_request(&socket, address))
                 {
-                    log::warn!("Images tour could not serve a fixture: {error}");
-                }
-                if let Some(listener) = state.lock().unwrap().as_mut() {
-                    listener.active = None;
+                    log::warn!("Images tour could not start a request thread: {error}");
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -192,6 +196,22 @@ fn run(state: &Mutex<Option<Listener>>, address: SocketAddr) {
                 return;
             }
         }
+    }
+}
+
+fn serve_request(socket: &TcpStream, address: SocketAddr) {
+    if let Err(error) = serve(socket, address)
+        && !matches!(
+            error.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock
+        )
+    {
+        log::warn!("Images tour could not serve a fixture: {error}");
     }
 }
 
@@ -211,7 +231,7 @@ fn timeout_error(error: io::Error) -> io::Error {
     error
 }
 
-fn serve(mut socket: TcpStream, address: SocketAddr) -> io::Result<()> {
+fn serve(mut socket: &TcpStream, address: SocketAddr) -> io::Result<()> {
     socket.set_nonblocking(false)?;
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut header = [0; MAX_HEADER_BYTES];
@@ -244,12 +264,12 @@ fn serve(mut socket: TcpStream, address: SocketAddr) -> io::Result<()> {
     Ok(())
 }
 
-struct Reply {
-    socket: TcpStream,
+struct Reply<'a> {
+    socket: &'a TcpStream,
     deadline: Instant,
 }
 
-impl Write for Reply {
+impl Write for Reply<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.socket
             .set_write_timeout(Some(remaining(self.deadline)?))
@@ -262,7 +282,7 @@ impl Write for Reply {
     }
 }
 
-fn respond(mut socket: Reply, address: SocketAddr, request: &str) -> io::Result<()> {
+fn respond(mut socket: Reply<'_>, address: SocketAddr, request: &str) -> io::Result<()> {
     let mut fields = request.split_ascii_whitespace();
     if fields.next() != Some("GET") {
         return Ok(());

@@ -34,19 +34,23 @@ pub(crate) fn run(rx: mpsc::Receiver<Message>, color: bool, name: &str) {
         loop {
             match message {
                 Message::Record(record) => {
+                    if let Some(file) = &mut file {
+                        report(write_record(file, &record));
+                        report(file.flush());
+                    }
                     report(writeln!(stderr, "{}", console(&record, &mut groups, color)));
-                    match (&mut file, &mut waiting) {
-                        (Some(file), _) => report(write_record(file, &record)),
-                        (None, Some(waiting)) => waiting.push(record),
-                        (None, None) => {}
+                    if let Some(waiting) = &mut waiting {
+                        waiting.push(record);
                     }
                 }
                 Message::File(opened) => {
+                    let records = waiting.take().unwrap_or_default();
                     file = opened.map(BufWriter::new);
-                    for record in waiting.take().unwrap_or_default() {
-                        if let Some(file) = &mut file {
+                    if let Some(file) = &mut file {
+                        for record in records {
                             report(write_record(file, &record));
                         }
+                        report(file.flush());
                     }
                 }
                 Message::Flush(ack) => {
@@ -54,16 +58,14 @@ pub(crate) fn run(rx: mpsc::Receiver<Message>, color: bool, name: &str) {
                         report(file.flush());
                     }
                     report(stderr.flush());
-                    let _ = ack.send(());
+                    // The caller may have timed out while the writer was blocked.
+                    ack.send(()).ok();
                 }
             }
             match rx.try_recv() {
                 Ok(next) => message = next,
                 Err(_) => break,
             }
-        }
-        if let Some(file) = &mut file {
-            report(file.flush());
         }
         report(stderr.flush());
     }
@@ -256,6 +258,138 @@ mod tests {
             .collect();
         assert_eq!(messages, ["before", "after"]);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn first_record_is_in_file_before_next_record_finishes() {
+        const CASE_ENV: &str = "YARD_TEST_WRITER_FLUSH_CASE";
+        const PATH_ENV: &str = "YARD_TEST_WRITER_FLUSH_PATH";
+        const CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+        const BLOCKER_LEN: usize = 256 * 1024;
+
+        let line = |message: &str| Record::Line {
+            t: 1,
+            group: 1,
+            level: "INFO".into(),
+            target: "test".into(),
+            message: message.into(),
+            fields: Map::new(),
+            known: None,
+        };
+
+        if let Ok(case) = std::env::var(CASE_ENV) {
+            let path = std::path::PathBuf::from(std::env::var_os(PATH_ENV).unwrap());
+            let (tx, rx) = mpsc::channel();
+            let blocker = "x".repeat(BLOCKER_LEN);
+            match case.as_str() {
+                "record" => {
+                    tx.send(Message::File(Some(File::create(&path).unwrap())))
+                        .unwrap();
+                    tx.send(Message::Record(line("first"))).unwrap();
+                    tx.send(Message::Record(line(&blocker))).unwrap();
+                }
+                "before_file" => {
+                    tx.send(Message::Record(line("before"))).unwrap();
+                    tx.send(Message::File(Some(File::create(&path).unwrap())))
+                        .unwrap();
+                    tx.send(Message::Record(line(&blocker))).unwrap();
+                }
+                other => panic!("unknown writer flush test case: {other}"),
+            }
+            let writer = std::thread::spawn(move || run(rx, false, "sample"));
+            let mut release = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut release)
+                .expect("read release signal from parent");
+            drop(tx);
+            writer.join().unwrap();
+            return;
+        }
+
+        for (case, expected) in [("record", "first"), ("before_file", "before")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lifecycle.jsonl");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "lifecycle_trace::writer::tests::first_record_is_in_file_before_next_record_finishes",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CASE_ENV, case)
+                .env(PATH_ENV, &path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let child_stdin = child.stdin.take().unwrap();
+            let child_stderr = child.stderr.take().unwrap();
+
+            // Read only a small chunk so the large second record stays blocked on stderr.
+            let (first_tx, first_rx) = mpsc::channel();
+            let stderr_reader = std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::with_capacity(256, child_stderr);
+                let mut first_line = String::new();
+                let read = std::io::BufRead::read_line(&mut reader, &mut first_line);
+                let _ = first_tx.send(read.map(|_| first_line));
+                reader
+            });
+
+            let first_line = first_rx
+                .recv_timeout(CHILD_TIMEOUT)
+                .unwrap_or_else(|_| {
+                    child.kill().ok();
+                    panic!("case {case}: writer never wrote {expected:?} to stderr");
+                })
+                .expect("read first stderr line");
+            assert!(
+                first_line.contains(expected),
+                "case {case}: expected {expected:?} on stderr, got {first_line:?}"
+            );
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let mut found = false;
+            let mut last_content = String::new();
+            while std::time::Instant::now() < deadline {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    if content.lines().any(|line| {
+                        serde_json::from_str::<Value>(line)
+                            .is_ok_and(|value| value["message"] == expected)
+                    }) {
+                        found = true;
+                        break;
+                    }
+                    last_content = content;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+
+            // Drain stderr and close stdin so the child unblocks and exits cleanly.
+            let drainer = std::thread::spawn(move || {
+                let mut reader = stderr_reader.join().unwrap();
+                let mut sink = std::io::sink();
+                let _ = std::io::copy(&mut reader, &mut sink);
+            });
+            drop(child_stdin);
+            let wait_deadline = std::time::Instant::now() + CHILD_TIMEOUT;
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() >= wait_deadline {
+                    child.kill().ok();
+                    child.wait().ok();
+                    panic!("case {case}: child did not exit within {CHILD_TIMEOUT:?}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            drainer.join().unwrap();
+            assert!(status.success(), "case {case}: child failed with {status}");
+            assert!(
+                found,
+                "case {case}: record {expected:?} was not flushed to lifecycle.jsonl while the next record was blocked on stderr (file contents: {last_content:?})"
+            );
+        }
     }
 
     #[test]

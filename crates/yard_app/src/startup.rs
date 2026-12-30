@@ -377,6 +377,7 @@ fn run_application(
             yard_log::startup_finished();
         });
     });
+    yard_log::finish();
 }
 
 /// A refusal has no shell, profile settings, extensions, or session observers.

@@ -351,10 +351,13 @@ fn keep(record: &log::Record<'_>) -> bool {
     }
 }
 
-/// Ends the run in the lifecycle trace when the process exits, after every
-/// quit handler has run: groups still open end as interrupted, then
-/// `run-end`, and both files are flushed.
 extern "C" fn at_exit() {
+    finish();
+}
+
+/// Ends the lifecycle trace once (open groups end as interrupted, then `run-end`) and waits up to
+/// two seconds for the writer to flush both files. The exit hook and [`exit`] call this.
+pub fn finish() {
     if let Some(lifecycle) = LIFECYCLE.get() {
         lifecycle.finish();
     }
@@ -620,13 +623,15 @@ pub fn open_files(logs: &Path) {
     );
 }
 
-/// Starts the shutdown phase when the app begins to quit. The run ends when
-/// the process exits, after every quit handler.
+/// Starts the shutdown phase and keeps the run open for the other quit handlers.
 pub fn init_app(cx: &mut App) {
     if let Some(lifecycle) = LIFECYCLE.get() {
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
             lifecycle.set_phase(Phase::Shutdown);
-            async {}
+            let executor = cx.background_executor().clone();
+            async move {
+                executor.spawn(async { flush() }).await;
+            }
         })
         .detach();
         tracing::debug!("quit handling registered");
@@ -646,17 +651,17 @@ pub fn startup_finished() {
 /// logs are flushed. Windows runs no `atexit` handler when a process exits
 /// this way, so without this the last lines of the trace are lost there.
 pub fn exit(code: i32) -> ! {
-    at_exit();
+    finish();
     std::process::exit(code)
 }
 
 /// Flushes diagnostics and reports whether the lifecycle writer acknowledged
-/// its queued records within 100 ms.
+/// its queued records within two seconds.
 pub(crate) fn flush() -> bool {
     zlog::flush();
     LIFECYCLE.get().is_some_and(|lifecycle| {
         let (tx, rx) = mpsc::sync_channel(0);
         lifecycle.tx.send(Message::Flush(tx)).is_ok()
-            && rx.recv_timeout(Duration::from_millis(100)).is_ok()
+            && rx.recv_timeout(Duration::from_secs(2)).is_ok()
     })
 }

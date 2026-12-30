@@ -14,9 +14,9 @@ An application initializes `yard_log` before any other engine:
 
 1. `yard_log::start(product)` installs both loggers immediately and buffers early records in memory before the logs directory is known. The lifecycle trace starts in the `app-startup` phase.
 2. `yard_log::open_files(paths.logs_dir())` opens `<Name>.log` (rotating an existing file to `<Name>.log.old`) and `lifecycle.jsonl`, then flushes buffered startup records.
-3. `yard_log::init_app(cx)` hooks GPUI's `on_app_quit` to switch the lifecycle trace to the `app-shutdown` phase.
+3. `yard_log::init_app(cx)` hooks GPUI's `on_app_quit` to switch the lifecycle trace to the `app-shutdown` phase and flush both logs off the UI thread; the run stays open for the other quit handlers.
 4. `yard_log::startup_finished()` transitions the lifecycle trace from `app-startup` to `app-running`.
-5. `yard_log::exit(code)` (and an `atexit` handler) closes any still-open trace groups as `interrupted`, writes `run-end`, and flushes the writer thread (waiting up to `100ms`).
+5. `yard_log::finish()` ends the run once: it closes any still-open trace groups as `interrupted`, writes `run-end`, and waits up to 2 s for the writer thread to write both outputs. A second call adds nothing. The application calls it when GPUI's event loop returns (Linux and Windows); `yard_log::exit(code)` and an `atexit` handler call it too, so on macOS, where the loop never returns, the process exit ends the run.
 
 ## Diagnostic Log
 
@@ -31,7 +31,7 @@ An application initializes `yard_log` before any other engine:
 The lifecycle trace is enabled in debug builds or whenever `<PREFIX>_LIFECYCLE` (for example, `YARD_LIFECYCLE`) is set and non-empty.
 
 - Default filter is `info` (an invalid filter string logs a `WARN` and falls back to `info`).
-- Output streams to `stderr` (colored on terminals) and to `<logs>/lifecycle.jsonl` via a dedicated background writer thread.
+- Output streams to `stderr` (colored on terminals) and to `<logs>/lifecycle.jsonl` via a dedicated background writer thread. The writer writes each record to the file before `stderr`, so the file is never behind what the terminal shows.
 - When the trace is disabled, any existing `lifecycle.jsonl` from a prior run is removed.
 
 ### `lifecycle.jsonl` Format

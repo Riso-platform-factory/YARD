@@ -312,24 +312,33 @@ fn messages_draws_each_severity_and_count_and_runs_the_controls() {
             .flat_map(|node| [node.label(), node.description()])
             .flatten()
             .collect();
-        for live in [Live::Polite, Live::Assertive] {
-            let node = tree
+        for (live, title, body) in [
+            (
+                Live::Polite,
+                "Review your files",
+                "Take a moment to check the files you selected and confirm that they are ready to import.",
+            ),
+            (
+                Live::Assertive,
+                "Import failed",
+                "One of the selected files could not be read.",
+            ),
+        ] {
+            let (id, node) = tree
                 .nodes
                 .iter()
-                .map(|(_, n)| n)
-                .find(|node| node.live() == Some(live))
+                .find(|(_, node)| node.live() == Some(live))
                 .expect("announced callout");
-            assert!(
-                groups.iter().any(|group| {
-                    match (group.label(), group.description(), node.label()) {
-                        (Some(title), Some(body), Some(message)) => {
-                            message.contains(title) && message.contains(body)
-                        }
-                        _ => false,
-                    }
-                }),
-                "announcement should include both the title and body"
-            );
+            let message = format!("{title}. {body}");
+            assert_eq!(node.label(), Some(message.as_str()));
+            assert_eq!(node.value(), Some(message.as_str()));
+            let group = groups
+                .iter()
+                .find(|group| group.children().contains(id))
+                .expect("announced callout group");
+            assert_eq!(group.label(), None, "title should be announced only once");
+            assert_eq!(group.description(), Some(body));
+            private.extend([title, body]);
         }
         bounds(&mut visual, "feedback-tour-first-use/button");
         bounds(&mut visual, "feedback-tour-no-results/content");

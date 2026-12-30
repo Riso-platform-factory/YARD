@@ -1,6 +1,8 @@
 use gpui::{Hsla, rgb, rgba};
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+use super::canonical_name;
 
 pub(super) type Overrides = BTreeMap<String, Hsla>;
 
@@ -11,7 +13,7 @@ pub(super) struct Customizations {
 }
 
 impl Customizations {
-    pub fn parse(raw: &Value) -> Self {
+    pub fn parse(raw: &Value, warned_aliases: &mut HashSet<String>) -> Self {
         let mut customizations = Self::default();
         let Some(entries) = raw.as_object() else {
             log::warn!("theme.color_customizations must be an object");
@@ -29,15 +31,13 @@ impl Customizations {
                 };
                 let overrides = entries
                     .iter()
-                    .filter_map(|(key, value)| {
-                        parse_entry(key, value).map(|color| (key.clone(), color))
-                    })
+                    .filter_map(|(key, value)| parse_entry(entries, key, value, warned_aliases))
                     .collect::<Overrides>();
                 if !overrides.is_empty() {
                     customizations.scoped.insert(theme.to_owned(), overrides);
                 }
-            } else if let Some(color) = parse_entry(key, value) {
-                customizations.global.insert(key.clone(), color);
+            } else if let Some((name, color)) = parse_entry(entries, key, value, warned_aliases) {
+                customizations.global.insert(name, color);
             }
         }
         customizations
@@ -51,7 +51,23 @@ impl Customizations {
     }
 }
 
-fn parse_entry(key: &str, value: &Value) -> Option<Hsla> {
+fn parse_entry(
+    scope: &Map<String, Value>,
+    key: &str,
+    value: &Value,
+    warned_aliases: &mut HashSet<String>,
+) -> Option<(String, Hsla)> {
+    let name = canonical_name(key);
+    if name != key {
+        if warned_aliases.insert(key.to_owned()) {
+            log::warn!("color customization key {key:?} was renamed to {name:?}");
+        } else {
+            tracing::debug!(key, name, "renamed color customization key");
+        }
+        if scope.contains_key(name) {
+            return None;
+        }
+    }
     let color = value
         .as_str()
         .filter(|value| value.len() != 5)
@@ -59,7 +75,7 @@ fn parse_entry(key: &str, value: &Value) -> Option<Hsla> {
     if color.is_none() {
         log::warn!("invalid color customization for {key:?}");
     }
-    color
+    color.map(|color| (name.to_owned(), color))
 }
 
 pub(crate) fn parse_hex(value: &str) -> Option<Hsla> {

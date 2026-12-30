@@ -12,6 +12,7 @@ use std::{
 };
 use theme::{Appearance, GlobalTheme};
 
+pub(crate) use builtin::canonical_name;
 pub(crate) use customizations::parse_hex;
 
 use crate::theme_catalog::{Catalog, ThemeEntry};
@@ -123,6 +124,7 @@ struct Registry {
     preference_contrast: bool,
     raw_overrides: Option<Value>,
     overrides: Customizations,
+    warned_aliases: HashSet<String>,
     warned_unknown: HashSet<String>,
     snapshot: Option<Snapshot>,
     last_miss: Cell<Option<Instant>>,
@@ -325,6 +327,7 @@ fn register_definitions(
 /// Looks up a built-in or registered color in the active snapshot.
 pub fn color(id: &str, cx: &App) -> Option<Hsla> {
     let registry = cx.try_global::<Registry>()?;
+    let id = canonical_name(id);
     let color = registry.snapshot.as_ref()?.colors.get(id).copied();
     if color.is_none() && tracing::enabled!(tracing::Level::TRACE) {
         let now = Instant::now();
@@ -421,7 +424,7 @@ pub(crate) fn apply(
     registry.preference_contrast = preference_contrast;
     let mut changed = false;
     if registry.raw_overrides.as_ref() != Some(&raw_overrides) {
-        let overrides = Customizations::parse(&raw_overrides);
+        let overrides = Customizations::parse(&raw_overrides, &mut registry.warned_aliases);
         changed = registry.overrides != overrides;
         registry.overrides = overrides;
         registry.raw_overrides = Some(raw_overrides);
@@ -595,7 +598,7 @@ fn resolve_registered(
             }
             match definition.default_for(base.theme.appearance(), high_contrast) {
                 Some(Color::Literal(color)) => break Some(color),
-                Some(Color::Token(target)) => id = target,
+                Some(Color::Token(target)) => id = canonical_name(target),
                 None => break None,
             }
         };

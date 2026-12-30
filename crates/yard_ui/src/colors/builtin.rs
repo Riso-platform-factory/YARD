@@ -10,10 +10,15 @@ pub(super) struct BuiltinColor {
 // Zed's ThemeColorField iterator omits some ThemeColors fields. Keep the
 // settings keys and both accessors together for the pinned ThemeColors struct.
 macro_rules! builtin_colors {
-    ($($field:ident),+; $optional:ident => $fallback:ident) => {
+    (@name $field:ident) => { stringify!($field) };
+    (@name $field:ident as $name:ident) => { stringify!($name) };
+    ($($field:ident $(as $name:ident)?),+; $optional:ident => $fallback:ident) => {
+        const ALIASES: &[(&str, &str)] = &[
+            $($( (stringify!($field), stringify!($name)), )?)+
+        ];
         pub(super) const BUILTIN_COLORS: &[BuiltinColor] = &[
             $(BuiltinColor {
-                name: stringify!($field),
+                name: builtin_colors!(@name $field $(as $name)?),
                 get: |colors| colors.$field,
                 set: |colors, value| colors.$field = value,
             }),+,
@@ -106,8 +111,8 @@ builtin_colors!(
     vim_visual_block_foreground,
     vim_helix_normal_foreground,
     vim_helix_select_foreground,
-    editor_foreground,
-    editor_background,
+    editor_foreground as content_foreground,
+    editor_background as content_background,
     editor_gutter_background,
     editor_subheader_background,
     editor_active_line_background,
@@ -172,3 +177,10 @@ builtin_colors!(
     version_control_conflict_marker_theirs;
     editor_code_lens_foreground => text_muted
 );
+
+pub(crate) fn canonical_name(key: &str) -> &str {
+    ALIASES
+        .iter()
+        .find_map(|&(old, new)| (key == old).then_some(new))
+        .unwrap_or(key)
+}

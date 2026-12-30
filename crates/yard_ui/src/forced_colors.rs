@@ -173,7 +173,7 @@ impl PaletteSource for WindowsColors {
 /// The system role of a YARD design token, if it has one.
 pub fn role_for(token: &str) -> Option<SystemColorRole> {
     use SystemColorRole::*;
-    Some(match token {
+    Some(match crate::colors::canonical_name(token) {
         "background"
         | "surface_background"
         | "elevated_surface_background"
@@ -189,7 +189,7 @@ pub fn role_for(token: &str) -> Option<SystemColorRole> {
         | "ghost_element_background"
         | "ghost_element_disabled"
         | "scrollbar_track_background"
-        | "editor_background"
+        | "content_background"
         | "info_background"
         | "success_background"
         | "warning_background"
@@ -197,7 +197,7 @@ pub fn role_for(token: &str) -> Option<SystemColorRole> {
         "text"
         | "text_muted"
         | "text_placeholder"
-        | "editor_foreground"
+        | "content_foreground"
         | "icon"
         | "icon_muted"
         | "icon_placeholder"

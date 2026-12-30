@@ -311,6 +311,77 @@ fn serde_valid_color_customizations_is_not_reported_invalid(cx: &mut TestAppCont
     );
 }
 
+#[gpui::test]
+fn theme_color_customizations_schema_lists_content_keys_not_legacy_names(cx: &mut TestAppContext) {
+    let f = fixture(cx, "{}");
+    f.visual.read(|cx| {
+        let schema = yard_settings::json_schema(cx);
+        let field = &schema["properties"]["theme"]["properties"]["color_customizations"];
+        let properties = field["properties"]
+            .as_object()
+            .expect("color_customizations.properties");
+        assert!(properties.contains_key("content_background"));
+        assert!(properties.contains_key("content_foreground"));
+        assert!(!properties.contains_key("editor_background"));
+        assert!(!properties.contains_key("editor_foreground"));
+
+        let scope_props = field["patternProperties"][r"^\[[\s\S]+\]$"]["properties"]
+            .as_object()
+            .expect("scoped color_customizations properties");
+        assert!(scope_props.contains_key("content_background"));
+        assert!(scope_props.contains_key("content_foreground"));
+        assert!(!scope_props.contains_key("editor_background"));
+        assert!(!scope_props.contains_key("editor_foreground"));
+        assert_eq!(field["additionalProperties"]["type"], "string");
+    });
+}
+
+#[gpui::test]
+fn legacy_editor_color_keys_remain_valid_and_editable_in_settings(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &serde_json::json!({
+            "theme": {
+                "color_customizations": {
+                    "editor_background": "#112233",
+                    "editor_foreground": "#445566"
+                }
+            }
+        })
+        .to_string(),
+    );
+    f.open();
+    click(&mut f, "settings-nav:appearance");
+    f.visual.read(|cx| {
+        assert!(
+            yard_settings::invalid_fields(cx, "theme").is_empty(),
+            "legacy editor_* keys must remain valid in theme.color_customizations"
+        );
+    });
+    assert!(
+        f.visual
+            .debug_bounds("repair-field:theme.color_customizations")
+            .is_none()
+    );
+    let tree = f.tree();
+    assert_eq!(
+        node_at(
+            &mut f,
+            &tree,
+            "settings-advanced:appearance.advanced",
+            Role::Button
+        )
+        .is_expanded(),
+        Some(true),
+        "Advanced auto-opens when color_customizations is set"
+    );
+    bounds(&mut f, "add:theme.color_customizations");
+    bounds(&mut f, "key:theme.color_customizations:editor_background");
+    bounds(&mut f, "value:theme.color_customizations:editor_background");
+    bounds(&mut f, "key:theme.color_customizations:editor_foreground");
+    bounds(&mut f, "value:theme.color_customizations:editor_foreground");
+}
+
 fn press_key(visual: &mut gpui::VisualTestContext, key: &str) {
     let os = visual.read(|cx| cx.platform_info().os);
     let keystroke = gpui::Keystroke::parse_with_os(key, os)

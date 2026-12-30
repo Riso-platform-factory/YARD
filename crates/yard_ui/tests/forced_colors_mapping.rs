@@ -46,11 +46,13 @@ const MAPPED_THEME_TOKENS: &[(&str, SystemColorRole)] = &[
     ("ghost_element_background", SystemColorRole::Window),
     ("ghost_element_disabled", SystemColorRole::Window),
     ("scrollbar_track_background", SystemColorRole::Window),
+    ("content_background", SystemColorRole::Window),
     ("editor_background", SystemColorRole::Window),
     // Text and icons on Window -> WindowText
     ("text", SystemColorRole::WindowText),
     ("text_muted", SystemColorRole::WindowText),
     ("text_placeholder", SystemColorRole::WindowText),
+    ("content_foreground", SystemColorRole::WindowText),
     ("editor_foreground", SystemColorRole::WindowText),
     ("icon", SystemColorRole::WindowText),
     ("icon_muted", SystemColorRole::WindowText),
@@ -151,6 +153,23 @@ fn role_for_maps_every_ui_token_family_to_its_contract_role() {
             "{token} has no system role and must stay unmapped"
         );
     }
+}
+
+#[test]
+fn role_for_matches_legacy_and_content_aliases() {
+    assert_eq!(role_for("editor_background"), Some(SystemColorRole::Window));
+    assert_eq!(
+        role_for("content_background"),
+        role_for("editor_background")
+    );
+    assert_eq!(
+        role_for("editor_foreground"),
+        Some(SystemColorRole::WindowText)
+    );
+    assert_eq!(
+        role_for("content_foreground"),
+        role_for("editor_foreground")
+    );
 }
 
 #[test]

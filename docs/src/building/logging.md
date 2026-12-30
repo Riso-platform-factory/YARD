@@ -30,6 +30,10 @@ An application initializes `yard_log` before any other engine:
 
 `<logs>/<Name>.running` holds the run's version and start time (`version=<version> started=<unix seconds>`), never a path. `finish()` removes it. When `open_files` finds one from an earlier run (a native crash, a kill, a panic, or a power cut), it logs one `WARN` inside `log-open`, `the previous run did not end cleanly (version=… started=…)`, and writes the current run's file. A file it cannot create or remove is one `WARN`; a file already gone at exit is not.
 
+### Copy System Information
+
+**Help ▸ Copy System Information** (`yard::CopySystemInfo`, also in the command palette) copies, for a bug report, plain English text with one fact per line: the product's name and version, `OS: ` with the system's name and version (`unknown` when it cannot be read, with one `WARN`), `Architecture: `, and `GPU: ` when GPUI reports the window's GPU (Linux and Windows; macOS reports none). It holds no host name, user name, path or environment value. It works without a window; with one, a toast says the text was copied. The product comes from `yard_shell::set_product`, which `yard_app` startup calls. The work runs in one `copy-system-info` group with a `gpu` field.
+
 ## Lifecycle Trace
 
 The lifecycle trace is enabled in debug builds or whenever `<PREFIX>_LIFECYCLE` (for example, `YARD_LIFECYCLE`) is set and non-empty.

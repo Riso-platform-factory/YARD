@@ -49,6 +49,10 @@ YARD remembers window positions, sizes, and layouts across restarts in the appli
 - **`session.json`** stores every open window in order (main window first) under `windows`. Each entry holds `bounds` (`state`, `x`, `y`, `width`, `height`), optional `display` UUID, active named `layout`, and per-layout user `layers`. Updates are debounced by `100ms` and flushed on quit. A window's bounds are recorded only while the window is active, or when none are recorded yet; a change while it is inactive is ignored, and the session keeps the last recorded bounds of each window. Closing a window removes it from the session, except the last window, which remains so it reopens on the next start.
 - **`state.json`** stores per-window component state, selected tabs, and zoom state in the same window order as `session.json`.
 
+For a maximized window, both files keep the windowed bounds it returns to when it is unmaximized, not the screen it fills. The window reopens maximized and still returns to those bounds:
+- On Linux X11, GPUI reports the screen as a maximized window's bounds and keeps no restore rectangle, so YARD keeps the last windowed bounds itself, starting from the saved ones (#234).
+- GPUI does not open a window maximized on X11 or Windows, so YARD maximizes it itself: on X11 right after the window is activated, and on Windows when the window is first shown (#229).
+
 On startup, a usable `session.json` (valid version `1` with at least one window) takes precedence over `window.json` and `layout.json`, reopening every window in order with its saved bounds, named layout, and user layers. If `session.json` is missing, unreadable, empty, or uses an unsupported version, YARD falls back to opening a single window using `window.json` and `layout.json`. If a saved display UUID is no longer connected, the window opens at the operating system's default placement.
 
 ## Overlays: Modals, Toasts, and Prompts

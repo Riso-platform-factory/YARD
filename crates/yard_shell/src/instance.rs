@@ -1151,6 +1151,7 @@ mod unix {
     /// of `uid` that no one else may write to, so no one can swap it.
     pub(super) fn private_folder(dir: &Path, uid: u32) -> Result<(), String> {
         if let Some(parent) = dir.parent() {
+            #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
             if !parent.exists() {
                 // A data folder this start makes is private whatever the
                 // umask, so a fresh install never has it group-writable.

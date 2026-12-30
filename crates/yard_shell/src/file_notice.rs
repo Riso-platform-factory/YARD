@@ -69,6 +69,12 @@ fn current_layer(cx: &App) -> Option<Entity<ToastLayer>> {
 pub fn install_keymap_notice(cx: &mut App, path: PathBuf) {
     let mut loaded = false;
     install_file_notice::<KeymapProblems>(cx, "yard_shell.keymap", move |problems| {
+        // TODO(foreground-blocking): The keymap notice checks whether the file exists. Moved off the UI thread by #223.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): keymap file check"
+        )]
         if !loaded && problems.file.is_none() {
             // A valid empty array counts as a load, a missing file does not.
             loaded = path.is_file();

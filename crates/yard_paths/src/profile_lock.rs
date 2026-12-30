@@ -119,6 +119,7 @@ fn open_lock(paths: &Paths) -> Result<File, ProfileLockError> {
 /// the single instance's socket goes under it, and this is its first writer.
 fn create_data_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
+    #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
     if !dir.exists() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]

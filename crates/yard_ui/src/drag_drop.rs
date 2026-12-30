@@ -82,6 +82,7 @@ impl FileDropTarget {
                 })
                 .detach();
             }),
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             probe: Arc::new(|path| Box::pin(async move { path.metadata() })),
             validation_timeout: VALIDATION_TIMEOUT,
             mounts: HashMap::new(),

@@ -189,6 +189,12 @@ pub fn track_window_bounds(window: &mut Window, cx: &mut App, file: PathBuf) {
     // A standalone tracker can start before its parent directory exists.
     // An ancestor that is a file precludes any saved bounds at this path,
     // but the write should still be retried if the obstruction is removed.
+    // TODO(foreground-blocking): Tracking window bounds reads file metadata. Moved off the UI thread by #223.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): window bounds path check"
+    )]
     if !saved_file_checked(cx, &file)
         && !file
             .symlink_metadata()

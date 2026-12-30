@@ -49,6 +49,12 @@ const ZIPINFO: &str = "/usr/bin/zipinfo";
 pub fn running_bundle() -> Result<PathBuf, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("the running executable is unknown: {error}"))?;
+    // TODO(foreground-blocking): The updater resolves the running executable path. Moved off the UI thread by #223.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): bundle lookup"
+    )]
     let executable = executable.canonicalize().unwrap_or(executable);
     let not_in_bundle = || {
         format!(

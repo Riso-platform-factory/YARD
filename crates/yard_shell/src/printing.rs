@@ -492,6 +492,7 @@ async fn choose_target(
     });
     let directory = cx
         .background_spawn(async move {
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             resolver
                 .map_or_else(std::env::home_dir, |resolver| resolver.resolve())
                 .filter(|path| {

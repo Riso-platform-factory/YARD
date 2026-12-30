@@ -20,6 +20,12 @@ const ALREADY_REGISTERED: isize = 12;
 impl SystemBackend {
     pub(super) fn operate(&self, enabled: Option<bool>) -> Operation {
         let exe = std::env::current_exe().map_err(OperationError::io)?;
+        // TODO(foreground-blocking): Autostart resolves the executable path. Moved off the UI thread by #223.
+        // https://github.com/Riso-platform-factory/YARD/issues/223
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "TODO(foreground-blocking): autostart executable lookup"
+        )]
         let exe = exe.canonicalize().map_err(OperationError::io)?;
         if !in_app_bundle(&exe)
             || !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(

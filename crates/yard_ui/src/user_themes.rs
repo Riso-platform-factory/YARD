@@ -55,6 +55,10 @@ impl Disk {
         self.reads
             .entry(key)
             .or_insert_with_key(|key| {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "scoped worker or background executor"
+                )]
                 let path = key.path.canonicalize().map_err(|error| {
                     if key.include {
                         format!("VS Code theme include cannot be resolved: {error}")
@@ -254,10 +258,18 @@ fn list_files(dir: &Path) -> io::Result<(PathBuf, BTreeSet<PathBuf>)> {
         reason = "scoped worker or background executor"
     )]
     let entries = fs::read_dir(dir)?;
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "scoped worker or background executor"
+    )]
     let root = dir.canonicalize()?;
     let files = entries
         .map(|entry| {
             let path = entry?.path();
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "scoped worker or background executor"
+            )]
             Ok(
                 (path.extension().is_some_and(|ext| ext == "json") && !path.is_dir())
                     .then_some(path),

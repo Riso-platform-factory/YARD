@@ -192,6 +192,7 @@ impl Cache {
 }
 
 fn open_regular(path: &Path) -> io::Result<File> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     if !path.symlink_metadata()?.is_file() {
         return Err(invalid());
     }
@@ -200,6 +201,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
 }
 
 fn touch_entry(path: &Path, time: SystemTime) -> io::Result<()> {
+    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
     if !path.symlink_metadata()?.is_file() {
         return Err(invalid());
     }

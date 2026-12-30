@@ -74,6 +74,10 @@ pub fn desktop_source_for_tests(
 
 #[cfg(target_os = "linux")]
 pub(super) fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Tokio blocking pool for proxy discovery"
+    )]
     desktop_source(
         &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
         std::path::Path::new("/.flatpak-info").exists(),

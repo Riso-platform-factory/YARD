@@ -111,6 +111,12 @@ pub fn start_with_flatpak_marker(
     client: Arc<dyn HttpClient>,
     flatpak_marker: &std::path::Path,
 ) {
+    // TODO(foreground-blocking): The updater checks for a Flatpak marker. Moved off the UI thread by #223.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): Flatpak marker check"
+    )]
     if flatpak_marker.exists() {
         tracing::info_span!("update-check", current = product.version).in_scope(|| {
             tracing::debug!("skipped update check inside Flatpak");

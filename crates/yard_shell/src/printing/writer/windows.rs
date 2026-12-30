@@ -62,6 +62,7 @@ fn open_directory(path: &Path) -> io::Result<File> {
 
 impl Directory {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
+        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
         let canonical = path.canonicalize()?;
         let file = open_directory(&canonical)?;
         Ok(Self {

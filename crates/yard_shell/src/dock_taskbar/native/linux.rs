@@ -344,6 +344,12 @@ fn desktop_file_installed(desktop_id: &str) -> bool {
     let dirs = env::var_os("XDG_DATA_DIRS")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    // TODO(foreground-blocking): The launcher checks for an installed desktop entry. Moved off the UI thread by #223.
+    // https://github.com/Riso-platform-factory/YARD/issues/223
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "TODO(foreground-blocking): desktop entry lookup"
+    )]
     home.into_iter()
         .chain(env::split_paths(&dirs))
         .filter(|path| path.is_absolute())

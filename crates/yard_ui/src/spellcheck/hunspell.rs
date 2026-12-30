@@ -117,6 +117,7 @@ impl Native {
                     let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
                         continue;
                     };
+                    #[allow(clippy::disallowed_methods, reason = "yard-spellcheck worker")]
                     if plain_tag(name) && path.is_file() && path.with_extension("dic").is_file() {
                         pairs.entry(name.to_owned()).or_insert(path);
                     }

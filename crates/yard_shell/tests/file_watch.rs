@@ -2280,16 +2280,12 @@ async fn retrying_watches_do_not_double_count_the_folder_limit(cx: &mut TestAppC
     });
     wait_until_all_ready(&mut app, &held, WAIT);
 
-    // Let the failing watch retry at least 3 times (4 total watch_folder calls).
-    for _ in 0..16 {
-        if backend.watch_count(&retry_dir) >= 4 {
-            break;
-        }
-        clock.advance(Duration::from_secs(5));
+    for (delay, expected) in [(5, 2), (10, 3), (20, 4)] {
+        clock.wait_for_polled_sleep(WAIT);
+        clock.advance(Duration::from_secs(delay));
+        backend.wait_for_watch_count(&retry_dir, expected, WAIT);
         app.run_until_parked();
-        thread::sleep(Duration::from_millis(5));
     }
-    backend.wait_for_watch_count(&retry_dir, 4, WAIT);
     assert!(retry_batches.borrow().is_empty());
 
     // A 256th distinct folder must still succeed (no double counting across retries).
@@ -2314,14 +2310,9 @@ async fn retrying_watches_do_not_double_count_the_folder_limit(cx: &mut TestAppC
 
     // Recovery does not add a second reservation either.
     backend.clear_watch_result(&retry_dir);
-    for _ in 0..16 {
-        if backend.is_watching(&retry_dir) {
-            break;
-        }
-        clock.advance(Duration::from_secs(5));
-        app.run_until_parked();
-        thread::sleep(Duration::from_millis(5));
-    }
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(40));
+    backend.wait_for_watch_count(&retry_dir, 5, WAIT);
     wait_until(&mut app, WAIT, || retry_batches.borrow().len() == 1);
     assert_eq!(retry_batches.borrow()[0].1, vec![FileWatchEvent::Rescan]);
     assert!(backend.is_watching(&retry_dir));

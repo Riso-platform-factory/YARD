@@ -38,12 +38,13 @@ let items = ext.read_data(cx, |db| {
     - `AUTOINCREMENT`, and `ANALYZE` of its own table.
     - Views and triggers over its own tables.
     - The table-valued functions `json_each` and `json_tree`.
+    - Full-text search: an `fts5` virtual table named `"<extension>.<name>"` in `main`, with `MATCH`, `bm25`, `highlight`, and `snippet`. Its `content=` is empty (contentless) or names one of the extension's own tables, kept in sync by the extension's own triggers. Its shadow tables (`_data`, `_idx`, `_content`, `_docsize`, `_config`) can be read by the extension but change only through the virtual table, and dropping it in a later migration drops them. `PRAGMA main.data_version`, which FTS5 reads itself, is allowed: it shows only that the file changed.
   - **Refused**, each as a statement on a table the extension does not own:
     - a view, trigger, or foreign key (`REFERENCES`) that names another extension's table or `"yard.migrations"`;
     - direct writes to `sqlite_master`;
-    - virtual tables, FTS5 among them;
+    - an `fts5` table in `temp`, under another extension's name, or whose `content=` names another extension's table or `"yard.migrations"`; every other virtual table module (`fts3`, `fts4`, `fts5vocab`, `rtree`, `dbstat`);
     - `dbstat` and the `pragma_*` functions;
-    - `ATTACH`, `PRAGMA`, `VACUUM`, and transaction statements;
+    - `ATTACH`, `PRAGMA` (other than `main.data_version`), `VACUUM`, and transaction statements;
     - `load_extension`;
     - `changes()` and `total_changes()`, which would show another extension's activity on the shared connection.
   - `last_insert_rowid` starts at `0` in every request.

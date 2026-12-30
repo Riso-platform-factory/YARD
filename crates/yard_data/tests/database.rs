@@ -1112,16 +1112,33 @@ fn own_table_sql_allowed_and_unsafe_features_refused() {
         .unwrap();
     assert_eq!(tree_value, 1);
 
-    // Virtual tables (FTS5), `dbstat`, and `pragma_*` functions remain refused.
-    let fts5 = db
+    // Owned FTS5 virtual tables work; other virtual table modules, `dbstat`, and `pragma_*` functions remain refused.
+    db.write("a", |tx| {
+        tx.execute(r#"CREATE VIRTUAL TABLE "a.f" USING fts5(x)"#, [])?;
+        tx.execute(r#"INSERT INTO "a.f" (x) VALUES (?1)"#, ["hello yard"])?;
+        Ok(())
+    })
+    .wait()
+    .unwrap();
+    let matched: String = db
+        .read("a", |conn| {
+            conn.query_row(r#"SELECT x FROM "a.f" WHERE "a.f" MATCH 'yard'"#, [], |r| {
+                r.get(0)
+            })
+        })
+        .wait()
+        .unwrap();
+    assert_eq!(matched, "hello yard");
+
+    let fts4 = db
         .write("a", |tx| {
-            tx.execute(r#"CREATE VIRTUAL TABLE "a.f" USING fts5(x)"#, [])?;
+            tx.execute(r#"CREATE VIRTUAL TABLE "a.f4" USING fts4(x)"#, [])?;
             Ok(())
         })
         .wait();
     assert!(
-        matches!(fts5, Err(DataError::Sql(_))),
-        "FTS5 virtual table must be refused, got {fts5:?}"
+        fts4.as_ref().is_err_and(is_auth_error),
+        "non-fts5 virtual tables must remain refused, got {fts4:?}"
     );
 
     let dbstat = db

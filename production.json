@@ -64,9 +64,9 @@
   },
   "yard_data/database": {
     "files": {
-      "crates/yard_data/src/database.rs": "a22b62ac66ad9fc1"
+      "crates/yard_data/src/database.rs": "2c964018fb131653"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2026-12-30"
   },
   "yard_http/client": {
     "files": {

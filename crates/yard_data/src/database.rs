@@ -86,7 +86,11 @@ impl Db<'_> {
             Ok(_) if direct_statistics_delete => Err(refuse(self.extension, "database")),
             // SQLite reports a function denial as SQLITE_ERROR during preparation.
             Err(_) if function_refused => Err(authorization_error()),
-            Err(ref error) if schema_write_error(error) => Err(refuse(self.extension, "database")),
+            // Defensive mode can reject a shadow-table write before the authorizer runs.
+            Err(error) => match denied_write_owner(self.extension, &error) {
+                Some(owner) => Err(refuse(self.extension, owner)),
+                None => Err(error),
+            },
             result => result,
         }
     }
@@ -1265,10 +1269,11 @@ fn run_extension<T>(
             .as_ref()
             .is_none_or(|snapshot| snapshot.versions != versions)
         {
+            let objects = schema_objects(connection).map_err(sql_error)?;
             *cache = Some(SchemaSnapshot {
                 versions,
-                objects: schema_objects(connection).map_err(sql_error)?,
-                blocked: blocked_tables(connection).map_err(sql_error)?,
+                blocked: blocked_tables(connection, &objects).map_err(sql_error)?,
+                objects,
             });
             tracing::debug!("schema snapshot rebuilt");
         }
@@ -1319,6 +1324,7 @@ fn denied_owner<'a>(
         AlterTable { .. }
         | Analyze { .. }
         | DropTable { .. }
+        | DropVtable { .. }
         | DropTempTable { .. }
         | DropIndex { .. }
         | DropTempIndex { .. } => {
@@ -1339,6 +1345,25 @@ fn denied_owner<'a>(
             Some("database")
         }
         Function { .. } => None,
+        // FTS5 reads this internally, and it exposes only a change counter.
+        Pragma {
+            pragma_name,
+            pragma_value: None,
+        } if pragma_name.eq_ignore_ascii_case("data_version")
+            && matches!(context.database_name, None | Some("main")) =>
+        {
+            None
+        }
+        CreateVtable {
+            table_name,
+            module_name,
+        }
+        | DropVtable {
+            table_name,
+            module_name,
+        } if context.database_name == Some("main") && module_name.eq_ignore_ascii_case("fts5") => {
+            unowned_object(extension, table_name)
+        }
         CreateIndex {
             index_name,
             table_name,
@@ -1451,13 +1476,39 @@ fn is_blocked_table(access: &Access, database: Option<&str>, table: &str) -> boo
             .contains(&(database.unwrap_or("main").to_owned(), table.to_owned()))
 }
 
-fn blocked_tables(connection: &Connection) -> rusqlite::Result<HashSet<(String, String)>> {
+fn blocked_tables(
+    connection: &Connection,
+    objects: &[SchemaObject],
+) -> rusqlite::Result<HashSet<(String, String)>> {
+    let fts5: HashSet<_> = objects
+        .iter()
+        .filter(|object| {
+            object.database == "main"
+                && object.kind == "table"
+                && object.name.contains('.')
+                && object.fts5_content().is_some()
+        })
+        .map(|object| object.name.as_str())
+        .collect();
     connection
         .prepare(
-            "SELECT schema, name FROM pragma_table_list
+            "SELECT schema, name, type FROM pragma_table_list
              WHERE type IN ('virtual', 'shadow') OR lower(name) IN ('json_each', 'json_tree')",
         )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([], |row| {
+            let database: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let kind: String = row.get(2)?;
+            // SQLite marks shadow tables by their module-specific suffix.
+            let parent = match kind.as_str() {
+                "virtual" => Some(name.as_str()),
+                "shadow" => name.rsplit_once('_').map(|(parent, _)| parent),
+                _ => None,
+            };
+            let allowed = database == "main" && parent.is_some_and(|table| fts5.contains(table));
+            Ok((!allowed).then_some((database, name)))
+        })?
+        .filter_map(Result::transpose)
         .collect()
 }
 
@@ -1486,6 +1537,28 @@ struct SchemaObject {
 }
 
 impl SchemaObject {
+    // sqlite_schema normalizes the prefix and omits the schema qualifier and
+    // IF NOT EXISTS. FTS5 has already validated the arguments at this point.
+    fn fts5_content(&self) -> Option<String> {
+        let sql = self.sql.as_ref()?.strip_prefix("CREATE VIRTUAL TABLE ")?;
+        let tokens = sql_tokens(sql);
+        let [_, _, module, "(", args @ .., ")"] = tokens.as_slice() else {
+            return None;
+        };
+        if !unquote_sql_word(module).eq_ignore_ascii_case("fts5") {
+            return None;
+        }
+        for arg in args.split(|token| *token == ",") {
+            // FTS5 accepts any nonempty prefix of the option name.
+            if let [key, "=", value, ..] = arg
+                && "content".starts_with(&key.to_ascii_lowercase())
+            {
+                return Some(unquote_sql_word(value));
+            }
+        }
+        Some(String::new())
+    }
+
     fn unowned_by(&self, extension: &str) -> bool {
         let name = if self.kind == "index" && self.name.starts_with("sqlite_autoindex_") {
             &self.table
@@ -1494,6 +1567,18 @@ impl SchemaObject {
         };
         unowned_object(extension, name).is_some()
     }
+}
+
+fn unquote_sql_word(word: &str) -> String {
+    if let Some(inner) = word.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.to_owned();
+    }
+    for quote in ["'", "\"", "`"] {
+        if let Some(inner) = word.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)) {
+            return inner.replace(&quote.repeat(2), quote);
+        }
+    }
+    word.to_owned()
 }
 
 fn schema_objects(connection: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
@@ -1546,7 +1631,8 @@ fn schema_violation(
         let parents = foreign_keys.query_map((&table.name, &table.database), |row| {
             row.get::<_, String>(0)
         })?;
-        for parent in parents {
+        let content = table.fts5_content().filter(|name| !name.is_empty());
+        for parent in parents.chain(content.map(Ok)) {
             let parent = parent?;
             let resolved = after.iter().find(|object| {
                 object.database == table.database
@@ -1602,28 +1688,31 @@ fn trigger_update_assignments(
         .join(", "))
 }
 
-fn is_view_without_trigger(target: &SchemaObject, error: &rusqlite::Error) -> bool {
-    if target.kind != "view" {
-        return false;
-    }
-    let message = match error {
+fn sql_error_message(error: &rusqlite::Error) -> Option<&str> {
+    match error {
         rusqlite::Error::SqlInputError { msg, .. }
-        | rusqlite::Error::SqliteFailure(_, Some(msg)) => msg,
-        _ => return false,
-    };
-    message == &format!("cannot modify {} because it is a view", target.name)
+        | rusqlite::Error::SqliteFailure(_, Some(msg)) => Some(msg),
+        _ => None,
+    }
 }
 
-fn schema_write_error(error: &rusqlite::Error) -> bool {
-    let message = match error {
-        rusqlite::Error::SqlInputError { msg, .. }
-        | rusqlite::Error::SqliteFailure(_, Some(msg)) => msg,
-        _ => return false,
-    };
-    message
-        .strip_prefix("table ")
-        .and_then(|name| name.strip_suffix(" may not be modified"))
-        .is_some_and(is_schema_table)
+fn is_view_without_trigger(target: &SchemaObject, error: &rusqlite::Error) -> bool {
+    target.kind == "view"
+        && sql_error_message(error).is_some_and(|message| {
+            message == format!("cannot modify {} because it is a view", target.name)
+        })
+}
+
+fn denied_write_owner<'a>(extension: &str, error: &'a rusqlite::Error) -> Option<&'a str> {
+    let table = sql_error_message(error)?.strip_prefix("table ")?;
+    let name = table
+        .strip_suffix(" may not be modified")
+        .or_else(|| table.strip_suffix(" may not be altered"))?;
+    if is_schema_table(name) {
+        Some("database")
+    } else {
+        unowned_object(extension, name)
+    }
 }
 
 fn authorization_error() -> rusqlite::Error {

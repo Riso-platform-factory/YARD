@@ -46,8 +46,8 @@ Each VS Code id sets the YARD built-in key (#41) on the right. Where a line give
 | `icon.foreground` | `icon` |
 | `textLink.foreground` | `text_accent` |
 | `textLink.activeForeground` | `link_text_hover` |
-| `editor.background` | `background`, `editor_background` |
-| `editor.foreground` | `editor_foreground`, and `text` when `foreground` is absent |
+| `editor.background` | `background`, `content_background` |
+| `editor.foreground` | `content_foreground`, and `text` when `foreground` is absent |
 | `sideBar.background` (else `panel.background`) | `panel_background` |
 | `panel.background` | `surface_background` |
 | `dropdown.background` (else `quickInput.background`) | `elevated_surface_background` |

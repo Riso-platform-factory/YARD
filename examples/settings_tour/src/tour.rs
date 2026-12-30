@@ -29,6 +29,7 @@ impl Default for TourSettings {
 
 impl Settings for TourSettings {
     const KEY: &'static str = "settings_tour";
+    const FIELD_ALIASES: &'static [(&'static str, &'static str)] = &[("text_size", "size")];
 }
 
 pub fn init(cx: &mut App, ext: &yard_shell::Extension) {

@@ -97,6 +97,26 @@ The tour declares its section with `ext.register_settings`, whose key must be th
 | Make the folder read-only (`chmod 555 config`), break the file by hand first, then **Reset file** and **Confirm reset** (macOS and Linux) | `Could not reset settings.json.` The file is unchanged, no backup is left, focus stays on **Reset file**, and one `WARN` `the settings file could not be reset: …`. Restore the folder with `chmod 755 config`. |
 | Choose Tiếng Việt as the language in Settings, then click **Break settings.json** | The app stays in Vietnamese (a broken file keeps the values in use), and the toast and the warning are in Vietnamese: `settings.json có lỗi ở dòng 2, cột 8. …`. |
 
+## Feature 7: renamed-field
+
+`size` was once called `text_size`: the tour's section lists `("text_size", "size")` in `Settings::FIELD_ALIASES` ([Renamed Fields](../../docs/src/settings.md#renamed-fields)). Use a fresh home each time, for example `YARD_HOME=.temp/yard-settings-renamed`, and write `config/settings.json` under it before you start:
+
+```jsonc
+{
+  "settings_tour": {
+    // the size of the card's text
+    "text_size": 20,
+    "greeting": "hi"
+  }
+}
+```
+
+| Command and action | What to look for |
+|---|---|
+| `SETTINGS_TOUR=write cargo run dev` | `greeting: hi`, `size: 20`. The file is unchanged. One `WARN` `section settings_tour field text_size was renamed to size` in the diagnostic log, and a `WARN` `deprecated settings field` inside `settings-register{section=settings_tour}` in the trace; no line shows `20`. |
+| Click `size +1` | `size: 21`. In the file, `"text_size": 20` became `"size": 21` on the same line; the comment above it and `greeting` are kept. |
+| Add `"text_size": 5` back to the section by hand, beside `"size": 21` | The card keeps `size: 21`: the current name wins. The trace has the `WARN` again; the diagnostic log has no second one. |
+
 ## Theme feature 6: user-themes
 
 The tour carries Zed's Ayu theme file in `fixtures/ayu.json`, with its license and `NOTICE`, for the user to copy into the themes folder.

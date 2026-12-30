@@ -38,7 +38,10 @@ impl Semantics {
     }
 
     fn write(&self, node: &mut Node) {
-        node.set_label(self.label.as_ref());
+        // A live group's child already announces the title.
+        if self.role != Role::Group || self.live.is_none() {
+            node.set_label(self.label.as_ref());
+        }
         if self.role == Role::Label {
             // Native static text also exposes its text as the value.
             node.set_value(self.label.as_ref());

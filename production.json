@@ -719,12 +719,12 @@
   },
   "yard_ui/feedback": {
     "files": {
-      "crates/yard_ui/src/feedback.rs": "169e489028780b39",
+      "crates/yard_ui/src/feedback.rs": "e1dfb0e527bc7d64",
       "crates/yard_ui/src/feedback/debug.rs": "698fbc53cc932eaf",
       "crates/yard_ui/src/feedback/messages.rs": "788be69e22f96381",
       "crates/yard_ui/src/feedback/progress.rs": "dc9811f1d09482a2"
     },
-    "promoted": "2026-12-28"
+    "promoted": "2026-12-29"
   },
   "yard_ui/forced_colors": {
     "files": {

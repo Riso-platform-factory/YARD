@@ -1,7 +1,7 @@
 use gpui::{
     Bounds, Context, IntoElement, ParentElement, Pixels, Render, Role, Styled, TestAppContext,
     VisualTestContext, Window,
-    accesskit::{Action, Live, Node, TreeUpdate},
+    accesskit::{Action, Live, Node, NodeId, TreeUpdate},
     div, px, size,
 };
 use std::{cell::Cell, rc::Rc};
@@ -43,6 +43,24 @@ fn named<'a>(tree: &'a TreeUpdate, label: &str) -> &'a Node {
         .find(|(_, n)| n.label() == Some(label))
         .unwrap_or_else(|| panic!("missing accessible node {label:?}"))
         .1
+}
+
+fn parent_of(tree: &TreeUpdate, child_id: NodeId) -> &Node {
+    &tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.children().contains(&child_id))
+        .unwrap_or_else(|| panic!("missing parent for accessible node {child_id:?}"))
+        .1
+}
+
+fn has_live_child(tree: &TreeUpdate, node: &Node) -> bool {
+    node.children().iter().any(|child_id| {
+        tree.nodes
+            .iter()
+            .find(|(id, _)| id == child_id)
+            .is_some_and(|(_, child)| child.live().unwrap_or(Live::Off) != Live::Off)
+    })
 }
 
 fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
@@ -101,12 +119,30 @@ fn callout_uses_theme_status_triplets_and_explicit_live_modes(cx: &mut TestAppCo
     assert_eq!(info.role(), Role::Group);
     assert_eq!(info.description(), Some(BODY));
     assert_eq!(info.live().unwrap_or(Live::Off), Live::Off);
-    assert_eq!(
-        named(&tree, "Import completed").live().unwrap_or(Live::Off),
-        Live::Off
-    );
-    for title in ["Import delayed", "Import failed"] {
-        assert_eq!(named(&tree, title).role(), Role::Group);
+    assert!(!has_live_child(&tree, info));
+    let success = named(&tree, "Import completed");
+    assert_eq!(success.role(), Role::Group);
+    assert_eq!(success.live().unwrap_or(Live::Off), Live::Off);
+    assert!(!has_live_child(&tree, success));
+    for (title, mode, live_role) in [
+        ("Import delayed", Live::Polite, Role::Status),
+        ("Import failed", Live::Assertive, Role::Alert),
+    ] {
+        let (live_id, live) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.live() == Some(mode) && node.label() == Some(title))
+            .map(|(id, node)| (*id, node))
+            .unwrap_or_else(|| panic!("missing {mode:?} live node {title:?}"));
+        assert_eq!(live.role(), live_role);
+        assert_eq!(live.value(), Some(title));
+        let group = parent_of(&tree, live_id);
+        assert_eq!(group.role(), Role::Group);
+        assert!(
+            group.label().is_none_or(|label| !label.contains(title)),
+            "{mode:?} callout group label {:?} must not repeat title {title:?}",
+            group.label()
+        );
     }
     visual.update(|w, cx| {
         let theme = cx.theme();
@@ -185,33 +221,56 @@ fn callout_live_names_include_the_body_and_follow_body_changes(cx: &mut TestAppC
         draw(&mut visual, 16.);
         let tree = snapshot(&mut visual);
         let quiet = named(&tree, "Import details");
+        assert_eq!(quiet.role(), Role::Group);
         assert_eq!(quiet.description(), Some(text));
         assert_eq!(quiet.live().unwrap_or(Live::Off), Live::Off);
-        let mut names: Vec<_> = tree
+        assert!(!has_live_child(&tree, quiet));
+        let mut live_nodes: Vec<_> = tree
             .nodes
             .iter()
-            .filter_map(|(_, node)| match node.live() {
-                Some(mode @ (Live::Polite | Live::Assertive)) => {
-                    Some((mode, node.label().unwrap_or_default().to_owned()))
-                }
+            .filter_map(|(id, node)| match node.live() {
+                Some(mode @ (Live::Polite | Live::Assertive)) => Some((
+                    *id,
+                    mode,
+                    node.role(),
+                    node.label().unwrap_or_default().to_owned(),
+                    node.value().unwrap_or_default().to_owned(),
+                )),
                 _ => None,
             })
             .collect();
-        names.sort_by_key(|(mode, _)| *mode == Live::Assertive);
-        assert_eq!(names.len(), 2, "only the two opted-in callouts announce");
-        announcements.push(names);
-    }
-    for (names, body) in announcements.iter().zip(bodies) {
-        for ((mode, name), (expected_mode, title)) in names.iter().zip([
-            (Live::Polite, "Import delayed"),
-            (Live::Assertive, "Import failed"),
-        ]) {
+        live_nodes.sort_by_key(|(_, mode, _, _, _)| *mode == Live::Assertive);
+        assert_eq!(
+            live_nodes.len(),
+            2,
+            "only the two opted-in callouts announce"
+        );
+        for ((id, mode, role, label, value), (expected_mode, expected_role, title)) in
+            live_nodes.iter().zip([
+                (Live::Polite, Role::Status, "Import delayed"),
+                (Live::Assertive, Role::Alert, "Import failed"),
+            ])
+        {
+            let expected = format!("{title}. {text}");
             assert_eq!(*mode, expected_mode);
+            assert_eq!(*role, expected_role);
+            assert_eq!(label, &expected);
+            assert_eq!(value, &expected);
+            assert_eq!(named(&tree, &expected).value(), Some(expected.as_str()));
+            let group = parent_of(&tree, *id);
+            assert_eq!(group.role(), Role::Group);
             assert!(
-                name.contains(title) && name.contains(body),
-                "{mode:?} live name {name:?} must include {title:?} and {body:?}",
+                group.label().is_none_or(|l| !l.contains(title)),
+                "{mode:?} callout group label {:?} must not repeat title {title:?}",
+                group.label()
             );
         }
+        announcements.push(
+            live_nodes
+                .into_iter()
+                .map(|(_, mode, _, label, value)| (mode, label, value))
+                .collect::<Vec<_>>(),
+        );
     }
     assert_ne!(announcements[0], announcements[1]);
 }

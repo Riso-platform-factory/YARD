@@ -27,6 +27,7 @@ const VARIABLE: &str = "DOCUMENTS_TOUR";
 const NEED_HOME: &str = "Set YARD_HOME to a temporary directory.";
 const DATA_EXTENSION: &str = "ext-documents_tour";
 const SAMPLES: &str = "document-samples";
+const WATCH_SAMPLES: &str = "document-watch-samples";
 
 struct Peer(Extension);
 impl Global for Peer {}
@@ -370,6 +371,8 @@ enum Action {
     Delete,
     Recreate,
     Rename,
+    RemoveFolder,
+    MakeFolder,
     Close,
     UseData,
     WriteMarker,
@@ -391,6 +394,8 @@ impl Action {
             Self::Delete => ("documents-tour-watch-delete", "Delete"),
             Self::Recreate => ("documents-tour-watch-recreate", "Recreate"),
             Self::Rename => ("documents-tour-watch-rename", "Rename"),
+            Self::RemoveFolder => ("documents-tour-watch-remove-folder", "Remove the folder"),
+            Self::MakeFolder => ("documents-tour-watch-make-folder", "Make the folder again"),
             Self::Close => ("documents-tour-close-card", "Close the card"),
             Self::UseData => ("documents-tour-use-data-dir", "Use the data folder"),
             Self::WriteMarker => ("documents-tour-write-marker", "Write a marker"),
@@ -551,7 +556,7 @@ impl Tour {
         prepare: bool,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let folder = home.join(SAMPLES);
+        let folder = home.join(WATCH_SAMPLES);
         let path = folder.join("watched.note");
         let prepared = if prepare {
             ensure_directory(&folder).and_then(|()| create_fixture(&path, "Watch this note"))
@@ -605,9 +610,13 @@ impl Tour {
     }
 
     fn mutate_note(&mut self, home: &Path, action: Action) -> io::Result<()> {
-        let folder = home.join(SAMPLES);
+        let folder = home.join(WATCH_SAMPLES);
         let path = folder.join("watched.note");
         let result = (|| {
+            if matches!(action, Action::MakeFolder) {
+                ensure_directory(&folder)?;
+                return create_fixture(&path, "Note in a new folder");
+            }
             existing_directory(&folder)?;
             match action {
                 Action::Change => {
@@ -634,6 +643,7 @@ impl Tour {
                 Action::Delete => fs::remove_file(path),
                 Action::Recreate => create_fixture(&path, "Recreated note"),
                 Action::Rename => fs::rename(path, folder.join("renamed.note")),
+                Action::RemoveFolder => fs::remove_dir_all(folder),
                 _ => unreachable!("watch mutation"),
             }
         })();
@@ -732,6 +742,8 @@ impl Tour {
                         | Action::Delete
                         | Action::Recreate
                         | Action::Rename
+                        | Action::RemoveFolder
+                        | Action::MakeFolder
                 )
             ) && self.home.is_some();
             let tour = cx.weak_entity();
@@ -811,7 +823,18 @@ impl Render for Tour {
                     group(
                         1,
                         "Watched note fixtures",
-                        self.buttons(&[Change, Replace, Delete, Recreate, Rename], cx),
+                        self.buttons(
+                            &[
+                                Change,
+                                Replace,
+                                Delete,
+                                Recreate,
+                                Rename,
+                                RemoveFolder,
+                                MakeFolder,
+                            ],
+                            cx,
+                        ),
                         &self.fixture_status,
                         cx,
                     ),

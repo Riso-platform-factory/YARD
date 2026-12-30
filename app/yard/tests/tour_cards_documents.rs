@@ -36,6 +36,8 @@
 //!     - `documents-tour-watch-change` ("Change")
 //!     - `documents-tour-watch-replace` ("Replace (atomic save)")
 //!     - `documents-tour-watch-rename` ("Rename")
+//!     - `documents-tour-watch-remove-folder` ("Remove the folder")
+//!     - `documents-tour-watch-make-folder` ("Make the folder again")
 //!     - `documents-tour-watch-delete` ("Delete")
 //!     - `documents-tour-watch-recreate` ("Recreate")
 //!     - `documents-tour-close-card` ("Close the card")
@@ -91,6 +93,10 @@ const WATCH_POLLING: (&str, &str) = ("documents-tour-watch-polling", "Watch by p
 const WATCH_CHANGE: (&str, &str) = ("documents-tour-watch-change", "Change");
 const WATCH_REPLACE: (&str, &str) = ("documents-tour-watch-replace", "Replace (atomic save)");
 const WATCH_RENAME: (&str, &str) = ("documents-tour-watch-rename", "Rename");
+const WATCH_REMOVE_FOLDER: (&str, &str) =
+    ("documents-tour-watch-remove-folder", "Remove the folder");
+const WATCH_MAKE_FOLDER: (&str, &str) =
+    ("documents-tour-watch-make-folder", "Make the folder again");
 const WATCH_DELETE: (&str, &str) = ("documents-tour-watch-delete", "Delete");
 const WATCH_RECREATE: (&str, &str) = ("documents-tour-watch-recreate", "Recreate");
 const CLOSE_CARD: (&str, &str) = ("documents-tour-close-card", "Close the card");
@@ -100,7 +106,7 @@ const WRITE_MARKER: (&str, &str) = ("documents-tour-write-marker", "Write a mark
 const READ_MARKER: (&str, &str) = ("documents-tour-read-marker", "Read the marker");
 const PUT_FILE_IN_WAY: (&str, &str) = ("documents-tour-put-file-in-way", "Put a file in the way");
 
-const ALL_BUTTON_CONTROLS: [(&str, &str); 16] = [
+const ALL_BUTTON_CONTROLS: [(&str, &str); 18] = [
     OPEN_FIRST,
     OPEN_SECOND,
     OPEN_MISSING,
@@ -110,6 +116,8 @@ const ALL_BUTTON_CONTROLS: [(&str, &str); 16] = [
     WATCH_CHANGE,
     WATCH_REPLACE,
     WATCH_RENAME,
+    WATCH_REMOVE_FOLDER,
+    WATCH_MAKE_FOLDER,
     WATCH_DELETE,
     WATCH_RECREATE,
     CLOSE_CARD,
@@ -1172,6 +1180,8 @@ fn each_case_draws_one_template_card_with_its_controls() {
                 WATCH_CHANGE,
                 WATCH_REPLACE,
                 WATCH_RENAME,
+                WATCH_REMOVE_FOLDER,
+                WATCH_MAKE_FOLDER,
                 WATCH_DELETE,
                 WATCH_RECREATE,
                 CLOSE_CARD,
@@ -2100,6 +2110,308 @@ fn watch_case_native_reports_each_step_and_stops_when_card_closes() {
 fn watch_case_polling_reports_each_step_and_stops_when_card_closes() {
     let _lock = lock_tests();
     exercise_watch(true);
+}
+
+fn exercise_watch_folder_cycle(polling: bool) {
+    let context = if polling {
+        "watch-folder-polling"
+    } else {
+        "watch-folder-native"
+    };
+    let start_button = if polling {
+        WATCH_POLLING.0
+    } else {
+        WATCH_NATIVE.0
+    };
+    let expected_active_status = if polling {
+        "Watching by polling"
+    } else {
+        "Watching for native events"
+    };
+    let step_timeout = if polling {
+        Duration::from_secs(6)
+    } else {
+        Duration::from_secs(7)
+    };
+    let rescan_timeout = if polling {
+        Duration::from_secs(6)
+    } else {
+        Duration::from_secs(15)
+    };
+
+    install_and_reset_capture();
+    reset_shell_recorders();
+    let sandbox = Sandbox::new("watch");
+    let mut watched_paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    {
+        let mut session = sandbox.boot();
+        assert!(
+            !session.cx.read(file_watch_worker_running_for_tests),
+            "{context}: watch worker must not start before pressing Watch"
+        );
+
+        session.press(start_button);
+        wait_until(&mut session, Duration::from_secs(3), |session| {
+            session.cx.read(file_watch_worker_running_for_tests)
+                && !snapshot_capture().spans_named("file-watch").is_empty()
+        });
+        // Give the background worker a moment to finish initial registration & baseline probe.
+        thread::sleep(Duration::from_millis(200));
+        session.cx.run_until_parked();
+        session.redraw();
+
+        watched_paths.extend(tour_files_under(&sandbox.home).into_keys());
+        let watched_note = watched_paths.iter().next().cloned().unwrap_or_else(|| {
+            panic!("{context}: tour must create its watched note inside YARD_HOME")
+        });
+        let watched_folder = watched_note
+            .parent()
+            .expect("watched note must have a parent folder")
+            .to_path_buf();
+
+        let watch_span_id = {
+            let snap = snapshot_capture();
+            let spans = snap.spans_named("file-watch");
+            assert_eq!(spans.len(), 1, "{context}: expected one file-watch span");
+            assert_eq!(
+                spans[0].fields.get("extension").map(String::as_str),
+                Some("documents_tour")
+            );
+            assert_eq!(
+                spans[0].fields.get("polling").map(String::as_str),
+                Some(if polling { "true" } else { "false" })
+            );
+            spans[0].id
+        };
+
+        let mut seen_batches = file_watch_batches(&snapshot_capture(), watch_span_id).len();
+
+        // Remove the folder -> FolderRemoved batch; subscription and card stay open.
+        session.press(WATCH_REMOVE_FOLDER.0);
+        assert!(
+            !watched_folder.exists(),
+            "{context}: Remove the folder must delete the watched note's folder"
+        );
+        wait_until(&mut session, step_timeout, |_| {
+            let snap = snapshot_capture();
+            let batches = file_watch_batches(&snap, watch_span_id);
+            batches.len() > seen_batches
+                && batches[seen_batches..]
+                    .iter()
+                    .any(|batch| field_u64(batch, "folder_removed") >= 1)
+        });
+        {
+            let snap = snapshot_capture();
+            assert_eq!(
+                snap.spans_named("file-watch").len(),
+                1,
+                "{context}: file-watch group must stay open across folder removal"
+            );
+            let batches = file_watch_batches(&snap, watch_span_id);
+            assert!(
+                batches[seen_batches..]
+                    .iter()
+                    .all(|batch| field_u64(batch, "refused") == 0),
+                "{context}: folder removal must not refuse the subscription"
+            );
+            seen_batches = batches.len();
+        }
+        let lines = session.shaped_lines();
+        assert!(
+            lines.iter().any(|line| line.contains("Folder removed")),
+            "{context} (remove-folder): expected status line containing \"Folder removed\", got {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(expected_active_status)),
+            "{context} (remove-folder): subscription must remain active ({expected_active_status:?}), got {lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("No active watch") || line.contains("Watch refused")),
+            "{context} (remove-folder): watch status must not reset or report refusal, got {lines:?}"
+        );
+        assert!(
+            session
+                .visual()
+                .debug_bounds(spec().card_selector())
+                .is_some(),
+            "{context} (remove-folder): card must not be reset or closed"
+        );
+        assert!(
+            session.cx.read(file_watch_worker_running_for_tests),
+            "{context} (remove-folder): watch worker must stay running"
+        );
+
+        // Make the folder again -> folder and note recreated; Rescan arrives.
+        session.press(WATCH_MAKE_FOLDER.0);
+        watched_paths.extend(tour_files_under(&sandbox.home).into_keys());
+        assert!(
+            watched_folder.is_dir(),
+            "{context}: Make the folder again must recreate the watched folder"
+        );
+        assert!(
+            watched_note.is_file(),
+            "{context}: Make the folder again must recreate the watched note"
+        );
+        assert_eq!(
+            fs::read_to_string(&watched_note).ok().as_deref(),
+            Some("Note in a new folder"),
+            "{context}: recreated note must contain \"Note in a new folder\""
+        );
+        wait_until(&mut session, rescan_timeout, |_| {
+            let snap = snapshot_capture();
+            let batches = file_watch_batches(&snap, watch_span_id);
+            batches.len() > seen_batches
+                && batches[seen_batches..]
+                    .iter()
+                    .any(|batch| field_u64(batch, "rescan") >= 1)
+        });
+        {
+            let snap = snapshot_capture();
+            assert_eq!(
+                snap.spans_named("file-watch").len(),
+                1,
+                "{context}: file-watch group must stay the same across folder recreation"
+            );
+            let batches = file_watch_batches(&snap, watch_span_id);
+            assert!(
+                batches[seen_batches..]
+                    .iter()
+                    .all(|batch| field_u64(batch, "refused") == 0),
+                "{context}: recreating the folder must not refuse the subscription"
+            );
+            seen_batches = batches.len();
+        }
+        let lines = session.shaped_lines();
+        assert!(
+            lines.iter().any(|line| line.contains("Rescan")),
+            "{context} (make-folder): expected status line containing \"Rescan\", got {lines:?}"
+        );
+
+        // Following Change shows Changed on the same subscription.
+        session.press(WATCH_CHANGE.0);
+        wait_until(&mut session, step_timeout, |_| {
+            let snap = snapshot_capture();
+            let batches = file_watch_batches(&snap, watch_span_id);
+            batches.len() > seen_batches
+                && batches[seen_batches..]
+                    .iter()
+                    .any(|batch| field_u64(batch, "changed") >= 1)
+        });
+        assert_eq!(
+            snapshot_capture().spans_named("file-watch").len(),
+            1,
+            "{context}: Change after Rescan must use the same file-watch group"
+        );
+        let lines = session.shaped_lines();
+        assert!(
+            lines.iter().any(|line| line.contains("Changed")),
+            "{context} (change): expected status line containing \"Changed\", got {lines:?}"
+        );
+
+        // Close the card -> card disappears, watch ends, and subsequent file writes emit no events.
+        session.press(CLOSE_CARD.0);
+        assert!(
+            session
+                .visual()
+                .debug_bounds(spec().card_selector())
+                .is_none(),
+            "{context}: pressing Close the card must close the tour card"
+        );
+        wait_until(&mut session, Duration::from_secs(3), |session| {
+            !session.cx.read(file_watch_worker_running_for_tests)
+        });
+
+        let batches_after_close = file_watch_batches(&snapshot_capture(), watch_span_id).len();
+        for path in &watched_paths {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(path, b"mutation after closing card");
+        }
+        let quiet_window = if polling {
+            Duration::from_millis(1400)
+        } else {
+            Duration::from_millis(350)
+        };
+        let quiet_until = Instant::now() + quiet_window;
+        while Instant::now() < quiet_until {
+            session.cx.run_until_parked();
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            file_watch_batches(&snapshot_capture(), watch_span_id).len(),
+            batches_after_close,
+            "{context}: no watch events may arrive after the card closes"
+        );
+        assert!(
+            !session.cx.read(file_watch_worker_running_for_tests),
+            "{context}: watch worker must remain stopped after the card closes"
+        );
+
+        session.shutdown();
+    }
+
+    let snap = snapshot_capture();
+    snap.assert_no_errors();
+    snap.assert_no_system_dialog_or_reveal_spans(context);
+    snap.assert_documents_logs_omit_home(context, &sandbox.home);
+    assert_system_recent_seam_empty(context);
+    sandbox.assert_nothing_written_outside_home(context);
+
+    let spans = snap.spans_named("file-watch");
+    assert_eq!(spans.len(), 1, "{context}: expected one file-watch span");
+    let batches = file_watch_batches(&snap, spans[0].id);
+    assert!(
+        batches
+            .iter()
+            .any(|batch| field_u64(batch, "folder_removed") >= 1),
+        "{context}: trace must record a folder_removed batch"
+    );
+    assert!(
+        batches.iter().any(|batch| field_u64(batch, "rescan") >= 1),
+        "{context}: trace must record a rescan batch"
+    );
+    assert!(
+        batches.iter().any(|batch| field_u64(batch, "changed") >= 1),
+        "{context}: trace must record a changed batch"
+    );
+    assert!(
+        batches.iter().all(|batch| field_u64(batch, "refused") == 0),
+        "{context}: trace must record no refused batch"
+    );
+
+    let mut forbidden = Vec::new();
+    for path in &watched_paths {
+        forbidden.push(path.to_string_lossy().into_owned());
+        if let Some(name) = path.file_name() {
+            forbidden.push(name.to_string_lossy().into_owned());
+        }
+        if let Some(parent_name) = path
+            .parent()
+            .filter(|parent| *parent != sandbox.home)
+            .and_then(Path::file_name)
+        {
+            forbidden.push(parent_name.to_string_lossy().into_owned());
+        }
+    }
+    snap.assert_no_forbidden_substrings(context, &forbidden);
+}
+
+#[test]
+fn watch_case_native_reports_folder_removed_and_rescan_then_stops_when_card_closes() {
+    let _lock = lock_tests();
+    exercise_watch_folder_cycle(false);
+}
+
+#[test]
+fn watch_case_polling_reports_folder_removed_and_rescan_then_stops_when_card_closes() {
+    let _lock = lock_tests();
+    exercise_watch_folder_cycle(true);
 }
 
 // ---------------------------------------------------------------------------

@@ -54,7 +54,7 @@ impl Backend {
             backend.unwatch_folder(folder);
         } else if let Some(watcher) = &mut self.native {
             // A backend may have already released a disappeared folder.
-            let _ = watcher.unwatch(folder);
+            watcher.unwatch(folder).ok();
         }
     }
 
@@ -69,13 +69,21 @@ pub(super) enum FolderKey {
     Path(PathBuf),
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Folder {
     pub(super) key: FolderKey,
     pub(super) path: PathBuf,
     pub(super) case_sensitive: bool,
 }
 
+#[derive(PartialEq)]
+pub(super) struct Target {
+    pub(super) folder: Folder,
+    pub(super) file: PathBuf,
+}
+
 pub(super) struct Check {
+    pub(super) target: Option<Target>,
     pub(super) folder: Folder,
     pub(super) probe: FileWatchProbe,
 }
@@ -95,39 +103,7 @@ pub(super) fn check(
             path,
         }
     } else {
-        let resolve = || {
-            #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
-            fs::canonicalize(requested).map_err(|error| {
-                missing_or_unavailable(error.kind(), FileWatchProbe::FolderMissing)
-            })
-        };
-        // Resolve first so metadata and native registration refer to the same
-        // path even when the caller retargets a symlink during registration.
-        let canonical = registered.is_none().then(resolve).transpose()?;
-        let (metadata, identity) =
-            metadata_with_identity(canonical.as_deref().unwrap_or(requested)).map_err(|error| {
-                missing_or_unavailable(error.kind(), FileWatchProbe::FolderMissing)
-            })?;
-        if !metadata.is_dir() {
-            return Err(FileWatchProbe::FolderMissing);
-        }
-        // Established watches with an identity only need to stat the caller's parent.
-        let path = match canonical {
-            Some(path) => path,
-            None if identity.is_some() => requested.to_owned(),
-            None => resolve()?,
-        };
-        if !polling && cfg!(target_os = "macos") && path.to_str().is_none() {
-            return Err(FileWatchProbe::Unavailable);
-        }
-        Folder {
-            key: identity.map_or_else(
-                || FolderKey::Path(path.clone()),
-                |(device, id)| FolderKey::Identity(device, id),
-            ),
-            case_sensitive: registered.is_none() && case_sensitive(&path),
-            path,
-        }
+        resolve_folder(requested, registered, polling)?
     };
     if registered.is_some_and(|key| *key != folder.key) {
         return Err(FileWatchProbe::FolderMissing);
@@ -135,39 +111,128 @@ pub(super) fn check(
     let file = folder
         .path
         .join(path.file_name().expect("watch has a file name"));
-    let probe = if let Some(test) = test {
-        test.probe(&file)
+    let (probe, target) = if let Some(test) = test {
+        (test.probe(&file), None)
     } else {
-        match metadata_with_identity(&file) {
-            Ok((metadata, Some(identity))) => FileWatchProbe::PresentWithIdentity {
-                len: metadata.len(),
-                modified: metadata.modified().ok(),
-                identity,
-            },
-            Ok((metadata, None)) => FileWatchProbe::Present {
-                len: metadata.len(),
-                modified: metadata.modified().ok(),
-            },
-            Err(error) => missing_or_unavailable(error.kind(), FileWatchProbe::Missing),
-        }
+        probe_file(file, polling)
     };
     match probe {
         FileWatchProbe::FolderMissing | FileWatchProbe::Unavailable => Err(probe),
-        _ => Ok(Check { folder, probe }),
+        _ => Ok(Check {
+            folder,
+            probe,
+            target,
+        }),
     }
+}
+
+fn resolve_folder(
+    requested: &Path,
+    registered: Option<&FolderKey>,
+    polling: bool,
+) -> Result<Folder, FileWatchProbe> {
+    let resolve = || {
+        #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
+        fs::canonicalize(requested)
+            .map_err(|error| missing_or_unavailable(error, FileWatchProbe::FolderMissing))
+    };
+    // Resolve first so metadata and native registration refer to the same
+    // path even when the caller retargets a symlink during registration.
+    let canonical = registered.is_none().then(resolve).transpose()?;
+    let (metadata, identity) = metadata_with_identity(canonical.as_deref().unwrap_or(requested))
+        .map_err(|error| missing_or_unavailable(error, FileWatchProbe::FolderMissing))?;
+    if !metadata.is_dir() {
+        return Err(FileWatchProbe::FolderMissing);
+    }
+    // Established watches with an identity only need to stat the caller's parent.
+    let path = match canonical {
+        Some(path) => path,
+        None if identity.is_some() => requested.to_owned(),
+        None => resolve()?,
+    };
+    if !polling && cfg!(target_os = "macos") && path.to_str().is_none() {
+        return Err(FileWatchProbe::Unavailable);
+    }
+    Ok(Folder {
+        key: identity.map_or_else(
+            || FolderKey::Path(path.clone()),
+            |(device, id)| FolderKey::Identity(device, id),
+        ),
+        case_sensitive: registered.is_none() && case_sensitive(&path),
+        path,
+    })
+}
+
+#[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
+fn probe_file(mut file: PathBuf, polling: bool) -> (FileWatchProbe, Option<Target>) {
+    const MAX_HOPS: usize = 8;
+    let mut links = Vec::new();
+    let probe = loop {
+        let metadata = match fs::symlink_metadata(&file) {
+            Ok(metadata) => metadata,
+            Err(error) => break missing_or_unavailable(error, FileWatchProbe::Missing),
+        };
+        if !metadata.is_symlink() {
+            #[cfg(unix)]
+            let identity = unix_identity(&metadata);
+            #[cfg(not(unix))]
+            let (metadata, identity) = match metadata_with_identity(&file) {
+                Ok(info) => info,
+                Err(error) => break missing_or_unavailable(error, FileWatchProbe::Missing),
+            };
+            let len = metadata.len();
+            let modified = metadata.modified().ok();
+            break match identity {
+                Some(identity) => FileWatchProbe::PresentWithIdentity {
+                    len,
+                    modified,
+                    identity,
+                },
+                None => FileWatchProbe::Present { len, modified },
+            };
+        }
+        if links.len() == MAX_HOPS || links.contains(&file) {
+            return (FileWatchProbe::Missing, None);
+        }
+        let link = match fs::read_link(&file) {
+            Ok(link) => link,
+            Err(error) => return (missing_or_unavailable(error, FileWatchProbe::Missing), None),
+        };
+        let target = file.parent().expect("link has a parent").join(link);
+        links.push(file);
+        file = target;
+    };
+    let target = if !polling
+        && !links.is_empty()
+        && let Some(parent) = file.parent()
+    {
+        // A dangling link may still have a reachable target folder. If the
+        // folder is missing too, the safety check will try again.
+        resolve_folder(parent, None, false)
+            .ok()
+            .map(|folder| Target { folder, file })
+    } else {
+        None
+    };
+    (probe, target)
 }
 
 type Identity = (u64, u128);
 
 #[cfg(unix)]
 fn metadata_with_identity(path: &Path) -> io::Result<(fs::Metadata, Option<Identity>)> {
-    use std::os::unix::fs::MetadataExt;
-
     #[allow(clippy::disallowed_methods, reason = "yard-file-watch-check worker")]
     let metadata = fs::metadata(path)?;
-    let id = metadata.ino();
-    let identity = (id != 0).then(|| (metadata.dev(), u128::from(id)));
+    let identity = unix_identity(&metadata);
     Ok((metadata, identity))
+}
+
+#[cfg(unix)]
+fn unix_identity(metadata: &fs::Metadata) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+
+    let id = metadata.ino();
+    (id != 0).then(|| (metadata.dev(), u128::from(id)))
 }
 
 #[cfg(windows)]
@@ -305,8 +370,19 @@ fn same_name_ignoring_case(left: &OsStr, right: &OsStr) -> bool {
     left.eq_ignore_ascii_case(right)
 }
 
-fn missing_or_unavailable(kind: ErrorKind, missing: FileWatchProbe) -> FileWatchProbe {
-    match kind {
+fn missing_or_unavailable(error: io::Error, missing: FileWatchProbe) -> FileWatchProbe {
+    // ErrorKind::FilesystemLoop is unstable.
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return missing;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error()
+        == Some(windows::Win32::Foundation::ERROR_CANT_RESOLVE_FILENAME.0 as i32)
+    {
+        return missing;
+    }
+    match error.kind() {
         ErrorKind::NotFound | ErrorKind::NotADirectory => missing,
         _ => FileWatchProbe::Unavailable,
     }

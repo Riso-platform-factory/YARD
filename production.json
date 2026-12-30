@@ -415,12 +415,13 @@
   },
   "yard_shell/file_watch": {
     "files": {
-      "crates/yard_shell/src/file_watch.rs": "7cbbadd27c7b1a66",
-      "crates/yard_shell/src/file_watch/backend.rs": "a54c1632c5ca71c4",
-      "crates/yard_shell/src/file_watch/worker.rs": "60f71fed10721250",
-      "crates/yard_shell/src/file_watch/worker/batches.rs": "5387ed4bbdd8f242"
+      "crates/yard_shell/src/file_watch.rs": "5f779944ec3fb2b5",
+      "crates/yard_shell/src/file_watch/backend.rs": "3f90ad307201492a",
+      "crates/yard_shell/src/file_watch/worker.rs": "db5b2e018430c8f5",
+      "crates/yard_shell/src/file_watch/worker/batches.rs": "61ed3b8854ebf5c4",
+      "crates/yard_shell/src/file_watch/worker/pool.rs": "f348f38db1083628"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2026-12-30"
   },
   "yard_shell/global_shortcuts": {
     "files": {

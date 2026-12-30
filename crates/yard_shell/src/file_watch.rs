@@ -50,6 +50,7 @@ pub enum FileWatchEvent {
     },
     /// Recheck the file after missed events or recovery. The watch stays active.
     Rescan,
+    /// The folder went away. The watch stays and sends `Rescan` when it comes back.
     FolderRemoved,
     /// Background registration could not proceed. The subscription has ended.
     Refused(FileWatchRefusal),
@@ -238,11 +239,16 @@ pub fn file_watch_worker_running_for_tests(cx: &App) -> bool {
 }
 
 impl Extension {
-    /// Watches an absolute pathname through its parent folder. Batches run on
-    /// the UI thread after a 100 ms window. While native watching is unavailable,
-    /// the worker checks the file every five seconds and retries registration
-    /// with a growing delay of up to one minute. Recovery sends one `Rescan`.
-    /// `FolderRemoved` and `Refused` end the subscription.
+    /// Watches an absolute pathname through its parent folder. For a symlink,
+    /// the worker also watches the target's folder. Batches run on the UI thread
+    /// after a 100 ms window.
+    ///
+    /// The worker checks the file every 30 seconds while the native watch works
+    /// and every 5 seconds while it retries registration with a growing delay of
+    /// up to one minute. Recovery sends one `Rescan`.
+    ///
+    /// If the folder goes away, the watch sends `FolderRemoved`, waits for the
+    /// folder to return, then sends one `Rescan`. Only `Refused` ends the subscription.
     pub fn watch_file(
         &self,
         cx: &mut App,

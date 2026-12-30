@@ -471,7 +471,18 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
     backend.emit(RawWatchEvent::Removed(gone_folder.clone()));
     advance_batch_window(&clock);
     wait_until(&mut app, WAIT, || gone_batches.borrow().len() == 1);
+    assert_eq!(
+        gone_batches.borrow()[0],
+        vec![FileWatchEvent::FolderRemoved]
+    );
     backend.wait_for_unwatch_count(&gone_folder, 1, WAIT);
+    // FolderRemoved no longer ends the watch: recreating the folder resumes it with one Rescan.
+    backend.set_probe(&gone_file, present(20, 2));
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&gone_folder, 2, WAIT);
+    wait_until(&mut app, WAIT, || gone_batches.borrow().len() == 2);
+    assert_eq!(gone_batches.borrow()[1], vec![FileWatchEvent::Rescan]);
     drop(gone_sub);
 
     let (spans, events, diagnostics) = take_capture();
@@ -481,6 +492,7 @@ async fn file_watch_groups_batch_counts_refusals_and_privacy(cx: &mut TestAppCon
         .expect("expected file-watch span for folder-removed subscription");
     assert_eq!(gone_span.level, Level::INFO);
     assert_trace_batch_counts(&spans, &events, gone_span.id, (0, 0, 0, 0, 1));
+    assert_trace_batch_counts(&spans, &events, gone_span.id, (0, 0, 0, 1, 0));
     all_spans.extend(spans.into_values());
     all_events.extend(events);
     all_diagnostics.extend(diagnostics);

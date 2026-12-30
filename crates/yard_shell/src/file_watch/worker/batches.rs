@@ -205,13 +205,14 @@ impl Batch {
     pub(super) fn classify(
         &self,
         folder: &Path,
-        watch: &Watch,
+        file: &Path,
         case_sensitive: bool,
     ) -> Option<Change> {
         let Some(events) = &self.events else {
             return Some(Change::Rescan);
         };
-        let name = watch.path.file_name().expect("watch has a file name");
+        let name = file.file_name()?;
+        let parent = file.parent()?;
         let same_parent = |path: &Path| {
             path.parent()
                 .is_some_and(|parent| same_path(parent, folder, case_sensitive))
@@ -234,14 +235,12 @@ impl Batch {
                     moved_to_same_name = matches(to);
                     possible_replacement = false;
                     renames.push(FileWatchEvent::Renamed {
-                        from: watch.path.clone(),
+                        from: file.to_owned(),
                         to: if same_parent(to) {
-                            watch
-                                .folder()
-                                .join(to.file_name().expect("rename has a destination name"))
+                            parent.join(to.file_name().expect("rename has a destination name"))
                         } else {
                             to.strip_prefix(folder)
-                                .map_or_else(|_| to.clone(), |suffix| watch.folder().join(suffix))
+                                .map_or_else(|_| to.clone(), |suffix| parent.join(suffix))
                         },
                     });
                 }
@@ -287,6 +286,18 @@ pub(super) enum Change {
 }
 
 impl Change {
+    // A target rename changes the link's contents or leaves it dangling.
+    // It never renames the subscribed path.
+    pub(super) fn through_link(self) -> Self {
+        match self {
+            Self::Touched { .. } => Self::Touched {
+                renames: Vec::new(),
+                report_present: true,
+            },
+            other => other,
+        }
+    }
+
     pub(super) fn events(self, present: bool) -> Vec<FileWatchEvent> {
         let (mut renames, report_present) = match self {
             Change::Rescan => return vec![FileWatchEvent::Rescan],

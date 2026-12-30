@@ -462,7 +462,7 @@ async fn delete_and_recreate_is_seen_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn folder_going_away_delivers_folder_removed_and_ends_subscription(cx: &mut TestAppContext) {
+async fn folder_going_away_delivers_folder_removed_and_recovers(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let mut app = cx.new_app();
     let (backend, clock, ext) = app.update(setup_fake_watch);
@@ -482,18 +482,21 @@ async fn folder_going_away_delivers_folder_removed_and_ends_subscription(cx: &mu
     wait_until(&mut app, WAIT, || batches_a.borrow().len() == 1);
     assert_eq!(batches_a.borrow()[0].1, vec![FileWatchEvent::FolderRemoved]);
 
-    // Folder watch is released and no further events arrive even before dropping `sub_a`.
+    // FolderRemoved does not end the watch: the old native watch is released,
+    // native events are ignored while unregistered, and recreating the folder
+    // re-registers it and sends one Rescan.
     backend.wait_for_unwatch_count(&dir_a, 1, WAIT);
-    backend.set_probe(&file_a, present(20, 2));
-    backend.emit(RawWatchEvent::Changed(file_a));
+    backend.emit(RawWatchEvent::Changed(file_a.clone()));
     clock.advance(Duration::from_millis(200));
     assert_stays(&mut app, QUIET_WAIT, || batches_a.borrow().len() == 1);
+    backend.set_probe(&file_a, present(20, 2));
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&dir_a, 2, WAIT);
+    wait_until(&mut app, WAIT, || batches_a.borrow().len() == 2);
+    assert_eq!(batches_a.borrow()[1].1, vec![FileWatchEvent::Rescan]);
     drop(sub_a);
-    assert_eq!(
-        backend.unwatch_count(&dir_a),
-        1,
-        "dropping an already-ended subscription must not double-unwatch"
-    );
+    backend.wait_for_unwatch_count(&dir_a, 2, WAIT);
 
     // Case 2: backend reports file removal and probe discovers parent folder is gone.
     let dir_b = abs_path(&["gone-folder-b"]);
@@ -510,7 +513,14 @@ async fn folder_going_away_delivers_folder_removed_and_ends_subscription(cx: &mu
     wait_until(&mut app, WAIT, || batches_b.borrow().len() == 1);
     assert_eq!(batches_b.borrow()[0].1, vec![FileWatchEvent::FolderRemoved]);
     backend.wait_for_unwatch_count(&dir_b, 1, WAIT);
+    backend.set_probe(&file_b, present(20, 2));
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&dir_b, 2, WAIT);
+    wait_until(&mut app, WAIT, || batches_b.borrow().len() == 2);
+    assert_eq!(batches_b.borrow()[1].1, vec![FileWatchEvent::Rescan]);
     drop(sub_b);
+    backend.wait_for_unwatch_count(&dir_b, 2, WAIT);
 
     app.quit();
     app.run_until_parked();
@@ -946,18 +956,22 @@ async fn polling_ticks_once_a_second_off_ui_thread_and_shares_limits(cx: &mut Te
     wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
     assert_eq!(batches.borrow()[2].1, vec![FileWatchEvent::Changed]);
 
-    // Parent folder missing -> FolderRemoved and polling stops.
+    // Parent folder missing -> FolderRemoved once, and polling continues waiting for return.
     backend.set_probe(&file, FileWatchProbe::FolderMissing);
     clock.wait_for_polled_sleep(WAIT);
     clock.advance(Duration::from_secs(1));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 4);
     assert_eq!(batches.borrow()[3].1, vec![FileWatchEvent::FolderRemoved]);
 
-    let probes_after_end = backend.probe_count(&file);
-    clock.advance(Duration::from_secs(3));
-    assert_stays(&mut app, QUIET_WAIT, || {
-        batches.borrow().len() == 4 && backend.probe_count(&file) == probes_after_end
-    });
+    let probes_while_missing = backend.probe_count(&file);
+    clock.advance(Duration::from_secs(1));
+    backend.wait_for_probe_count(&file, probes_while_missing + 1, WAIT);
+    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().len() == 4);
+    backend.set_probe(&file, present(5, 4));
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(1));
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 5);
+    assert_eq!(batches.borrow()[4].1, vec![FileWatchEvent::Rescan]);
     drop(sub);
 
     assert!(
@@ -1284,7 +1298,7 @@ async fn real_backend_sees_two_atomic_replaces_and_a_change_in_temp_folder(
 }
 
 #[gpui::test]
-async fn native_five_second_check_reports_unreported_changes_and_removal_off_ui_thread(
+async fn native_thirty_second_check_reports_unreported_changes_and_removal_off_ui_thread(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -1292,25 +1306,25 @@ async fn native_five_second_check_reports_unreported_changes_and_removal_off_ui_
     let mut app = cx.new_app();
     let (backend, clock, ext) = app.update(setup_fake_watch);
 
-    let dir = abs_path(&["five-second-check"]);
+    let dir = abs_path(&["thirty-second-check"]);
     let file = dir.join("doc.note");
     backend.set_probe(&file, present_with_id(10, 1, 1, 100));
 
     let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, file.clone(), false));
     wait_until_ready(&mut app, &sub, WAIT);
     backend.wait_for_watch_count(&dir, 1, WAIT);
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
 
-    // 1. Nothing changed at 5 s -> check runs off UI thread, nothing delivered.
+    // 1. Nothing changed at 30 s -> check runs off UI thread, nothing delivered.
     let probes = backend.probe_count(&file);
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_secs(30));
     backend.wait_for_probe_count(&file, probes + 1, WAIT);
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
     assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
 
-    // 2. Size differs (backend never reports an event): quiet at 4999 ms, Changed at 5000 ms.
+    // 2. Size differs (backend never reports an event): quiet at 29999 ms, Changed at 30000 ms.
     backend.set_probe(&file, present_with_id(25, 1, 1, 100));
-    clock.advance(Duration::from_millis(4_999));
+    clock.advance(Duration::from_millis(29_999));
     assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
     clock.advance(Duration::from_millis(1));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 1);
@@ -1318,39 +1332,39 @@ async fn native_five_second_check_reports_unreported_changes_and_removal_off_ui_
     assert_eq!(batches.borrow()[0].1, vec![FileWatchEvent::Changed]);
 
     // 3. Modification time differs (same size and identity, no backend event) -> Changed.
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
     backend.set_probe(&file, present_with_id(25, 2, 1, 100));
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_secs(30));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
     assert_eq!(batches.borrow()[1].0, ui_thread);
     assert_eq!(batches.borrow()[1].1, vec![FileWatchEvent::Changed]);
 
     // 4. Identity differs (same size and modification time, no backend event) -> Changed.
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
     backend.set_probe(&file, present_with_id(25, 2, 1, 101));
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_secs(30));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
     assert_eq!(batches.borrow()[2].0, ui_thread);
     assert_eq!(batches.borrow()[2].1, vec![FileWatchEvent::Changed]);
 
     // 5. File becomes absent (no backend event) -> Removed.
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
     backend.set_probe(&file, FileWatchProbe::Missing);
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_secs(30));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 4);
     assert_eq!(batches.borrow()[3].0, ui_thread);
     assert_eq!(batches.borrow()[3].1, vec![FileWatchEvent::Removed]);
 
-    // 6. Still absent at the next 5 s check -> no duplicate delivery.
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
+    // 6. Still absent at the next 30 s check -> no duplicate delivery.
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
     let probes = backend.probe_count(&file);
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_secs(30));
     backend.wait_for_probe_count(&file, probes + 1, WAIT);
     assert_stays(&mut app, QUIET_WAIT, || batches.borrow().len() == 4);
 
     assert!(
         backend.probe_threads().iter().all(|id| *id != ui_thread),
-        "all 5-second checks must run off the UI thread"
+        "all 30-second checks must run off the UI thread"
     );
 
     drop(sub);
@@ -1361,7 +1375,7 @@ async fn native_five_second_check_reports_unreported_changes_and_removal_off_ui_
 
 #[cfg(unix)]
 #[gpui::test]
-async fn real_symlink_alias_removed_or_retargeted_ends_subscription(cx: &mut TestAppContext) {
+async fn real_symlink_alias_removed_or_retargeted_releases_old_folder(cx: &mut TestAppContext) {
     use std::os::unix::fs::symlink;
 
     cx.executor().allow_parking();
@@ -1426,11 +1440,22 @@ async fn real_symlink_alias_removed_or_retargeted_ends_subscription(cx: &mut Tes
             .iter()
             .any(|(_, events)| events.contains(&FileWatchEvent::FolderRemoved))
     });
+    wait_until(&mut app, real_wait, || {
+        batches_rt
+            .borrow()
+            .iter()
+            .any(|(_, events)| events.contains(&FileWatchEvent::Rescan))
+    });
     let count_after_rt = batches_rt.borrow().len();
     fs::write(&target_b, b"edited-old-target").unwrap();
-    fs::write(&target_c, b"edited-new-target").unwrap();
     assert_stays(&mut app, Duration::from_millis(300), || {
         batches_rt.borrow().len() == count_after_rt
+    });
+    fs::write(&target_c, b"edited-new-target").unwrap();
+    wait_until(&mut app, real_wait, || {
+        batches_rt.borrow()[count_after_rt..]
+            .iter()
+            .any(|(_, events)| events.contains(&FileWatchEvent::Changed))
     });
     drop(sub_rt);
 
@@ -1439,7 +1464,7 @@ async fn real_symlink_alias_removed_or_retargeted_ends_subscription(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn real_watched_folder_replaced_quickly_ends_subscription(cx: &mut TestAppContext) {
+async fn real_watched_folder_replaced_quickly_recovers(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let temp = tempfile::tempdir().unwrap();
     let real_wait = Duration::from_secs(12);
@@ -1472,11 +1497,22 @@ async fn real_watched_folder_replaced_quickly_ends_subscription(cx: &mut TestApp
             .iter()
             .any(|(_, events)| events.contains(&FileWatchEvent::FolderRemoved))
     });
-    let count_after_end = batches.borrow().len();
+    wait_until(&mut app, real_wait, || {
+        batches
+            .borrow()
+            .iter()
+            .any(|(_, events)| events.contains(&FileWatchEvent::Rescan))
+    });
+    let count_after_rescan = batches.borrow().len();
     fs::write(moved_aside.join("doc.note"), b"edit-old").unwrap();
-    fs::write(watched.join("doc.note"), b"edit-new").unwrap();
     assert_stays(&mut app, Duration::from_millis(300), || {
-        batches.borrow().len() == count_after_end
+        batches.borrow().len() == count_after_rescan
+    });
+    fs::write(watched.join("doc.note"), b"edit-new").unwrap();
+    wait_until(&mut app, real_wait, || {
+        batches.borrow()[count_after_rescan..]
+            .iter()
+            .any(|(_, events)| events.contains(&FileWatchEvent::Changed))
     });
 
     drop(sub);
@@ -1485,7 +1521,7 @@ async fn real_watched_folder_replaced_quickly_ends_subscription(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn real_ancestor_move_ends_subscription(cx: &mut TestAppContext) {
+async fn real_ancestor_move_releases_old_folder(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let temp = tempfile::tempdir().unwrap();
     let real_wait = Duration::from_secs(12);
@@ -1879,12 +1915,12 @@ async fn slow_drive_probe_never_stalls_unrelated_watch_or_drop_release(cx: &mut 
         slow_poll_batches.borrow().is_empty()
     });
 
-    // Part 2: Native 5-second check held pending while unrelated watch delivers and drop releases.
-    // Stagger `remote_native_file` so `local_file`'s own 5-second check completes before we block
-    // `remote_native_file` and mutate `local_file` (otherwise both 5-second checks fire on the
+    // Part 2: Native 30-second check held pending while unrelated watch delivers and drop releases.
+    // Stagger `remote_native_file` so `local_file`'s own 30-second check completes before we block
+    // `remote_native_file` and mutate `local_file` (otherwise both 30-second checks fire on the
     // same tick and `local_file`'s periodic check can race with the emitted change).
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(4));
-    clock.advance(Duration::from_secs(4));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(29));
+    clock.advance(Duration::from_secs(29));
 
     let remote_native_dir = abs_path(&["slow-drive-remote-native"]);
     let remote_native_file = remote_native_dir.join("slow-native.note");
@@ -1893,22 +1929,22 @@ async fn slow_drive_probe_never_stalls_unrelated_watch_or_drop_release(cx: &mut 
         app.update(|cx| watch_recording(&ext, cx, remote_native_file.clone(), false));
     wait_until_ready(&mut app, &slow_native_sub, WAIT);
 
-    // Let `local_file`'s 5-second check fire cleanly (1 s remaining on the existing 6.1 s timer)
-    // so its next check is 5 s out (t = 11.1 s), while `remote_native_file` is due at t = 10.1 s.
+    // Let `local_file`'s 30-second check fire cleanly (1 s remaining on the existing 31.1 s timer)
+    // so its next check is 30 s out (t = 61.1 s), while `remote_native_file` is due at t = 60.1 s.
     clock.wait_for_polled_sleep(WAIT);
     let local_probes = backend.probe_count(&local_file);
     clock.advance(Duration::from_secs(1));
     backend.wait_for_probe_count(&local_file, local_probes + 1, WAIT);
-    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(3));
+    clock.wait_for_polled_sleep_matching(WAIT, |d| d >= Duration::from_secs(28));
 
     let (check_entered_rx, check_release_tx) = backend.block_next_probe(&remote_native_file);
-    clock.advance(Duration::from_secs(4));
+    clock.advance(Duration::from_secs(29));
     let blocked_native = check_entered_rx
         .recv_timeout(WAIT)
-        .expect("slow drive 5-second check must enter probe");
+        .expect("slow drive 30-second check must enter probe");
     assert_eq!(blocked_native, remote_native_file);
 
-    // While the 5-second check is STILL blocked: unrelated watch delivers on time...
+    // While the 30-second check is STILL blocked: unrelated watch delivers on time...
     backend.set_probe(&local_file, present(30, 3));
     backend.emit(RawWatchEvent::Changed(local_file));
     clock.wait_for_polled_sleep_matching(WAIT, |d| d <= Duration::from_millis(200));

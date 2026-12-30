@@ -91,6 +91,14 @@ async fn native_loss_reaches_subscriber_as_rescan_and_removed_root_ends_watch(
     clock.advance(Duration::from_millis(100));
     wait_until(&mut app, WAIT, || batches.borrow().len() == 2);
     assert_eq!(batches.borrow()[1], [FileWatchEvent::FolderRemoved]);
+    // FolderRemoved no longer ends the watch: recreating the root re-registers and sends Rescan.
+    backend.wait_for_unwatch_count(&root, 1, WAIT);
+    backend.set_probe(&file, present(8, 2));
+    clock.wait_for_polled_sleep(WAIT);
+    clock.advance(Duration::from_secs(5));
+    backend.wait_for_watch_count(&root, 2, WAIT);
+    wait_until(&mut app, WAIT, || batches.borrow().len() == 3);
+    assert_eq!(batches.borrow()[2], [FileWatchEvent::Rescan]);
     drop(sub);
     app.quit();
     app.run_until_parked();

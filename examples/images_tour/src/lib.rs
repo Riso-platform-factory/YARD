@@ -9,7 +9,8 @@ use gpui::{
     AnyElement, App, AppContext, AssetSource, Context, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, SharedString, Styled, Window, div,
 };
-use std::{borrow::Cow, path::PathBuf};
+use std::{borrow::Cow, fs, path::PathBuf};
+use tracing::Instrument;
 use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Avatar, AvatarSize, Button, Card, CardScroll, Headline, HeadlineSize, Image,
@@ -23,6 +24,7 @@ const LANDSCAPE_ASSET: &str = "images-tour/landscape.png";
 const LANDSCAPE: &[u8] = include_bytes!("../fixtures/landscape.png");
 const PORTRAIT: &[u8] = include_bytes!("../fixtures/portrait.png");
 const BROKEN: &[u8] = include_bytes!("../fixtures/broken.png");
+const RETRY: &str = "images-tour-retry";
 const RELOAD: &str = "images-tour-reload";
 const OFFLINE: &str = "images-tour-offline";
 
@@ -66,7 +68,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
             let case = match value.to_str() {
                 Some("sources") => match extension.cache_dir(cx) {
                     Ok(dir) => {
-                        if let Err(error) = std::fs::write(dir.join("landscape.png"), LANDSCAPE) {
+                        if let Err(error) = fs::write(dir.join("landscape.png"), LANDSCAPE) {
                             log::warn!("Could not write the images tour fixture: {error}");
                         }
                         Case::Sources(dir)
@@ -101,6 +103,8 @@ pub fn init(cx: &mut App, extension: &Extension) {
                 let tour = cx.new(|_| Tour {
                     case: case.clone(),
                     server,
+                    retry: 0,
+                    writing: false,
                     reload: 0,
                     show_uncached: false,
                     resume_server: None,
@@ -142,6 +146,8 @@ pub fn init(cx: &mut App, extension: &Extension) {
 struct Tour {
     case: Case,
     server: Option<loopback::Server>,
+    retry: usize,
+    writing: bool,
     reload: u64,
     show_uncached: bool,
     resume_server: Option<bool>,
@@ -177,7 +183,20 @@ fn group(index: usize, title: &'static str, content: impl IntoElement, cx: &App)
     .into_any_element()
 }
 
-fn sources(dir: &std::path::Path, cx: &App) -> Vec<AnyElement> {
+fn sources(tour: &Tour, dir: &std::path::Path, cx: &Context<Tour>) -> Vec<AnyElement> {
+    // A reopened tour needs a missing file even if an earlier card recovered.
+    let folder = dir.join(format!("retry-{}-{}", std::process::id(), cx.entity_id()));
+    let missing = folder.join("missing.png");
+    let label = if tour.writing {
+        "Writing…"
+    } else {
+        "Try again"
+    };
+    let retry = Button::new(RETRY, label)
+        .loading(tour.writing)
+        .on_click_event(cx.listener(move |tour, _, _, cx| {
+            tour.write_missing(folder.clone(), cx);
+        }));
     let bytes = ImageSource::Bytes(LANDSCAPE.into());
     vec![
         group(
@@ -232,10 +251,12 @@ fn sources(dir: &std::path::Path, cx: &App) -> Vec<AnyElement> {
                 ))
                 .child(sample(
                     "Missing file",
-                    image("missing", ImageSource::File(dir.join("missing.png")))
-                        .alt("Missing image file"),
+                    image("missing", ImageSource::File(missing))
+                        .alt("Missing image file")
+                        .retry(tour.retry),
                     cx,
-                )),
+                ))
+                .child(control(RETRY, retry)),
             cx,
         ),
     ]
@@ -291,6 +312,54 @@ fn control(id: &'static str, button: Button) -> impl IntoElement {
 }
 
 impl Tour {
+    fn write_missing(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.writing = true;
+        cx.notify();
+        // Keep the card alive until the write finishes so cleanup cannot race it.
+        let card = cx.entity();
+        let write = cx.background_executor().spawn(
+            async move {
+                let result = fs::create_dir_all(&folder)
+                    .and_then(|()| fs::write(folder.join("missing.png"), LANDSCAPE));
+                if let Err(error) = result {
+                    log::warn!("Could not write the missing images tour fixture: {error}");
+                    return None;
+                }
+                Some(folder)
+            }
+            .instrument(tracing::info_span!("images-tour-retry")),
+        );
+        cx.spawn(async move |_, cx| {
+            let written = write.await;
+            card.update(cx, |tour, cx| {
+                tour.writing = false;
+                if let Some(folder) = written {
+                    if tour.retry == 0 {
+                        cx.on_release(move |_, cx| {
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let result = fs::remove_file(folder.join("missing.png"))
+                                        .and_then(|()| fs::remove_dir(folder));
+                                    if let Err(error) = result
+                                        && error.kind() != std::io::ErrorKind::NotFound
+                                    {
+                                        log::warn!(
+                                            "Could not remove the images tour fixture: {error}"
+                                        );
+                                    }
+                                })
+                                .detach();
+                        })
+                        .detach();
+                    }
+                    tour.retry += 1;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn remote(&self, server: &loopback::Server, cx: &Context<Self>) -> Vec<AnyElement> {
         let sample_image = |id, label| {
             // The loader drops fragments from cache keys and HTTP requests.
@@ -360,7 +429,7 @@ impl Tour {
 impl Render for Tour {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = match &self.case {
-            Case::Sources(dir) => sources(dir, cx),
+            Case::Sources(dir) => sources(self, dir, cx),
             Case::Avatars => avatars(cx),
             Case::Remote => match &self.server {
                 Some(server) => self.remote(server, cx),

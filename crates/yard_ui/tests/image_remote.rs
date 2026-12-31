@@ -11,7 +11,7 @@ use std::{
     fs, io,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
@@ -568,7 +568,7 @@ fn disk_cache_evicts_least_recently_used_entry() {
 }
 
 #[test]
-fn decoded_memory_cache_evicts_least_recently_used_and_remembers_failure() {
+fn decoded_memory_cache_evicts_least_recently_used_and_does_not_retry_while_mounted() {
     let script = Script::default();
     let transport = script.clone();
     let mut remote = Remote::install(
@@ -598,6 +598,157 @@ fn decoded_memory_cache_evicts_least_recently_used_and_remembers_failure() {
         fallback(remote.fixture.snapshot("remote").paint);
     }
     assert_eq!(script.hits(), [URL, b, c, b]);
+}
+
+#[test]
+fn url_memory_cache_misses_when_clock_steps_backward() {
+    use gpui::{IntoElement, div};
+    use std::time::SystemTime;
+    use support::Fixture;
+    use yard_ui::{Image, ImageSource, image::test_support::install_remote_images_for_test};
+
+    let t0 = SystemTime::UNIX_EPOCH + DAY * 20_000;
+    let clock = Arc::new(Mutex::new(t0));
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    script.respond(cached_as("max-age=60"));
+
+    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+    let transport = script.clone();
+    let time = clock.clone();
+    fixture.cx.update(|cx| {
+        install_remote_images_for_test(
+            cx,
+            Some(cache.path().to_owned()),
+            Arc::new(move |req| transport.send(req)),
+            Arc::new(move || *time.lock().unwrap()),
+            RemoteImageLimits::default(),
+        );
+    });
+    let show = |fixture: &mut Fixture, url: &'static str| {
+        fixture.replace(Box::new(move |_, _| {
+            Image::new(ImageSource::Url(url.into()))
+                .decorative()
+                .id("remote")
+                .into_any_element()
+        }));
+        fixture.settle();
+        fixture.snapshot("remote").paint
+    };
+
+    raster(show(&mut fixture, URL));
+    assert_eq!(script.hits(), [URL]);
+
+    // Unmount and step the wall clock backward before the entry's stored time.
+    fallback(show(&mut fixture, "http://invalid.example/"));
+    *clock.lock().unwrap() = t0 - Duration::from_secs(10);
+    script.respond(response(200, "image/jpeg", support::JPEG));
+    let paint = show(&mut fixture, URL);
+    assert!(
+        matches!(paint, Paint::Raster { rgba_at_origin: [r, _, b, _], .. } if b > r),
+        "expected server reload after clock stepped backward, got {paint:?}"
+    );
+    assert_eq!(script.hits(), [URL, URL]);
+}
+
+#[test]
+fn url_disk_entry_stored_in_the_future_is_missed() {
+    use gpui::{IntoElement, div};
+    use std::time::SystemTime;
+    use support::Fixture;
+    use yard_ui::{Image, ImageSource, image::test_support::install_remote_images_for_test};
+
+    let t0 = SystemTime::UNIX_EPOCH + DAY * 20_000;
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    script.respond(cached_as("max-age=60"));
+
+    // Seed disk entry at t0.
+    {
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+        let transport = script.clone();
+        fixture.cx.update(|cx| {
+            install_remote_images_for_test(
+                cx,
+                Some(cache.path().to_owned()),
+                Arc::new(move |req| transport.send(req)),
+                Arc::new(move || t0),
+                RemoteImageLimits::default(),
+            );
+        });
+        fixture.replace(Box::new(|_, _| {
+            Image::new(ImageSource::Url(URL.into()))
+                .decorative()
+                .id("remote")
+                .into_any_element()
+        }));
+        fixture.settle();
+        raster(fixture.snapshot("remote").paint);
+    }
+    assert_eq!(entries(cache.path()).len(), 1);
+    assert_eq!(script.hits(), [URL]);
+
+    // Fresh instance with clock behind the stored entry's timestamp.
+    let earlier = t0 - Duration::from_secs(10);
+    script.respond(response(200, "image/jpeg", support::JPEG));
+    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+    let transport = script.clone();
+    fixture.cx.update(|cx| {
+        install_remote_images_for_test(
+            cx,
+            Some(cache.path().to_owned()),
+            Arc::new(move |req| transport.send(req)),
+            Arc::new(move || earlier),
+            RemoteImageLimits::default(),
+        );
+    });
+    fixture.replace(Box::new(|_, _| {
+        Image::new(ImageSource::Url(URL.into()))
+            .decorative()
+            .id("remote")
+            .into_any_element()
+    }));
+    fixture.settle();
+    let paint = fixture.snapshot("remote").paint;
+    assert!(
+        matches!(paint, Paint::Raster { rgba_at_origin: [r, _, b, _], .. } if b > r),
+        "expected disk miss for future-dated entry, got {paint:?}"
+    );
+    assert_eq!(script.hits(), [URL, URL]);
+}
+
+#[test]
+fn corrupt_no_store_response_keeps_expired_disk_entry_for_offline_fallback() {
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    let clock = Clock::default();
+    script.respond(cached_as("max-age=0"));
+    let mut first = Remote::new(Some(cache.path()), &script, &clock);
+    raster(first.show(URL));
+    let initial = entries(cache.path());
+    assert_eq!(initial.len(), 1);
+
+    first.advance(Duration::from_secs(2));
+    let mut corrupt = response(200, "image/png", &support::PNG[..16]);
+    corrupt
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    script.respond(corrupt);
+    fallback(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+
+    assert_eq!(
+        entries(cache.path()),
+        initial,
+        "a corrupt no-store body must not remove the existing expired disk entry"
+    );
+
+    script.offline();
+    let paint = Remote::new(Some(cache.path()), &script, &clock).show(URL);
+    assert!(
+        matches!(paint, Paint::Raster { rgba_at_origin: [r, _, b, _], .. } if r > b),
+        "expected old stale image after server became unreachable, got {paint:?}"
+    );
+    assert_eq!(script.hits(), [URL, URL, URL]);
 }
 
 struct SampleAsset;
@@ -857,8 +1008,10 @@ fn mount_stalled(remote: &mut Remote, count: usize, include_cached: bool) {
     use yard_ui::{Image, ImageSource};
     remote.fixture.replace(Box::new(move |_, _| {
         let mut row = div().children((0..count).map(|index| {
+            // Spread across four hosts so the per-host cap (4) does not hide
+            // the total network request cap (8).
             Image::new(ImageSource::Url(
-                format!("https://origin.invalid/stall/{index}").into(),
+                format!("https://origin-{}.invalid/stall/{index}", index % 4).into(),
             ))
             .decorative()
             .id(("stall", index))

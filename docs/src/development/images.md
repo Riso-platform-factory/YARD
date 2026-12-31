@@ -20,7 +20,17 @@ GPUI's own URL loader reads a whole body with no limit and can put the URL and b
 - **States:** while loading, a quiet placeholder of the same size after a short delay; on failure, a fallback (a muted image icon on a quiet surface). The application can give its own loading and error elements. The size never changes between states.
 - **Formats:** PNG (its default image, also for an animated PNG), JPEG, GIF, and WebP (the first frame of an animation); SVG only from the application's own assets (code it ships), never from a URL or a file chosen at run time, and only an SVG with no `<image>` element and no reference outside itself.
 - **Limits:** at most 32 MiB of encoded input from bytes, a file, or an asset (a file is read only that far). An image of up to 64 megapixels is decoded, with `image::Limits` set from that bound so a header that claims more is refused before any large allocation. The result is at most 4096 pixels on its long side and 32 MiB, scaled down in the background with its aspect ratio kept (an extreme aspect clamps the short side to 1 pixel). Animated GIF and WebP frames and SVGs keep their own checks.
-- **Work at once:** at most 8 network requests and 3 decodes run at a time, in separate first-in, first-out queues. A decode slot is taken only once the bytes are here, so an asset, a file, bytes, or a disk-cached URL never waits behind stalled network requests. An image whose decoded pixels exceed 32 MiB first waits for the single large-decode slot, without holding a read or decode slot meanwhile, so small images keep decoding while a photo is reduced. A cancelled or failed load gives its slots back.
+- **Work at once:** one queue.
+  - At most 8 network requests run at a time, and at most 4 for one host (the host of the image's own URL), each in the order asked, so a slow host leaves room for the others. A request keeps its place until its bytes are decoded or dropped.
+  - At most 8 images from a file, an asset, or the disk cache hold their encoded bytes at a time. An expired disk entry gives its bytes back before the request, and is read again only when the network fails. An image keeps its place from the read to the end of the decode, so eight large photos that arrive together hold back a small file behind them for as long as one of them decodes.
+  - At most 3 reads and 3 decodes run at a time. A decode slot is taken only once the bytes are here, so an asset, a file, bytes, or a disk-cached URL never waits behind stalled network requests.
+  - An image whose decoded pixels exceed 32 MiB first waits for the single large-decode slot, without holding a read or decode slot meanwhile, so small images keep decoding while a photo is reduced.
+  - A cancelled or failed load gives its slots back.
+- **One cache for every source:** decoded images are kept in memory, at most 64 MiB in all, least recently used first out, and images of one source share one load.
+  - An asset, bytes, or a URL that is still fresh paints on its first frame when it is shown again.
+  - A file is checked first, in the background: when its modification time and length are the same, the kept image is shown without a read or a decode, otherwise the file is loaded again. Its first frame is therefore empty. A file rewritten with the same length and the same time is not noticed.
+  - An image costs its decoded pixels, and a bytes source also its encoded length, since the cache keeps the buffer. An image that costs more than the limit is shown but not kept. A failure is never kept.
+- **Retry:** `.retry(count)` on `Image` and `Avatar`. When the count differs from the one the shown image last had and its load has failed, it loads once more; a loading or loaded image ignores it. The application raises the count in the event that asks for it, for example a button beside the image or the network's return. Nothing retries by itself.
 - **Accessibility:** an image is either described (`.alt(text)`: an `Image` with that name, in every state) or decorative (`.decorative()`: not in the tree). One of the two is required by the type: `Image::new` gives a value that cannot be drawn until one is chosen. Alt text that is empty or only spaces is a `WARN`, and the image is treated as decorative.
 
 ## Avatar
@@ -37,7 +47,7 @@ GPUI's own URL loader reads a whole body with no limit and can put the URL and b
 - **`Vary`:** only `Vary: *`, at any hop, keeps a response out of the caches. A `Vary` that names headers is cached in memory and on disk, since YARD's request sends no headers of its own, and such a response never deletes an existing entry.
 - **Redirects and the cache:** an image reached through redirects is kept only if every hop allows it, and stays fresh only as long as the shortest hop allows; a `no-store` or `private` hop means it is not kept.
 - **Disk cache:** `images/v1` in the cache folder, owned by the one image loader of the application's one running instance; entries named by a hash of the URL (never the URL); written atomically; read with the same limits; a broken entry is a miss. Fresh for 24 hours (or less, as the response says; `no-store` and private responses are not kept); a stale entry is shown when the network fails, up to seven days; at most 128 MiB, least recently used first out. Without a cache folder, images load live.
-- **Memory:** decoded images shared by source, at most 64 MiB, least recently used first out, checked on the UI thread before a load is queued, so a cached image paints on its first frame; one load per source at a time; a failure is not retried on every redraw.
+- **Memory:** the cache of every source (above). A remote image stays in it only as long as its response is fresh, and an image shown from memory still counts as used on the disk.
 - **Offline:** a cached image shows; an uncached one shows the fallback.
 
 ## The application's assets
@@ -68,7 +78,7 @@ An application adds its own asset source at startup, beside `yard_ui::Assets`. N
 
 | Case | What it shows |
 |---|---|
-| `sources` | One image from bytes, a file, and an asset; `Contain` and `Cover` side by side; a broken image and a missing one with their fallback. |
+| `sources` | One image from bytes, a file, and an asset; `Contain` and `Cover` side by side; a broken image and a missing one with their fallback; "Try again" writes the missing file and shows it with `.retry`. |
 | `avatars` | Avatars with a photo, with initials (Vietnamese, CJK, emoji names), with the `Person` icon, in three sizes, and one whose image fails. |
 | `remote` | Images from a local server that lives while the card is shown, reached through a transport that serves only the tour's own images: a slow one (placeholder), a good one, a refused one (wrong type, too large), a redirect; "Reload" shows the cache hit; "Go offline" stops the server and the cached image still shows. |
 
@@ -86,5 +96,6 @@ Done. `yard_ui/image` (with `Avatar`, the decoder, and the remote loader) was wr
 
 - Animation playback, remote SVG, authenticated images, and URLs other than HTTPS.
 - An image viewer (pan, zoom), editing, and cropping.
+- A limit for hosts reached through redirects: only the host of the image's own URL counts.
 - A status indicator on avatars.
 - Changing what the shared HTTP and cache-folder groups log.

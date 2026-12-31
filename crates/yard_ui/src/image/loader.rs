@@ -1,7 +1,7 @@
 use super::{
     ImageSource, PLACEHOLDER_DELAY,
     decode::Job,
-    remote::{self, RemoteImages, RemoteTransport},
+    remote::{self, RemoteImageLimits, RemoteImages, RemoteTransport},
     test_support::ImageProbe,
 };
 use futures::channel::oneshot;
@@ -12,14 +12,20 @@ use gpui::{
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     hash::{Hash, Hasher},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
+    time::SystemTime,
 };
 use tracing::Instrument;
 
 const CONCURRENT_REQUESTS: usize = 8;
 const CONCURRENT_DECODES: usize = 3;
 
+// Take encoded then read, or host then network. Release read before waiting
+// for large (if needed) then decode. Release all permits before switching
+// between disk and network, including on stale fallback.
 pub(super) struct Slots {
+    hosts: Mutex<HashMap<String, Weak<Host>>>,
+    pub encoded: Semaphore,
     pub network: Semaphore,
     pub reads: Semaphore,
     pub decodes: Semaphore,
@@ -29,10 +35,47 @@ pub(super) struct Slots {
 impl Default for Slots {
     fn default() -> Self {
         Self {
+            hosts: Mutex::default(),
+            encoded: Semaphore::new(8),
             network: Semaphore::new(CONCURRENT_REQUESTS),
             reads: Semaphore::new(CONCURRENT_DECODES),
             decodes: Semaphore::new(CONCURRENT_DECODES),
             large_decode: Semaphore::new(1),
+        }
+    }
+}
+
+pub(super) struct Host {
+    name: String,
+    slots: Arc<Slots>,
+    pub requests: Semaphore,
+}
+
+impl Slots {
+    pub fn host(self: &Arc<Self>, name: &str) -> Arc<Host> {
+        let mut hosts = self.hosts.lock().unwrap();
+        if let Some(host) = hosts.get(name).and_then(Weak::upgrade) {
+            return host;
+        }
+        let host = Arc::new(Host {
+            name: name.to_owned(),
+            slots: self.clone(),
+            requests: Semaphore::new(4),
+        });
+        hosts.insert(host.name.clone(), Arc::downgrade(&host));
+        host
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let mut hosts = self.slots.hosts.lock().unwrap();
+        // A new request can replace the weak entry before this drop gets the lock.
+        if hosts
+            .get(&self.name)
+            .is_some_and(|host| std::ptr::eq(host.as_ptr(), self))
+        {
+            hosts.remove(&self.name);
         }
     }
 }
@@ -105,6 +148,7 @@ pub(super) enum Display {
 
 pub(super) struct Load {
     source: ImageSource,
+    transport: Option<RemoteTransport>,
     display: Display,
     window: AnyWindowHandle,
 }
@@ -114,19 +158,31 @@ impl Load {
         id: &GlobalElementId,
         source: Option<&ImageSource>,
         transport: Option<&RemoteTransport>,
+        retry: usize,
         window: &mut Window,
         cx: &mut App,
     ) -> Display {
-        window.with_element_state(id, |active: Option<Option<Entity<Self>>>, window| {
-            let active = active.flatten();
+        type Mounted = Option<(Entity<Load>, usize)>;
+        window.with_element_state(id, |active: Option<Mounted>, window| {
             let Some(source) = source else {
                 return (Display::Empty, None);
             };
-            let load = match active {
-                Some(load) if load.read(cx).source == *source => load,
-                _ => Self::begin(source.clone(), transport.cloned(), window, cx),
-            };
-            (load.read(cx).display.clone(), Some(load))
+            if let Some((load, previous)) = active.flatten() {
+                let state = load.read(cx);
+                let same_transport = match (&state.transport, transport) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if state.source == *source
+                    && same_transport
+                    && (previous == retry || !matches!(state.display, Display::Failed))
+                {
+                    return (state.display.clone(), Some((load, retry)));
+                }
+            }
+            let load = Self::begin(source.clone(), transport.cloned(), window, cx);
+            (load.read(cx).display.clone(), Some((load, retry)))
         })
     }
 
@@ -147,9 +203,10 @@ impl Load {
                         *entry.get_mut() -= 1;
                         if *entry.get() == 0 {
                             entry.remove();
-                            let _ = load
-                                .window
-                                .update(cx, |_, window, _| window.drop_image(image.clone()));
+                            // The window may already be closed.
+                            load.window
+                                .update(cx, |_, window, _| window.drop_image(image.clone()))
+                                .ok();
                         }
                     }
                 }
@@ -157,12 +214,13 @@ impl Load {
             .detach();
             Self {
                 source,
+                transport,
                 display: Display::Empty,
                 window: window.window_handle(),
             }
         });
 
-        Queue::enqueue(&load, view, transport, cx);
+        Queue::enqueue(&load, view, cx);
         if matches!(load.read(cx).display, Display::Loaded(_)) {
             return load;
         }
@@ -219,98 +277,231 @@ impl Hash for SourceKey {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    source: SourceKey,
+    transport: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Validity {
+    Permanent,
+    File {
+        modified: SystemTime,
+        len: u64,
+    },
+    Until {
+        stored: SystemTime,
+        fresh_until: SystemTime,
+    },
+    Uncached,
+}
+
+pub(super) struct Loaded {
+    pub image: Arc<RenderImage>,
+    pub validity: Validity,
+    pub result: &'static str,
+}
+
+struct Cached {
+    image: Arc<RenderImage>,
+    validity: Validity,
+    bytes: usize,
+    last_use: u64,
+}
+
 struct InFlight {
     waiters: Vec<Waiter>,
     _task: Task<()>,
 }
 
 #[derive(Default)]
-struct Pending {
-    loads: HashMap<SourceKey, InFlight>,
-    slots: Arc<Slots>,
+struct Picture {
+    cached: Option<Cached>,
+    running: Option<InFlight>,
 }
 
 #[derive(Default)]
 struct Queue {
-    ordinary: Pending,
-    with_test_transport: Pending,
+    pictures: HashMap<Key, Picture>,
+    transports: Vec<(Weak<remote::RequestFn>, u64)>,
+    next_transport_id: u64,
+    limits: RemoteImageLimits,
+    slots: Arc<Slots>,
     atlas_users: HashMap<(WindowId, ImageId), usize>,
-    next_ticket: u64,
+    bytes: usize,
+    sequence: u64,
 }
 
 impl Global for Queue {}
 
+pub(super) fn set_limits(cx: &mut App, limits: RemoteImageLimits) {
+    let queue = cx.default_global::<Queue>();
+    queue.limits = limits;
+    queue.trim(limits.memory_bytes);
+}
+
+impl Load {
+    fn finish(&mut self, image: Option<&Arc<RenderImage>>, cx: &mut App) {
+        self.display = match image {
+            Some(image) => {
+                *cx.global_mut::<Queue>()
+                    .atlas_users
+                    .entry((self.window.window_id(), image.id))
+                    .or_default() += 1;
+                Display::Loaded(image.clone())
+            }
+            None => Display::Failed,
+        };
+    }
+}
+
 impl Queue {
-    fn pending(&mut self, with_test_transport: bool) -> &mut Pending {
-        if with_test_transport {
-            &mut self.with_test_transport
-        } else {
-            &mut self.ordinary
+    // A transport address can be reused while its disk entries still exist.
+    fn transport_id(&mut self, transport: &RemoteTransport) -> u64 {
+        self.transports.retain(|(weak, _)| weak.strong_count() != 0);
+        let weak = Arc::downgrade(transport);
+        if let Some((_, id)) = self
+            .transports
+            .iter()
+            .find(|(other, _)| other.ptr_eq(&weak))
+        {
+            return *id;
+        }
+        let id = self.next_transport_id;
+        self.next_transport_id += 1;
+        self.transports.push((weak, id));
+        id
+    }
+
+    fn evict(&mut self, key: &Key) {
+        let entry = self.pictures.get_mut(key).unwrap();
+        self.bytes -= entry.cached.take().unwrap().bytes;
+        if entry.running.is_none() {
+            self.pictures.remove(key);
         }
     }
 
-    fn enqueue(
-        load: &Entity<Load>,
-        view: EntityId,
-        transport: Option<RemoteTransport>,
-        cx: &mut App,
-    ) {
+    fn remember(&mut self, key: Key, loaded: &Loaded) {
+        let limit = self.limits.memory_bytes;
+        let bytes = loaded.image.as_bytes(0).map_or(0, <[u8]>::len)
+            + match &key.source.0 {
+                ImageSource::Bytes(bytes) => bytes.len(),
+                _ => 0,
+            };
+        if bytes > limit || loaded.validity == Validity::Uncached {
+            return;
+        }
+        self.trim(limit - bytes);
+        self.sequence += 1;
+        self.bytes += bytes;
+        self.pictures.entry(key).or_default().cached = Some(Cached {
+            image: loaded.image.clone(),
+            validity: loaded.validity,
+            bytes,
+            last_use: self.sequence,
+        });
+    }
+
+    fn trim(&mut self, budget: usize) {
+        while self.bytes > budget {
+            let (_, oldest) = self
+                .pictures
+                .iter()
+                .filter_map(|(key, entry)| Some((entry.cached.as_ref()?.last_use, key)))
+                .min_by_key(|(used, _)| *used)
+                .expect("nonempty cache with bytes");
+            self.evict(&oldest.clone());
+        }
+    }
+
+    fn enqueue(load: &Entity<Load>, view: EntityId, cx: &mut App) {
         let source = load.read(cx).source.clone();
-        let waiter = Waiter {
-            state: load.downgrade(),
-            view,
-        };
-        let with_test_transport = transport.is_some();
+        let transport = load.read(cx).transport.clone();
         let url = match &source {
             ImageSource::Url(text) => remote::parse_url(text),
             _ => None,
         };
         let remote = cx.try_global::<RemoteImages>().cloned();
-        if let (Some(url), Some(remote)) = (&url, &remote)
-            && let Some(image) = remote.cached(url, cx.background_executor(), &source)
+        let executor = cx.background_executor().clone();
+        let queue = cx.default_global::<Self>();
+        let transport_id = transport.as_ref().map(|t| queue.transport_id(t));
+        let key = Key {
+            source: SourceKey(match &url {
+                Some(url) => ImageSource::Url(url.as_str().to_owned().into()),
+                None => source.clone(),
+            }),
+            transport: transport_id,
+        };
+        queue.sequence += 1;
+        let ticket = queue.sequence;
+        let mut file = None;
+        if let Some(cached) = queue
+            .pictures
+            .get_mut(&key)
+            .and_then(|entry| entry.cached.as_mut())
         {
-            let window = load.read(cx).window.window_id();
-            *cx.default_global::<Self>()
-                .atlas_users
-                .entry((window, image.id))
-                .or_default() += 1;
-            load.update(cx, |load, _| load.display = Display::Loaded(image));
-            return;
+            match cached.validity {
+                Validity::File { .. } => {
+                    // Revalidation must not pin an evicted picture in the background queue.
+                    file = Some((cached.validity, Arc::downgrade(&cached.image)));
+                }
+                Validity::Until {
+                    stored,
+                    fresh_until,
+                } if remote
+                    .as_ref()
+                    .is_none_or(|r| !(stored..fresh_until).contains(&r.now())) =>
+                {
+                    queue.evict(&key);
+                }
+                _ => {
+                    cached.last_use = ticket;
+                    let image = cached.image.clone();
+                    let _span = Job::span(&source).entered();
+                    if let (Some(url), Some(remote)) = (&url, &remote) {
+                        remote.touch(url, transport_id, &executor);
+                    }
+                    load.update(cx, |load, cx| load.finish(Some(&image), cx));
+                    tracing::debug!(result = "cached", "image load finished");
+                    return;
+                }
+            }
         }
-        // Fragments and alternate spellings of the same URL share one request.
-        let key = SourceKey(match &url {
-            Some(url) => ImageSource::Url(url.as_str().to_owned().into()),
-            None => source.clone(),
-        });
-        // Dropping the last view cancels queued work, including a request
-        // still waiting for a network slot.
+
         let released_key = key.clone();
         cx.observe_release(load, move |load, cx| {
-            if matches!(load.display, Display::Empty | Display::Delayed) {
-                let pending = cx.global_mut::<Self>().pending(with_test_transport);
-                if let Entry::Occupied(entry) = pending.loads.entry(released_key)
-                    && !entry
-                        .get()
-                        .waiters
-                        .iter()
-                        .any(|waiter| waiter.state.is_upgradable())
-                {
-                    entry.remove();
+            if matches!(load.display, Display::Empty | Display::Delayed)
+                && let Entry::Occupied(mut entry) =
+                    cx.global_mut::<Self>().pictures.entry(released_key)
+                && let Some(running) = &mut entry.get_mut().running
+            {
+                running
+                    .waiters
+                    .retain(|waiter| waiter.state.is_upgradable());
+                if running.waiters.is_empty() {
+                    entry.get_mut().running = None;
+                    if entry.get().cached.is_none() {
+                        entry.remove();
+                    }
                 }
             }
         })
         .detach();
-        let queue = cx.default_global::<Self>();
-        let pending = queue.pending(with_test_transport);
-        if let Some(active) = pending.loads.get_mut(&key) {
-            active.waiters.push(waiter);
+        let waiter = Waiter {
+            state: load.downgrade(),
+            view,
+        };
+        let queue = cx.global_mut::<Self>();
+        if let Some(running) = queue
+            .pictures
+            .get_mut(&key)
+            .and_then(|entry| entry.running.as_mut())
+        {
+            running.waiters.push(waiter);
             return;
         }
-        let slots = pending.slots.clone();
-        let ticket = queue.next_ticket;
-        queue.next_ticket += 1;
-
-        let executor = cx.background_executor().clone();
+        let slots = queue.slots.clone();
         let probe = cx.try_global::<ImageProbe>().cloned();
         let assets = cx.asset_source().clone();
         let svg = cx.svg_renderer();
@@ -326,11 +517,20 @@ impl Queue {
             let result = executor
                 .spawn(
                     async move {
+                        if let Some(probe) = &job.probe {
+                            probe.before_load(ticket).await;
+                        }
                         match source {
                             ImageSource::Url(_) => {
-                                remote::load(&job, remote, url, transport.as_ref()).await
+                                remote::load(
+                                    &job,
+                                    remote,
+                                    url,
+                                    transport.as_ref().zip(transport_id),
+                                )
+                                .await
                             }
-                            _ => job.load(source, assets, svg).await,
+                            _ => job.load(source, assets, svg, file).await,
                         }
                     }
                     .instrument(span),
@@ -341,41 +541,32 @@ impl Queue {
                 probe.before_completion(ticket).await;
             }
             cx.update(|cx| {
-                let waiters = cx
-                    .global_mut::<Self>()
-                    .pending(with_test_transport)
-                    .loads
-                    .remove(&completed_key)
-                    .unwrap()
-                    .waiters;
-                for waiter in waiters {
-                    // The old state is released when a different source takes its place.
-                    let updated = waiter.state.update(cx, |load, _| {
-                        load.display = result.clone().map_or(Display::Failed, Display::Loaded);
-                        load.window.window_id()
-                    });
-                    if let Ok(window) = updated {
-                        if let Some(image) = &result {
-                            *cx.global_mut::<Self>()
-                                .atlas_users
-                                .entry((window, image.id))
-                                .or_default() += 1;
-                        }
+                let queue = cx.global_mut::<Self>();
+                let entry = queue.pictures.remove(&completed_key).unwrap();
+                if let Some(old) = entry.cached {
+                    queue.bytes -= old.bytes;
+                }
+                if let Some(loaded) = &result {
+                    queue.remember(completed_key, loaded);
+                }
+                for waiter in entry.running.unwrap().waiters {
+                    if waiter
+                        .state
+                        .update(cx, |load, cx| {
+                            load.finish(result.as_ref().map(|r| &r.image), cx);
+                        })
+                        .is_ok()
+                    {
                         cx.notify(waiter.view);
                     }
                 }
             });
         });
-        cx.global_mut::<Self>()
-            .pending(with_test_transport)
-            .loads
-            .insert(
-                key,
-                InFlight {
-                    waiters: vec![waiter],
-                    _task: task,
-                },
-            );
+        let entry = cx.global_mut::<Self>().pictures.entry(key).or_default();
+        entry.running = Some(InFlight {
+            waiters: vec![waiter],
+            _task: task,
+        });
     }
 }
 

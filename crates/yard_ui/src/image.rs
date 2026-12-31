@@ -43,6 +43,7 @@ pub struct Image<Accessibility = Option<SharedString>> {
     loading: Option<Factory>,
     fallback: Option<Factory>,
     transport: Option<remote::RemoteTransport>,
+    retry: usize,
 }
 
 impl Image {
@@ -62,6 +63,7 @@ impl Image {
             loading: None,
             fallback: None,
             transport: None,
+            retry: 0,
         }
     }
 }
@@ -101,6 +103,7 @@ impl<Accessibility> Image<Accessibility> {
             loading: self.loading,
             fallback: self.fallback,
             transport: self.transport,
+            retry: self.retry,
         }
     }
 
@@ -111,6 +114,13 @@ impl<Accessibility> Image<Accessibility> {
 
     pub fn with_fallback(mut self, factory: impl FnOnce() -> AnyElement + 'static) -> Self {
         self.fallback = Some(Box::new(factory));
+        self
+    }
+
+    /// Raise this count in the event that requests a retry. A changed count
+    /// reloads a failed image once. Loading and loaded images ignore it.
+    pub fn retry(mut self, count: usize) -> Self {
+        self.retry = count;
         self
     }
 }
@@ -138,6 +148,7 @@ impl RenderOnce for Image {
             name: self.accessibility.filter(|_| !blank_alt),
             blank_alt,
             transport: self.transport,
+            retry: self.retry,
             content: Content::Image {
                 loading: self.loading,
                 fallback: self.fallback,
@@ -188,6 +199,7 @@ pub struct Avatar {
     name: SharedString,
     source: Option<ImageSource>,
     size: AvatarSize,
+    retry: usize,
     border: bool,
     decorative: bool,
 }
@@ -200,6 +212,7 @@ impl Avatar {
             name: name.into(),
             source: None,
             size: AvatarSize::default(),
+            retry: 0,
             border: false,
             decorative: false,
         }
@@ -230,6 +243,13 @@ impl Avatar {
         self.decorative = true;
         self
     }
+
+    /// Raise this count in the event that requests a retry. A changed count
+    /// reloads a failed image once. Loading and loaded images ignore it.
+    pub fn retry(mut self, count: usize) -> Self {
+        self.retry = count;
+        self
+    }
 }
 
 impl RenderOnce for Avatar {
@@ -257,6 +277,7 @@ impl RenderOnce for Avatar {
             name: (!self.decorative && !self.name.trim().is_empty()).then_some(self.name),
             blank_alt: false,
             transport: None,
+            retry: self.retry,
             content: Content::Avatar {
                 initials: initials.into(),
                 size: self.size,
@@ -286,6 +307,7 @@ struct ImageElement {
     name: Option<SharedString>,
     blank_alt: bool,
     transport: Option<remote::RemoteTransport>,
+    retry: usize,
     content: Content,
 }
 
@@ -357,6 +379,7 @@ impl Element for ImageElement {
             id,
             self.source.as_ref(),
             self.transport.as_ref(),
+            self.retry,
             window,
             cx,
         );

@@ -611,3 +611,116 @@ fn memory_hit_finishes_its_load_span_during_the_first_draw() {
     assert_eq!(field(span, "source"), "url");
     assert_eq!(result(&captured, span), "cached");
 }
+
+struct CachedAsset;
+
+impl gpui::AssetSource for CachedAsset {
+    fn load(&self, name: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if name.starts_with("icons/") {
+            return yard_ui::Assets.load(name);
+        }
+        Ok((name == ASSET).then_some(Cow::Borrowed(PNG)))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn cache_hits_for_every_source_finish_image_load_as_cached_without_private_data() {
+    use yard_ui::image::test_support::{RemoteImageLimits, install_remote_images_for_test};
+
+    let (_capture, trace) = capture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    fs::write(&path, PNG).unwrap();
+    let url = "https://image-origin-secret.invalid/private-cached-image";
+    let script = remote::Script::default();
+    script.respond(remote::png());
+
+    let mut fixture = Fixture::with_assets(
+        Box::new(|_, _| div().into_any_element()),
+        Arc::new(CachedAsset),
+    );
+    let transport = script.clone();
+    fixture.cx.update(|cx| {
+        install_remote_images_for_test(
+            cx,
+            None,
+            Arc::new(move |req| transport.send(req)),
+            Arc::new(|| SystemTime::UNIX_EPOCH + remote::DAY * 20_000),
+            RemoteImageLimits::default(),
+        );
+    });
+
+    let mount = |fixture: &mut Fixture, path: std::path::PathBuf| {
+        let url_source = ImageSource::Url(url.into());
+        let file_source = ImageSource::File(path);
+        let asset_source = ImageSource::Asset(ASSET.into());
+        let bytes_source = bytes(PNG);
+        fixture.replace(Box::new(move |_, _| {
+            div()
+                .child(Image::new(asset_source.clone()).decorative().id("asset"))
+                .child(Image::new(bytes_source.clone()).decorative().id("bytes"))
+                .child(Image::new(file_source.clone()).decorative().id("file"))
+                .child(Image::new(url_source.clone()).decorative().id("url"))
+                .into_any_element()
+        }));
+    };
+
+    // First mount populates the cache for all four sources.
+    mount(&mut fixture, path.clone());
+    fixture.settle();
+    for id in ["asset", "bytes", "file", "url"] {
+        assert!(matches!(fixture.snapshot(id).paint, Paint::Raster { .. }));
+    }
+
+    // Unmount and clear captured logs, then remount to observe pure cache hits.
+    fixture.replace(Box::new(|_, _| div().into_any_element()));
+    fixture.settle();
+    *trace.0.lock().unwrap() = Captured::default();
+
+    mount(&mut fixture, path);
+    fixture.settle();
+    for id in ["asset", "bytes", "file", "url"] {
+        assert!(matches!(fixture.snapshot(id).paint, Paint::Raster { .. }));
+    }
+
+    let captured = std::mem::take(&mut *trace.0.lock().unwrap());
+    let mut results = Vec::new();
+    for span in captured
+        .spans
+        .iter()
+        .filter(|span| span.name == "image-load")
+    {
+        assert_eq!(span.level, Level::INFO);
+        assert!(span.entered);
+        results.push((field(span, "source"), result(&captured, span)));
+    }
+    results.sort_unstable();
+    assert_eq!(
+        results,
+        [
+            ("asset", "cached"),
+            ("bytes", "cached"),
+            ("file", "cached"),
+            ("url", "cached"),
+        ]
+    );
+
+    let output = format!("{captured:?}");
+    for secret in [
+        FILE,
+        ASSET,
+        url,
+        "image-origin-secret.invalid",
+        "private-cached-image",
+        dir.path().to_str().unwrap(),
+    ] {
+        assert!(
+            !output.contains(secret),
+            "private data leaked into cached image logs: {secret:?}"
+        );
+    }
+}

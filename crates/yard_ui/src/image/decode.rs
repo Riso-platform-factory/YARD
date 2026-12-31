@@ -1,5 +1,8 @@
 use super::test_support::{DecodeRefusal, ImageProbe};
-use super::{ImageSource, loader::Slots};
+use super::{
+    ImageSource,
+    loader::{Loaded, Slots, Validity},
+};
 use gpui::{
     AssetSource, BackgroundExecutor, DevicePixels, ImageFrame, RenderImage, SvgRenderer, SvgSize,
     size,
@@ -13,7 +16,7 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tracing::Span;
@@ -46,33 +49,44 @@ impl Job {
         source: ImageSource,
         assets: Arc<dyn AssetSource>,
         svg: SvgRenderer,
-    ) -> Option<Arc<RenderImage>> {
+        file: Option<(Validity, Weak<RenderImage>)>,
+    ) -> Option<Loaded> {
         let trusted = matches!(source, ImageSource::Asset(_));
-        if let Some(probe) = &self.probe {
-            probe.before_load(self.ticket).await;
-        }
-        // Release the read slot before the header can send a photo to the
-        // large-decode queue. Other readers can keep feeding small images.
-        let encoded = {
-            let _read = self.slots.reads.acquire().await;
-            read(&source, &*assets)
+        let _encoded = match source {
+            ImageSource::Bytes(_) => None,
+            _ => Some(self.slots.encoded.acquire().await),
         };
-        let result = match encoded {
-            Ok(bytes) => self.decode(&bytes, trusted, svg).await,
+        let input = {
+            let _read = self.slots.reads.acquire().await;
+            read(&source, &*assets, file)
+        };
+        let result = match input {
+            Ok(Input::Cached(image, validity)) => Ok(Loaded {
+                image,
+                validity,
+                result: "cached",
+            }),
+            Ok(Input::Bytes(bytes, validity)) => {
+                self.decode(&bytes, trusted, svg).await.map(|image| Loaded {
+                    image,
+                    validity,
+                    result: "loaded",
+                })
+            }
             Err(error) => Err(error),
         };
-        let (image, result) = match result {
-            Ok(image) => (Some(image), "loaded"),
+        let (result, image) = match result {
+            Ok(loaded) => (loaded.result, Some(loaded)),
             Err(Failure::Refused(reason)) => {
                 tracing::info!(?reason, "image refused");
                 if let Some(probe) = &self.probe {
                     probe.record_refusal(reason);
                 }
-                (None, "refused")
+                ("refused", None)
             }
             Err(Failure::Failed(reason)) => {
                 log::warn!("image load failed: {reason}");
-                (None, "failed")
+                ("failed", None)
             }
         };
         tracing::debug!(result, "image load finished");
@@ -205,9 +219,18 @@ impl Job {
     }
 }
 
-fn read<'a>(source: &'a ImageSource, assets: &dyn AssetSource) -> Result<Cow<'a, [u8]>, Failure> {
+enum Input<'a> {
+    Cached(Arc<RenderImage>, Validity),
+    Bytes(Cow<'a, [u8]>, Validity),
+}
+
+fn read<'a>(
+    source: &'a ImageSource,
+    assets: &dyn AssetSource,
+    file: Option<(Validity, Weak<RenderImage>)>,
+) -> Result<Input<'a>, Failure> {
     let bytes = match source {
-        ImageSource::File(path) => read_file(path).map(Cow::Owned),
+        ImageSource::File(path) => return read_file(path, file),
         ImageSource::Bytes(bytes) => Ok(Cow::Borrowed(bytes.as_ref())),
         // The icon namespace belongs to YARD and has its own lookup and logging rules.
         ImageSource::Asset(name) if !name.starts_with("icons/") => assets
@@ -220,38 +243,63 @@ fn read<'a>(source: &'a ImageSource, assets: &dyn AssetSource) -> Result<Cow<'a,
     if bytes.len() > MAX_ENCODED_BYTES {
         return Err(Failure::Refused(DecodeRefusal::EncodedSize));
     }
-    Ok(bytes)
+    Ok(Input::Bytes(bytes, Validity::Permanent))
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, Failure> {
+fn file_validity(file: &File) -> Result<Validity, Failure> {
+    let metadata = file.metadata().map_err(|_| Failure::Failed("file read"))?;
+    if !metadata.is_file() {
+        return Err(Failure::Failed("not a regular file"));
+    }
+    if metadata.len() > MAX_ENCODED_BYTES as u64 {
+        return Err(Failure::Refused(DecodeRefusal::EncodedSize));
+    }
+    Ok(match metadata.modified() {
+        Ok(modified) => Validity::File {
+            modified,
+            len: metadata.len(),
+        },
+        Err(_) => Validity::Uncached,
+    })
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
+fn read_file(
+    path: &Path,
+    cached: Option<(Validity, Weak<RenderImage>)>,
+) -> Result<Input<'static>, Failure> {
     let mut bytes = Vec::new();
     let read_error = |_| Failure::Failed("file read");
     let result = (|| {
-        #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-        let mut file = File::open(path).map_err(read_error)?;
-        let metadata = file.metadata().map_err(read_error)?;
-        let limit = MAX_ENCODED_BYTES as u64;
-        if metadata.len() > limit {
-            return Err(Failure::Refused(DecodeRefusal::EncodedSize));
-        }
-        if !metadata.is_file() {
+        // Opening a FIFO can block indefinitely, including through a symlink.
+        if !std::fs::metadata(path).map_err(read_error)?.is_file() {
             return Err(Failure::Failed("not a regular file"));
         }
+        let mut file = File::open(path).map_err(read_error)?;
+        let validity = file_validity(&file)?;
+        if let Some((previous, image)) = cached
+            && previous == validity
+            && let Some(image) = image.upgrade()
+        {
+            return Ok((validity, Some(image)));
+        }
         file.by_ref()
-            .take(limit)
+            .take(MAX_ENCODED_BYTES as u64)
             .read_to_end(&mut bytes)
             .map_err(read_error)?;
-        // A file can grow after the first metadata check. Check again without reading a sentinel byte.
-        if bytes.len() == MAX_ENCODED_BYTES && file.metadata().map_err(read_error)?.len() > limit {
-            return Err(Failure::Refused(DecodeRefusal::EncodedSize));
+        if file_validity(&file)? != validity {
+            return Ok((Validity::Uncached, None));
         }
-        Ok(())
+        Ok((validity, None))
     })();
     tracing::debug!(
         encoded_file_bytes_read = bytes.len(),
         "read encoded image file"
     );
-    result.map(|()| bytes)
+    result.map(|(validity, image)| match image {
+        Some(image) => Input::Cached(image, validity),
+        None => Input::Bytes(Cow::Owned(bytes), validity),
+    })
 }
 
 pub(super) enum Failure {

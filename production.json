@@ -761,14 +761,14 @@
   },
   "yard_ui/image": {
     "files": {
-      "crates/yard_ui/src/image.rs": "32df5122b4084f0d",
-      "crates/yard_ui/src/image/decode.rs": "f29f1cc625770ab0",
-      "crates/yard_ui/src/image/loader.rs": "d9d3e3d514b74af0",
-      "crates/yard_ui/src/image/remote.rs": "df3b444c8d08fba9",
+      "crates/yard_ui/src/image.rs": "055c7e92acb555d1",
+      "crates/yard_ui/src/image/decode.rs": "4556cb58fc6316ca",
+      "crates/yard_ui/src/image/loader.rs": "5eac10b52fe9bfab",
+      "crates/yard_ui/src/image/remote.rs": "a11c02fd5440b39e",
       "crates/yard_ui/src/image/remote/disk.rs": "b28de321b423f988",
       "crates/yard_ui/src/image/test_support.rs": "ddc8a0ce905edb72"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-31"
   },
   "yard_ui/key_hint": {
     "files": {

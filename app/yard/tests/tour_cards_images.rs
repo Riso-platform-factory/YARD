@@ -32,6 +32,7 @@ use yard_ui::{
 const ENV: &str = "IMAGES_TOUR";
 const RELOAD: &str = "images-tour-reload";
 const OFFLINE: &str = "images-tour-offline";
+const RETRY: &str = "images-tour-retry";
 const ASSET: &str = "images-tour/landscape.png";
 const SOURCES: [&str; 7] = [
     "bytes", "file", "asset", "contain", "cover", "broken", "missing",
@@ -67,7 +68,12 @@ fn each_case_uses_one_template_card_and_the_tour_is_inert_when_unset() {
     static EXTENSIONS: OnceLock<[(&str, yard_app::Init); 1]> = OnceLock::new();
     let tour = spec(EXTENSIONS.get_or_init(|| [("images_tour", init())]));
     for (case, case_spec) in [
-        ("sources", tour.without_buttons().without_status()),
+        (
+            "sources",
+            tour.without_status()
+                .single_control()
+                .with_control_selectors(&[RETRY]),
+        ),
         (
             "avatars",
             // Medium avatar initials use the component’s own 12 px label.
@@ -271,6 +277,40 @@ fn verify_sources(mode: &str, font_size: f32) {
         }));
         let cache = app.paths().cache_dir();
         assert_in_test_home(cache, &cache.join("images_tour/landscape.png"));
+        assert_no_image_location(trace, &[ASSET, "landscape.png", "missing.png"]);
+    });
+}
+
+#[test]
+fn sources_try_again_writes_and_loads_the_missing_file() {
+    let _lock = lock_tests();
+    capture_logs(|trace| {
+        let extensions = [
+            ("image_probe", install_paused_probe as yard_app::Init),
+            ("images_tour", init()),
+        ];
+        let mut tour =
+            BootedTour::open_custom(&extensions, Some((ENV, "sources")), &[], 16., 1400., 900.);
+        let probe = tour.cx.read(|cx| cx.global::<ImageProbe>().clone());
+        probe.resume_loads();
+        tour.cx.run_until_parked();
+        tour.redraw();
+
+        let [broken, missing] = snapshots(&probe, ["broken", "missing"]);
+        assert!(matches!(broken.paint, Paint::Fallback));
+        assert!(matches!(missing.paint, Paint::Fallback));
+        assert!(
+            tour.shaped_lines().iter().any(|line| line == "Try again"),
+            "missing Try again button in sources tour case"
+        );
+
+        click(&mut tour.visual(), RETRY);
+        tour.cx.run_until_parked();
+        tour.redraw();
+
+        let [broken_after, missing_after] = snapshots(&probe, ["broken", "missing"]);
+        assert!(matches!(broken_after.paint, Paint::Fallback));
+        raster(&missing_after);
         assert_no_image_location(trace, &[ASSET, "landscape.png", "missing.png"]);
     });
 }

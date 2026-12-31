@@ -16,7 +16,8 @@ use std::{
 };
 use tracing::Instrument as _;
 use yard_shell::{
-    Extension, FileWatchEvent, FileWatchSubscription, SaveResult, open_files, recent_documents,
+    Extension, FileWatchEvent, FileWatchSubscription, RecoveredDraft, SaveResult, open_files,
+    recent_documents,
 };
 use yard_ui::{
     ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, SectionHeader, Space, StatusLine,
@@ -28,6 +29,7 @@ const NEED_HOME: &str = "Set YARD_HOME to a temporary directory.";
 const DATA_EXTENSION: &str = "ext-documents_tour";
 const SAMPLES: &str = "document-samples";
 const WATCH_SAMPLES: &str = "document-watch-samples";
+const DRAFT_NOTE: &str = "draft.note";
 
 struct Peer(Extension);
 impl Global for Peer {}
@@ -38,6 +40,14 @@ pub fn peer(cx: &mut App, extension: &Extension) {
 
 pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
+    let recovered = cx.new(|_| None);
+    let incoming = recovered.clone();
+    extension.on_recovered_drafts(cx, move |drafts, cx| {
+        incoming.write(
+            cx,
+            drafts.into_iter().find(|draft| draft.key() == DRAFT_NOTE),
+        );
+    });
     let routes = Rc::new(RefCell::new(Vec::new()));
     let installed = Rc::new(Cell::new(false));
     crate::tour_page::register_with(
@@ -46,7 +56,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
         "documents_tour",
         "Documents",
         "DOCUMENTS_TOUR",
-        &["recent", "unsaved", "watch", "data"],
+        &["recent", "unsaved", "drafts", "watch", "data"],
         move |_selected_case, _window, cx| {
             let extension = &owner;
 
@@ -64,6 +74,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
                     cx,
                 )),
                 Some("unsaved") => Case::Unsaved,
+                Some("drafts") => Case::Drafts(recovered.clone()),
                 Some("watch") => Case::Watch,
                 Some("data") => Case::Data,
                 _ => {
@@ -94,6 +105,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
 enum Case {
     Recent(Entity<Recent>),
     Unsaved,
+    Drafts(Entity<Option<RecoveredDraft>>),
     Watch,
     Data,
 }
@@ -306,6 +318,152 @@ impl Note {
     }
 }
 
+struct DraftNote {
+    note: Note,
+    recovered: Entity<Option<RecoveredDraft>>,
+    saved: Option<Entity<bool>>,
+}
+
+impl DraftNote {
+    fn new(
+        home: Option<&Path>,
+        owner: &Extension,
+        recovered: Entity<Option<RecoveredDraft>>,
+        window: &mut Window,
+        cx: &mut Context<Tour>,
+    ) -> Self {
+        let title = "Draft note";
+        let editor = cx.new(|cx| {
+            TextArea::new(window, cx)
+                .label(title)
+                .rows(3)
+                .read_only(true)
+        });
+        let note = Note {
+            editor,
+            _edits: None,
+            tracked: None,
+            owner: owner.clone(),
+            title,
+            path: None,
+            dirty: false,
+        };
+        if let Some(home) = home {
+            let samples = home.join(SAMPLES);
+            let load = cx.background_spawn(
+                async move {
+                    let path = samples.join(DRAFT_NOTE);
+                    ensure_directory(&samples)?;
+                    create_fixture(&path, "New note")?;
+                    read_fixture(&path).map(|text| (path, text))
+                }
+                .in_current_span(),
+            );
+            let group = tracing::Span::current();
+            cx.spawn_in(window, async move |tour, cx| {
+                let result = load.await;
+                let _entered = group.enter();
+                // The card or window may have closed while the note was loading.
+                tour.update_in(cx, |tour, window, cx| {
+                    let Contents::Drafts(draft) = &mut tour.contents else {
+                        return;
+                    };
+                    if let Ok((path, text)) = result {
+                        draft.open(path, text, window, cx);
+                        tour.status = "Edit the note to save a draft.".into();
+                    } else {
+                        log::warn!("Could not open the draft tour note");
+                        tour.status = "Could not open the note.".into();
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.observe(&recovered, |tour, recovered, cx| {
+            if let Contents::Drafts(draft) = &tour.contents {
+                let read_only = draft.note.path.is_none() || recovered.read(cx).is_some();
+                draft
+                    .note
+                    .editor
+                    .update(cx, |editor, cx| editor.set_read_only(read_only, cx));
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.on_release(|tour, cx| {
+            if let Contents::Drafts(draft) = &mut tour.contents {
+                draft.note.stop(cx);
+            }
+        })
+        .detach();
+        Self {
+            note,
+            recovered,
+            saved: None,
+        }
+    }
+
+    fn open(&mut self, path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Tour>) {
+        self.note.path = Some(path);
+        self.note.editor.update(cx, |editor, cx| {
+            editor.set_text(&text, cx);
+            editor.set_read_only(self.recovered.read(cx).is_some(), cx);
+        });
+        // Closing an untouched card must not remove a draft awaiting a decision.
+        self.note._edits = Some(cx.subscribe_in(
+            &self.note.editor,
+            window,
+            move |tour, editor, event: &TextInputEvent, window, cx| {
+                if *event == TextInputEvent::Changed
+                    && editor.read(cx).text() != text
+                    && let Contents::Drafts(draft) = &mut tour.contents
+                {
+                    draft.start_editing(window, cx);
+                }
+            },
+        ));
+    }
+
+    fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Tour>) {
+        self.note.dirty = true;
+        self.note.resume(&Rc::new(Cell::new(false)), window, cx);
+        let editor = self.note.editor.clone();
+        let tracked = self.note.tracked.as_ref().unwrap();
+        let saved = tracked.keep_drafts(cx, DRAFT_NOTE, move |cx| {
+            editor.read(cx).text().as_bytes().to_vec()
+        });
+        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
+        self.saved = Some(saved);
+        cx.notify();
+    }
+
+    fn resolve(&mut self, action: Action, window: &mut Window, cx: &mut Context<Tour>) {
+        if self.note.path.is_none() {
+            return;
+        }
+        let Some(draft) = self.recovered.update(cx, |slot, cx| {
+            cx.notify();
+            slot.take()
+        }) else {
+            return;
+        };
+        if matches!(action, Action::Restore) {
+            let text = String::from_utf8_lossy(draft.bytes()).into_owned();
+            if text == self.note.editor.read(cx).text() {
+                self.start_editing(window, cx);
+            } else {
+                self.note
+                    .editor
+                    .update(cx, |editor, cx| editor.set_text(text, cx));
+            }
+        } else {
+            draft.discard(cx);
+        }
+    }
+}
+
 struct Unsaved {
     notes: [Note; 2],
     fail_next_save: Rc<Cell<bool>>,
@@ -365,6 +523,10 @@ impl Unsaved {
 enum Action {
     Open(usize),
     FailSave,
+    Restore,
+    Discard,
+    CloseWindow,
+    Abort,
     Watch(bool),
     Change,
     Replace,
@@ -387,6 +549,10 @@ impl Action {
             Self::Open(1) => ("documents-tour-open-second", "Open the second notes.note"),
             Self::Open(_) => ("documents-tour-open-missing", "Open a note, then delete it"),
             Self::FailSave => ("documents-tour-fail-next-save", "Make the next save fail"),
+            Self::Restore => ("documents-tour-drafts-restore", "Restore"),
+            Self::Discard => ("documents-tour-drafts-discard", "Discard"),
+            Self::CloseWindow => ("documents-tour-drafts-close", "Close window"),
+            Self::Abort => ("documents-tour-drafts-abort", "Abort the app"),
             Self::Watch(false) => ("documents-tour-watch-native", "Watch the note"),
             Self::Watch(true) => ("documents-tour-watch-polling", "Watch by polling"),
             Self::Change => ("documents-tour-watch-change", "Change"),
@@ -408,6 +574,7 @@ impl Action {
 enum Contents {
     Recent(Entity<Recent>),
     Unsaved(Box<Unsaved>),
+    Drafts(Box<DraftNote>),
     Watch(Option<FileWatchSubscription>),
     Data,
     Closed,
@@ -441,6 +608,16 @@ impl Tour {
             Case::Unsaved => (
                 Contents::Unsaved(Box::new(Unsaved::new(home.as_deref(), &owner, window, cx))),
                 "The next save will write to disk.",
+            ),
+            Case::Drafts(recovered) => (
+                Contents::Drafts(Box::new(DraftNote::new(
+                    home.as_deref(),
+                    &owner,
+                    recovered.clone(),
+                    window,
+                    cx,
+                ))),
+                "Opening the note…",
             ),
             Case::Watch => (Contents::Watch(None), "No active watch"),
             Case::Data => (Contents::Data, "The folder is checked on demand."),
@@ -505,7 +682,7 @@ impl Tour {
         }
     }
 
-    fn activate(&mut self, action: Action, cx: &mut Context<Self>) {
+    fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let _group = tracing::info_span!("documents-tour-action").entered();
         if matches!(action, Action::Close) {
             self.stop(cx);
@@ -517,7 +694,7 @@ impl Tour {
         let Some(home) = self.home.clone() else {
             return;
         };
-        let result = match (&self.contents, action) {
+        let result = match (&mut self.contents, action) {
             (Contents::Recent(recent), Action::Open(index)) => {
                 let result = Recent::open(recent, &home, index, &self.owner, cx);
                 if result.is_err() {
@@ -533,6 +710,15 @@ impl Tour {
                 self.status = "Requested one save failure.".into();
                 Ok(())
             }
+            (Contents::Drafts(note), Action::Restore | Action::Discard) => {
+                note.resolve(action, window, cx);
+                Ok(())
+            }
+            (Contents::Drafts(_), Action::CloseWindow) => {
+                window.dispatch_action(Box::new(yard_shell::CloseWindow), cx);
+                Ok(())
+            }
+            (Contents::Drafts(_), Action::Abort) => std::process::abort(),
             (Contents::Watch(_), Action::Watch(polling)) => self.watch(&home, polling, true, cx),
             (Contents::Watch(_), mutation) => self.mutate_note(&home, mutation),
             (Contents::Data, Action::BlockData) => self.block_data(&home),
@@ -751,8 +937,10 @@ impl Tour {
                 div().debug_selector(move || id.into()).child(
                     Button::new(id, label)
                         .disabled(disabled)
-                        .on_click(move |_, cx| {
-                            let _ = tour.update(cx, |tour, cx| tour.activate(action, cx));
+                        .on_click(move |window, cx| {
+                            if let Some(tour) = tour.upgrade() {
+                                tour.update(cx, |tour, cx| tour.activate(action, window, cx));
+                            }
                         }),
                 ),
             )
@@ -801,6 +989,46 @@ impl Render for Tour {
                         "Save failure fixture",
                         self.buttons(&[FailSave], cx),
                         &self.status,
+                        cx,
+                    ),
+                ]
+            }
+            Contents::Drafts(draft) => {
+                let mut controls =
+                    v_flex()
+                        .gap(Space::S8.rems(cx))
+                        .child(CardScroll::focus_target(
+                            TextField::frame(
+                                draft.note.editor.focus_handle(cx).is_focused(window),
+                                cx,
+                            )
+                            .debug_selector(|| "documents-tour-drafts-note".into())
+                            .child(draft.note.editor.clone()),
+                        ));
+                if let Some(recovered) = draft.recovered.read(cx) {
+                    controls = controls
+                        .child(yard_ui::Label::new(
+                            String::from_utf8_lossy(recovered.bytes()).into_owned(),
+                        ))
+                        .child(self.buttons(&[Restore, Discard], cx));
+                }
+                vec![
+                    group(
+                        0,
+                        "Note",
+                        controls,
+                        match &draft.saved {
+                            Some(saved) if *saved.read(cx) => "Draft saved",
+                            Some(_) => "Unsaved changes",
+                            None => &self.status,
+                        },
+                        cx,
+                    ),
+                    group(
+                        1,
+                        "Crash recovery fixture",
+                        self.buttons(&[CloseWindow, Abort], cx),
+                        "Close and choose Save All, or abort after Draft saved and reopen with the same home.",
                         cx,
                     ),
                 ]

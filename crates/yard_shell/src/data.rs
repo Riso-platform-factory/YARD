@@ -11,6 +11,7 @@ struct AppDatabase {
     // Cancel the receiver before the database threads drop their last sender.
     _notice: Task<()>,
     database: Database,
+    file: PathBuf,
 }
 
 impl Global for AppDatabase {}
@@ -25,7 +26,7 @@ pub fn set_data_file(cx: &mut App, file: PathBuf) {
     }
     let data_dir = file.parent().map(PathBuf::from).unwrap_or_default();
     let (sender, mut receiver) = mpsc::unbounded();
-    let database = Database::with_open_failure(file, move || {
+    let database = Database::with_open_failure(file.clone(), move || {
         let _ = sender.unbounded_send(());
     });
     let notice = cx.spawn(async move |cx| {
@@ -36,6 +37,7 @@ pub fn set_data_file(cx: &mut App, file: PathBuf) {
     cx.set_global(AppDatabase {
         _notice: notice,
         database: database.clone(),
+        file,
     });
     cx.on_app_quit(move |cx| {
         // TODO(data-store-quit-timeout): Dock Quit, logout and shutdown still have only GPUI's 200 ms until native session-end hooks can run the drain.
@@ -47,6 +49,10 @@ pub fn set_data_file(cx: &mut App, file: PathBuf) {
         cx.background_spawn(async move { database.flush() })
     })
     .detach();
+}
+
+pub(super) fn data_file(cx: &App) -> Option<PathBuf> {
+    Some(cx.try_global::<AppDatabase>()?.file.clone())
 }
 
 pub(super) fn pending_database(cx: &App) -> Option<Database> {

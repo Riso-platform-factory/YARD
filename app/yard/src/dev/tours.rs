@@ -219,7 +219,7 @@ static TOURS: &[Tour] = &[
         group: "data-and-files",
         variable: "DOCUMENTS_TOUR",
         kind: TourKind::Page,
-        cases: &["recent", "unsaved", "watch", "data"],
+        cases: &["recent", "unsaved", "drafts", "watch", "data"],
         init: init_documents_tour,
     },
     Tour {

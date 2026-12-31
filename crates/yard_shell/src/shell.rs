@@ -6608,13 +6608,13 @@ fn post_saved_files_warning(cx: &mut App, window: gpui::AnyWindowHandle) -> bool
 
 fn hand_over_files(cx: &mut App) {
     let registry = cx.global::<Registry>();
-    if !registry.files.ready
-        || !registry.urls.extensions_loaded
-        || registry.files.pending.is_empty()
-    {
+    if !registry.files.ready || !registry.urls.extensions_loaded {
         return;
     }
-    drain_files(cx, true);
+    crate::documents::recover_drafts(cx);
+    if !cx.global::<Registry>().files.pending.is_empty() {
+        drain_files(cx, true);
+    }
 }
 
 fn drain_files(cx: &mut App, hand_over: bool) {

@@ -3,7 +3,7 @@
 //! Integration and template tests for `examples/documents_tour` (`documents` #70 part E):
 //! - unset `DOCUMENTS_TOUR` does nothing, draws nothing, and logs no warning;
 //! - unknown `DOCUMENTS_TOUR` logs a `WARN` and draws nothing;
-//! - each case (`recent`, `unsaved`, `watch`, `data`) draws one card titled `"Documents"` on the
+//! - each case (`recent`, `unsaved`, `drafts`, `watch`, `data`) draws one card titled `"Documents"` on the
 //!   tour card template with the controls listed in the tour README;
 //! - pressing the controls exercises `yard_shell`'s real extension APIs for recent documents,
 //!   unsaved documents and close checks, native and polling file watching, and per-extension data
@@ -30,6 +30,11 @@
 //!     - `documents-tour-note-one` (first editable note field, tracked by `documents_tour`)
 //!     - `documents-tour-note-two` (second editable note field, tracked by `documents_tour_peer`)
 //!     - `documents-tour-fail-next-save` ("Make the next save fail")
+//!   - `drafts`:
+//!     - `documents-tour-drafts-note` (editable note field with drafts enabled)
+//!     - `documents-tour-drafts-restore` ("Restore", shown when a draft was recovered)
+//!     - `documents-tour-drafts-discard` ("Discard", shown when a draft was recovered)
+//!     - `documents-tour-drafts-abort` ("Abort the app", calls `std::process::abort()`; never pressed in tests)
 //!   - `watch`:
 //!     - `documents-tour-watch-native` ("Watch the note")
 //!     - `documents-tour-watch-polling` ("Watch by polling")
@@ -88,6 +93,11 @@ const NOTE_ONE: &str = "documents-tour-note-one";
 const NOTE_TWO: &str = "documents-tour-note-two";
 const FAIL_NEXT_SAVE: (&str, &str) = ("documents-tour-fail-next-save", "Make the next save fail");
 
+const DRAFTS_NOTE: &str = "documents-tour-drafts-note";
+const DRAFTS_RESTORE: (&str, &str) = ("documents-tour-drafts-restore", "Restore");
+const DRAFTS_DISCARD: (&str, &str) = ("documents-tour-drafts-discard", "Discard");
+const DRAFTS_ABORT: (&str, &str) = ("documents-tour-drafts-abort", "Abort the app");
+
 const WATCH_NATIVE: (&str, &str) = ("documents-tour-watch-native", "Watch the note");
 const WATCH_POLLING: (&str, &str) = ("documents-tour-watch-polling", "Watch by polling");
 const WATCH_CHANGE: (&str, &str) = ("documents-tour-watch-change", "Change");
@@ -106,11 +116,14 @@ const WRITE_MARKER: (&str, &str) = ("documents-tour-write-marker", "Write a mark
 const READ_MARKER: (&str, &str) = ("documents-tour-read-marker", "Read the marker");
 const PUT_FILE_IN_WAY: (&str, &str) = ("documents-tour-put-file-in-way", "Put a file in the way");
 
-const ALL_BUTTON_CONTROLS: [(&str, &str); 18] = [
+const ALL_BUTTON_CONTROLS: [(&str, &str); 21] = [
     OPEN_FIRST,
     OPEN_SECOND,
     OPEN_MISSING,
     FAIL_NEXT_SAVE,
+    DRAFTS_RESTORE,
+    DRAFTS_DISCARD,
+    DRAFTS_ABORT,
     WATCH_NATIVE,
     WATCH_POLLING,
     WATCH_CHANGE,
@@ -500,6 +513,9 @@ impl CaptureSnapshot {
                         | "recent-clear"
                         | "document-close-check"
                         | "document-save"
+                        | "document-draft-write"
+                        | "document-draft-delete"
+                        | "document-drafts-recover"
                         | "file-watch"
                         | "extension-data-dir"
                 ) || span.target.starts_with("documents_tour")
@@ -1164,7 +1180,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
     let mut environment = Environment::new();
     environment.set(ENV, None);
 
-    let cases: [CaseLayout<'_>; 4] = [
+    let cases: [CaseLayout<'_>; 5] = [
         (
             "recent",
             &[OPEN_FIRST, OPEN_SECOND, OPEN_MISSING],
@@ -1172,6 +1188,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
             true,
         ),
         ("unsaved", &[FAIL_NEXT_SAVE], &[NOTE_ONE, NOTE_TWO], false),
+        ("drafts", &[DRAFTS_ABORT], &[DRAFTS_NOTE], true),
         (
             "watch",
             &[
@@ -1250,6 +1267,10 @@ fn each_case_draws_one_template_card_with_its_controls() {
             assert!(
                 visual.debug_bounds(NOTE_TWO).is_none(),
                 "{case}: {NOTE_TWO}"
+            );
+            assert!(
+                visual.debug_bounds(DRAFTS_NOTE).is_none(),
+                "{case}: {DRAFTS_NOTE}"
             );
         }
 
@@ -2637,4 +2658,216 @@ fn data_case_creates_persists_recreates_and_refuses_file_in_the_way() {
         }
     }
     snap.assert_no_forbidden_substrings("data", &forbidden);
+}
+
+// ---------------------------------------------------------------------------
+// 7. `drafts` case (C3 batch 6, YARD #172 item 2).
+// ---------------------------------------------------------------------------
+
+fn drafts_row_count(data_file: &Path) -> Option<i64> {
+    let conn = yard_shell::rusqlite::Connection::open(data_file).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(50));
+    let exists = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'yard.unsaved_drafts'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .ok()?;
+    if exists == 0 {
+        return Some(0);
+    }
+    conn.query_row(r#"SELECT count(*) FROM "yard.unsaved_drafts""#, [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .ok()
+}
+
+fn wait_for_drafts_row_count(session: &mut Session, data_file: &Path, expected: i64) {
+    wait_until(session, Duration::from_secs(5), |_| {
+        drafts_row_count(data_file) == Some(expected)
+    });
+}
+
+#[test]
+fn drafts_case_saves_draft_restores_unsaved_and_discards_without_touching_disk() {
+    let _lock = lock_tests();
+    install_and_reset_capture();
+    reset_shell_recorders();
+
+    // --- Restore path: type -> "Draft saved" -> restart -> Restore -> Save All ---
+    let sandbox_restore = Sandbox::new("drafts");
+    let data_file_restore = sandbox_restore.home.join("data").join("data.sqlite");
+    let original_files = {
+        let mut session = sandbox_restore.boot();
+        let original_files = tour_files_under(&sandbox_restore.home);
+        assert!(
+            !original_files.is_empty(),
+            "drafts case must create an initial note file inside YARD_HOME"
+        );
+        assert!(
+            session.visual().debug_bounds(DRAFTS_ABORT.0).is_some(),
+            "drafts case must render the Abort the app button (never pressed in tests)"
+        );
+        assert!(
+            session.visual().debug_bounds(DRAFTS_RESTORE.0).is_none()
+                && session.visual().debug_bounds(DRAFTS_DISCARD.0).is_none(),
+            "Restore and Discard buttons must not appear when no draft was recovered"
+        );
+
+        session.type_in(DRAFTS_NOTE, " recovered-draft-text");
+        session
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(600));
+        wait_for_drafts_row_count(&mut session, &data_file_restore, 1);
+        wait_until(&mut session, Duration::from_secs(3), |session| {
+            session
+                .shaped_lines()
+                .iter()
+                .any(|line| line.contains("Draft saved"))
+        });
+        assert_eq!(
+            tour_files_under(&sandbox_restore.home),
+            original_files,
+            "saving a draft must not modify the note file on disk"
+        );
+
+        // Shut down directly without closing the window via close guard, leaving the draft row.
+        session.shutdown();
+        original_files
+    };
+
+    // Run 2: restart on the same home -> recovered text + Restore & Discard shown.
+    {
+        let mut session = sandbox_restore.boot();
+        wait_until(&mut session, Duration::from_secs(3), |session| {
+            session.visual().debug_bounds(DRAFTS_RESTORE.0).is_some()
+                && session.visual().debug_bounds(DRAFTS_DISCARD.0).is_some()
+        });
+        let lines = session.shaped_lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("recovered-draft-text")),
+            "card must show the recovered draft text, got {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line == DRAFTS_RESTORE.1)
+                && lines.iter().any(|line| line == DRAFTS_DISCARD.1),
+            "card must show Restore and Discard labels, got {lines:?}"
+        );
+        assert_eq!(
+            tour_files_under(&sandbox_restore.home),
+            original_files,
+            "showing a recovered draft must leave the note file on disk unchanged"
+        );
+
+        // Press Restore -> text is in the note, still unsaved, disk still unchanged.
+        session.press(DRAFTS_RESTORE.0);
+        assert!(
+            session.is_edited(),
+            "restoring a draft must leave the note unsaved (edited)"
+        );
+        assert_eq!(
+            tour_files_under(&sandbox_restore.home),
+            original_files,
+            "Restore must not write the note file on disk until Save"
+        );
+
+        // Save All writes the restored text to disk and deletes the draft row.
+        session.request_close();
+        assert!(session.cx.has_pending_prompt());
+        session.answer_prompt(SAVE_ALL);
+        assert!(session.cx.windows().is_empty());
+        wait_for_drafts_row_count(&mut session, &data_file_restore, 0);
+
+        let saved_contents: Vec<String> = tour_files_under(&sandbox_restore.home)
+            .values()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect();
+        assert!(
+            saved_contents
+                .iter()
+                .any(|text| text.contains("recovered-draft-text")),
+            "Save All must write the restored draft text to disk: {saved_contents:?}"
+        );
+        session.shutdown();
+    }
+
+    let snap_restore = snapshot_capture();
+    snap_restore.assert_no_errors();
+    snap_restore.assert_no_system_dialog_or_reveal_spans("drafts-restore");
+    snap_restore.assert_documents_logs_omit_home("drafts-restore", &sandbox_restore.home);
+    assert_system_recent_seam_empty("drafts-restore");
+    sandbox_restore.assert_nothing_written_outside_home("drafts-restore");
+    snap_restore
+        .assert_no_forbidden_substrings("drafts-restore", &["recovered-draft-text".to_owned()]);
+
+    // --- Discard path: type -> restart -> Discard -> restart (no draft left) ---
+    install_and_reset_capture();
+    reset_shell_recorders();
+    let sandbox_discard = Sandbox::new("drafts");
+    let data_file_discard = sandbox_discard.home.join("data").join("data.sqlite");
+    let original_discard_files = {
+        let mut session = sandbox_discard.boot();
+        let original = tour_files_under(&sandbox_discard.home);
+        session.type_in(DRAFTS_NOTE, " discard-this-draft");
+        session
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(600));
+        wait_for_drafts_row_count(&mut session, &data_file_discard, 1);
+        session.shutdown();
+        original
+    };
+
+    {
+        let mut session = sandbox_discard.boot();
+        wait_until(&mut session, Duration::from_secs(3), |session| {
+            session.visual().debug_bounds(DRAFTS_DISCARD.0).is_some()
+        });
+        assert!(
+            session
+                .shaped_lines()
+                .iter()
+                .any(|line| line.contains("discard-this-draft")),
+            "card must display the recovered draft text before Discard"
+        );
+        session.press(DRAFTS_DISCARD.0);
+        wait_for_drafts_row_count(&mut session, &data_file_discard, 0);
+        assert_eq!(
+            tour_files_under(&sandbox_discard.home),
+            original_discard_files,
+            "Discard must leave the note file on disk unchanged"
+        );
+        session.shutdown();
+    }
+
+    {
+        let mut session = sandbox_discard.boot();
+        session.cx.run_until_parked();
+        session.redraw();
+        assert!(
+            session.visual().debug_bounds(DRAFTS_RESTORE.0).is_none()
+                && session.visual().debug_bounds(DRAFTS_DISCARD.0).is_none(),
+            "after Discard and restart, no draft controls should reappear"
+        );
+        assert_eq!(drafts_row_count(&data_file_discard), Some(0));
+        session.shutdown();
+    }
+
+    let snap = snapshot_capture();
+    snap.assert_no_errors();
+    snap.assert_no_system_dialog_or_reveal_spans("drafts");
+    snap.assert_documents_logs_omit_home("drafts", &sandbox_discard.home);
+    assert_system_recent_seam_empty("drafts");
+    sandbox_discard.assert_nothing_written_outside_home("drafts");
+    snap.assert_no_forbidden_substrings(
+        "drafts",
+        &[
+            "discard-this-draft".to_owned(),
+            "recovered-draft-text".to_owned(),
+        ],
+    );
 }

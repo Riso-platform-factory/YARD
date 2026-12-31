@@ -107,7 +107,7 @@ pub const EXPECTED: &[Expected] = &[
         "data-and-files",
         false,
         "DOCUMENTS_TOUR",
-        ["recent", "unsaved", "watch", "data"]
+        ["recent", "unsaved", "drafts", "watch", "data"]
     ),
     entry!(
         "external_open_tour",

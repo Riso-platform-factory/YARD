@@ -336,9 +336,9 @@
   },
   "yard_shell/close_guard": {
     "files": {
-      "crates/yard_shell/src/close_guard.rs": "59756045f3bad2ab"
+      "crates/yard_shell/src/close_guard.rs": "e5672deda41c87bb"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2026-12-31"
   },
   "yard_shell/context_menu": {
     "files": {
@@ -348,9 +348,9 @@
   },
   "yard_shell/data": {
     "files": {
-      "crates/yard_shell/src/data.rs": "d6c8dea7c0c63201"
+      "crates/yard_shell/src/data.rs": "6c1d2cd48303740b"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2026-12-31"
   },
   "yard_shell/dock_taskbar": {
     "files": {
@@ -370,12 +370,13 @@
   },
   "yard_shell/documents": {
     "files": {
-      "crates/yard_shell/src/documents.rs": "be600287b1e89664",
+      "crates/yard_shell/src/documents.rs": "8ebdfca7b039965a",
+      "crates/yard_shell/src/documents/drafts.rs": "a93700420b8a5304",
       "crates/yard_shell/src/documents/picker.rs": "9f8f894a54f249b0",
       "crates/yard_shell/src/documents/store.rs": "33e0dcfdd468d776",
-      "crates/yard_shell/src/documents/unsaved.rs": "ea8a502996b90709"
+      "crates/yard_shell/src/documents/unsaved.rs": "87cc901977479dea"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2026-12-31"
   },
   "yard_shell/editable_settings": {
     "files": {
@@ -528,14 +529,14 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "a1a22cb7cbcc63f4",
+      "crates/yard_shell/src/shell.rs": "d21fc3294df52294",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
       "crates/yard_shell/src/shell/pages.rs": "78f7f914b48526d3",
       "crates/yard_shell/src/shell/side_bars.rs": "ffb1994667b7047c",
       "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6"
     },
-    "promoted": "2026-12-30"
+    "promoted": "2026-12-31"
   },
   "yard_shell/spellcheck": {
     "files": {

@@ -235,15 +235,17 @@ fn has_quit_work(cx: &App) -> bool {
 }
 
 // A window check can retain a snapshot until commit. Dropping it settles any veto.
+type FinishWindowCheck = Box<dyn FnOnce(Option<&App>)>;
+
 pub(crate) struct WindowCloseReady {
     pub(crate) ready: Box<dyn Fn(&App) -> bool>,
-    pub(crate) finish: Option<Box<dyn FnOnce(bool)>>,
+    pub(crate) finish: Option<FinishWindowCheck>,
 }
 
 impl WindowCloseReady {
-    fn commit(mut self) {
+    fn commit(mut self, cx: &App) {
         if let Some(finish) = self.finish.take() {
-            finish(true);
+            finish(Some(cx));
         }
     }
 }
@@ -251,7 +253,7 @@ impl WindowCloseReady {
 impl Drop for WindowCloseReady {
     fn drop(&mut self) {
         if let Some(finish) = self.finish.take() {
-            finish(false);
+            finish(None);
         }
     }
 }
@@ -848,15 +850,14 @@ fn remove_window(handle: AnyWindowHandle, ready: Option<WindowCloseReady>, cx: &
     let removed = handle
         .update(cx, |_, window, cx| {
             tracing::debug!("removing the window");
+            if let Some(ready) = ready {
+                ready.commit(cx);
+            }
             crate::shell::pages::close_window(window, cx);
             window.remove_window();
         })
         .is_ok();
-    if removed {
-        if let Some(ready) = ready {
-            ready.commit();
-        }
-    } else {
+    if !removed {
         tracing::debug!("already closed");
     }
     removed
@@ -955,6 +956,9 @@ fn quit(cx: &mut App) {
                     if !drained {
                         return QuitStep::Drain;
                     }
+                    for ready in std::mem::take(&mut checked).into_values().flatten() {
+                        ready.commit(cx);
+                    }
                     crate::shell::quit_after_saving(cx);
                     if let Some(commit) = check_finished.take() {
                         (commit.finish)(true);
@@ -963,12 +967,7 @@ fn quit(cx: &mut App) {
                     QuitStep::Committed
                 });
                 match next {
-                    QuitStep::Committed => {
-                        for ready in checked.into_values().flatten() {
-                            ready.commit();
-                        }
-                        return;
-                    }
+                    QuitStep::Committed => return,
                     QuitStep::Cancelled => break,
                     QuitStep::Drain => {
                         if !drain.run(cx).await {

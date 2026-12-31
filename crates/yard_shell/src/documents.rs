@@ -1,9 +1,12 @@
 //! Application-owned recent and unsaved documents.
 
+mod drafts;
 mod picker;
 mod store;
 mod unsaved;
 
+pub use drafts::RecoveredDraft;
+pub(crate) use drafts::recover_drafts;
 pub use picker::{RecentPickerItem, RecentPickerSnapshot, recent_picker_snapshot};
 pub use store::{RecentDocument, recent_documents};
 pub use unsaved::{DocumentRevision, SaveResult, TrackedDocument};

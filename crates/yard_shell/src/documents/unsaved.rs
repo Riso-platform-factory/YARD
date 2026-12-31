@@ -1,18 +1,21 @@
+use super::drafts;
 use crate::{
     Extension, Prompt,
     close_guard::{
         WindowCloseReady, install_window_check, is_window_edited, prompt_answer, window_edited,
     },
+    save_queue::{OnQuit, SaveQueue},
 };
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Global, PromptButton, PromptLevel, SharedString, Task, Window,
-    WindowId,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _, Entity, Global,
+    PromptButton, PromptLevel, SharedString, Task, Window, WindowId,
 };
 use std::{
     collections::BTreeMap,
     fmt,
     rc::Rc,
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 use tracing::Instrument as _;
 use yard_i18n::t;
@@ -58,8 +61,19 @@ impl fmt::Debug for TrackedDocument {
 
 type Save = Rc<dyn Fn(&mut Window, &mut App) -> Task<SaveResult>>;
 
+const DRAFT_DELAY: Duration = Duration::from_millis(500);
+const DRAFT_MAX_WAIT: Duration = Duration::from_secs(5);
+
+struct Draft {
+    key: SharedString,
+    queue: SaveQueue,
+    saved: Entity<bool>,
+}
+
 struct Document {
     handle: TrackedDocument,
+    extension: String,
+    draft: Option<Draft>,
     ownership: Arc<Mutex<DocumentOwnership>>,
     title: SharedString,
     save: Save,
@@ -84,6 +98,26 @@ impl DocumentOwnership {
 }
 
 impl Document {
+    fn update_draft(&self, cx: &mut App) {
+        if let Some(draft) = &self.draft {
+            if *draft.saved.read(cx) {
+                draft.saved.write(cx, false);
+            }
+            if self.dirty {
+                draft.queue.changed(cx);
+            } else {
+                self.delete_draft(cx);
+            }
+        }
+    }
+
+    fn delete_draft(&self, cx: &App) {
+        if let Some(draft) = &self.draft {
+            draft.queue.cancel();
+            drafts::delete(cx, &self.extension, &draft.key);
+        }
+    }
+
     fn revision_at(&self, epoch: u64) -> DocumentRevision {
         DocumentRevision {
             document: self.handle.id,
@@ -118,14 +152,18 @@ impl Drop for DocumentClaim {
 impl DocumentClaim {
     /// Updates the document only while this claim still owns it.
     pub(crate) fn set_revision(&self, cx: &mut App, revision: u64, dirty: bool) {
-        self.handle.change(cx, |documents| {
+        self.handle.change(cx, |documents, cx| {
             if let Some(document) = documents.get_mut(&self.handle.id)
                 && self.handle.ownership.as_ptr() == Arc::as_ptr(&document.ownership)
             {
                 let ownership = document.ownership.lock().unwrap();
-                if ownership.stack_owned && ownership.epoch == self.epoch {
+                if ownership.stack_owned
+                    && ownership.epoch == self.epoch
+                    && (document.revision != revision || document.dirty != dirty)
+                {
                     document.revision = revision;
                     document.dirty = dirty;
+                    document.update_draft(cx);
                 }
             }
         });
@@ -180,6 +218,8 @@ impl Extension {
                 id,
                 Document {
                     handle: handle.clone(),
+                    extension: self.name.clone(),
+                    draft: None,
                     ownership,
                     title: title.into(),
                     save: Rc::new(save),
@@ -192,6 +232,94 @@ impl Extension {
 }
 
 impl TrackedDocument {
+    /// Keep snapshots under a stable extension-local key. The returned flag
+    /// becomes true when the current edit has reached the database.
+    pub fn keep_drafts(
+        &self,
+        cx: &mut App,
+        key: impl Into<SharedString>,
+        snapshot: impl Fn(&mut App) -> Vec<u8> + 'static,
+    ) -> Entity<bool> {
+        let saved = cx.new(|_| false);
+        let key = key.into();
+        self.change(cx, |documents, cx| {
+            let Some(document) = documents.get_mut(&self.id) else {
+                return;
+            };
+            drafts::prepare(cx);
+            let handle = self.clone();
+            let queue = SaveQueue::new(
+                cx,
+                DRAFT_DELAY,
+                Some(DRAFT_MAX_WAIT),
+                OnQuit::Pending,
+                move |cx, _| {
+                    handle.capture_draft(cx, &snapshot);
+                    None
+                },
+            );
+            if document.dirty {
+                queue.changed(cx);
+            }
+            document.draft = Some(Draft {
+                key,
+                queue,
+                saved: saved.clone(),
+            });
+        });
+        saved
+    }
+
+    fn capture_draft(&self, cx: &mut App, snapshot: &dyn Fn(&mut App) -> Vec<u8>) {
+        let Some(document) = self.document(cx) else {
+            return;
+        };
+        let revision = document.revision_for_close();
+        let Some(draft) = &document.draft else { return };
+        let saved = draft.saved.clone();
+        let group = tracing::info_span!(
+            "document-draft-write",
+            extension = document.extension.as_str(),
+            bytes = tracing::field::Empty
+        )
+        .entered();
+        let bytes = snapshot(cx);
+        group.record("bytes", bytes.len());
+        // The extension may have saved, removed or edited the document during capture.
+        let Some((document, draft)) = self.current_draft(cx, revision, &saved) else {
+            return;
+        };
+        let write = drafts::write(cx, &document.extension, &draft.key, &document.title, bytes);
+        let group = group.exit();
+        let handle = self.clone();
+        cx.spawn(async move |cx| {
+            if write.instrument(group).await {
+                cx.update(|cx| {
+                    if handle.current_draft(cx, revision, &saved).is_some() {
+                        saved.write(cx, true);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn current_draft<'a>(
+        &self,
+        cx: &'a App,
+        revision: DocumentRevision,
+        saved: &Entity<bool>,
+    ) -> Option<(&'a Document, &'a Draft)> {
+        let document = self.document(cx)?;
+        let draft = document.draft.as_ref()?;
+        (document.dirty && document.revision_for_close() == revision && draft.saved == *saved)
+            .then_some((document, draft))
+    }
+
+    fn document<'a>(&self, cx: &'a App) -> Option<&'a Document> {
+        documents_in(self.window.window_id(), cx)?.get(&self.id)
+    }
+
     /// Marks a new edit and returns its revision.
     pub fn set_dirty(&self, cx: &mut App) -> DocumentRevision {
         let mut revision = DocumentRevision {
@@ -200,13 +328,14 @@ impl TrackedDocument {
             revision: 0,
         };
         let mut refused = false;
-        self.change(cx, |documents| {
+        self.change(cx, |documents, cx| {
             if let Some(document) = documents.get_mut(&self.id) {
                 let ownership = document.ownership.lock().unwrap();
                 refused = ownership.stack_owned;
                 if !refused {
                     document.revision += 1;
                     document.dirty = true;
+                    document.update_draft(cx);
                 }
                 revision = document.revision_at(ownership.epoch);
             }
@@ -227,12 +356,13 @@ impl TrackedDocument {
     /// Returns whether the document declined the operation because a stack owns it.
     fn clean_saved_revision(&self, cx: &mut App, revision: DocumentRevision) -> bool {
         let mut refused = false;
-        self.change(cx, |documents| {
+        self.change(cx, |documents, cx| {
             if let Some(document) = documents.get_mut(&self.id) {
                 let ownership = document.ownership.lock().unwrap();
                 refused = ownership.stack_owned;
                 if !refused && document.revision_at(ownership.epoch) == revision {
                     document.dirty = false;
+                    document.update_draft(cx);
                 }
             }
         });
@@ -253,23 +383,21 @@ impl TrackedDocument {
 
     /// Unregisters the document.
     pub fn remove(&self, cx: &mut App) {
-        self.change(cx, |documents| {
-            documents.remove(&self.id);
+        self.change(cx, |documents, cx| {
+            if let Some(document) = documents.remove(&self.id) {
+                document.delete_draft(cx);
+            }
         });
     }
 
     /// Reports whether the document has a pending edit.
     pub fn is_dirty(&self, cx: &App) -> bool {
-        documents_in(self.window.window_id(), cx)
-            .and_then(|documents| documents.get(&self.id))
-            .is_some_and(|document| document.dirty)
+        self.document(cx).is_some_and(|document| document.dirty)
     }
 
     /// Returns the document's current revision, or zero if it has been removed.
     pub fn revision(&self, cx: &App) -> u64 {
-        documents_in(self.window.window_id(), cx)
-            .and_then(|documents| documents.get(&self.id))
-            .map_or(0, |document| document.revision)
+        self.document(cx).map_or(0, |document| document.revision)
     }
 
     /// Claims revision updates until the returned writer is dropped.
@@ -284,12 +412,14 @@ impl TrackedDocument {
         Some(move |cx: &mut App, revision, dirty| claim.set_revision(cx, revision, dirty))
     }
 
-    fn change(&self, cx: &mut App, change: impl FnOnce(&mut BTreeMap<u64, Document>)) {
+    fn change(&self, cx: &mut App, change: impl FnOnce(&mut BTreeMap<u64, Document>, &mut App)) {
         let id = self.window.window_id();
         let was_edited = window_edited(id, cx);
-        if let Some(documents) = cx.global_mut::<UnsavedDocuments>().windows.get_mut(&id) {
-            change(documents);
-        }
+        cx.update_global::<UnsavedDocuments, _>(|state, cx| {
+            if let Some(documents) = state.windows.get_mut(&id) {
+                change(documents, cx);
+            }
+        });
         if was_edited != window_edited(id, cx) {
             let update = |_: gpui::AnyView, window: &mut Window, cx: &mut App| {
                 window.set_window_edited(is_window_edited(window, cx));
@@ -311,6 +441,31 @@ fn documents_in(id: WindowId, cx: &App) -> Option<&BTreeMap<u64, Document>> {
 
 fn has_dirty_documents(id: WindowId, cx: &App) -> bool {
     documents_in(id, cx).is_some_and(|documents| documents.values().any(|document| document.dirty))
+}
+
+fn pause_pending_drafts(
+    id: WindowId,
+    cx: &App,
+) -> Vec<(TrackedDocument, DocumentRevision, Entity<bool>)> {
+    let mut pending = Vec::new();
+    for document in documents_in(id, cx)
+        .into_iter()
+        .flat_map(|docs| docs.values())
+    {
+        if document.dirty
+            && let Some(draft) = &document.draft
+            && draft.queue.waiting()
+        {
+            // Drain would otherwise capture the discarded edits before the close commits.
+            draft.queue.cancel();
+            pending.push((
+                document.handle.clone(),
+                document.revision_for_close(),
+                draft.saved.clone(),
+            ));
+        }
+    }
+    pending
 }
 
 fn begin_check(window: AnyWindowHandle, cx: &mut App) -> Task<Option<WindowCloseReady>> {
@@ -371,6 +526,8 @@ async fn check(
             })
         }
         Some((1, _)) => {
+            let pending = cx.update(|cx| pause_pending_drafts(id, cx));
+            let app = cx.clone();
             let decision = WindowCloseReady {
                 ready: Box::new(move |cx| {
                     documents_in(id, cx).is_none_or(|documents| {
@@ -380,7 +537,34 @@ async fn check(
                     })
                 }),
                 finish: Some(Box::new(move |committed| {
-                    let outcome = if committed { "discarded" } else { "kept-open" };
+                    let outcome = if let Some(cx) = committed {
+                        for document in documents_in(id, cx)
+                            .into_iter()
+                            .flat_map(|docs| docs.values())
+                        {
+                            if document.dirty {
+                                document.delete_draft(cx);
+                            }
+                        }
+                        "discarded"
+                    } else {
+                        if !pending.is_empty() {
+                            // Dropping a vetoed check can happen inside an App update.
+                            app.spawn(async move |cx| {
+                                cx.update(|cx| {
+                                    for (handle, revision, saved) in pending {
+                                        if let Some((_, draft)) =
+                                            handle.current_draft(cx, revision, &saved)
+                                        {
+                                            draft.queue.changed(cx);
+                                        }
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                        "kept-open"
+                    };
                     group.in_scope(|| tracing::debug!(answer = "discard-all", outcome, "finished"));
                 })),
             };

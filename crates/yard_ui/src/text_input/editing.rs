@@ -85,14 +85,14 @@ impl Snapshot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Class {
+pub(crate) enum Class {
     // In order of preference at a boundary, highest last.
     Space,
     Punctuation,
     Word,
 }
 
-fn class(grapheme: &str) -> Class {
+pub(crate) fn class(grapheme: &str) -> Class {
     // A grapheme is classified by its first character, so a letter with
     // combining marks is a word character.
     match grapheme.chars().next() {

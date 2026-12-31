@@ -10,6 +10,7 @@
 //! when they are asked for.
 
 use super::layout::{Affinity, Layout, LayoutKey};
+use crate::text_input::editing::{Class, class};
 use gpui::{
     Pixels, SharedString,
     accesskit::{Node, NodeId, Role, TextPosition, TextSelection},
@@ -120,22 +121,6 @@ fn pieces(grapheme: &str) -> impl Iterator<Item = std::ops::Range<usize>> {
         start = end;
         Some(piece)
     })
-}
-
-/// What a run's words are made of, as `TextInput`'s word movement sees it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
-    Space,
-    Word,
-    Punctuation,
-}
-
-fn class(grapheme: &str) -> Class {
-    match grapheme.chars().next() {
-        Some(c) if c.is_whitespace() => Class::Space,
-        Some(c) if c.is_alphanumeric() || c == '_' => Class::Word,
-        _ => Class::Punctuation,
-    }
 }
 
 /// Each logical line's text hash and generation, from the last build. A

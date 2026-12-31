@@ -203,6 +203,7 @@ fn drags_move_tabs_onto_bars_and_edges_and_log_as_yard(cx: &mut TestAppContext) 
         column_edges_and_cross_axis_drop(cx, &trace);
         cycle_drop_is_refused(cx, &trace);
         escape_cancel_logs_once_at_debug(cx, &trace);
+        center_drop_on_row_child_logs_drop_ignored(cx, &trace);
     });
     let captured = trace.0.lock().unwrap();
     assert!(captured.entered.is_empty());
@@ -521,8 +522,8 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
     assert_eq!(card_bounds(&shown, "b").size.width, px(150.));
 
     // 6. The center of a tabs container's content moves the node into it and
-    // selects it; a drop on the edge of the node's own content is refused as
-    // a cycle, and the operations that ran are undone.
+    // selects it; dropping the selected tab on an edge of its own container
+    // splits it out when another shown tab remains (`c` stays in `tabs-1`).
     let before_split = trace.0.lock().unwrap().lines.len();
     let c_rect = card_bounds(&shown, "c");
     drag_tab(
@@ -534,9 +535,8 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
         c_rect.center(),
         Some(("DROP-OVERLAY-center", c_rect)),
     );
-    // `a` is selected in `tabs-1` and shown where `c` was: the top edge is
-    // `a`'s own, so the split around `tabs-1` is refused at its fourth
-    // operation, moving `a` beside itself.
+    // `a` is selected in `tabs-1` beside `c`: the top edge splits `tabs-1`
+    // into `split-3` (`yard.column`) with `a` in `tabs-3` above `tabs-1` (`c`).
     drag_tab(
         window,
         &mut app,
@@ -566,39 +566,24 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
                 "none: DEBUG message=drag started node=a",
             ]
         );
-        // Dropping a node onto itself is refused once (before or inside
-        // `split-on-drop`) with nothing staged.
         let tail = &lines[6..];
-        let refusals: Vec<_> = tail.iter().filter(|line| line.contains(": INFO")).collect();
-        assert_eq!(refusals.len(), 1, "expected one refusal: {refusals:?}");
         assert!(
-            refusals[0].contains("INFO message=moving a node onto itself would make a cycle"),
-            "{}",
-            refusals[0]
+            !tail.iter().any(|line| line.contains(": INFO")),
+            "unexpected refusal on splitting selected tab out: {tail:#?}"
         );
-        let group = refusals[0].split_once(": INFO").unwrap().0;
-        assert!(
-            group == "none" || group.starts_with("split-on-drop"),
-            "unexpected group for self-drop refusal: {}",
-            refusals[0]
-        );
-        for forbidden in [
-            "node added",
-            "node moved",
-            "recorded",
-            "split created",
-            "tabs created",
-            "view dropped",
-            "user layer dropped",
-            "split on drop undone",
+        for expected in [
+            "node added node=split-3 component=yard.column extension=yard parent=split-1",
+            "node moved node=tabs-1 parent=split-3 slot=children",
+            "node added node=tabs-3 component=yard.tabs extension=yard parent=split-3",
+            "node moved node=a parent=tabs-3 slot=children",
         ] {
             assert!(
-                !tail.iter().any(|line| line.contains(forbidden)),
-                "unexpected {forbidden:?} in refused self-drop: {tail:#?}"
+                tail.iter().any(|line| line.contains(expected)),
+                "missing {expected:?} in self-edge split: {tail:#?}"
             );
         }
     }
-    assert_eq!(shown_nodes(&shown), ["b", "d", "a"]);
+    assert_eq!(shown_nodes(&shown), ["b", "d", "a", "c"]);
 }
 
 fn column_edges_and_cross_axis_drop(cx: &mut TestAppContext, trace: &Trace) {
@@ -917,4 +902,103 @@ fn escape_cancel_logs_once_at_debug(cx: &mut TestAppContext, trace: &Trace) {
             .any(|line| line.contains("node moved") || line.contains("drop ignored")),
         "a cancelled drag must not move or ignore a drop: {lines:#?}"
     );
+}
+
+fn center_drop_on_row_child_logs_drop_ignored(cx: &mut TestAppContext, trace: &Trace) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("layout.json");
+    let mut app = cx.new_app();
+    app.update(yard_ui::init);
+    let shown = Shown::default();
+
+    app.update(|cx| {
+        yard_shell::set_layout_file(cx, file.clone());
+        let host = yard_shell::Extension::new(cx, "tour").unwrap();
+        let shown = shown.clone();
+        host.register(cx, "tour.card", &["body"], move |node, slots, _, cx| {
+            cx.new(|_| Card {
+                node: node.to_string(),
+                marker: 0,
+                shown: shown.clone(),
+                slots,
+            })
+            .into()
+        });
+        host.place_root(cx, "root", "yard.row");
+        host.place(cx, "a", "tour.card", "root", "children");
+        host.place(cx, "tabs", "yard.tabs", "root", "children");
+        host.place(cx, "b", "tour.card", "tabs", "children");
+    });
+
+    let window = {
+        let __yard_open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let __yard_out = __yard_slot.clone();
+        app.update(|__yard_cx| {
+            __yard_cx
+                .spawn(async move |_| {
+                    *__yard_out.borrow_mut() = Some(__yard_open.await);
+                })
+                .detach();
+        });
+        app.run_until_parked();
+        __yard_slot
+            .borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
+    app.simulate_window_resize(window.into(), gpui::size(px(800.), px(600.)));
+    draw(window, &mut app, &shown);
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    app.run_until_parked();
+
+    let saved_before = std::fs::read(&file).ok();
+    let len_before = app.update(|cx| yard_shell::user_layer_len(cx));
+    let shown_before = shown_nodes(&shown);
+    let a_rect = card_bounds(&shown, "a");
+    let b_rect = card_bounds(&shown, "b");
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+    let before = trace.0.lock().unwrap().lines.len();
+
+    drag_tab(
+        window,
+        &mut app,
+        &mut visual,
+        &shown,
+        "TAB-b",
+        a_rect.center(),
+        None,
+    );
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    app.run_until_parked();
+
+    {
+        let captured = trace.0.lock().unwrap();
+        let lines = &captured.lines[before..];
+        let ignored = lines
+            .iter()
+            .filter(|line| {
+                line.contains("DEBUG") && line.contains("drop ignored") && line.contains("node=b")
+            })
+            .count();
+        assert_eq!(
+            ignored, 1,
+            "expected one `drop ignored` for b on center of row child a, got {lines:#?}"
+        );
+        for forbidden in ["node moved", "node added", "node removed", "saved"] {
+            assert!(
+                !lines.iter().any(|line| line.contains(forbidden)),
+                "unexpected {forbidden:?} for ignored center drop: {lines:#?}"
+            );
+        }
+    }
+    assert_eq!(shown_nodes(&shown), shown_before);
+    assert_eq!(card_bounds(&shown, "a"), a_rect);
+    assert_eq!(card_bounds(&shown, "b"), b_rect);
+    assert_eq!(app.update(|cx| yard_shell::user_layer_len(cx)), len_before);
+    assert_eq!(std::fs::read(&file).ok(), saved_before);
 }

@@ -18,6 +18,7 @@ mod frame_timing;
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
+mod pane_cleanup;
 pub use pages::{
     Page, PageBars, PageClose, Tab, Tabs, Zone, open_pages, page_is_visible, set_startup_pages,
 };
@@ -2530,7 +2531,7 @@ fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
     let _window_scope = window_scope(window, cx);
     if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-        shell_move(cx, node, shown, "children", 0);
+        shell_move(cx, node, shown, 0);
         return;
     }
     let (parent, component) = {
@@ -2686,20 +2687,7 @@ fn split_on_drop(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeI
             at: Position::Last,
         },
     ];
-    let result = {
-        let state = window_state(cx);
-        let state = state.borrow();
-        state
-            .tree
-            .borrow_mut()
-            .apply_all(operations, |tree, operation| {
-                layout_rule(cx.global::<Registry>(), &state, tree, "yard", operation)
-                    .inspect_err(|error| error.log(operation))
-            })
-    };
-    if let Ok(applied) = result {
-        layout_changed(LayoutChange::Split { applied }, Some(window), cx, &span);
-    }
+    apply_tab_change(cx, Some(window), operations, &span);
 }
 
 fn refresh_after_drop(cx: &mut App) {
@@ -3361,14 +3349,7 @@ impl Render for TabsView {
                     tab.on_close(move |window, cx| {
                         let _window_scope = window_context(window, cx);
                         tracing::debug!(node = %node, "tab close");
-                        run_op(
-                            "yard",
-                            Some(window),
-                            cx,
-                            "remove",
-                            node.as_str(),
-                            |_, node| Ok(Operation::Remove { node }),
-                        );
+                        tab_operation(cx, Some(window), Operation::Remove { node: node.clone() });
                     })
                 };
                 tab.selected(Some(node) == self.selected.as_ref())
@@ -3733,7 +3714,7 @@ fn drop_on_tab(cx: &mut App, node: &NodeId, parent: &NodeId, target_tab: &NodeId
     let _window_scope = selected_scope(cx);
     refresh_after_drop(cx);
     if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-        shell_move(cx, node, parent, "children", 0);
+        shell_move(cx, node, parent, 0);
         return;
     }
     let index = {
@@ -3749,7 +3730,7 @@ fn drop_on_tab(cx: &mut App, node: &NodeId, parent: &NodeId, target_tab: &NodeId
         }
         index
     };
-    shell_move(cx, node, parent, "children", index);
+    shell_move(cx, node, parent, index);
 }
 
 fn drop_on_tab_bar(cx: &mut App, node: &NodeId, parent: &NodeId) {
@@ -3764,7 +3745,7 @@ fn drop_on_tab_bar(cx: &mut App, node: &NodeId, parent: &NodeId) {
             return;
         }
     }
-    shell_move(cx, node, parent, "children", usize::MAX);
+    shell_move(cx, node, parent, usize::MAX);
 }
 
 fn drop_on_edge(cx: &mut App, node: &NodeId, split_id: &NodeId, shown_index: usize, edge: Edge) {
@@ -3809,7 +3790,7 @@ fn drop_on_edge(cx: &mut App, node: &NodeId, split_id: &NodeId, shown_index: usi
         }
         index
     };
-    shell_move(cx, node, split_id, "children", index);
+    shell_move(cx, node, split_id, index);
 }
 
 /// A position as a log field: an index logs as its number.
@@ -3823,17 +3804,64 @@ fn index_field(at: &Position) -> String {
     }
 }
 
-fn shell_move(cx: &mut App, node: &NodeId, parent: &NodeId, slot: &str, index: usize) {
-    run_op("yard", None, cx, "move", node.as_str(), |_, node| {
-        let slot = SlotName::parse(slot)
-            .map_err(|error| format!("invalid slot name {slot:?}: {error}"))?;
-        Ok(Operation::Move {
-            node,
+fn shell_move(cx: &mut App, node: &NodeId, parent: &NodeId, index: usize) {
+    tab_operation(
+        cx,
+        None,
+        Operation::Move {
+            node: node.clone(),
             parent: parent.clone(),
-            slot,
+            slot: SlotName::parse("children").unwrap(),
             at: Position::Index(index),
-        })
-    });
+        },
+    );
+}
+
+fn tab_operation(cx: &mut App, window: Option<&mut Window>, operation: Operation) {
+    let (op, node) = layout_operation(&operation);
+    let span = tracing::info_span!("layout-op", op, node = node.as_str(), extension = "yard");
+    let _group = span.enter();
+    apply_tab_change(cx, window, vec![operation], &span);
+}
+
+fn apply_tab_change(
+    cx: &mut App,
+    window: Option<&mut Window>,
+    operations: Vec<Operation>,
+    span: &tracing::Span,
+) {
+    let state = window_state(cx);
+    let (applied, closed, focus) = {
+        let state = state.borrow();
+        let check = |tree: &Tree, operation: &Operation| {
+            layout_rule(cx.global::<Registry>(), &state, tree, "yard", operation)
+                .inspect_err(|error| error.log(operation))
+        };
+        let Ok(operations) = pane_cleanup::plan(&state.tree.borrow(), operations, check) else {
+            return;
+        };
+        let closed = match &operations[0] {
+            Operation::Remove { node } => Some(node.clone()),
+            _ => None,
+        };
+        let focus = closed
+            .as_ref()
+            .and_then(|node| FocusAfterHide::before_close(node, &operations, cx));
+        let Ok(applied) = state.tree.borrow_mut().apply_all(operations, check) else {
+            return;
+        };
+        (applied, closed, focus)
+    };
+    layout_changed(
+        LayoutChange::Tabs {
+            applied,
+            closed,
+            focus,
+        },
+        window,
+        cx,
+        span,
+    );
 }
 
 /// Returns a node's own visibility flag for extension controls.
@@ -4917,6 +4945,27 @@ struct FocusAfterHide {
 }
 
 impl FocusAfterHide {
+    fn before_close(node: &NodeId, operations: &[Operation], cx: &App) -> Option<Self> {
+        // If the pane goes too, include its bar in the focus check but
+        // never its surviving sibling. Restore at the outer split's position.
+        let Some(Operation::Remove { node: pane }) = operations.get(1) else {
+            return Self::before(node, cx);
+        };
+        let mut focus = Self::before(pane, cx)?;
+        let state = window_state(cx);
+        let state = state.borrow();
+        let layers = state.tree.borrow();
+        for op in &operations[2..] {
+            if let Operation::Remove { node } = op
+                && node == &focus.parent
+            {
+                (focus.parent, focus.slot, focus.index, _) =
+                    current_location(layers.current(), node)?;
+            }
+        }
+        Some(focus)
+    }
+
     fn before(node: &NodeId, cx: &App) -> Option<Self> {
         let state = window_state(cx);
         let state = state.borrow();
@@ -5110,8 +5159,10 @@ enum LayoutChange {
         applied: Applied,
         focus: Option<FocusAfterHide>,
     },
-    Split {
+    Tabs {
         applied: Vec<(Applied, Option<usize>)>,
+        closed: Option<NodeId>,
+        focus: Option<FocusAfterHide>,
     },
     Switch {
         before: LayoutBefore,
@@ -5192,40 +5243,40 @@ fn layout_changed(
     };
     let mut removed_views = Vec::new();
     let mut to_tell = Vec::new();
+    let mut follow_up = |node: &NodeId, applied: &Applied, cx: &mut App| match applied {
+        Applied::Added => {
+            if let Some(window) = window.as_deref_mut() {
+                create_added(node, window, cx);
+            }
+        }
+        Applied::Removed(removed) => {
+            let copies = state
+                .borrow()
+                .nodes
+                .copies(|id| removed.contains(&template_id(id)));
+            for copy in copies {
+                drop_copy(cx, &copy);
+            }
+            for id in removed {
+                let dropped = {
+                    let mut layout_state = state.borrow_mut();
+                    // Only explicit removal discards saved state still waiting for its node.
+                    layout_state.pending_states.remove(id.as_str());
+                    layout_state.nodes.forget_node(id)
+                };
+                if let Some(view) = dropped.and_then(|runtime| runtime.view) {
+                    removed_views.push(view);
+                    tracing::debug!(node = %id, "view dropped");
+                }
+            }
+        }
+        Applied::Moved => retry_moved(node, cx),
+        Applied::PropsSet => to_tell.push(node.clone()),
+        Applied::SetHidden(_) => {}
+    };
     match &change {
-        LayoutChange::Operation { node, applied, .. } => match applied {
-            Applied::Added => {
-                if let Some(window) = window.as_deref_mut() {
-                    create_added(node, window, cx);
-                }
-            }
-            Applied::Removed(removed) => {
-                let copies = state
-                    .borrow()
-                    .nodes
-                    .copies(|id| removed.contains(&template_id(id)));
-                for copy in copies {
-                    drop_copy(cx, &copy);
-                }
-                for id in removed {
-                    let dropped = {
-                        let mut layout_state = state.borrow_mut();
-                        // Only explicit removal discards saved state still waiting for its node.
-                        layout_state.pending_states.remove(id.as_str());
-                        layout_state.nodes.forget_node(id)
-                    };
-                    if let Some(view) = dropped.and_then(|runtime| runtime.view) {
-                        removed_views.push(view);
-                        tracing::debug!(node = %id, "view dropped");
-                    }
-                }
-            }
-            Applied::Moved => retry_moved(node, cx),
-            Applied::PropsSet => to_tell.push(node.clone()),
-            Applied::SetHidden(_) => {}
-        },
-        LayoutChange::Split { applied } => {
-            let window = window.as_deref_mut().unwrap();
+        LayoutChange::Operation { node, applied, .. } => follow_up(node, applied, cx),
+        LayoutChange::Tabs { applied, .. } => {
             let tree = state.borrow().tree.clone();
             let start = tree.borrow().user_layer().len() - applied.len();
             for (offset, (outcome, index)) in applied.iter().enumerate() {
@@ -5235,15 +5286,13 @@ fn layout_changed(
                     let (op, id) = layout_operation(&layers.user_layer()[step]);
                     (op, id.clone())
                 };
-                let _group =
+                // A single move or close already holds its layout-op group.
+                let _group = (offset != 0 || matches!(outcome, Applied::Added)).then(|| {
                     tracing::info_span!("layout-op", op, node = id.as_str(), extension = "yard")
-                        .entered();
+                        .entered()
+                });
                 tree.borrow().log_applied(step, outcome, *index);
-                match outcome {
-                    Applied::Added => create_added(&id, window, cx),
-                    Applied::Moved => retry_moved(&id, cx),
-                    _ => unreachable!("a split only adds and moves nodes"),
-                }
+                follow_up(&id, outcome, cx);
             }
         }
         LayoutChange::Switch { before, .. } | LayoutChange::Reset { before, .. } => {
@@ -5299,11 +5348,9 @@ fn layout_changed(
     };
     let mode = match &change {
         LayoutChange::Reset { .. } => ContainerMode::Reset,
-        LayoutChange::Operation {
-            node,
-            applied: Applied::Removed(_),
-            ..
-        } if window.is_some() => ContainerMode::Close(node),
+        LayoutChange::Tabs {
+            closed: Some(node), ..
+        } => ContainerMode::Close(node),
         _ => ContainerMode::Keep,
     };
     reconcile_containers(cx, mode);
@@ -5313,6 +5360,9 @@ fn layout_changed(
     let switching = matches!(change, LayoutChange::Switch { .. });
     match change {
         LayoutChange::Operation {
+            focus: Some(focus), ..
+        }
+        | LayoutChange::Tabs {
             focus: Some(focus), ..
         } => {
             if let Some(window) = window {

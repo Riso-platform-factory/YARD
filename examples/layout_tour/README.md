@@ -328,6 +328,11 @@ Dropping a tab on an edge of a container's child splits around it: a new row or 
 | `YARD_HOME=/tmp/yard-splitdrop LAYOUT_TOUR=user-layer cargo run dev`, drag tab `b` onto the top edge of `right`'s content | While dragging, the top half of `right`'s content is highlighted. After the drop, a column stands where `right` was: a new tabs container with `b` above `right`; `split-on-drop{node=b, target=right, edge=top}` with four `layout-op` groups; `user layer: 4`. |
 | Drag tab `d` onto the center of `left`'s content | The whole of `left`'s content is highlighted; `d` moves into `left`, last, and is selected. |
 | Quit and start again | The same layout: `restored {applied=5, skipped=0}`. |
+| Drag `b` back onto the end of `left`'s bar | The pane made for it goes, and `right` stands in the row again at the size the column had: `layout-op` groups for the move and for what is removed, in one `layout-op{op=move, node=b}`. |
+| Select `b`, then `d`, then `a` in `left`, and close `a` | `d` is selected, the tab used before it. |
+| Drag the selected tab `d` onto the right edge of `left`'s content | `d` leaves for a new pane beside `left`; `b` is selected in `left`, and `d` keeps its count. |
+| Close `d` | Its pane goes with it and `left` has its place back. |
+| Drag `c`, the only tab of `right`, over an edge of its own content | No highlight; dropping it changes nothing (`no other shown tab would remain`). |
 | `reset layout` | `left` with `a`, `b` and `right` with `c`, `d` again. |
 
 ### Feature 27: toggle

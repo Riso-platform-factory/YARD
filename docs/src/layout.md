@@ -17,7 +17,7 @@ The shell provides three built-in layout containers:
 
 - **Titles and icons:** Each tab shows its node's title and optional icon (or the node ID if the component provides no title). The selected tab's title uses the default text color; inactive tabs use the muted text color.
 - **Overflow:** Tabs keep their natural width. When tabs exceed the bar's width, the tab bar scrolls horizontally with a trackpad gesture or mouse wheel (horizontal or vertical). Selecting a tab automatically scrolls it fully into view. Tab-bar scroll position is not saved between runs.
-- **Closing tabs:** Hovering over a tab reveals a close button (`Close Tab` tooltip) on the right side of the tab. Clicking the close button or middle-clicking the tab removes the node. Required nodes have no close button and ignore middle clicks. Closing, hiding, or losing the selected tab falls back to selecting the first shown tab.
+- **Closing tabs:** Hovering over a tab reveals a close button (`Close Tab` tooltip) on the right side of the tab. Clicking the close button or middle-clicking the tab removes the node. Required nodes have no close button and ignore middle clicks. When the selected tab is closed, hidden, moved away, or becomes empty, the tab used before it is selected again; without one, the nearest shown tab to its left, then to its right. Closing another tab keeps the selection. At startup without a usable saved selection, and after a reset, the first shown tab is selected.
 - **Item tabs:** Tabs backed by an extension's dynamic item list (such as open documents) show a `+` button (`New Item`) at the end of the bar outside the scrolling area, and closing a tab asks the owning model to close that item.
 - **Bar items:** Extensions can put items at the end of a tabs container's bar with `Bar::tabs("<node>")` (see [Bar Items](#bar-items)). They come after the `+`, stay put while the tabs scroll, and a tab dropped on them goes to the end of the bar.
 - **Keyboard switching:** Move between tabs in the focused container with `yard::SelectNextTab` (`cmd-}` / `alt-cmd-right` on macOS, `ctrl-pagedown` on Linux and Windows) and `yard::SelectPreviousTab` (`cmd-{` / `alt-cmd-left` on macOS, `ctrl-pageup` on Linux and Windows).
@@ -32,9 +32,11 @@ While dragging, valid drop zones highlight using the theme's `drop_target` color
 - **Center of a tabs container:** Dropping onto the center of a tabs container's content moves the node into that container as the last tab and selects it.
 - **Edges of a split child or tabs container:** Each edge zone is the outer 20% of the node's shorter side (highlighting that half of the node):
   - Dropping on an edge **along** the parent split's axis (left/right in a row, top/bottom in a column) moves the node directly into that split before or after the child.
-  - Dropping on an edge **across** a split's axis, or on **any** of the four edges of a tabs container, creates a new `yard.row` or `yard.column` around the target with equal shares and places the dropped node in a new `yard.tabs` container on that side. New containers receive node IDs `split-<n>` and `tabs-<n>` using the first unused positive integer `<n>`, and an emptied source `yard.tabs` container stays in place.
+  - Dropping on an edge **across** a split's axis, or on **any** of the four edges of a tabs container, creates a new `yard.row` or `yard.column` around the target with equal shares and places the dropped node in a new `yard.tabs` container on that side. New containers receive node IDs `split-<n>` and `tabs-<n>` using the first unused positive integer `<n>`. The selected tab can be split out of its own container this way, when another shown tab stays behind.
 
-Drops that would create a cycle (dropping a node onto itself or into its own subtree) or violate a slot or context rule are refused without changing the layout.
+When the user moves or closes the last tab of a tabs container that a drop made, that container goes too, and a row or column that a drop made with one child left is replaced by that child, at its place and size. So splitting a tab out and dragging it back gives the first layout again. It is one change, saved once. A container that an extension placed stays, also when it is empty, and so does one that still holds a hidden node.
+
+Drops that would create a cycle (dropping a node onto itself or into its own subtree), leave a tabs container without a shown tab by splitting it from itself, or violate a slot or context rule are refused without changing the layout.
 
 Pressing `escape` while dragging a tab cancels the drag: the highlight goes away, and nothing changes. The same press does nothing else, so an open popup stays open.
 
@@ -219,7 +221,7 @@ ext.close_page(window, cx, "workspace");
 
 **The tabs:**
 - `open_page` adds the page's tab after the selected one and selects it. Opening an open page selects its tab.
-- `close_page`, the tab's close button, a middle click, or `yard::ClosePage` (`cmd-w` / `ctrl-w`) closes it; the page selected before it shows again, else a neighbour. Closing the last page shows the root.
+- `close_page`, the tab's close button, a middle click, or `yard::ClosePage` (`cmd-w` / `ctrl-w`) closes it; the open page used most recently before it shows again, else a neighbour. Closing the last page shows the root.
 - `ctrl-tab` and `ctrl-shift-tab` (`yard::SelectNextPage`, `yard::SelectPreviousPage`) switch between pages. Escape does not close a page.
 - A page's view is created when it first opens in a window, and kept while the window lives.
 - The root's tree stays alive while a page is shown, but counts as hidden. Zoom and layout actions are refused meanwhile.

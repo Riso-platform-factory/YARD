@@ -18,8 +18,8 @@ and `multiple` flags. Look for the debug line `shown`, followed by `chosen`
 with the selected paths and their count. The save case reports a count of one.
 
 Cancel any chooser to see `cancelled` below the button and at info level in the
-trace. When the system cannot show a chooser, the card also says `cancelled`
-because both outcomes deliver `None`. The reason appears at error level in
-the trace and in the diagnostic log.
+trace. When the system cannot show a chooser, the card says so instead: on
+Linux without a file chooser portal it names the package to install (a
+`WARN`), and otherwise that the chooser could not be opened (an `ERROR`).
 
 Without `FILE_DIALOG_TOUR`, the extension contributes nothing.

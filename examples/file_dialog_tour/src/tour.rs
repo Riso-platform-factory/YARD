@@ -1,9 +1,9 @@
 use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
-    Render, Styled, Window, div,
+    Render, SharedString, Styled, Window, div,
 };
 use std::path::PathBuf;
-use yard_shell::Extension;
+use yard_shell::{Extension, FileDialogError};
 use yard_ui::{
     ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
     StatusLine, v_flex,
@@ -45,7 +45,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
                     ext: ext_for_card.clone(),
                     label,
                     options,
-                    result: Vec::new(),
+                    result: Outcome::Idle,
                 });
                 cx.new(|_| CardScroll::new(card).with_title(|_| "File dialogs".into()))
                     .into()
@@ -60,7 +60,14 @@ struct Card {
     ext: Extension,
     label: &'static str,
     options: Option<(bool, bool, bool)>,
-    result: Vec<String>,
+    result: Outcome,
+}
+
+enum Outcome {
+    Idle,
+    Paths(Vec<PathBuf>),
+    Cancelled,
+    Error(FileDialogError),
 }
 
 impl Render for Card {
@@ -69,6 +76,16 @@ impl Render for Card {
         let card = cx.weak_entity();
         let ext = self.ext.clone();
         let options = self.options;
+        let lines: Vec<SharedString> = match &self.result {
+            Outcome::Idle => Vec::new(),
+            Outcome::Paths(paths) if paths.is_empty() => vec!["(no paths)".into()],
+            Outcome::Paths(paths) => paths
+                .iter()
+                .map(|path| path.display().to_string().into())
+                .collect(),
+            Outcome::Cancelled => vec!["cancelled".into()],
+            Outcome::Error(error) => vec![error.message(cx)],
+        };
         TourCard::new()
             .debug_selector(|| "file-dialog-tour-card".into())
             .child(
@@ -87,17 +104,15 @@ impl Render for Card {
                     .child(ActionRow::new().child(CardScroll::focus_target(
                         div().flex().self_start().debug_selector(||"choose-path".into()).child(Button::new("choose-path", self.label).on_click(move |_, cx| {
                             let card = card.clone();
-                            let show_result = move |paths: Option<Vec<PathBuf>>, cx: &mut App| {
-                                let _ = card.update(cx, |card, cx| {
+                            let show_result = move |paths: Result<Option<Vec<PathBuf>>, FileDialogError>, cx: &mut App| {
+                                let Some(card) = card.upgrade() else {
+                                    return;
+                                };
+                                card.update(cx, |card, cx| {
                                     card.result = match paths {
-                                        Some(paths) if paths.is_empty() => {
-                                            vec!["(no paths)".into()]
-                                        }
-                                        Some(paths) => paths
-                                            .into_iter()
-                                            .map(|path| path.display().to_string())
-                                            .collect(),
-                                        None => vec!["cancelled".into()],
+                                        Ok(Some(paths)) => Outcome::Paths(paths),
+                                        Ok(None) => Outcome::Cancelled,
+                                        Err(error) => Outcome::Error(error),
                                     };
                                     cx.notify();
                                 });
@@ -119,12 +134,12 @@ impl Render for Card {
                                     Some("Untitled.txt"),
                                     cx,
                                     move |path, cx| {
-                                        show_result(path.map(|path| vec![path]), cx);
+                                        show_result(path.map(|path| path.map(|path| vec![path])), cx);
                                     },
                                 );
                             } else {
                                 log::error!("could not find the home directory for the save tour");
-                                show_result(None, cx);
+                                show_result(Err(FileDialogError::Failed), cx);
                             }
                         })),
                     )))
@@ -133,13 +148,13 @@ impl Render for Card {
                             .debug_selector(|| "file-dialog-tour-group-0-status".into())
                             .gap(Space::S4.rems(cx))
                             .children(
-                                self.result
+                                lines
                                     .is_empty()
                                     .then(|| StatusLine::new("No paths chosen yet")),
                             )
-                            .children(self.result.iter().cloned().enumerate().map(
-                                |(index, path)| {
-                                    StatusLine::new(path).id(("file-dialog-result", index))
+                            .children(lines.into_iter().enumerate().map(
+                                |(index, line)| {
+                                    StatusLine::new(line).id(("file-dialog-result", index))
                                 },
                             )),
                     ),

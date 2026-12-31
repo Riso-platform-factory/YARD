@@ -6,7 +6,7 @@ use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
 use support::{
     CHOOSE, Host, LABEL, SUFFIX_REASON, Target, draw, drop_point, enter, init, status_text, submit,
 };
-use yard_ui::drag_drop::FileDropTarget;
+use yard_ui::{FileDialogError, drag_drop::FileDropTarget};
 
 #[gpui::test]
 fn chooser_shares_drop_validation_and_delivery(cx: &mut TestAppContext) {
@@ -25,7 +25,7 @@ fn chooser_shares_drop_validation_and_delivery(cx: &mut TestAppContext) {
                     .borrow_mut()
                     .take()
                     .expect("one chooser request");
-                cx.defer(move |cx| reply(paths, cx));
+                cx.defer(move |cx| reply(Ok(paths), cx));
             }),
     );
     let mut visual = target.show(cx);
@@ -77,7 +77,7 @@ fn chooser_shares_drop_validation_and_delivery(cx: &mut TestAppContext) {
     );
 }
 
-type ChooserReply = Box<dyn FnOnce(Option<Vec<PathBuf>>, &mut App)>;
+type ChooserReply = Box<dyn FnOnce(Result<Option<Vec<PathBuf>>, FileDialogError>, &mut App)>;
 
 #[gpui::test]
 fn chooser_reply_after_unmount_is_ignored(cx: &mut TestAppContext) {
@@ -109,7 +109,7 @@ fn chooser_reply_after_unmount_is_ignored(cx: &mut TestAppContext) {
     draw(&mut visual);
     assert!(visual.debug_bounds(CHOOSE).is_none());
 
-    visual.update(|_, cx| reply(Some(vec![file]), cx));
+    visual.update(|_, cx| reply(Ok(Some(vec![file])), cx));
     draw(&mut visual);
     assert!(
         target.batches.borrow().is_empty(),
@@ -144,7 +144,7 @@ fn folder_enabled_target_has_separate_file_and_folder_choosers(cx: &mut TestAppC
                     .borrow_mut()
                     .push((options.files, options.directories));
                 let paths = picker_answer.borrow_mut().take().expect("injected answer");
-                cx.defer(move |cx| reply(Some(paths), cx));
+                cx.defer(move |cx| reply(Ok(Some(paths)), cx));
             }),
     );
     let fixture = tempfile::tempdir().unwrap();

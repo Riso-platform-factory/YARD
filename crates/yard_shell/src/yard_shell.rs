@@ -38,6 +38,7 @@ mod external_open;
 pub use external_open::*;
 
 mod file_dialog;
+pub use yard_ui::FileDialogError;
 
 mod file_notice;
 pub use file_notice::{install_keymap_notice, install_settings_notice};

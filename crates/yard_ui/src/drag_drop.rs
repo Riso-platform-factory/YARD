@@ -6,7 +6,7 @@ pub use component::{
     ComponentDragSource, ComponentDropTarget, ComponentDropped, ComponentPayload, DragPayload,
 };
 
-use crate::{ActionRow, Button, Label, Space, color, v_flex};
+use crate::{ActionRow, Button, FileDialogError, Label, Space, color, v_flex};
 use gpui::{
     A11ySubtreeBuilder, AnyView, App, Bounds, Context, Corners, Div, Edges, Element, ElementId,
     EntityId, EventEmitter, ExternalPaths, Global, GlobalElementId, Hitbox, HitboxId,
@@ -41,7 +41,7 @@ pub struct FilesDropped {
     pub paths: Vec<PathBuf>,
 }
 
-type Reply = Box<dyn FnOnce(Option<Vec<PathBuf>>, &mut App)>;
+type Reply = Box<dyn FnOnce(Result<Option<Vec<PathBuf>>, FileDialogError>, &mut App)>;
 type Chooser = dyn Fn(PathPromptOptions, &mut App, Reply);
 type MetadataFuture = Pin<Box<dyn Future<Output = io::Result<Metadata>> + Send>>;
 type MetadataProbe = dyn Fn(PathBuf) -> MetadataFuture + Send + Sync;
@@ -71,12 +71,14 @@ impl FileDropTarget {
                 let selection = cx.prompt_for_paths(options);
                 cx.spawn(async move |cx| {
                     let paths = match selection.await {
-                        Ok(Ok(paths)) => paths,
-                        Ok(Err(_)) => {
-                            log::error!("could not show file drop chooser");
-                            None
+                        Ok(Ok(paths)) => Ok(paths),
+                        Ok(Err(error)) => {
+                            let error = FileDialogError::classify(error.as_ref());
+                            let (level, _) = error.diagnostic();
+                            log::log!(level, "could not show file drop chooser");
+                            Err(error)
                         }
-                        Err(_) => None,
+                        Err(_) => Ok(None),
                     };
                     cx.update(|cx| reply(paths, cx));
                 })
@@ -248,7 +250,7 @@ impl FileDropTarget {
             nodes.push((folder_id, Choice::Folder.a11y_node(cx)));
         }
         let mut status = Node::new(Role::Status);
-        write_status(&mut status, &yard_i18n::t(cx, feedback.key()));
+        write_status(&mut status, &feedback.message(cx));
         nodes.push((status_id, status));
         group.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
         nodes.push((group_id, group));
@@ -275,17 +277,23 @@ impl FileDropTarget {
             chooser(
                 choice.options(),
                 cx,
-                Box::new(move |paths, cx| {
-                    let _ = target.update(cx, |target, cx| {
+                Box::new(move |result, cx| {
+                    let Some(target) = target.upgrade() else {
+                        return;
+                    };
+                    target.update(cx, |target, cx| {
                         let Some(state) = target.mounted(&mount) else {
                             return;
                         };
-                        if let Some(paths) = paths {
-                            target.receive(Cow::Owned(paths), mount, cx);
-                        } else {
-                            state.status.publish(Feedback::Cancelled);
-                            cx.notify();
-                        }
+                        let feedback = match result {
+                            Ok(Some(paths)) => {
+                                return target.receive(Cow::Owned(paths), mount, cx);
+                            }
+                            Ok(None) => Feedback::Cancelled,
+                            Err(error) => Feedback::DialogError(error),
+                        };
+                        state.status.publish(feedback);
+                        cx.notify();
                     });
                 }),
             );
@@ -311,7 +319,7 @@ impl Render for FileDropTarget {
             .status
             .next(window, cx, entity_id)
             .unwrap_or_else(|| state.feedback());
-        let status = yard_i18n::t(cx, feedback.key());
+        let status = feedback.message(cx);
         let route = DropRouteSlot::default();
         let file_type = TypeId::of::<ExternalPaths>();
         let over = Rc::new(Cell::new(false));
@@ -720,23 +728,26 @@ enum Feedback {
     Release,
     Accepted,
     Cancelled,
+    DialogError(FileDialogError),
     Refused(Refusal),
 }
 
 impl Feedback {
-    fn key(self) -> &'static str {
-        match self {
+    fn message(self, cx: &App) -> SharedString {
+        let key = match self {
             Self::Idle => "yard_ui.file_drop_idle",
             Self::Release => "yard_ui.file_drop_release",
             Self::Accepted => "yard_ui.file_drop_accepted",
             Self::Cancelled => "yard_ui.file_drop_cancelled",
+            Self::DialogError(error) => return error.message(cx),
             Self::Refused(Refusal::Empty) => "yard_ui.file_drop_empty",
             Self::Refused(Refusal::Folder) => "yard_ui.file_drop_folder",
             Self::Refused(Refusal::Suffix) => "yard_ui.file_drop_suffix",
             Self::Refused(Refusal::Unavailable) => "yard_ui.file_drop_unavailable",
             Self::Refused(Refusal::TooMany) => "yard_ui.file_drop_too_many",
             Self::Refused(Refusal::Timeout) => "yard_ui.file_drop_timeout",
-        }
+        };
+        yard_i18n::t(cx, key)
     }
 }
 

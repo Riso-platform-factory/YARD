@@ -28,13 +28,16 @@ use std::{
 
 const REAL_WORKER_TIMEOUT: Duration = Duration::from_secs(15);
 
-type SaveDialogResults = Arc<Mutex<VecDeque<gpui::Result<Option<PathBuf>>>>>;
+type OpenDialogResults = Arc<Mutex<VecDeque<Option<gpui::Result<Option<Vec<PathBuf>>>>>>>;
+type SaveDialogResults = Arc<Mutex<VecDeque<Option<gpui::Result<Option<PathBuf>>>>>>;
 type SaveDialogCalls = Arc<Mutex<Vec<(PathBuf, Option<String>)>>>;
 
 #[derive(Clone)]
 pub struct RealWorkerControl {
     ui_thread: thread::ThreadId,
     done: Arc<AtomicBool>,
+    open_dialog_results: OpenDialogResults,
+    open_dialog_calls: Arc<Mutex<usize>>,
     save_dialog_results: SaveDialogResults,
     save_dialog_calls: SaveDialogCalls,
 }
@@ -48,11 +51,39 @@ impl RealWorkerControl {
         self.done.store(true, Ordering::Release);
     }
 
+    pub fn push_open_dialog_result(&self, result: gpui::Result<Option<Vec<PathBuf>>>) {
+        self.open_dialog_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Some(result));
+    }
+
+    pub fn drop_next_open_dialog(&self) {
+        self.open_dialog_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(None);
+    }
+
+    pub fn open_dialog_calls(&self) -> usize {
+        *self
+            .open_dialog_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn push_save_dialog_result(&self, result: gpui::Result<Option<PathBuf>>) {
         self.save_dialog_results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push_back(result);
+            .push_back(Some(result));
+    }
+
+    pub fn drop_next_save_dialog(&self) {
+        self.save_dialog_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(None);
     }
 
     pub fn save_dialog_calls(&self) -> Vec<(PathBuf, Option<String>)> {
@@ -357,6 +388,8 @@ struct RealWorkerPlatform {
     text_system: Arc<dyn PlatformTextSystem>,
     dispatcher: Arc<RealWorkerDispatcher>,
     done: Arc<AtomicBool>,
+    open_dialog_results: OpenDialogResults,
+    open_dialog_calls: Arc<Mutex<usize>>,
     save_dialog_results: SaveDialogResults,
     save_dialog_calls: SaveDialogCalls,
 }
@@ -443,7 +476,20 @@ impl Platform for RealWorkerPlatform {
         &self,
         _options: PathPromptOptions,
     ) -> oneshot::Receiver<gpui::Result<Option<Vec<PathBuf>>>> {
-        oneshot::channel().1
+        *self
+            .open_dialog_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
+        let (tx, rx) = oneshot::channel();
+        if let Some(Some(result)) = self
+            .open_dialog_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+        {
+            let _ = tx.send(result);
+        }
+        rx
     }
 
     fn prompt_for_new_path(
@@ -456,7 +502,7 @@ impl Platform for RealWorkerPlatform {
             .unwrap_or_else(|e| e.into_inner())
             .push((directory.to_path_buf(), suggested_name.map(str::to_owned)));
         let (tx, rx) = oneshot::channel();
-        if let Some(result) = self
+        if let Some(Some(result)) = self
             .save_dialog_results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -587,11 +633,15 @@ impl Drop for WorkerGuard {
 pub fn run_with_real_worker(body: impl FnOnce(&mut App, RealWorkerControl) + 'static) {
     let (dispatcher, handle) = RealWorkerDispatcher::new();
     let done = Arc::new(AtomicBool::new(false));
+    let open_dialog_results = Arc::new(Mutex::new(VecDeque::new()));
+    let open_dialog_calls = Arc::new(Mutex::new(0));
     let save_dialog_results = Arc::new(Mutex::new(VecDeque::new()));
     let save_dialog_calls = Arc::new(Mutex::new(Vec::new()));
     let control = RealWorkerControl {
         ui_thread: dispatcher.ui_thread,
         done: done.clone(),
+        open_dialog_results: open_dialog_results.clone(),
+        open_dialog_calls: open_dialog_calls.clone(),
         save_dialog_results: save_dialog_results.clone(),
         save_dialog_calls: save_dialog_calls.clone(),
     };
@@ -606,6 +656,8 @@ pub fn run_with_real_worker(body: impl FnOnce(&mut App, RealWorkerControl) + 'st
         text_system: Arc::new(NoopTextSystem),
         dispatcher,
         done,
+        open_dialog_results,
+        open_dialog_calls,
         save_dialog_results,
         save_dialog_calls,
     });

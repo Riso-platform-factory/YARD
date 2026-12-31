@@ -24,6 +24,8 @@ mod divider;
 pub mod drag_drop;
 mod dropdown;
 pub mod feedback;
+mod file_dialog;
+pub use file_dialog::FileDialogError;
 mod icon;
 mod icon_registry;
 pub mod image;

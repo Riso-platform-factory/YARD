@@ -37,7 +37,7 @@ An upstream GPUI change unblocks each of the first three.
 - **Paths:** delivered as the system gives them (no symlinks resolved); names that are not UTF-8 are kept as paths.
 - **Keyboard:** each target has a "Choose files" button, and a "Choose folder" button when it takes folders (the system dialogs cannot always choose both at once); their results go through the same checks and the same event. An answer that arrives after the target left the window is ignored.
 - **Status:** a status line says the result; it is announced politely on every system (it carries its text as its value as well as its name, as toasts do).
-- The file dialogs log the chosen paths at `debug` in the lifecycle trace, as their own contract says (`file-dialogs.md`); the `file-drop` group never does.
+- No log holds a chosen or dropped path, neither the file dialogs' (`file-dialogs.md`) nor the `file-drop` group's.
 
 ## Dragging between components
 
@@ -48,7 +48,7 @@ An upstream GPUI change unblocks each of the first three.
 
 ## Accessibility
 
-- A drop target is a labelled group with its "Choose files" button; the result of a drop or a move is announced politely, every time, also when it is the same as the one before.
+- A drop target is a labelled group with its "Choose files" button; the result of a drop or a move is announced politely, every time, also when it is the same as the one before. A file chooser that could not open says so there ([`FileDialogError`](./file-dialogs.md)), and is not told as a cancelled one.
 - Drag sources and targets are reachable from the keyboard through their alternatives; a drag never is the only way.
 
 ## Logging

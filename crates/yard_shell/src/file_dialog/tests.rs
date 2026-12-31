@@ -8,8 +8,10 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
+use yard_ui::FileDialogError;
 
 const CALLBACK_TARGET: &str = "file_dialog_unit_test_callback";
+type PathsReceived = Rc<RefCell<Vec<Result<Option<Vec<PathBuf>>, FileDialogError>>>>;
 
 // Every test in this module runs under one lock and one scoped subscriber so
 // no thread ever hits `finish_dialog`'s tracing callsites without a subscriber
@@ -161,10 +163,10 @@ fn with_trace(run: impl FnOnce(&Trace)) {
 }
 
 #[gpui::test]
-fn finish_dialog_delivers_none_when_the_dialog_fails(cx: &mut TestAppContext) {
+fn finish_dialog_delivers_the_dialog_failure_once(cx: &mut TestAppContext) {
     with_trace(|trace| {
         let (tx, rx) = oneshot::channel::<gpui::Result<Option<Vec<PathBuf>>>>();
-        let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+        let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
         let sink = received.clone();
 
         cx.update(|cx| {
@@ -194,8 +196,8 @@ fn finish_dialog_delivers_none_when_the_dialog_fails(cx: &mut TestAppContext) {
 
         assert_eq!(
             *received.borrow(),
-            vec![None],
-            "a platform error delivers None once"
+            vec![Err(FileDialogError::Failed)],
+            "a platform error delivers Err(Failed) once"
         );
         cx.run_until_parked();
         assert_eq!(received.borrow().len(), 1, "the callback runs exactly once");
@@ -212,7 +214,7 @@ fn finish_dialog_delivers_none_when_the_dialog_fails(cx: &mut TestAppContext) {
 fn finish_dialog_delivers_none_and_logs_info_when_the_sender_drops(cx: &mut TestAppContext) {
     with_trace(|trace| {
         let (tx, rx) = oneshot::channel::<gpui::Result<Option<Vec<PathBuf>>>>();
-        let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+        let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
         let sink = received.clone();
 
         cx.update(|cx| {
@@ -241,8 +243,8 @@ fn finish_dialog_delivers_none_and_logs_info_when_the_sender_drops(cx: &mut Test
 
         assert_eq!(
             *received.borrow(),
-            vec![None],
-            "a dropped sender delivers None once"
+            vec![Ok(None)],
+            "a dropped sender delivers Ok(None) once"
         );
         cx.run_until_parked();
         assert_eq!(received.borrow().len(), 1, "the callback runs exactly once");
@@ -275,7 +277,7 @@ fn finish_dialog_delivers_none_and_logs_info_when_the_sender_drops(cx: &mut Test
 fn finish_dialog_delivers_an_empty_selection_unchanged(cx: &mut TestAppContext) {
     with_trace(|trace| {
         let (tx, rx) = oneshot::channel::<gpui::Result<Option<Vec<PathBuf>>>>();
-        let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+        let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
         let sink = received.clone();
 
         cx.update(|cx| {
@@ -298,7 +300,7 @@ fn finish_dialog_delivers_an_empty_selection_unchanged(cx: &mut TestAppContext) 
 
         assert_eq!(
             *received.borrow(),
-            vec![Some(Vec::new())],
+            vec![Ok(Some(Vec::new()))],
             "Ok(Some(vec![])) reaches the callback unchanged, once"
         );
         cx.run_until_parked();

@@ -65,6 +65,8 @@
   "maximize": "Phóng to",
   "restore": "Khôi phục",
   "select": "Chọn…",
+  "file_dialog_unavailable": "Không có hộp thoại chọn tệp. Trên Linux, hãy cài xdg-desktop-portal và backend cho môi trường desktop của bạn.",
+  "file_dialog_failed": "Không thể mở hộp thoại chọn tệp.",
   "file_drop_choose": "Chọn tệp",
   "file_drop_choose_folder": "Chọn thư mục",
   "file_drop_idle": "Thả tệp vào đây",

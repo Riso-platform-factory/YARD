@@ -24,9 +24,8 @@ use tracing::{Instrument as _, instrument::WithSubscriber as _};
 use yard_ui::print_layout::{Pages, PrintDocument, PrintOptions, Refused, layout_until};
 
 use crate::{
-    Extension, Prompt,
+    Extension, FileDialogError, Prompt,
     background_jobs::{CancellationToken, Job, JobError, JobResult, JobSpec},
-    file_dialog::PrivateSaveDialogError,
 };
 pub use print::{
     ExportedParent, ParentExporter, PortalError, PortalResponse, PortalTransport, PrintBackend,
@@ -518,8 +517,8 @@ async fn choose_target(
         {
             Ok(Some(path)) => return confirm_existing_target(extension, window, path, cx).await,
             Ok(None) => PdfChooserOutcome::Cancelled,
-            Err(PrivateSaveDialogError::Unavailable) => PdfChooserOutcome::Unavailable,
-            Err(PrivateSaveDialogError::Failed) => PdfChooserOutcome::Failed,
+            Err(FileDialogError::Unavailable) => PdfChooserOutcome::Unavailable,
+            Err(FileDialogError::Failed) => PdfChooserOutcome::Failed,
         }
     };
     match outcome {

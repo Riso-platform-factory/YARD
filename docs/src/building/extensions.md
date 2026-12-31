@@ -115,15 +115,15 @@ Extensions display transient UI above the window layout through their handle:
       // `answer` is Some(index) or None if dismissed
   });
   ```
-- **File dialogs:** Choose files or folders with the system's open dialog, or a path to save to with its save dialog. The options are GPUI's `PathPromptOptions`; Linux and Windows cannot mix files and folders, and show a folder chooser when both are asked. Each callback runs once, later, with the paths or `None` (cancelled, dismissed, neither files nor folders asked, or the system could not show the dialog, which is logged as an error). The save dialog only returns a path; the extension writes the file:
+- **File dialogs:** Choose files or folders with the system's open dialog, or a path to save to with its save dialog. The options are GPUI's `PathPromptOptions`; Linux and Windows cannot mix files and folders, and show a folder chooser when both are asked. Each callback runs once, later, with `Ok(Some(..))`, with `Ok(None)` when the user cancelled, or with a `FileDialogError` when the dialog could not open: tell the user with its `message(cx)`, or a Linux desktop without a file chooser portal looks as if nothing happened. The save dialog only returns a path; the extension writes the file:
   ```rust
   let options = gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
-  ext.choose_paths(options, cx, |paths, cx| {
-      // `paths` is Some(Vec<PathBuf>) or None
+  ext.choose_paths(options, cx, |result, cx| match result {
+      Ok(Some(paths)) => { /* open them */ }
+      Ok(None) => {}
+      Err(error) => { let text = error.message(cx); /* show it in a toast or a status line */ }
   });
-  ext.choose_new_path(&directory, Some("Untitled.txt"), cx, |path, cx| {
-      // `path` is Some(PathBuf) or None
-  });
+  ext.choose_new_path(&directory, Some("Untitled.txt"), cx, |result, cx| { /* the same, with one path */ });
   ```
   Both run in a `file-dialog{extension, kind}` trace group, and a chosen path never reaches the diagnostic log. File type filters and a starting folder for the open dialog wait for GPUI.
 

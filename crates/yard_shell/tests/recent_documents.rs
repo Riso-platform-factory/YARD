@@ -344,7 +344,8 @@ async fn only_explicit_recording_adds_entries(cx: &mut TestAppContext) {
 
     // 2. Picking a file via `choose_paths` (e.g., an import dialog) without calling
     //    `record_recent_document` must add nothing.
-    let chosen: Rc<RefCell<Option<Vec<PathBuf>>>> = Rc::new(RefCell::new(None));
+    type PickedPaths = Option<Result<Option<Vec<PathBuf>>, yard_shell::FileDialogError>>;
+    let chosen: Rc<RefCell<PickedPaths>> = Rc::new(RefCell::new(None));
     app.update({
         let chosen = chosen.clone();
         let notes = notes.clone();
@@ -357,14 +358,14 @@ async fn only_explicit_recording_adds_entries(cx: &mut TestAppContext) {
                     prompt: None,
                 },
                 cx,
-                move |paths, _| *chosen.borrow_mut() = paths,
+                move |paths, _| *chosen.borrow_mut() = Some(paths),
             );
         }
     });
     let imported_reply = imported.clone();
     app.simulate_path_prompt_response(move |_| Some(vec![imported_reply]));
     app.run_until_parked();
-    assert_eq!(*chosen.borrow(), Some(vec![imported]));
+    assert_eq!(*chosen.borrow(), Some(Ok(Some(vec![imported]))));
 
     let before = app.read(shell::recent_documents).await;
     assert!(

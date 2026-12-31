@@ -65,6 +65,8 @@
   "maximize": "Maximize",
   "restore": "Restore",
   "select": "Select…",
+  "file_dialog_unavailable": "No file chooser is available. On Linux, install xdg-desktop-portal and the backend for your desktop.",
+  "file_dialog_failed": "The file chooser could not be opened.",
   "file_drop_choose": "Choose files",
   "file_drop_choose_folder": "Choose folder",
   "file_drop_idle": "Drop files here",

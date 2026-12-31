@@ -327,7 +327,8 @@ fn repeated_file_results(cx: &mut TestAppContext, filename: &str, expected: &str
     let mut artwork = artwork();
     if accepted {
         let chosen = path.clone();
-        artwork = artwork.with_chooser(move |_, cx, reply| reply(Some(vec![chosen.clone()]), cx));
+        artwork =
+            artwork.with_chooser(move |_, cx, reply| reply(Ok(Some(vec![chosen.clone()])), cx));
     }
     let target = Target::new(cx, artwork);
     let mut visual = target.show(cx);

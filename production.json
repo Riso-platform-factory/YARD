@@ -405,9 +405,9 @@
   },
   "yard_shell/file_dialog": {
     "files": {
-      "crates/yard_shell/src/file_dialog.rs": "a00f79fbfb61c82b"
+      "crates/yard_shell/src/file_dialog.rs": "227511f8761e43b6"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-31"
   },
   "yard_shell/file_notice": {
     "files": {
@@ -478,7 +478,7 @@
   },
   "yard_shell/printing": {
     "files": {
-      "crates/yard_shell/src/printing.rs": "75174daae88bb9b0",
+      "crates/yard_shell/src/printing.rs": "c6f4fa5500a0f60f",
       "crates/yard_shell/src/printing/print.rs": "7b2060655c9ef880",
       "crates/yard_shell/src/printing/print/linux.rs": "f41044d6037973e5",
       "crates/yard_shell/src/printing/print/linux/wayland.rs": "3b866fab140ad8ad",
@@ -712,10 +712,10 @@
   },
   "yard_ui/drag_drop": {
     "files": {
-      "crates/yard_ui/src/drag_drop.rs": "d28ee49359d7ee97",
+      "crates/yard_ui/src/drag_drop.rs": "ad608af5953b2fc0",
       "crates/yard_ui/src/drag_drop/component.rs": "7e396b14fa83c90e"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-31"
   },
   "yard_ui/dropdown": {
     "files": {
@@ -731,6 +731,12 @@
       "crates/yard_ui/src/feedback/progress.rs": "dc9811f1d09482a2"
     },
     "promoted": "2026-12-29"
+  },
+  "yard_ui/file_dialog": {
+    "files": {
+      "crates/yard_ui/src/file_dialog.rs": "3bbd6bb77307cb0f"
+    },
+    "promoted": "2026-12-31"
   },
   "yard_ui/forced_colors": {
     "files": {

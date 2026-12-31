@@ -4,7 +4,12 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
-use yard_shell::Extension;
+use yard_shell::{Extension, FileDialogError};
+
+type PathsResult = Result<Option<Vec<PathBuf>>, FileDialogError>;
+type PathsReceived = Rc<RefCell<Vec<PathsResult>>>;
+type PathResult = Result<Option<PathBuf>, FileDialogError>;
+type PathReceived = Rc<RefCell<Vec<PathResult>>>;
 
 fn extension(cx: &mut TestAppContext) -> Extension {
     cx.update(|cx| Extension::new(cx, "tour").unwrap())
@@ -13,7 +18,7 @@ fn extension(cx: &mut TestAppContext) -> Extension {
 #[gpui::test]
 fn choose_paths_delivers_a_single_file_once_after_the_answer(cx: &mut TestAppContext) {
     let ext = extension(cx);
-    let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+    let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
     let sink = received.clone();
 
     assert!(
@@ -57,7 +62,7 @@ fn choose_paths_delivers_a_single_file_once_after_the_answer(cx: &mut TestAppCon
     );
     assert_eq!(
         *received.borrow(),
-        vec![Some(vec![chosen])],
+        vec![Ok(Some(vec![chosen]))],
         "the chosen file reaches the callback once"
     );
 
@@ -68,7 +73,7 @@ fn choose_paths_delivers_a_single_file_once_after_the_answer(cx: &mut TestAppCon
 #[gpui::test]
 fn choose_paths_delivers_multiple_files_in_order(cx: &mut TestAppContext) {
     let ext = extension(cx);
-    let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+    let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
     let sink = received.clone();
 
     cx.update(|cx| {
@@ -105,7 +110,7 @@ fn choose_paths_delivers_multiple_files_in_order(cx: &mut TestAppContext) {
     assert!(!cx.did_prompt_for_paths());
     assert_eq!(
         *received.borrow(),
-        vec![Some(expected)],
+        vec![Ok(Some(expected))],
         "the chosen files reach the callback in order, once"
     );
 }
@@ -115,7 +120,7 @@ fn choose_paths_delivers_folders(cx: &mut TestAppContext) {
     let ext = extension(cx);
 
     // A single folder.
-    let single: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+    let single: PathsReceived = Rc::new(RefCell::new(Vec::new()));
     let sink = single.clone();
     cx.update(|cx| {
         ext.choose_paths(
@@ -137,10 +142,10 @@ fn choose_paths_delivers_folders(cx: &mut TestAppContext) {
     cx.simulate_path_prompt_response(move |_| Some(vec![answer]));
     cx.run_until_parked();
     assert!(!cx.did_prompt_for_paths());
-    assert_eq!(*single.borrow(), vec![Some(vec![folder])]);
+    assert_eq!(*single.borrow(), vec![Ok(Some(vec![folder]))]);
 
     // Several folders, preserving order.
-    let many: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+    let many: PathsReceived = Rc::new(RefCell::new(Vec::new()));
     let sink = many.clone();
     cx.update(|cx| {
         ext.choose_paths(
@@ -162,7 +167,7 @@ fn choose_paths_delivers_folders(cx: &mut TestAppContext) {
     cx.simulate_path_prompt_response(move |_| Some(answer));
     cx.run_until_parked();
     assert!(!cx.did_prompt_for_paths());
-    assert_eq!(*many.borrow(), vec![Some(folders)]);
+    assert_eq!(*many.borrow(), vec![Ok(Some(folders))]);
 }
 
 #[gpui::test]
@@ -230,7 +235,7 @@ fn choose_paths_forwards_options_to_gpui_unchanged(cx: &mut TestAppContext) {
 #[gpui::test]
 fn choose_paths_cancellation_gives_none_once(cx: &mut TestAppContext) {
     let ext = extension(cx);
-    let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+    let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
     let sink = received.clone();
 
     cx.update(|cx| {
@@ -260,8 +265,8 @@ fn choose_paths_cancellation_gives_none_once(cx: &mut TestAppContext) {
     assert!(!cx.did_prompt_for_paths());
     assert_eq!(
         *received.borrow(),
-        vec![None],
-        "cancelling delivers None once"
+        vec![Ok(None)],
+        "cancelling delivers Ok(None) once"
     );
 }
 
@@ -284,7 +289,7 @@ fn choose_paths_refuses_when_files_and_directories_are_both_false(cx: &mut TestA
     ];
 
     for options in cases {
-        let received: Rc<RefCell<Vec<Option<Vec<PathBuf>>>>> = Rc::new(RefCell::new(Vec::new()));
+        let received: PathsReceived = Rc::new(RefCell::new(Vec::new()));
         let sink = received.clone();
 
         cx.update(|cx| {
@@ -304,8 +309,8 @@ fn choose_paths_refuses_when_files_and_directories_are_both_false(cx: &mut TestA
         );
         assert_eq!(
             *received.borrow(),
-            vec![None],
-            "the refusal delivers None once"
+            vec![Err(FileDialogError::Failed)],
+            "the refusal delivers Err(Failed) once"
         );
     }
 }
@@ -315,7 +320,7 @@ fn choose_paths_refusal_from_inside_an_entity_update_updates_the_entity_without_
     cx: &mut TestAppContext,
 ) {
     struct Holder {
-        received: Vec<Option<Vec<PathBuf>>>,
+        received: Vec<PathsResult>,
     }
 
     impl Holder {
@@ -357,8 +362,8 @@ fn choose_paths_refusal_from_inside_an_entity_update_updates_the_entity_without_
     let received = holder.read_with(cx, |holder, _| holder.received.clone());
     assert_eq!(
         received,
-        vec![None],
-        "the refusal delivers None to the entity once after the update finishes"
+        vec![Err(FileDialogError::Failed)],
+        "the refusal delivers Err(Failed) to the entity once after the update finishes"
     );
 }
 
@@ -381,7 +386,7 @@ fn choose_new_path_starts_in_given_directory_and_delivers_chosen_path_once(
     ];
 
     for (directory, suggested_name, chosen) in cases {
-        let received: Rc<RefCell<Vec<Option<PathBuf>>>> = Rc::new(RefCell::new(Vec::new()));
+        let received: PathReceived = Rc::new(RefCell::new(Vec::new()));
         let sink = received.clone();
 
         assert!(
@@ -419,7 +424,7 @@ fn choose_new_path_starts_in_given_directory_and_delivers_chosen_path_once(
         );
         assert_eq!(
             *received.borrow(),
-            vec![Some(chosen)],
+            vec![Ok(Some(chosen))],
             "the chosen save path reaches the callback once"
         );
 
@@ -432,7 +437,7 @@ fn choose_new_path_starts_in_given_directory_and_delivers_chosen_path_once(
 fn choose_new_path_cancellation_gives_none_once(cx: &mut TestAppContext) {
     let ext = extension(cx);
     let directory = Path::new("/tmp/exports");
-    let received: Rc<RefCell<Vec<Option<PathBuf>>>> = Rc::new(RefCell::new(Vec::new()));
+    let received: PathReceived = Rc::new(RefCell::new(Vec::new()));
     let sink = received.clone();
 
     cx.update(|cx| {
@@ -459,7 +464,7 @@ fn choose_new_path_cancellation_gives_none_once(cx: &mut TestAppContext) {
     assert_eq!(seen_directory.borrow().as_deref(), Some(directory));
     assert_eq!(
         *received.borrow(),
-        vec![None],
-        "cancelling a save dialog delivers None once"
+        vec![Ok(None)],
+        "cancelling a save dialog delivers Ok(None) once"
     );
 }

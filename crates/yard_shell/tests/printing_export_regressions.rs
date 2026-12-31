@@ -817,8 +817,10 @@ fn default_chooser_missing_portal_error_maps_to_unavailable() {
         }
     }
 
+    const DBUS_SERVICE_UNKNOWN: &str = "ZBus Error: org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.portal.Desktop was not provided by any .service files";
+
     type SaveDialogFactory = fn() -> gpui::Result<Option<PathBuf>>;
-    let cases: [(&str, SaveDialogFactory, PdfExportResult); 3] = [
+    let cases: [(&str, SaveDialogFactory, PdfExportResult); 4] = [
         (
             "PORTAL-DIRECT",
             || Err(std::io::Error::other(NO_PORTAL_MESSAGE).into()),
@@ -827,6 +829,11 @@ fn default_chooser_missing_portal_error_maps_to_unavailable() {
         (
             "PORTAL-CHAIN",
             || Err(WrappedError(std::io::Error::other(NO_PORTAL_MESSAGE)).into()),
+            PdfExportResult::Unavailable,
+        ),
+        (
+            "PORTAL-SERVICE-UNKNOWN",
+            || Err(std::io::Error::other(DBUS_SERVICE_UNKNOWN).into()),
             PdfExportResult::Unavailable,
         ),
         (

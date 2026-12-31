@@ -19,8 +19,35 @@ Zed's `TreeViewItem` has two levels and fixed sizes, so YARD draws its own rows 
 - **Lazy children** come from a loader the application gives: expanding a lazy node starts it and shows a "Loading…" row (muted text until #65 `feedback` adds a spinner); collapsing the node or reloading it cancels the work in flight; a failure shows an error row that retries on click, `enter`, or `space`. Loaded children are kept until reloaded.
 - **Many loads at once** (as `*` can start): a few run at a time and the rest wait in a queue; closing a branch cancels its waiting and running loads; loads that finish together update the visible rows once per frame.
 - **Validation:** duplicate ids (in the roots, set children, or a load's result) are refused with a `WARN`, and the tree keeps its previous state.
+- **Kept children:** when `set_roots`, `set_children`, or a finished load brings a loaded lazy branch again as lazy, it keeps its children, and what was open under it stays open. A load that was waiting, running, or failed on it or under it starts again, at once if the branch is open, otherwise when it next opens. If a new node uses an id from under that branch, the new nodes win: the whole branch is unloaded, and loads again if it is open.
 - **Rows** are drawn by the application (a default draws the label) and hold no focusable controls.
 - **Empty:** a muted line saying there is nothing to show (the application can set the text).
+
+## Small edits
+
+`TreeView::edit(edits, cx)` changes a tree without replacing a sibling list. It takes a list of `TreeEdit`, applies it in order, and rebuilds the visible rows at most once:
+
+```rust
+tree.edit([TreeEdit::Rename { id, label: "Notes".into() }], cx)?;
+```
+
+| Edit | What it does |
+|---|---|
+| `Insert { parent, index, node }` | adds a node with its children; under a leaf, the leaf becomes a branch |
+| `Remove { id }` | removes the node and everything under it, and cancels its loads; a parent that loses its last child stays an empty branch |
+| `Rename { id, label }` | changes the label, for type-to-find too; no row is rebuilt |
+| `Move { id, parent, index }` | moves the node with its subtree, its open branches, its loaded children, and its running loads |
+
+- `parent: None` is the root level. An `index` past the end adds at the end; a `Move` counts the siblings without the moved node.
+- The selection and the active row follow a moved node while it is visible. When the active row is removed, the row now in its place becomes active, or the last row. Both go by id and are compared once, after the call, so a node removed and inserted again in one call stays selected.
+- **Refusals.** Each edit is checked before it changes anything. The first refused edit ends the call with its error, and the edits before it stay:
+
+| Error | When |
+|---|---|
+| `DuplicateNodeId` | an inserted id is already in the tree, or twice in the new node |
+| `UnknownNode`, `UnknownParent` | the node or the parent is not in the tree |
+| `NotLoaded` | the parent is a lazy branch that was never loaded: its loader brings the node |
+| `MoveIntoItself` | the new parent is the node itself, or is under it |
 
 ## What it looks like
 
@@ -70,6 +97,7 @@ It follows `ui-design-rules.md`:
 | Group | When |
 |---|---|
 | `tree-set-roots{roots}` | the roots are replaced; a refusal is a `WARN` |
+| `tree-edit{edits}` | a list of small edits; a duplicate id is a `WARN`, another refusal is at `debug` |
 | `tree-expand{depth, lazy}` | a branch opens |
 | `tree-collapse{depth, hidden_rows}` | a branch closes |
 | `tree-expand-siblings{depth, expanded}` | `*` |
@@ -81,6 +109,7 @@ Movement, a requested reveal, selection, type-to-find, and rows built log at `tr
 ## Tests
 
 - **Model:** 0, 1, and 100,000 nodes over several levels, with the built rows bounded; expand, collapse, `set_roots`, set children, duplicate ids refused; a density and UI font size change.
+- **Edits:** every edit and refusal, lists that stop part way, one rebuild for each call, the active row and the selection, loads of removed and moved nodes, and kept children in each way of replacing them.
 - **Lazy:** loading row, loaded, empty result, failure and retry, cancel on collapse and on reload, a slow load finishing after collapse (ignored).
 - **Selection:** every gesture and key in each mode; pruning on collapse; events.
 - **Keyboard:** every key above, `*` with lazy siblings, type-to-find (prefix, pause, cycling, wrap, skipping hidden rows), no key leak, focus return.
@@ -97,6 +126,7 @@ Movement, a requested reveal, selection, type-to-find, and rows built log at `tr
 | `lazy` | A file-system-like tree: lazy folders, an empty one, a slow one (loading row, cancel by closing), a failing one (error row; retry succeeds), and Reload. |
 | `selection` | `Single`, `Multiple`, and `None` trees: pointer and keys, `*`, type-to-find; the selection, active node, and last event in a status line. |
 | `empty` | An empty tree with its text, a one-node tree, and removing the active node while focused. |
+| `edit` | A lazy folder whose loaded children are added to, renamed, moved, and removed, five nodes added in one call, and a refresh of the roots that keeps the folder open. |
 
 ## Stages
 
@@ -111,7 +141,7 @@ Done. `yard_ui/tree_view` was written in `src/dev/` and promoted (`34fedff`). Th
 ## Not in this slice
 
 - Drag and drop and reordering (#66 `clipboard-dnd`).
-- Renaming in place, and focusable controls inside rows.
+- An editor in a row to rename a node (`TreeEdit::Rename` changes its label), and focusable controls inside rows.
 - Rows of different heights, columns (a tree grid), sticky ancestors, folding single-child chains, and tri-state checkboxes.
 - A filter bar (type-to-find only moves).
 - A spinner for loading rows (#65 `feedback`).

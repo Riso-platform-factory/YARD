@@ -121,6 +121,7 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 ## IME
 
 - **The input handler:** it is installed on the focused text element, as `TextInput` does. Ranges convert between UTF-16 and UTF-8, and the selection direction is kept.
+- **Caret blink:** `TextArea` and `TextInput` share one blink. While the field has focus, the caret shows for 500 ms after the last typing, movement, or selection change, then blinks every 500 ms. A field that is disabled, without focus, or in an inactive window draws no caret and keeps no timer. With reduced motion the caret stays shown and nothing is redrawn; when it is turned off, the caret of the focused field blinks again.
 - **`bounds_for_range`:** it returns the caret, or the first visual fragment of the range. The rectangle is in window coordinates, with the scroll applied.
 - **`selection_bounds_for_range`:** it returns one rectangle per visual row of the range.
 - **`character_index_for_point`:** it is row-aware. A point outside the viewport gives `None`.

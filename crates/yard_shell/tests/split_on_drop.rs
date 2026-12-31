@@ -246,15 +246,6 @@ fn card_bounds(shown: &Shown, name: &str) -> Bounds<Pixels> {
         .1
 }
 
-// The value of `name=` in `line`, without any quotes.
-fn field(line: &str, name: &str) -> Option<String> {
-    let key = format!(" {name}=");
-    let start = line.find(&key)? + key.len();
-    let rest = &line[start..];
-    let end = rest.find(' ').unwrap_or(rest.len());
-    Some(rest[..end].trim_matches('"').to_string())
-}
-
 // The group an event line belongs to.
 fn group_of(line: &str) -> &str {
     line.split_once(": ").map_or(line, |(group, _)| group)
@@ -752,10 +743,10 @@ fn a_split_refused_by_a_rule_leaves_the_tree_as_it_was_with_nothing_recorded(
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         let leaf = card_bounds(&shown, "leaf");
         let before = trace.0.lock().unwrap().lines.len();
-        // `leaf`'s left edge is across `inner`'s column axis, so the drop makes
+        // `leaf`'s left edge is across `inner`'s column axis, so the drop plans
         // a `yard.row` around `leaf`; `leaf` is in `branch`'s own subtree
-        // through `inner`, so moving `branch` into the new tabs is a cycle and
-        // the drop is undone.
+        // through `inner`, so moving `branch` into the new tabs is refused as a
+        // cycle and nothing is staged.
         drag_tab(
             window,
             &mut app,
@@ -780,21 +771,24 @@ fn a_split_refused_by_a_rule_leaves_the_tree_as_it_was_with_nothing_recorded(
         );
         let group = group_of(refusals[0]);
         assert!(
-            group.starts_with("layout-op") && refusals[0].contains("cycle"),
-            "the cycle refusal is in the operation's group: {}",
+            group.starts_with("split-on-drop") && refusals[0].contains("cycle"),
+            "the cycle refusal is inside split-on-drop: {}",
             refusals[0]
         );
-        assert_eq!(field(group, "node").as_deref(), Some("branch"), "{group}");
-        let undone: Vec<&String> = lines
-            .iter()
-            .filter(|line| line.contains("split on drop undone"))
-            .collect();
-        assert_eq!(undone.len(), 1, "the undo is logged once: {undone:?}");
-        assert!(
-            undone[0].contains("DEBUG") && field(undone[0], "done").as_deref() == Some("3"),
-            "the three applied operations are undone at debug: {}",
-            undone[0]
-        );
+        for forbidden in [
+            "node added",
+            "node moved",
+            "recorded",
+            "split created",
+            "tabs created",
+            "view dropped",
+            "split on drop undone",
+        ] {
+            assert!(
+                !lines.iter().any(|line| line.contains(forbidden)),
+                "unexpected {forbidden:?} in refused split: {lines:#?}"
+            );
+        }
     });
     assert!(trace.0.lock().unwrap().entered.is_empty());
     assert!(errors().is_empty(), "{:?}", errors());

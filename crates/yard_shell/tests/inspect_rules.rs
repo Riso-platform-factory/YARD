@@ -16,6 +16,7 @@ struct Captured {
     entered: Vec<u64>,
     groups: Vec<(String, Vec<String>)>,
     events: Vec<(String, Vec<String>)>,
+    info_events: Vec<(String, Vec<String>)>,
 }
 #[derive(Default)]
 struct Fields(String);
@@ -59,6 +60,11 @@ impl tracing::Subscriber for Trace {
         event.record(&mut fields);
         let mut captured = self.0.lock().unwrap();
         let ancestors = captured.ancestors();
+        if *event.metadata().level() == tracing::Level::INFO {
+            captured
+                .info_events
+                .push((fields.0.clone(), ancestors.clone()));
+        }
         captured.events.push((fields.0, ancestors));
     }
     fn enter(&self, id: &tracing::span::Id) {
@@ -404,6 +410,10 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
             } else {
                 gpui::point(target.center().x, target.top() + gpui::px(8.))
             };
+            let (before_events, before_info) = {
+                let captured = trace.0.lock().unwrap();
+                (captured.events.len(), captured.info_events.len())
+            };
             visual.simulate_mouse_move(start, None, Default::default());
             visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_move(
@@ -423,17 +433,38 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
             visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
             draw(window, &mut app);
             if rollback {
-                assert!(
-                    trace
-                        .0
-                        .lock()
-                        .unwrap()
-                        .events
-                        .iter()
-                        .any(|(fields, _)| fields.contains("split on drop undone")
-                            && fields.contains("done=3")),
-                    "the drop must reach and undo its partially applied transaction"
+                let captured = trace.0.lock().unwrap();
+                let events = &captured.events[before_events..];
+                let info_events = &captured.info_events[before_info..];
+                let refusals: Vec<_> = info_events
+                    .iter()
+                    .filter(|(fields, _)| fields.contains("cycle"))
+                    .collect();
+                assert_eq!(
+                    refusals.len(),
+                    1,
+                    "expected one cycle refusal: {refusals:?}"
                 );
+                assert_eq!(
+                    refusals[0].1.last().map(String::as_str),
+                    Some("split-on-drop"),
+                    "cycle refusal must be inside split-on-drop: {:?}",
+                    refusals[0]
+                );
+                for forbidden in [
+                    "node added",
+                    "node moved",
+                    "recorded",
+                    "split created",
+                    "tabs created",
+                    "view dropped",
+                    "split on drop undone",
+                ] {
+                    assert!(
+                        !events.iter().any(|(fields, _)| fields.contains(forbidden)),
+                        "unexpected {forbidden:?} in refused split: {events:?}"
+                    );
+                }
                 assert!(calls.borrow().is_empty());
                 assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
             } else {

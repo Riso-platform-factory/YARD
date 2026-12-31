@@ -250,6 +250,7 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         let source = cx.update(|cx| shell::node_bounds(cx, "b")).unwrap();
         let target = cx.update(|cx| shell::node_bounds(cx, "c")).unwrap();
         // The fourth operation lacks the model supplied only by provider.
+        trace.0.lock().unwrap().lines.clear();
         drag(window, cx, "TAB-b", "c", "top");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
         cx.executor()
@@ -266,7 +267,10 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         assert_eq!(cx.update(|cx| b.read(cx).count), 7);
         assert_eq!(cards.borrow()["b"].entity_id(), b.entity_id());
         assert!(cx.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-        assert_undone(&trace, 3);
+        assert_split_refused(
+            &trace,
+            "b requires a Project model, and none is above tabs-1",
+        );
         trace.0.lock().unwrap().lines.clear();
         // The very first add is refused in frame's slot for one.
         drag(window, cx, "TAB-a", "e", "bottom");
@@ -280,7 +284,10 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
                 .as_str(),
             "e"
         );
-        assert_undone(&trace, 0);
+        assert_split_refused(
+            &trace,
+            "frame.body holds one node, and already holds inside",
+        );
         // Dropping the selected tab on itself is a cycle even though wrapping
         // its tabs container would otherwise leave a legal final tree.
         drag(window, cx, "TAB-b", "b", "top");
@@ -349,19 +356,33 @@ fn required_target_splits_with_equal_shares_despite_preferred_size(cx: &mut Test
     assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 4);
 }
 
-fn assert_undone(trace: &Trace, done: usize) {
+fn assert_split_refused(trace: &Trace, reason: &str) {
     let captured = trace.0.lock().unwrap();
-    let undone: Vec<_> = captured
-        .lines
+    let lines = &captured.lines;
+    let refusals: Vec<_> = lines
         .iter()
-        .filter(|line| line.contains("split on drop undone"))
+        .filter(|line| line.contains(": INFO"))
         .collect();
-    assert_eq!(undone.len(), 1, "{undone:?}");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert!(
-        undone[0].contains(&format!("DEBUG message=split on drop undone done={done}")),
-        "{}",
-        undone[0]
+        refusals[0].starts_with("split-on-drop") && refusals[0].contains(reason),
+        "expected INFO {reason:?} inside split-on-drop, got: {}",
+        refusals[0]
     );
+    for forbidden in [
+        "node added",
+        "node moved",
+        "recorded",
+        "split created",
+        "tabs created",
+        "view dropped",
+        "split on drop undone",
+    ] {
+        assert!(
+            !lines.iter().any(|line| line.contains(forbidden)),
+            "unexpected {forbidden:?} in refused split: {lines:#?}"
+        );
+    }
 }
 
 #[gpui::test]

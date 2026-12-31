@@ -220,9 +220,134 @@ pub struct Tree {
     slots: Vec<(NodeId, SlotName, Vec<Node>)>,
 }
 
+impl Operation {
+    pub(crate) fn log_outcome(&self, outcome: Result<(&Applied, Option<usize>), &OpError>) {
+        match (self, outcome) {
+            (
+                Self::Add {
+                    at: Position::Before(anchor) | Position::After(anchor),
+                    parent,
+                    slot,
+                    ..
+                }
+                | Self::Move {
+                    at: Position::Before(anchor) | Position::After(anchor),
+                    parent,
+                    slot,
+                    ..
+                },
+                Err(OpError::MissingAnchor),
+            ) => {
+                tracing::info!("{anchor} is not in {parent}.{slot}");
+            }
+            (Self::Move { node, .. }, Err(OpError::BesideItself)) => {
+                tracing::info!("{node} cannot be placed beside itself");
+            }
+            (
+                Self::Add {
+                    node, parent, slot, ..
+                },
+                Err(error),
+            ) => {
+                tracing::info!(node = %node.id, component = %node.component, extension = %node.extension,
+                    parent = %parent, slot = %slot, "{error}");
+            }
+            (
+                Self::Move {
+                    node,
+                    parent,
+                    slot,
+                    at,
+                },
+                Err(error),
+            ) => {
+                let reason = if *error == OpError::Root {
+                    "the root cannot be moved".into()
+                } else {
+                    error.to_string()
+                };
+                tracing::info!(node = %node, parent = %parent, slot = %slot, index = %at_field(at), "{reason}");
+            }
+            (Self::Remove { node }, Err(OpError::Root)) => {
+                tracing::info!(node = %node, "the root cannot be removed")
+            }
+            (Self::SetHidden { node, .. }, Err(OpError::Root)) => {
+                tracing::info!(node = %node, "the root cannot be hidden or shown")
+            }
+            (
+                Self::Remove { node } | Self::SetHidden { node, .. } | Self::SetProps { node, .. },
+                Err(error),
+            ) => tracing::info!(node = %node, "{error}"),
+            (
+                Self::Add {
+                    node,
+                    parent,
+                    slot,
+                    at: Position::Last,
+                },
+                Ok(_),
+            ) => {
+                tracing::debug!(node = %node.id, component = %node.component, extension = %node.extension,
+                    parent = %parent, slot = %slot, "node added");
+            }
+            (
+                Self::Add {
+                    node, parent, slot, ..
+                },
+                Ok((_, index)),
+            ) => {
+                tracing::debug!(node = %node.id, component = %node.component, extension = %node.extension,
+                    parent = %parent, slot = %slot, index, "node added");
+            }
+            (
+                Self::Move {
+                    node, parent, slot, ..
+                },
+                Ok((_, index)),
+            ) => {
+                tracing::debug!(node = %node, parent = %parent, slot = %slot, index, "node moved");
+            }
+            (Self::Remove { node }, Ok((Applied::Removed(removed), _))) => {
+                tracing::debug!(node = %node, removed = removed.len(), "node removed");
+            }
+            (Self::SetHidden { node, hidden }, Ok((Applied::SetHidden(false), _))) => {
+                tracing::debug!(node = %node, hidden, "already in that state");
+            }
+            (Self::SetHidden { node, hidden: true }, Ok(_)) => {
+                tracing::debug!(node = %node, "node hidden")
+            }
+            (
+                Self::SetHidden {
+                    node,
+                    hidden: false,
+                },
+                Ok(_),
+            ) => tracing::debug!(node = %node, "node shown"),
+            (Self::SetProps { node, props }, Ok(_)) => {
+                let keys = props
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                tracing::debug!(node = %node, keys, "props set");
+            }
+            (Self::Remove { .. }, Ok(_)) => unreachable!("remove returns the removed subtree"),
+        }
+    }
+}
+
 impl Tree {
     /// Checks the model's rules and applies one operation.
     pub fn apply(&mut self, op: Operation) -> Result<Applied, OpError> {
+        let result = self.apply_quiet(&op);
+        op.log_outcome(result.as_ref().map(|(applied, index)| (applied, *index)));
+        result.map(|(applied, _)| applied)
+    }
+
+    pub(crate) fn apply_quiet(
+        &mut self,
+        op: &Operation,
+    ) -> Result<(Applied, Option<usize>), OpError> {
         match op {
             Operation::Add {
                 node,
@@ -231,72 +356,33 @@ impl Tree {
                 at,
             } => {
                 if self.contains(&node.id) {
-                    tracing::info!(
-                        node = %node.id,
-                        component = %node.component,
-                        extension = %node.extension,
-                        parent = %parent,
-                        slot = %slot,
-                        "the node ID is already in the tree",
-                    );
                     return Err(OpError::DuplicateId);
                 }
-                if !self.contains(&parent) {
-                    tracing::info!(
-                        node = %node.id,
-                        component = %node.component,
-                        extension = %node.extension,
-                        parent = %parent,
-                        slot = %slot,
-                        "the parent is not in the tree",
-                    );
+                if !self.contains(parent) {
                     return Err(OpError::MissingParent);
                 }
-                let index = self.resolve(&parent, &slot, &at, None)?;
-                let index = self.insert_into_slot(&parent, slot.clone(), index, node.clone());
-                if at == Position::Last {
-                    tracing::debug!(
-                        node = %node.id,
-                        component = %node.component,
-                        extension = %node.extension,
-                        parent = %parent,
-                        slot = %slot,
-                        "node added",
-                    );
-                } else {
-                    tracing::debug!(
-                        node = %node.id,
-                        component = %node.component,
-                        extension = %node.extension,
-                        parent = %parent,
-                        slot = %slot,
-                        index,
-                        "node added",
-                    );
-                }
-                Ok(Applied::Added)
+                let index = self.resolve(parent, slot, at, None)?;
+                let index = self.insert_into_slot(parent, slot.clone(), index, node.clone());
+                Ok((Applied::Added, Some(index)))
             }
             Operation::Remove { node } => {
-                if !self.contains(&node) {
-                    tracing::info!(node = %node, "the node is not in the tree");
+                if !self.contains(node) {
                     return Err(OpError::MissingNode);
                 }
-                if self.is_root(&node) {
-                    tracing::info!(node = %node, "the root cannot be removed");
+                if self.is_root(node) {
                     return Err(OpError::Root);
                 }
                 let mut removed = Vec::new();
-                self.collect_subtree(&node, &mut removed);
+                self.collect_subtree(node, &mut removed);
                 for (_, _, nodes) in &mut self.slots {
-                    nodes.retain(|child| child.id != node);
+                    nodes.retain(|child| child.id != *node);
                 }
                 self.slots
                     .retain(|(owner, _, nodes)| !removed.contains(owner) && !nodes.is_empty());
                 for id in &removed {
                     self.hidden.remove(id);
                 }
-                tracing::debug!(node = %node, removed = removed.len(), "node removed");
-                Ok(Applied::Removed(removed))
+                Ok((Applied::Removed(removed), None))
             }
             Operation::Move {
                 node,
@@ -304,107 +390,58 @@ impl Tree {
                 slot,
                 at,
             } => {
-                if !self.contains(&node) {
-                    tracing::info!(
-                        node = %node,
-                        parent = %parent,
-                        slot = %slot,
-                        index = %at_field(&at),
-                        "the node is not in the tree",
-                    );
+                if !self.contains(node) {
                     return Err(OpError::MissingNode);
                 }
-                if self.is_root(&node) {
-                    tracing::info!(
-                        node = %node,
-                        parent = %parent,
-                        slot = %slot,
-                        index = %at_field(&at),
-                        "the root cannot be moved",
-                    );
+                if self.is_root(node) {
                     return Err(OpError::Root);
                 }
-                if !self.contains(&parent) {
-                    tracing::info!(
-                        node = %node,
-                        parent = %parent,
-                        slot = %slot,
-                        index = %at_field(&at),
-                        "the parent is not in the tree",
-                    );
+                if !self.contains(parent) {
                     return Err(OpError::MissingParent);
                 }
-                if parent == node || self.subtree_contains(&node, &parent) {
-                    tracing::info!(
-                        node = %node,
-                        parent = %parent,
-                        slot = %slot,
-                        index = %at_field(&at),
-                        "moving a node into itself or its subtree would make a cycle",
-                    );
+                if parent == node || self.subtree_contains(node, parent) {
                     return Err(OpError::Cycle);
                 }
-                let index = self.resolve(&parent, &slot, &at, Some(&node))?;
+                let index = self.resolve(parent, slot, at, Some(node))?;
                 let taken = self
                     .slots
                     .iter_mut()
                     .find_map(|(_, _, nodes)| {
-                        let pos = nodes.iter().position(|child| child.id == node)?;
+                        let pos = nodes.iter().position(|child| child.id == *node)?;
                         Some(nodes.remove(pos))
                     })
                     .expect("checked non-root node is in a slot");
-                let at = self.insert_into_slot(&parent, slot.clone(), index, taken);
+                let index = self.insert_into_slot(parent, slot.clone(), index, taken);
                 self.slots.retain(|(_, _, nodes)| !nodes.is_empty());
-                tracing::debug!(
-                    node = %node,
-                    parent = %parent,
-                    slot = %slot,
-                    index = at,
-                    "node moved",
-                );
-                Ok(Applied::Moved)
+                Ok((Applied::Moved, Some(index)))
             }
             Operation::SetHidden { node, hidden } => {
-                if !self.contains(&node) {
-                    tracing::info!(node = %node, "the node is not in the tree");
+                if !self.contains(node) {
                     return Err(OpError::MissingNode);
                 }
-                if self.is_root(&node) {
-                    tracing::info!(node = %node, "the root cannot be hidden or shown");
+                if self.is_root(node) {
                     return Err(OpError::Root);
                 }
-                if self.is_hidden(&node) == hidden {
-                    tracing::debug!(node = %node, hidden, "already in that state");
-                    return Ok(Applied::SetHidden(false));
+                if self.is_hidden(node) == *hidden {
+                    return Ok((Applied::SetHidden(false), None));
                 }
-                if hidden {
+                if *hidden {
                     self.hidden.insert(node.clone());
-                    tracing::debug!(node = %node, "node hidden");
                 } else {
-                    self.hidden.remove(&node);
-                    tracing::debug!(node = %node, "node shown");
+                    self.hidden.remove(node);
                 }
-                Ok(Applied::SetHidden(true))
+                Ok((Applied::SetHidden(true), None))
             }
             Operation::SetProps { node, props } => {
-                let Some(target) = self.node_mut(&node) else {
-                    tracing::info!(node = %node, "the node is not in the tree");
-                    return Err(OpError::MissingNode);
-                };
-                let keys = props
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let target = self.node_mut(node).ok_or(OpError::MissingNode)?;
                 for (key, value) in props {
                     if value.is_null() {
-                        target.props.remove(&key);
+                        target.props.remove(key);
                     } else {
-                        target.props.insert(key, value);
+                        target.props.insert(key.clone(), value.clone());
                     }
                 }
-                tracing::debug!(node = %node, keys, "props set");
-                Ok(Applied::PropsSet)
+                Ok((Applied::PropsSet, None))
             }
         }
     }
@@ -488,6 +525,9 @@ impl Tree {
             return Err(PlaceError::MissingParent);
         }
         let Ok(index) = self.resolve(parent, &slot, &at, None) else {
+            if let Position::Before(anchor) | Position::After(anchor) = &at {
+                tracing::info!("{anchor} is not in {parent}.{slot}");
+            }
             return Err(PlaceError::MissingAnchor);
         };
         let index = self.insert_into_slot(parent, slot.clone(), index, node.clone());
@@ -533,7 +573,6 @@ impl Tree {
         if let Some(node) = moving
             && node == anchor
         {
-            tracing::info!("{node} cannot be placed beside itself");
             return Err(OpError::BesideItself);
         }
         let found = self
@@ -546,7 +585,6 @@ impl Tree {
                     .position(|child| &child.id == anchor)
             });
         let Some(position) = found else {
-            tracing::info!("{anchor} is not in {parent}.{slot}");
             return Err(OpError::MissingAnchor);
         };
         Ok(if after { position + 1 } else { position })

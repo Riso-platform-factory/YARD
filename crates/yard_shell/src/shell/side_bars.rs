@@ -540,11 +540,11 @@ pub(super) fn redraw_bars(window: &Window, cx: &mut App) {
         let state = window_state(cx);
         let ids = {
             let state = state.borrow();
-            let views = state.views.borrow();
             ["window", "title_bar", "status_bar"].map(|node| {
-                views
-                    .get(&NodeId::parse(node).unwrap())
-                    .map(AnyView::entity_id)
+                state
+                    .nodes
+                    .view(&NodeId::parse(node).unwrap())
+                    .map(|view| view.entity_id())
             })
         };
         for id in ids.into_iter().flatten() {
@@ -1190,8 +1190,11 @@ pub(super) fn cycle(
             // https://github.com/Riso-platform-factory/YARD/issues/77
             let clipped = window_state(cx)
                 .borrow()
-                .focus_handles
+                .nodes
+                .records
+                .borrow()
                 .values()
+                .filter_map(|node| node.focus.as_ref())
                 .any(|node| {
                     node.clipped.get()
                         && (node.handle == target || node.handle.contains(&target, window))

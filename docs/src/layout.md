@@ -297,6 +297,6 @@ The workbench (#44, #53) had anchors: `yard-workbench`, `yard-workbench-center`,
 | `layout-save` | `operations` | Saving a window's user layer to disk |
 | `layout-restore` | `file`, or `layout` for a window that keeps its named layouts' user layers in memory | Restoring a saved user layer |
 | `layout-reset` | `extension` | Discarding the active layout's user layer |
-| `split-on-drop` | `node`, `target`, `edge` | Splitting a target on drag-and-drop |
+| `split-on-drop` | `node`, `target`, `edge` | Splitting a target on drag-and-drop: the operations of the split apply together or not at all, and a refused split logs its reason here once |
 | `zoom` | `node`, `extension` | Zooming a node |
 | `zoom-out` | `extension` | Exiting zoom |

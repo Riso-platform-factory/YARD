@@ -554,8 +554,9 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
     );
     {
         let captured = trace.0.lock().unwrap();
+        let lines = &captured.lines[before_split..];
         assert_eq!(
-            &captured.lines[before_split..],
+            &lines[..6],
             [
                 "none: DEBUG message=drag started node=a",
                 r#"layout-op op="move" node="a" extension="yard": DEBUG message=node moved node=a parent=tabs-1 slot=children index=1"#,
@@ -563,48 +564,39 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
                 "window id=4294967297: DEBUG message=tab selected tabs=tabs-1 tab=a",
                 "focus-change node=tabs-1: DEBUG message=focused",
                 "none: DEBUG message=drag started node=a",
-                r#"layout-op op="add" node="split-3" extension="yard": DEBUG message=node added node=split-3 component=yard.column extension=yard parent=split-1 slot=children index=1"#,
-                r#"layout-op op="add" node="split-3" extension="yard": DEBUG message=recorded user_layer=14"#,
-                r#"props-read node="split-3" component="yard.column": DEBUG message=props read keys="shares""#,
-                r#"component-create node=split-3 component=yard.column extension=yard: DEBUG message=split created axis="column" children=0"#,
-                r#"layout-op op="move" node="tabs-1" extension="yard": DEBUG message=node moved node=tabs-1 parent=split-3 slot=children index=0"#,
-                r#"layout-op op="move" node="tabs-1" extension="yard": DEBUG message=recorded user_layer=15"#,
-                r#"layout-op op="add" node="tabs-3" extension="yard": DEBUG message=node added node=tabs-3 component=yard.tabs extension=yard parent=split-3 slot=children index=0"#,
-                r#"layout-op op="add" node="tabs-3" extension="yard": DEBUG message=recorded user_layer=16"#,
-                r#"component-create node=tabs-3 component=yard.tabs extension=yard: DEBUG message=tabs created tabs=0"#,
-                r#"layout-op op="move" node="a" extension="yard": INFO message=moving a node onto itself would make a cycle"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=user layer dropped dropped=16"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=a parent=right slot=children index=2"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=1"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=a parent=right slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=2"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=b parent=right slot=children index=1"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=3"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=d parent=left slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=4"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node added node=split-1 component=yard.row extension=yard parent=root slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=5"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=left parent=split-1 slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=6"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node added node=tabs-1 component=yard.tabs extension=yard parent=split-1 slot=children"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=7"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=c parent=tabs-1 slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=8"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node added node=split-2 component=yard.row extension=yard parent=split-1 slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=9"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=left parent=split-2 slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=10"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node added node=tabs-2 component=yard.tabs extension=yard parent=split-2 slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=11"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=b parent=tabs-2 slot=children index=0"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=12"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=node moved node=a parent=tabs-1 slot=children index=1"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=recorded user_layer=13"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=view dropped node=tabs-3"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=view dropped node=split-3"#,
-                r#"split-on-drop node=a target=tabs-1 edge="top": DEBUG message=split on drop undone done=3"#,
             ]
         );
+        // Dropping a node onto itself is refused once (before or inside
+        // `split-on-drop`) with nothing staged.
+        let tail = &lines[6..];
+        let refusals: Vec<_> = tail.iter().filter(|line| line.contains(": INFO")).collect();
+        assert_eq!(refusals.len(), 1, "expected one refusal: {refusals:?}");
+        assert!(
+            refusals[0].contains("INFO message=moving a node onto itself would make a cycle"),
+            "{}",
+            refusals[0]
+        );
+        let group = refusals[0].split_once(": INFO").unwrap().0;
+        assert!(
+            group == "none" || group.starts_with("split-on-drop"),
+            "unexpected group for self-drop refusal: {}",
+            refusals[0]
+        );
+        for forbidden in [
+            "node added",
+            "node moved",
+            "recorded",
+            "split created",
+            "tabs created",
+            "view dropped",
+            "user layer dropped",
+            "split on drop undone",
+        ] {
+            assert!(
+                !tail.iter().any(|line| line.contains(forbidden)),
+                "unexpected {forbidden:?} in refused self-drop: {tail:#?}"
+            );
+        }
     }
     assert_eq!(shown_nodes(&shown), ["b", "d", "a"]);
 }

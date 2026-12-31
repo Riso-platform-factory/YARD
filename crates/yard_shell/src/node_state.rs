@@ -272,28 +272,27 @@ impl StateCapture {
         let state = owner.borrow();
         capture.waiting = state.pending_states.clone();
         let tree = state.tree.borrow();
-        for (node, view) in state.views.borrow().iter() {
+        for (node, view) in state.node_views() {
             if node.as_str().contains('@') {
                 continue;
             }
-            let Some(component) = component_of(tree.current(), node) else {
+            let Some(component) = component_of(tree.current(), &node) else {
                 continue;
             };
             let Some(registration) = registry.states.get(component) else {
                 continue;
             };
             let wrapped = view
-                .clone()
                 .downcast::<NodeView>()
                 .expect("the registry stores node views");
             let view = &wrapped.read(cx).view;
             if view.entity_type() != registration.view_type {
                 capture.waiting.remove(node.as_str());
-                capture.wrong_types.push(node.clone());
+                capture.wrong_types.push(node);
             } else if !capture.waiting.contains_key(node.as_str()) {
                 capture
                     .views
-                    .push((node.clone(), component.clone(), view.clone(), *registration));
+                    .push((node, component.clone(), view.clone(), *registration));
             }
         }
         capture
@@ -324,7 +323,7 @@ impl StateCapture {
 }
 
 fn wrong_state_view(node: &NodeId, state: &WindowState) {
-    if state.state_errors.borrow_mut().insert(node.clone()) {
+    if state.first_state_error(node) {
         log::error!("view of node {node} is not the type that gives its state");
     }
     tracing::trace!(%node, "view is not the type that gives its state");

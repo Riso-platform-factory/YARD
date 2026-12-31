@@ -534,29 +534,17 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 ("add", "a", "the node ID is already in the tree"),
                 ("add", "orphan", "the parent is not in the tree"),
                 ("remove", "gone", "the node is not in the tree"),
-                (
-                    "remove",
-                    "root",
-                    "the root cannot be removed, moved, hidden, or shown",
-                ),
+                ("remove", "root", "the root cannot be removed"),
                 ("move", "gone", "the node is not in the tree"),
                 ("move", "b", "the parent is not in the tree"),
-                (
-                    "move",
-                    "root",
-                    "the root cannot be removed, moved, hidden, or shown",
-                ),
+                ("move", "root", "the root cannot be moved"),
                 (
                     "move",
                     "a",
                     "moving a node into itself or its subtree would make a cycle",
                 ),
                 ("hide", "gone", "the node is not in the tree"),
-                (
-                    "show",
-                    "root",
-                    "the root cannot be removed, moved, hidden, or shown",
-                ),
+                ("show", "root", "the root cannot be hidden or shown"),
             ] {
                 let expected = format!(
                     "layout-restore file=layout.json: INFO message=skipped op={op:?} node={node:?} reason={reason:?}"

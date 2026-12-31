@@ -7,13 +7,19 @@ mod support;
 
 use futures::FutureExt as _;
 use gpui::{Pixels, Size, TestAppContext, WindowBounds};
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Mutex};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    rc::Rc,
+    sync::{Mutex, PoisonError},
+};
 use support::{Fixture, application, bounds, dimensions, rect, save_window, saved_rect};
 use tracing::Level;
 use yard_app::{WindowDefaults, open_window};
 use yard_shell::{WindowOpenError, WindowOptions};
 
 const PRIVATE_TITLE: &str = "/private/size-probe/customer-window";
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
 static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[ctor::ctor(unsafe)]
@@ -56,6 +62,7 @@ fn assert_size(line: &capture::Line, source: &str, expected: Size<Pixels>) {
 fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capped(
     root: &mut TestAppContext,
 ) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     DIAGNOSTICS.lock().unwrap().clear();
     let fixture = Fixture::new();
     let mut cx = root.new_app();
@@ -227,6 +234,7 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
 
 #[gpui::test(iterations = 20)]
 fn invalid_configured_startup_size_warns_and_opens_with_gpui_defaults(root: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let mut raw = root.new_app();
@@ -274,6 +282,7 @@ fn invalid_configured_startup_size_warns_and_opens_with_gpui_defaults(root: &mut
 
 #[gpui::test(iterations = 20)]
 fn platform_refusal_resolves_the_task_and_is_traced_inside_window_open(root: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let fixture = Fixture::new();
     let cx = root.new_app();
     let extension = cx.update(|cx| {

@@ -1,15 +1,16 @@
-// Alone in this binary: captures tracing output, and replaces the panic hook
-// while GPUI's test window panics on moving. The title bar moves the window
-// on macOS, Linux, and FreeBSD.
+// The drag test replaces the panic hook while GPUI's test window panics on
+// moving, so the lock covers the hook as well as tracing.
 #![cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
 
 use gpui::{MouseButton, ParentElement, Styled, TestAppContext, div, point, px};
 use std::{
     collections::BTreeMap,
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 use yard_ui::{TitleBar, v_flex};
+
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
 
 struct Page;
 
@@ -111,6 +112,7 @@ impl tracing::Subscriber for Trace {
 
 #[gpui::test]
 fn a_move_after_the_button_is_released_does_not_move_the_window(cx: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(yard_ui::init);
     let (_page, cx) = cx.add_window_view(|_, _| Page);
     cx.update(|window, cx| {
@@ -138,6 +140,7 @@ fn a_move_after_the_button_is_released_does_not_move_the_window(cx: &mut TestApp
 
 #[gpui::test]
 fn a_release_outside_the_bar_then_a_hover_does_not_move_the_window(cx: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(yard_ui::init);
     let (_page, cx) = cx.add_window_view(|_, _| Page);
     cx.update(|window, cx| {
@@ -174,6 +177,7 @@ fn a_release_outside_the_bar_then_a_hover_does_not_move_the_window(cx: &mut Test
 
 #[gpui::test]
 fn dragging_the_title_bar_moves_the_window(cx: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(yard_ui::init);
     let (_page, cx) = cx.add_window_view(|_, _| Page);
     cx.update(|window, cx| {

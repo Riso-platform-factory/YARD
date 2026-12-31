@@ -112,6 +112,9 @@ fn describe_item(item: &MenuItem) -> (&'static str, &str, &'static str) {
 
 #[gpui::test]
 fn window_options_use_the_applications_title_app_id_and_icon(cx: &mut TestAppContext) {
+    let _lock = ROUTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let (png, expected_icon) = test_icon(128);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -152,6 +155,9 @@ fn window_options_use_the_applications_title_app_id_and_icon(cx: &mut TestAppCon
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[gpui::test]
 fn window_options_decode_each_applications_icon_independently(cx: &mut TestAppContext) {
+    let _lock = ROUTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     const INVALID_PNG: &[u8] = b"not a valid png";
     let (first_png, first_expected) = test_icon(32);
     let (second_png, second_expected) = test_icon(224);

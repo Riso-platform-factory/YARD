@@ -4,7 +4,7 @@ use gpui::{AppContext, InteractiveElement, IntoElement, ParentElement, Styled, d
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 type ClickLog = Rc<RefCell<Vec<&'static str>>>;
@@ -348,8 +348,11 @@ impl tracing::field::Visit for TraceFields {
     }
 }
 
+// The callback-order test also clicks a loading button without a subscriber.
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
+
 #[derive(Clone, Default)]
-struct TraceCapture(Arc<std::sync::Mutex<Vec<String>>>);
+struct TraceCapture(Arc<Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for TraceCapture {
     fn register_callsite(
@@ -389,6 +392,7 @@ impl tracing::Subscriber for TraceCapture {
 fn a_loading_buttons_accessibility_click_does_nothing_and_logs_refusal(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(crate::init);
     let clicks = Rc::new(Cell::new(0usize));
     let counted = clicks.clone();
@@ -647,6 +651,7 @@ impl gpui::Render for BothCallbacks {
 
 #[gpui::test]
 fn the_last_click_callback_set_is_the_one_called(cx: &mut gpui::TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(crate::init);
     let log: ClickLog = Rc::new(RefCell::new(Vec::new()));
     let view_log = log.clone();

@@ -817,11 +817,11 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         assert_eq!(trace.state_saves(), saves, "zooming out did not save once");
 
         // `d` becomes empty: its tab drops and the shell moves the
-        // selection to the first shown tab by itself — no save comes, and
-        // the file keeps the last saved selection.
+        // selection to the previously selected tab (`c`) by itself — no save
+        // comes, and the file keeps the last saved selection.
         set_empty(&mut app, &views, window_id, "d", true);
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "right"), Some(id("b")));
+        assert_eq!(selected(&mut app, "right"), Some(id("c")));
         settle(&mut app);
         assert_eq!(
             trace.state_saves(),
@@ -834,12 +834,12 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
             "the file changed though no save ran"
         );
 
-        // The next save takes what is shown then: quitting writes `b`.
+        // The next save takes what is shown then: quitting writes `c`.
         app.quit();
         app.run_until_parked();
         assert_eq!(
             state_json(&file)["windows"][0]["right"]["state"],
-            json!({"selected": "b"})
+            json!({"selected": "c"})
         );
         assert!(errors().is_empty(), "{:?}", errors());
     });

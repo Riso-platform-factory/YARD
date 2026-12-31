@@ -24,7 +24,9 @@ pub use pages::{
 pub(super) mod side_bars;
 pub use side_bars::*;
 mod system_info;
+mod tab_history;
 pub use system_info::set_product;
+use tab_history::TabHistory;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
 
 gpui::actions!(
@@ -1966,7 +1968,9 @@ impl Default for Registry {
                         node: node.id.clone(),
                         slots,
                         selected: None,
-                        reselect: false,
+                        history: TabHistory::default(),
+                        last_shown: Vec::new(),
+                        lost: None,
                         bar_bounds: None,
                         scroll: ScrollHandle::new(),
                         scrolled_to: None,
@@ -2532,7 +2536,6 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
                 for tabs in tabs {
                     tabs.update(cx, |tabs, cx| {
                         if tabs.node == parent {
-                            tabs.reselect = false;
                             tabs.select(node.clone(), cx);
                         }
                     })
@@ -3151,9 +3154,10 @@ pub(super) struct TabsView {
     pub(super) node: NodeId,
     slots: Slots,
     pub(super) selected: Option<NodeId>,
-    /// Whether the next layout selects the first child with a tab, from what
-    /// the views say then: the selection was chosen from remembered emptiness.
-    reselect: bool,
+    history: TabHistory<NodeId>,
+    last_shown: Vec<NodeId>,
+    /// Keep the original neighbour position until layout confirms the replacement.
+    lost: Option<NodeId>,
     bar_bounds: Option<Bounds<Pixels>>,
     /// The tab bar's scroll position: view state, as the selection is.
     scroll: ScrollHandle,
@@ -3177,35 +3181,40 @@ impl TabsView {
             .collect()
     }
 
-    /// Outside layout: moves the selection off a child that is hidden or
-    /// gone, provisionally, and lets the next layout choose from fresh
-    /// emptiness. A selected child that only seems empty is left to it.
     fn reconcile_selection(&mut self, cx: &App) {
         let nodes = self.slots.nodes("children");
-        if !self
-            .selected
-            .as_ref()
-            .is_some_and(|node| nodes.contains(node))
-        {
-            self.choose_first(cx);
+        self.history.retain(&nodes);
+        if self.selected.as_ref().is_some_and(|id| nodes.contains(id)) {
+            return;
         }
+        if self.lost.is_none() {
+            self.lost = self.selected.take();
+        }
+        // An extension may be updating a view. Only layout can confirm emptiness.
+        let shown = self.shown(cx, Emptiness::Remembered);
+        self.select_shown(&shown);
     }
 
-    /// Selects the first child with a tab by remembered emptiness, and lets
-    /// the next layout choose again from fresh emptiness.
     fn choose_first(&mut self, cx: &App) {
+        self.history = TabHistory::default();
+        self.last_shown.clear();
+        self.lost = None;
+        self.pending = None;
         self.selected = self.shown(cx, Emptiness::Remembered).first().cloned();
-        self.reselect = true;
     }
 
-    /// Selects the first of `nodes` when the selected child is not among them.
     fn select_shown(&mut self, nodes: &[NodeId]) {
-        if !self
-            .selected
-            .as_ref()
-            .is_some_and(|node| nodes.contains(node))
-        {
-            self.selected = nodes.first().cloned();
+        self.selected = self.history.next(
+            self.lost.as_ref().or(self.selected.as_ref()),
+            &self.last_shown,
+            nodes,
+        );
+    }
+
+    fn confirm_selection(&mut self) {
+        self.lost = None;
+        if let Some(id) = &self.selected {
+            self.history.activate(id);
         }
     }
 
@@ -3226,11 +3235,14 @@ impl TabsView {
             return;
         }
         self.pending = None;
-        self.reselect = false;
+        self.confirm_selection();
+        self.last_shown = nodes.to_vec();
     }
 
     fn select(&mut self, node: NodeId, cx: &mut Context<Self>) {
         self.pending = None;
+        self.lost = None;
+        self.history.activate(&node);
         if self.selected.as_ref() == Some(&node) {
             return;
         }
@@ -3245,13 +3257,15 @@ impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         let nodes = self.shown(cx, Emptiness::Layout);
+        self.history.retain(&nodes);
         if self.pending.is_some() {
             self.give_pending(&nodes, true);
-        } else if std::mem::take(&mut self.reselect) {
-            self.selected = nodes.first().cloned();
         } else {
             self.select_shown(&nodes);
+            self.confirm_selection();
         }
+        self.last_shown = nodes;
+        let nodes = &self.last_shown;
         let selected_index = nodes
             .iter()
             .position(|node| Some(node) == self.selected.as_ref());
@@ -3313,7 +3327,14 @@ impl Render for TabsView {
                     tab.on_close(move |window, cx| {
                         let _window_scope = window_context(window, cx);
                         tracing::debug!(node = %node, "tab close");
-                        Extension::shell().remove(cx, node.as_str());
+                        run_op(
+                            "yard",
+                            Some(window),
+                            cx,
+                            "remove",
+                            node.as_str(),
+                            |_, node| Ok(Operation::Remove { node }),
+                        );
                     })
                 };
                 tab.selected(Some(node) == self.selected.as_ref())
@@ -4324,11 +4345,7 @@ fn select_adjacent_tab(
         // The focused node's view is being updated by this action: every
         // other child's emptiness is read now.
         let nodes = tabs.shown(cx, Emptiness::AskBesides(node));
-        if std::mem::take(&mut tabs.reselect) {
-            tabs.selected = nodes.first().cloned();
-        } else {
-            tabs.select_shown(&nodes);
-        }
+        tabs.select_shown(&nodes);
         if nodes.is_empty() {
             tracing::info!(reason = "no tabs", "refused");
             return None;
@@ -4738,12 +4755,13 @@ where
     serde_json::from_value::<P>(serde_json::Value::Object(merged)).unwrap_or(default)
 }
 
-enum ContainerMode {
+enum ContainerMode<'a> {
     Keep,
+    Close(&'a NodeId),
     Reset,
 }
 
-fn reconcile_containers(cx: &mut App, mode: ContainerMode) {
+fn reconcile_containers(cx: &mut App, mode: ContainerMode<'_>) {
     let (splits, tabs) = {
         let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
@@ -4776,7 +4794,14 @@ fn reconcile_containers(cx: &mut App, mode: ContainerMode) {
     }
     for tabs in tabs {
         tabs.update(cx, |tabs, cx| match mode {
-            ContainerMode::Keep => tabs.reconcile_selection(cx),
+            ContainerMode::Keep | ContainerMode::Close(_) => {
+                let closing_selected =
+                    matches!(mode, ContainerMode::Close(id) if tabs.selected.as_ref() == Some(id));
+                tabs.reconcile_selection(cx);
+                if closing_selected && let Some(node) = &tabs.selected {
+                    tracing::debug!(tabs = %tabs.node, tab = %node, "tab selected");
+                }
+            }
             ContainerMode::Reset => tabs.choose_first(cx),
         })
         .ok(); // A previous update may have released the tabs.
@@ -5238,10 +5263,14 @@ fn layout_changed(
     } else {
         schedule_items(cx)
     };
-    let mode = if matches!(change, LayoutChange::Reset { .. }) {
-        ContainerMode::Reset
-    } else {
-        ContainerMode::Keep
+    let mode = match &change {
+        LayoutChange::Reset { .. } => ContainerMode::Reset,
+        LayoutChange::Operation {
+            node,
+            applied: Applied::Removed(_),
+            ..
+        } if window.is_some() => ContainerMode::Close(node),
+        _ => ContainerMode::Keep,
     };
     reconcile_containers(cx, mode);
     for node in to_tell {
@@ -5849,7 +5878,6 @@ fn select_new_item(cx: &mut App, tabs: &NodeId, copy: NodeId) {
         .find(|entity| entity.read(cx).node == *tabs);
     if let Some(entity) = entity {
         entity.update(cx, |tabs, cx| {
-            tabs.reselect = false;
             tabs.select(copy, cx);
         });
     }

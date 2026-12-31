@@ -93,6 +93,7 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 | Click the root's tab, then "Workspace" again | The root's body comes back with "Status Bar · Middle"; selecting "Workspace" brings back the page and its status bar tabs. `page-select{via=click}`. |
 | Hover `c.rs` and click its close button | `c.rs` leaves the tabs (`window-bars-tour-close-tab{tab=c.rs}`). |
 | Click "Close page" (or the tab's close button, or `cmd-w` / `ctrl-w`) | The "Workspace" tab goes, the root's body comes back, and the status bar's middle shows what it held before. `page-close{page=workspace}`. |
+| Open three pages (for example with two tours from the Tours list), select the first, the third, then the second, and close two | After the second closes, the third shows; after the third, the first: always the page used last. `page-select{via=close}`. |
 | Open the page, quit, and start again with the same `YARD_HOME` | The page's tab is open again and selected. `session.json` holds it under `windows[n].pages` and `selected_page`. |
 | Open the page, then press `shift-escape` (`yard::ToggleZoom`) | Nothing zooms. An `INFO` says layout actions are refused under a page. |
 

@@ -208,7 +208,7 @@ struct WindowPages {
     closing_session: Option<ClosedPages>,
     selected: Option<String>,
     reveal_selection: bool,
-    previous: BTreeMap<Option<String>, Option<String>>,
+    history: TabHistory<String>,
     focus: BTreeMap<String, WeakFocusHandle>,
     views: BTreeMap<String, AnyView>,
     claims: BTreeMap<String, PageBars>,
@@ -385,6 +385,10 @@ fn restore_pages(
         tracing::debug!("restored page tab");
     }
     let pages = window_pages(cx, window);
+    pages.history = TabHistory::default();
+    if let Some(id) = &selected {
+        pages.history.activate(id);
+    }
     pages.selected = selected;
     pages.reveal_selection = true;
     pages.transition = Some(Transition {
@@ -1136,10 +1140,10 @@ fn select(window: &mut Window, cx: &mut App, id: Option<String>, via: &str) {
     let window_id = window.window_handle().window_id();
     begin_transition(window, cx, window_id);
     let pages = window_pages(cx, window_id);
-    if pages.selected != id {
-        pages.previous.insert(id.clone(), pages.selected.clone());
-        pages.selected = id;
+    if let Some(id) = &id {
+        pages.history.activate(id);
     }
+    pages.selected = id;
     pages.reveal_selection = true;
     tracing::debug!("selected");
     changed(window, cx);
@@ -1169,19 +1173,16 @@ fn close(
         return;
     }
     let window_id = window.window_handle().window_id();
-    let Some(at) = stack(cx, window_id).iter().position(|open| open == id) else {
+    let mut open = stack(cx, window_id);
+    let Some(at) = open.iter().position(|open| open == id) else {
         tracing::info!(reason = "root or page is not open", "refused");
         return;
     };
-    if top(cx, window_id).as_deref() == Some(id) {
-        let pages = window_pages(cx, window_id);
-        let next = match pages.previous.get(&Some(id.to_string())) {
-            Some(Some(previous)) if pages.stack.contains(previous) => Some(previous.clone()),
-            _ => at
-                .checked_sub(1)
-                .or_else(|| (at + 1 < pages.stack.len()).then_some(at + 1))
-                .map(|next| pages.stack[next].clone()),
-        };
+    let closed = open.remove(at);
+    let pages = window_pages(cx, window_id);
+    pages.history.forget(&closed);
+    if pages.selected.as_ref() == Some(&closed) {
+        let next = pages.history.next(Some(&closed), &pages.stack, &open);
         if next.is_some() {
             select(window, cx, next, "close");
         } else {

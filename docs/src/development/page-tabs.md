@@ -20,7 +20,7 @@ Stability row S43. YARD's design is tabs everywhere (the user's direction), so S
    - The strip paints no background of its own: the title bar's color (the theme's, or the one an application sets, such as a VS Code theme's `titleBar.activeBackground`) shows in its empty space and behind unselected tabs. The selected tab keeps the tab component's selected look. In forced colors the tabs follow the forced-colors rules of the tab component.
 2. **Opening.** `open_page` adds the page's tab right after the selected tab and selects it. Opening a page that is already open selects its tab and moves nothing.
 3. **Closing.** `close_page`, the tab's close button, a middle click, and `yard::ClosePage` close a page:
-   - The tab is removed. If it was selected, the page selected before it is selected again; else its left neighbour, else its right neighbour. Closing the last page shows the root, and logs "root shown" at `debug`.
+   - The tab is removed. If it was selected, the open page used most recently before it is selected again, also after several were closed in a row; else its left neighbour, else its right neighbour. The order of use is kept per window and is not saved. Closing the last page shows the root, and logs "root shown" at `debug`.
    - The page's view is kept while the window lives, so its state survives closing and opening again (as today).
    - A page may be registered with `Page::on_close(|reason, window, cx| ..)`. It runs in that window when the page's tab closes (`PageClose::Tab`), when the window closes with the tab open (`PageClose::Window`), and when the application quits with the tab open (`PageClose::Quit`), so the page can stop what it holds (timers, servers, system items) while its view is kept. It runs once per close, after the tab is removed. While a window is closing, opening a page in it is refused with an `INFO`. (Added for row S45, [tour-tabs](./tour-tabs.md).)
    - `yard::ClosePage` with no page open is refused with an `INFO`.
@@ -53,7 +53,7 @@ Stability row S43. YARD's design is tabs everywhere (the user's direction), so S
 
 - A window with only the root shows no tab list and shows the window's title in the title bar's middle.
 - `open_page` adds a tab after the selected one and selects it; opening it again only selects it.
-- Closing the selected tab selects the page selected before it, else the left, else the right neighbour; closing an unselected tab keeps the selection; closing the last page shows the root, the title, and the root's remembered control; `cmd-w` / `ctrl-w` with no page is refused.
+- Closing the selected tab selects the open page used most recently before it, else the left, else the right neighbour; closing an unselected tab keeps the selection; closing the last page shows the root, the title, and the root's remembered control; `cmd-w` / `ctrl-w` with no page is refused.
 - `ctrl-tab` / `ctrl-shift-tab` wrap through the pages only; `cmd-w` / `ctrl-w` close the selected page; the layout's `cmd-}` still switches the root's own `yard.tabs`.
 - Escape inside Settings does not close it.
 - Focus returns to the control that had it when a tab is selected again; focus in a side bar is not moved.

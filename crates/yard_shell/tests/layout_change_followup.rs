@@ -550,8 +550,7 @@ fn refused_splits_have_no_followup_or_state_change(cx: &mut TestAppContext) {
     drag(window, &mut app, "TAB-a", "e", "bottom");
     // Last step refused: `b` requires `Project`, which `d` does not have.
     drag(window, &mut app, "TAB-b", "d", "top");
-    // Drop onto itself: edge and center.
-    drag(window, &mut app, "TAB-b", "b", "top");
+    // Drop onto center of own container (edge split is accepted when another shown tab remains).
     drag(window, &mut app, "TAB-b", "b", "center");
     flush_saves(&mut app);
 

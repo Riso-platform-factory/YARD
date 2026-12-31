@@ -931,8 +931,14 @@ fn leave_bar(reason: OverlayCloseReason, restore: bool, window: &mut Window, cx:
         return;
     };
     tracing::debug!(reason = reason.as_str(), "left application menu bar");
-    if restore {
-        if let Some(origin) = entered.origin {
+    if restore
+        && yard_ui::may_restore_overlay_focus(
+            window_bar(window, cx).and_then(|bar| bar.focus.as_ref()),
+            window,
+            cx,
+        )
+    {
+        if let Some(origin) = entered.origin.filter(|origin| origin.is_rendered(window)) {
             origin.focus(window, cx);
         } else {
             window.blur(cx);
@@ -1034,13 +1040,18 @@ fn open_button(
         .with_bar_navigation(MenuBarNavigation {
             origin,
             on_edge: Rc::new(|forward, window, cx| move_bar(forward, true, window, cx)),
-            on_close: Rc::new(|reason, window, cx| match reason {
+            on_close: Rc::new(|reason, may_restore, window, cx| match reason {
                 OverlayCloseReason::MenuBarSwitch => true,
-                OverlayCloseReason::Escape => {
-                    if let Some(focus) = window_bar(window, cx).and_then(|bar| bar.focus.clone()) {
+                OverlayCloseReason::Escape | OverlayCloseReason::NoRoom => {
+                    if may_restore
+                        && let Some(focus) =
+                            window_bar(window, cx).and_then(|bar| bar.focus.clone())
+                        && focus.is_rendered(window)
+                    {
                         focus.focus(window, cx);
                         true
                     } else {
+                        leave_bar(reason, false, window, cx);
                         false
                     }
                 }

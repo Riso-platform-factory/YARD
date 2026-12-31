@@ -934,10 +934,12 @@ impl Extension {
             cx.defer(move |cx| {
                 for handle in cx.windows() {
                     if showing.contains(&handle.window_id()) {
-                        let _ = handle.update(cx, |_, window, cx| {
-                            side_bars::redraw_bars(window, cx);
-                            window.refresh();
-                        });
+                        handle
+                            .update(cx, |_, window, cx| {
+                                side_bars::redraw_bars(window, cx);
+                                window.refresh();
+                            })
+                            .ok(); // The page's window may have closed during registration.
                     }
                 }
             });

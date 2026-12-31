@@ -2,13 +2,12 @@ use super::{DropRouteSlot, DropStatus, polite_status, write_status};
 use crate::{
     Button, Label, Menu, MenuButton, OverlayCloseReason, Space, close_window_overlay, color,
     menu::bounds_probe,
-    modal_layer::{close_top_window_overlay, has_window_overlay_root},
-    render_menu_overlay,
+    modal_layer::{close_top_window_overlay, render_window_overlay, window_overlay_root},
     theming::OpenMenuButton,
     v_flex,
 };
 use gpui::{
-    AnyView, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Global,
+    AnyView, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, WeakFocusHandle, Window,
     WindowId,
@@ -185,30 +184,33 @@ impl<T: 'static> ComponentDragSource<T> {
     }
 }
 
+fn standalone_tab(key: &gpui::Keystroke, window: &mut Window, cx: &mut App) {
+    if key.key == "tab"
+        && !key.modifiers.control
+        && !key.modifiers.alt
+        && !key.modifiers.platform
+        && !key.modifiers.function
+        && window_overlay_root(window, cx).is_none()
+    {
+        if key.modifiers.shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        if window.focused(cx).is_some() {
+            cx.stop_propagation();
+        }
+    }
+}
+
 impl<T: 'static> Render for ComponentDragSource<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_id = window.window_handle().window_id();
         // GPUI dispatches unfocused keys above the root view. Start normal tab traversal there.
         window.use_keyed_state("component-drag-tab", cx, |_, cx| {
             cx.intercept_keystrokes(move |event, window, cx| {
-                let key = &event.keystroke;
-                if window.window_handle().window_id() == window_id
-                    && window.focused(cx).is_none()
-                    && !has_window_overlay_root(window, cx)
-                    && key.key == "tab"
-                    && !key.modifiers.control
-                    && !key.modifiers.alt
-                    && !key.modifiers.platform
-                    && !key.modifiers.function
-                {
-                    if key.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    if window.focused(cx).is_some() {
-                        cx.stop_propagation();
-                    }
+                if window.window_handle().window_id() == window_id && window.focused(cx).is_none() {
+                    standalone_tab(&event.keystroke, window, cx);
                 }
             })
         });
@@ -252,6 +254,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
                     cx.stop_propagation();
                     return;
                 }
+                let before = crate::window_overlay_origin(window, cx);
                 close_window_overlay(window, cx, OverlayCloseReason::Replaced);
                 focus.focus(window, cx);
                 source.read(cx).menu(window, cx, &origin).open_at(
@@ -260,6 +263,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
                     anchor.get(),
                     "button",
                     Some(trigger_id.clone()),
+                    before,
                 );
             }
             cx.stop_propagation();
@@ -267,6 +271,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
         let button = div()
             .id("component-move-trigger")
             .key_context("YardMenuButton")
+            .on_key_down(|event, window, cx| standalone_tab(&event.keystroke, window, cx))
             .relative()
             .self_start()
             .on_action({
@@ -313,35 +318,10 @@ impl<T: 'static> Render for ComponentDragSource<T> {
             .child(surface)
             .child(button);
 
-        if expanded && (!has_window_overlay_root(window, cx) || LocalMenuHosts::owns(window_id, cx))
-        {
-            // Standalone GPUI windows also need to render the shared menu and restore trigger focus.
-            let focus = window
-                .use_keyed_state("component-move-overlay", cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone();
-            let hosts = &mut cx.default_global::<LocalMenuHosts>().0;
-            hosts.retain(|_, focus| focus.upgrade().is_some());
-            hosts.insert(window_id, focus.downgrade());
-            return root
-                .track_focus(&focus)
-                .child(render_menu_overlay(&focus, window, cx));
+        if expanded && window_overlay_root(window, cx).is_none() {
+            return root.child(render_window_overlay(window, cx));
         }
         root
-    }
-}
-
-#[derive(Default)]
-struct LocalMenuHosts(HashMap<WindowId, WeakFocusHandle>);
-
-impl Global for LocalMenuHosts {}
-
-impl LocalMenuHosts {
-    fn owns(window: WindowId, cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .and_then(|hosts| hosts.0.get(&window))
-            .and_then(WeakFocusHandle::upgrade)
-            .is_some()
     }
 }
 

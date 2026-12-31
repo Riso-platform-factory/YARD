@@ -104,6 +104,14 @@ The selected row scrolls into view in a long menu.
 - Focus moves into the menu on open.
 - It returns to the element that had it when the menu closes by `escape`, by running an item, or by `tab`.
 - A click outside leaves focus where the click put it.
+- Closing never takes the focus from another control that is shown: focus goes back only from the overlay itself, from nowhere, or from something no longer drawn.
+
+**When a menu or a popover closes without being asked:**
+- The focus went to something else in the window (reason `focus-out`). A popover stays while its trigger was focused by the pointer, or while a menu is open above it.
+- The window has no room for it (`no-room`). The focus goes back as with `escape`.
+- The window stopped being the active one (`window-inactive`): a context menu, a menu button's menu, a dropdown, and the application menu close, with their submenus. The focus goes back inside the window, so it is there when the user returns. A popover and a bar-item popup stay open with their content, since they may hold typed text. A menu opened in a window that is not active stays until the window was active and is left.
+
+The first two are checked once after each drawn frame, for the overlay on top; drawing an overlay never closes it.
 
 **Extension-level:** `ext.show_context_menu(window, cx, position, menu)` opens a menu in the window's overlay, for a view that draws its own targets. Contributed menu items, where one extension adds items to another's menu, merge in a stable order; an extension removes only its own items, and an extension turned off at startup contributes nothing.
 
@@ -136,7 +144,7 @@ The selected row scrolls into view in a long menu.
 | `menu-run{id, item}` | an item runs; `item` is its index, never its label when the label comes from user data |
 | `popover-open{id}` | a popover opens |
 
-- **Closing:** `debug` with the reason.
+- **Closing:** one `debug` line with the reason.
 - **Per frame:** hover and moving through items log only at `trace`.
 
 ## Tests

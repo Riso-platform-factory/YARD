@@ -42,7 +42,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 - A click opens a top-level menu, and a second click closes it.
 - While one menu is open, hovering another top-level menu opens it instead.
-- A click outside closes the menu, as for any overlay.
+- A click outside closes the menu, as for any overlay. Switching to another window or application closes it and leaves the bar.
 - One overlay per window applies: an open menu closes a bar-item popup, a popover, or a context menu, and the reverse. A modal closes it.
 
 ## Keys

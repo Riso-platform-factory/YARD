@@ -80,6 +80,7 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 | Click "Status Bar · Left" | "Recent Files" opens above the item, its left edge in line with the item's, at least `0.5rem` from the window's edge. `item-popup{extension=window_bars_tour, id=tour-status-left, open=true}`. |
 | Open "Recent Files", then press `escape` | The popup closes (`reason=escape`) and the focus is back on the item. |
 | Open a popup, then click the body | The popup closes (`reason=click outside`) and the body takes the focus. |
+| Open a popup, switch to another application, and come back | The popup is still open, with its focus. |
 | Open a popup, then press `f6` | The popup closes and the focus moves to the next region. |
 | Watch "Status Bar · Right" | Its count goes up every second, also while the window is in the background. |
 | Tab to an item and press `enter` or `space` | It acts as a click. |

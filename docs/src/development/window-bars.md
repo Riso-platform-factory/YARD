@@ -177,10 +177,12 @@ ext.set_item_hidden(cx, "sync", true);
   - `escape`, a click on its item, the view's `DismissEvent`, or the focus leaving it for anything but its item;
   - a click outside;
   - a change to its item (update, register again, hide, or no longer shown);
-  - a modal opening in its window. A popup never draws over a modal.
+  - a modal opening in its window. A popup never draws over a modal;
+  - no room for it in the window.
+  - It stays open when the window stops being the active one.
 - **Focus:**
   - It goes into the popup when it opens.
-  - It comes back to the item when the popup closes by `escape`, by its item, or by `DismissEvent`. If the item is hidden or clipped, it goes to what had the focus before the popup opened.
+  - It comes back to the item when the popup closes by `escape`, by its item, or by `DismissEvent`. If the item is hidden or clipped, it goes to what had the focus before the popup opened. The focus is not taken from another control that is shown.
   - A click outside acts as it would without the popup, so what was clicked takes the focus.
 - **The view** is an entity that is `Focusable` and emits `DismissEvent` (Zed's `ManagedView`), given with `.into()`.
 - **The view is created each time the popup opens,** and dropped when it closes.

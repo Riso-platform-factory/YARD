@@ -388,17 +388,24 @@ fn own_context_menu_counts_as_focus_only_in_active_window(cx: &mut TestAppContex
         h.right_click(point);
         h.assert_selection_full("own context menu open in active window");
 
+        h.assert_menu_open("before Escape");
+        h.cx.simulate_keystrokes("escape");
+        h.draw();
+        assert!(h.cx.debug_bounds("menu-surface").is_none());
+        h.assert_selection_full("after closing own context menu with Escape");
+
+        let point = h.selection_point();
+        h.right_click(point);
+        h.assert_menu_open("before deactivation");
         h.cx.deactivate_window();
         h.draw();
-        h.assert_selection_dimmed("own context menu open in inactive window");
+        assert!(h.cx.debug_bounds("menu-surface").is_none());
+        h.assert_selection_dimmed("own context menu closed on deactivation");
 
         h.cx.update(|window, _| window.activate_window());
         h.draw();
-        h.assert_selection_full("own context menu open after window reactivation");
-
-        h.cx.simulate_keystrokes("escape");
-        h.draw();
-        h.assert_selection_full("after closing own context menu");
+        assert!(h.cx.debug_bounds("menu-surface").is_none());
+        h.assert_selection_full("own context menu still closed after reactivation");
     });
 }
 

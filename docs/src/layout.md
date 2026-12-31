@@ -203,6 +203,8 @@ ext.set_item_hidden(cx, "sync", true);
   - the view's `DismissEvent`;
   - a change to its item;
   - a modal opening.
+
+  It stays open when the user switches to another application.
 - **The view** is a `Focusable` entity that emits `DismissEvent`, given with `.into()`.
 
 ### Pages

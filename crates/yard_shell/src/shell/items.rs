@@ -338,17 +338,9 @@ struct OpenPopup {
     view: ShownPopup,
     /// Tracked on the popup's surface: its subtree is everything the popup draws.
     surface: FocusHandle,
-    /// Whether the popup has been drawn; before that, the focus may be anywhere in it.
-    drawn: bool,
     restore_previous: bool,
     /// What had the focus before the popup opened.
     previous: Option<WeakFocusHandle>,
-}
-
-impl OpenPopup {
-    fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        !self.drawn || self.surface.contains_focused(window, cx)
-    }
 }
 
 #[derive(Default)]
@@ -381,6 +373,7 @@ pub(super) enum PopupCloseReason {
     ModalOpened,
     ItemNoLongerShown,
     FocusLeft,
+    NoRoom,
     ClickOutside,
 }
 
@@ -397,6 +390,7 @@ impl PopupCloseReason {
             Self::ModalOpened => "modal opened",
             Self::ItemNoLongerShown => "item no longer shown",
             Self::FocusLeft => "focus left",
+            Self::NoRoom => OverlayCloseReason::NoRoom.as_str(),
             Self::ClickOutside => "click outside",
         }
     }
@@ -510,17 +504,25 @@ impl Extension {
 
 /// Closes the popups of the item `id` in every window, after the current update.
 fn close_everywhere(cx: &mut App, id: String, reason: PopupCloseReason) {
-    cx.defer(move |cx| {
-        for window in cx.windows() {
-            let _ = window.update(cx, |_, window, cx| {
-                if open_popup(cx, window)
-                    .is_some_and(|(open, _)| open == ItemKey::Registered(id.clone()))
-                {
-                    close_popup(window, cx, reason);
-                }
-            });
-        }
-    });
+    let key = ItemKey::Registered(id);
+    for handle in cx.windows() {
+        let Some(popup) = current_popup(cx, handle.window_id()).filter(|popup| popup.id == key)
+        else {
+            continue;
+        };
+        let surface = popup.surface.clone();
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    if current_popup(cx, handle.window_id())
+                        .is_some_and(|popup| popup.surface == surface)
+                    {
+                        close_popup(window, cx, reason);
+                    }
+                })
+                .ok(); // The window may have closed before the deferred update.
+        });
+    }
 }
 
 /// Redraws the bars of every window, as a side bar change does.
@@ -697,13 +699,16 @@ pub(super) fn forget(cx: &mut App, id: WindowId) {
     cx.default_global::<ItemRegistry>().windows.remove(&id);
 }
 
-fn open_popup(cx: &App, window: &Window) -> Option<(ItemKey, String)> {
-    let open = cx
-        .try_global::<ItemRegistry>()?
+fn current_popup(cx: &App, window: WindowId) -> Option<&OpenPopup> {
+    cx.try_global::<ItemRegistry>()?
         .windows
-        .get(&window.window_handle().window_id())?
+        .get(&window)?
         .popup
-        .as_ref()?;
+        .as_ref()
+}
+
+fn open_popup(cx: &App, window: &Window) -> Option<(ItemKey, String)> {
+    let open = current_popup(cx, window.window_handle().window_id())?;
     Some((open.id.clone(), open.owner.clone()))
 }
 
@@ -1028,7 +1033,10 @@ fn show_popup(
             pending: true,
             origin: before.clone(),
             focus: vec![surface.clone()],
-            render: None,
+            render: Some(yard_ui::OverlayFrame {
+                draw: None,
+                on_loss: popup_focus_lost,
+            }),
             close: Rc::new(|window, cx, reason| {
                 close_popup(window, cx, PopupCloseReason::Overlay(reason))
             }),
@@ -1036,9 +1044,11 @@ fn show_popup(
     );
     let _group =
         tracing::info_span!("item-popup", extension = owner, id = name, open = true).entered();
-    let target = id.clone();
+    let target = surface.clone();
     let on_dismiss: OnDismiss = Rc::new(move |window, cx| {
-        if open_popup(cx, window).is_some_and(|(open, _)| open == target) {
+        if current_popup(cx, window.window_handle().window_id())
+            .is_some_and(|popup| popup.surface == target)
+        {
             close_popup(window, cx, PopupCloseReason::DismissedByView);
         }
     });
@@ -1057,13 +1067,32 @@ fn show_popup(
         owner,
         view,
         surface,
-        drawn: false,
         restore_previous,
         previous: before.map(|focus| focus.downgrade()),
     });
     tracing::debug!("opened");
     side_bars::redraw_bars(window, cx);
     window.refresh();
+}
+
+fn popup_focus_lost(reason: OverlayCloseReason, window: &mut Window, cx: &mut App) {
+    let window_id = window.window_handle().window_id();
+    let Some(popup) = current_popup(cx, window_id) else {
+        return;
+    };
+    if reason == OverlayCloseReason::NoRoom {
+        let _scope = window_scope(window, cx);
+        let reason = if popup_item(cx, &popup.id).is_some() {
+            PopupCloseReason::NoRoom
+        } else {
+            PopupCloseReason::ItemNoLongerShown
+        };
+        close_popup(window, cx, reason);
+    } else if !side_bars::control_handle(cx, window_id, &popup.id.control())
+        .is_some_and(|item| item.is_focused(window))
+    {
+        close_popup(window, cx, PopupCloseReason::FocusLeft);
+    }
 }
 
 /// Closes the window's open popup, if any.
@@ -1091,7 +1120,11 @@ pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseR
     let item = side_bars::control_handle(cx, window_id, &popup.id.control());
     let on_item = item.as_ref().is_some_and(|item| item.is_focused(window));
     let target = (reason.restores_focus()
-        && (popup.has_focus(window, cx) || on_item)
+        && yard_ui::may_restore_overlay_focus(
+            std::iter::once(&popup.surface).chain(item.as_ref()),
+            window,
+            cx,
+        )
         && !has_modal(window, cx))
     .then(|| {
         if !popup.restore_previous && focusable(cx, window_id, &popup.id) {
@@ -1112,26 +1145,26 @@ pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseR
     let surface = popup.surface.clone();
     drop(popup);
     if let Some(target) = target {
-        // The popup may close while its window draws; move the focus after it,
-        // only if the focus is still in the closed popup, on its item, or
-        // nowhere, and the target can still take it.
-        let handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                let unmoved = window.focused(cx).is_none_or(|focused| {
-                    surface.contains(&focused, window) || Some(&focused) == item.as_ref()
-                });
-                if unmoved && !has_modal(window, cx) && may_focus(cx, window_id, &target) {
-                    target.focus(window, cx);
-                } else if item
-                    .as_ref()
-                    .is_some_and(|item| item.is_focused(window) && !may_focus(cx, window_id, item))
-                {
-                    // The fallback went away meanwhile: never leave the focus
-                    // on the clipped or hidden item.
-                    window.blur(cx);
-                }
+        // A later focus move in the same update takes precedence.
+        let before = window.focused(cx);
+        window.defer(cx, move |window, cx| {
+            let unmoved = window.focused(cx).is_none_or(|focused| {
+                surface.contains(&focused, window)
+                    || Some(&focused) == item.as_ref()
+                    || Some(&focused) == before.as_ref()
             });
+            if unmoved
+                && !has_modal(window, cx)
+                && target.is_rendered(window)
+                && may_focus(cx, window_id, &target)
+            {
+                target.focus(window, cx);
+            } else if item
+                .as_ref()
+                .is_some_and(|item| item.is_focused(window) && !may_focus(cx, window_id, item))
+            {
+                window.blur(cx);
+            }
         });
     }
     tracing::debug!(reason = reason.as_str(), "closed");
@@ -1139,45 +1172,32 @@ pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseR
     window.refresh();
 }
 
-/// The open popup of the current window, attached to its item. A popup whose
-/// item is gone, that lost the focus, or under a modal closes instead.
-pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let (id, _) = open_popup(cx, window)?;
+fn popup_item(cx: &App, id: &ItemKey) -> Option<(Item, bool)> {
+    if let ItemKey::Registered(name) = id
+        && let Some((_, item)) = shell_item(cx, name)
+    {
+        return Some((item, true));
+    }
+    shown_item(cx, id).map(|(_, item)| (item, false))
+}
+
+pub(super) fn popup(window: &Window, cx: &App) -> Option<AnyElement> {
     let window_id = window.window_handle().window_id();
-    if has_modal(window, cx) {
-        close_popup(window, cx, PopupCloseReason::ModalOpened);
-        return None;
-    }
-    let shell_item = match &id {
-        ItemKey::Registered(name) => shell_item(cx, name),
-        ItemKey::Page { .. } => None,
-    };
-    let detached = shell_item.is_some();
-    let Some((_, item)) = shell_item.or_else(|| shown_item(cx, &id)) else {
-        close_popup(window, cx, PopupCloseReason::ItemNoLongerShown);
-        return None;
-    };
-    let registry = cx.global::<ItemRegistry>();
-    let items = registry.windows.get(&window_id)?;
+    let items = cx.try_global::<ItemRegistry>()?.windows.get(&window_id)?;
     let open = items.popup.as_ref()?;
-    let item_handle = side_bars::control_handle(cx, window_id, &id.control());
-    let kept = open.has_focus(window, cx)
-        || window
-            .focused(cx)
-            .is_some_and(|focused| item_handle.as_ref() == Some(&focused));
-    if !kept {
-        close_popup(window, cx, PopupCloseReason::FocusLeft);
-        return None;
-    }
+    let id = open.id.clone();
+    let (item, detached) = popup_item(cx, &id)?;
     if !detached {
         items.bounds.get(&id)?;
     }
     let fallback_anchor = detached && !focusable(cx, window_id, &id);
     let view = open.view.view.clone();
     let surface_focus = open.surface.clone();
-    item_window(cx, window_id).popup.as_mut()?.drawn = true;
     let viewport = window.viewport_size();
     let margin = window.rem_size() / 2.;
+    if viewport.width <= margin * 2. || viewport.height <= margin * 2. {
+        return None;
+    }
     let selector = format!("yard-popup-{}", item.id);
     tracing::trace!(id = item.id, "rendering popup");
     let surface = div()

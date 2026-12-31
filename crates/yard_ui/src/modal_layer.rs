@@ -215,6 +215,7 @@ impl ModalLayer {
         let focus_handle = cx.focus_handle();
         let modal_focus_handle = modal.focus_handle(cx);
         let dismiss_subscription = modal.subscribe_dismiss(window, cx);
+        overlays_mut(window, cx).fallback = Some(focus_handle.downgrade());
         self.active_modal = Some(ActiveModal {
             name,
             modal,
@@ -265,6 +266,8 @@ impl ModalLayer {
             reason = reason.as_str(),
         )
         .entered();
+        overlays_mut(window, cx).fallback =
+            self.focus_fallback.as_ref().map(FocusHandle::downgrade);
         active_modal.modal.on_hide(window, cx);
         let had_overlay = overlays(window, cx).is_some_and(|state| state.active.is_some());
         let restore = had_overlay
@@ -363,15 +366,16 @@ impl ModalLayer {
 
 impl Render for ModalLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(fallback) = self
-            .active_modal
-            .as_ref()
-            .map(|modal| &modal.focus_handle)
-            .or(self.focus_fallback.as_ref())
+        if self.active_modal.is_none()
+            && let Some(root) = &self.focus_fallback
+            && overlays(window, cx)
+                .and_then(|state| state.fallback.as_ref())
+                .is_none()
         {
-            overlays_mut(window, cx).fallback = Some(fallback.downgrade());
-        } else if cx.has_global::<WindowOverlays>() {
-            overlays_mut(window, cx).fallback = None;
+            let fallback = root.downgrade();
+            window.defer(cx, move |window, cx| {
+                overlays_mut(window, cx).fallback.get_or_insert(fallback);
+            });
         }
         let Some(active_modal) = &self.active_modal else {
             return div().into_any_element();
@@ -453,6 +457,7 @@ pub enum OverlayCloseReason {
     Modal,
     FocusOut,
     NoRoom,
+    WindowInactive,
     TriggerRemoved,
     LocaleChanged,
     ThemeListChanged,
@@ -479,6 +484,7 @@ impl OverlayCloseReason {
             Self::Modal => "modal",
             Self::FocusOut => "focus-out",
             Self::NoRoom => "no-room",
+            Self::WindowInactive => "window-inactive",
             Self::TriggerRemoved => "trigger-removed",
             Self::LocaleChanged => "locale-changed",
             Self::ThemeListChanged => "theme-list-changed",
@@ -493,7 +499,7 @@ impl OverlayCloseReason {
     }
 
     pub(crate) fn restores_focus(self) -> bool {
-        self != Self::Outside
+        !matches!(self, Self::Outside | Self::FocusOut | Self::MenuBarSwitch)
     }
 }
 
@@ -507,8 +513,51 @@ pub struct WindowOverlay {
     pub pending: bool,
     pub origin: Option<FocusHandle>,
     pub focus: Vec<FocusHandle>,
-    pub render: Option<OverlayRender>,
+    pub render: Option<OverlayFrame>,
     pub close: OverlayClose,
+}
+
+#[doc(hidden)]
+pub struct OverlayFrame {
+    /// Bar popups are drawn with the window bars.
+    pub draw: Option<OverlayRender>,
+    pub on_loss: fn(OverlayCloseReason, &mut Window, &mut App),
+}
+
+fn check_overlay(surface: FocusHandle, window: &mut Window, cx: &mut App) {
+    let Some(entry) = overlays(window, cx)
+        .and_then(|state| state.active.as_ref())
+        .filter(|entry| entry.focus.first() == Some(&surface))
+    else {
+        return;
+    };
+    let Some(frame) = &entry.render else {
+        return;
+    };
+    if !surface.is_rendered(window) {
+        (frame.on_loss)(OverlayCloseReason::NoRoom, window, cx);
+    } else if !entry
+        .focus
+        .iter()
+        .any(|handle| handle.is_rendered(window) && handle.contains_focused(window, cx))
+    {
+        (frame.on_loss)(OverlayCloseReason::FocusOut, window, cx);
+    }
+}
+
+/// A close must leave a focus move to a different, visible control intact.
+#[doc(hidden)]
+pub fn may_restore_overlay_focus<'a>(
+    handles: impl IntoIterator<Item = &'a FocusHandle>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    window.focused(cx).is_none_or(|focus| {
+        !focus.is_rendered(window)
+            || handles
+                .into_iter()
+                .any(|handle| handle.contains(&focus, window))
+    })
 }
 
 struct ClosedOverlay {
@@ -564,7 +613,7 @@ fn focused_window_overlay(
 
 fn record_dangling_overlay(entry: WindowOverlay, window: &Window, cx: &mut App) {
     let dangling = window.focused(cx).filter(|focused| {
-        (entry.pending && !overlay_focus_is_mounted(focused, window, cx))
+        (entry.pending && !focused.is_rendered(window))
             || entry
                 .focus
                 .iter()
@@ -630,7 +679,7 @@ pub(crate) fn focus_window_overlay_origin(
         .and_then(|state| state.fallback.as_ref())
         .and_then(gpui::WeakFocusHandle::upgrade);
     for target in origin.into_iter().chain(fallback.as_ref()) {
-        if overlay_focus_is_mounted(target, window, cx) {
+        if target.is_rendered(window) {
             target.focus(window, cx);
             return;
         }
@@ -638,18 +687,10 @@ pub(crate) fn focus_window_overlay_origin(
     window.blur(cx);
 }
 
-pub(crate) fn has_window_overlay_root(window: &Window, cx: &App) -> bool {
+pub(crate) fn window_overlay_root(window: &Window, cx: &App) -> Option<FocusHandle> {
     overlays(window, cx)
         .and_then(|state| state.root.as_ref())
         .and_then(gpui::WeakFocusHandle::upgrade)
-        .is_some()
-}
-
-fn overlay_focus_is_mounted(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
-    overlays(window, cx)
-        .and_then(|state| state.root.as_ref())
-        .and_then(gpui::WeakFocusHandle::upgrade)
-        .is_some_and(|root| root.contains(focus, window))
 }
 
 #[doc(hidden)]
@@ -739,6 +780,9 @@ pub(crate) fn close_top_window_overlay(
     cx: &mut App,
     reason: OverlayCloseReason,
 ) {
+    if overlays(window, cx).is_none() {
+        return;
+    }
     let state = overlays_mut(window, cx);
     let Some(entry) = state.active.take() else {
         return;
@@ -758,32 +802,60 @@ fn finish_close(
     window.refresh();
 }
 
-/// Renders the window overlay. The root must track focus above the window
-/// content and the overlay so focus restoration can validate either subtree.
+// The closing frame can still see the old dispatch tree during render.
+fn prune_closed_overlay(window: &mut Window, cx: &mut App) {
+    let retained = overlays(window, cx).and_then(|state| state.closed.as_ref());
+    let focused = window
+        .focused(cx)
+        .filter(|focus| retained.is_some_and(|closed| closed.contains(focus, window)));
+    if focused.is_none_or(|focus| !focus.is_rendered(window)) {
+        overlays_mut(window, cx).closed = None;
+    }
+}
+
+/// Identifies a window with a dedicated overlay host so controls need no local host.
 #[doc(hidden)]
 pub fn render_menu_overlay(
     root: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::AnyElement {
-    let state = overlays_mut(window, cx);
-    state.root = Some(root.downgrade());
-    let parent = state
-        .underlay
-        .as_ref()
-        .and_then(|entry| entry.render.clone());
-    let top = state.active.as_ref().and_then(|entry| entry.render.clone());
-    if state.closed.is_some() {
-        // The closing frame can still see the old dispatch tree during render.
+    if window_overlay_root(window, cx).as_ref() != Some(root) {
+        let root = root.downgrade();
         window.defer(cx, move |window, cx| {
-            let retained = overlays(window, cx).and_then(|state| state.closed.as_ref());
-            let focused = window
-                .focused(cx)
-                .filter(|focus| retained.is_some_and(|closed| closed.contains(focus, window)));
-            if focused.is_none_or(|focus| !overlay_focus_is_mounted(&focus, window, cx)) {
-                overlays_mut(window, cx).closed = None;
+            overlays_mut(window, cx).root = Some(root)
+        });
+    }
+    render_window_overlay(window, cx)
+}
+
+pub(crate) fn render_window_overlay(window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+    let Some(state) = overlays(window, cx) else {
+        return div().absolute().into_any_element();
+    };
+    let draw = |entry: &WindowOverlay| entry.render.as_ref()?.draw.clone();
+    let parent = state.underlay.as_ref().and_then(draw);
+    let top = state.active.as_ref().and_then(draw);
+    let closed = state.closed.is_some();
+    if let Some(surface) = state
+        .active
+        .as_ref()
+        .and_then(|entry| entry.focus.first())
+        .cloned()
+    {
+        // GPUI can draw before dispatching a key that opens a submenu. A focus
+        // move since that draw belongs to the next frame.
+        let focused = window.focused(cx);
+        window.defer(cx, move |window, cx| {
+            if window.focused(cx) == focused {
+                check_overlay(surface, window, cx);
+            } else {
+                window.refresh();
             }
         });
+    }
+    if closed {
+        window.defer(cx, prune_closed_overlay);
     }
     match (parent, top) {
         (Some(parent), Some(top)) => div()

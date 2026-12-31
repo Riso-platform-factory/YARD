@@ -1,13 +1,16 @@
 use crate::{DataError, Db, Extension, data, rusqlite, shell};
 use gpui::{App, AppContext as _, Global, Task};
 use std::{
-    cell::Cell,
+    cell::RefCell,
     collections::{BTreeMap, btree_map::Entry},
     fmt,
+    rc::Rc,
+    time::Duration,
 };
 use tracing::Instrument as _;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const BUSY_RETRY_DELAY: Duration = Duration::from_secs(1);
 const CREATE_TABLE: &str = r#"
     CREATE TABLE IF NOT EXISTS "yard.unsaved_drafts" (
         extension TEXT NOT NULL,
@@ -20,10 +23,22 @@ const CREATE_TABLE: &str = r#"
 "#;
 
 type Handler = Box<dyn Fn(Vec<RecoveredDraft>, &mut App)>;
+type DraftKey = (String, String);
+
+#[derive(Default)]
+enum Schema {
+    #[default]
+    Missing,
+    Queued,
+    Ready,
+}
 
 #[derive(Default)]
 struct Drafts {
-    schema_queued: Cell<bool>,
+    schema: Schema,
+    // Only pending deletes have a token. Keep the key afterwards because a
+    // recovery read may still hold the old row.
+    touched: RefCell<BTreeMap<DraftKey, Option<Rc<()>>>>,
     recovery_started: bool,
     handlers: BTreeMap<String, Handler>,
 }
@@ -32,8 +47,7 @@ impl Global for Drafts {}
 
 /// A snapshot from a previous run. Delivery leaves it available across restarts.
 pub struct RecoveredDraft {
-    extension: String,
-    key: String,
+    id: DraftKey,
     title: String,
     bytes: Vec<u8>,
 }
@@ -41,7 +55,7 @@ pub struct RecoveredDraft {
 impl fmt::Debug for RecoveredDraft {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecoveredDraft")
-            .field("extension", &self.extension)
+            .field("extension", &self.id.0)
             .field("bytes", &self.bytes.len())
             .finish_non_exhaustive()
     }
@@ -49,7 +63,7 @@ impl fmt::Debug for RecoveredDraft {
 
 impl RecoveredDraft {
     pub fn key(&self) -> &str {
-        &self.key
+        &self.id.1
     }
 
     pub fn title(&self) -> &str {
@@ -62,7 +76,7 @@ impl RecoveredDraft {
 
     /// Removes this key from the extension's drafts.
     pub fn discard(self, cx: &mut App) {
-        delete(cx, &self.extension, &self.key);
+        delete(cx, &self.id.0, &self.id.1);
     }
 }
 
@@ -107,26 +121,62 @@ fn data_error_reason(err: &DataError) -> &'static str {
 }
 
 pub(super) fn prepare(cx: &mut App) {
-    cx.default_global::<Drafts>();
-    owner(cx);
-}
-
-fn owner(cx: &App) -> Extension {
-    let owner = Extension::shell();
-    if !cx.global::<Drafts>().schema_queued.replace(true) {
-        let create = owner.write_data(cx, |db| db.execute_batch(CREATE_TABLE));
-        cx.spawn(async move |cx| {
-            if let Err(err) = create.await {
+    let drafts = cx.default_global::<Drafts>();
+    if !matches!(drafts.schema, Schema::Missing) {
+        return;
+    }
+    drafts.schema = Schema::Queued;
+    let group = tracing::info_span!("document-drafts-prepare").entered();
+    let create = Extension::shell().write_data(cx, |db| db.execute_batch(CREATE_TABLE));
+    let group = group.exit();
+    cx.spawn(async move |cx| {
+        async move {
+            let schema = if let Err(err) = create.await {
                 log::warn!(
                     "could not create the document drafts table: {}",
                     data_error_reason(&err)
                 );
-                cx.update(|cx| cx.global::<Drafts>().schema_queued.set(false));
-            }
-        })
-        .detach();
+                if matches!(err, DataError::Busy) {
+                    tracing::debug!("retrying table creation on the next draft change");
+                }
+                Schema::Missing
+            } else {
+                Schema::Ready
+            };
+            cx.update(|cx| {
+                let drafts = cx.global_mut::<Drafts>();
+                if matches!(drafts.schema, Schema::Queued) {
+                    drafts.schema = schema;
+                }
+            });
+        }
+        .instrument(group)
+        .await;
+    })
+    .detach();
+}
+
+fn change_draft(
+    cx: &App,
+    sql: &'static str,
+    values: impl rusqlite::Params + Send + 'static,
+) -> Task<Result<usize, DataError>> {
+    let creating = !matches!(cx.global::<Drafts>().schema, Schema::Ready);
+    let change = Extension::shell().write_data(cx, move |db| {
+        // A queued CREATE can time out and the lock lift before this transaction starts.
+        if creating {
+            db.execute_batch(CREATE_TABLE)?;
+        }
+        db.execute(sql, values)
+    });
+    if !creating {
+        return change;
     }
-    owner
+    cx.spawn(async move |cx| {
+        let count = change.await?;
+        cx.update(|cx| cx.global_mut::<Drafts>().schema = Schema::Ready);
+        Ok(count)
+    })
 }
 
 pub(crate) fn recover_drafts(cx: &mut App) {
@@ -167,23 +217,36 @@ pub(crate) fn recover_drafts(cx: &mut App) {
                         return;
                     }
                 }
-                let read = cx.update(|cx| {
-                    Extension::shell().read_data(cx, move |db| read_drafts(db, &extension))
-                });
-                let drafts = match read.await {
-                    Ok(drafts) => drafts,
-                    Err(err) => {
-                        log::warn!(
-                            "could not recover document drafts: {}",
-                            data_error_reason(&err)
-                        );
-                        return;
+                let mut drafts = loop {
+                    let extension = extension.clone();
+                    let read = cx.update(|cx| {
+                        Extension::shell().read_data(cx, move |db| read_drafts(db, &extension))
+                    });
+                    match read.await {
+                        Ok(drafts) => break drafts,
+                        Err(err) => {
+                            log::warn!(
+                                "could not recover document drafts: {}",
+                                data_error_reason(&err)
+                            );
+                            if !matches!(err, DataError::Busy) {
+                                return;
+                            }
+                            tracing::debug!("retrying draft recovery after delay");
+                            cx.background_executor().timer(BUSY_RETRY_DELAY).await;
+                        }
                     }
                 };
-                recovery.record("count", drafts.len());
-                if !drafts.is_empty() {
-                    cx.update(|cx| handler(drafts, cx));
-                }
+                cx.update(|cx| {
+                    {
+                        let touched = cx.global::<Drafts>().touched.borrow();
+                        drafts.retain(|draft| !touched.contains_key(&draft.id));
+                    }
+                    recovery.record("count", drafts.len());
+                    if !drafts.is_empty() {
+                        handler(drafts, cx);
+                    }
+                });
             }
             .instrument(group)
             .await;
@@ -208,13 +271,18 @@ fn read_drafts(db: &Db, extension: &str) -> rusqlite::Result<Vec<RecoveredDraft>
     query
         .query_map([extension], |row| {
             Ok(RecoveredDraft {
-                extension: extension.to_owned(),
-                key: row.get(0)?,
+                id: (extension.to_owned(), row.get(0)?),
                 title: row.get(1)?,
                 bytes: row.get(2)?,
             })
         })?
         .collect()
+}
+
+pub(super) enum WriteOutcome {
+    Written,
+    Busy,
+    Failed,
 }
 
 pub(super) fn write(
@@ -223,29 +291,28 @@ pub(super) fn write(
     key: &str,
     title: &str,
     bytes: Vec<u8>,
-) -> Task<bool> {
+) -> Task<WriteOutcome> {
     let size = bytes.len();
     if size > MAX_BYTES {
         log::warn!("document draft exceeds the size limit ({size} bytes)");
         delete(cx, extension, key);
-        return Task::ready(false);
+        return Task::ready(WriteOutcome::Failed);
     }
-    let values = (
-        extension.to_owned(),
-        key.to_owned(),
-        title.to_owned(),
-        bytes,
-    );
+    let key = (extension.to_owned(), key.to_owned());
+    cx.global::<Drafts>()
+        .touched
+        .borrow_mut()
+        .insert(key.clone(), None);
+    let values = (key.0, key.1, title.to_owned(), bytes);
     // Enqueue during capture so a subsequent clean or discard always follows this write.
-    let write = owner(cx).write_data(cx, move |db| {
-        db.execute(
-            r#"INSERT INTO "yard.unsaved_drafts" (extension, key, title, contents, updated_at)
+    let write = change_draft(
+        cx,
+        r#"INSERT INTO "yard.unsaved_drafts" (extension, key, title, contents, updated_at)
                VALUES (?1, ?2, ?3, ?4, unixepoch())
                ON CONFLICT (extension, key) DO UPDATE SET
                  title = excluded.title, contents = excluded.contents, updated_at = excluded.updated_at"#,
-            values,
-        )
-    });
+        values,
+    );
     cx.background_spawn(
         async move {
             if let Err(err) = write.await {
@@ -253,35 +320,72 @@ pub(super) fn write(
                     "could not write document draft: {}",
                     data_error_reason(&err)
                 );
-                return false;
+                return match err {
+                    DataError::Busy => WriteOutcome::Busy,
+                    _ => WriteOutcome::Failed,
+                };
             }
             tracing::debug!("draft written");
-            true
+            WriteOutcome::Written
         }
         .in_current_span(),
     )
 }
 
 pub(super) fn delete(cx: &App, extension: &str, key: &str) {
+    let key = (extension.to_owned(), key.to_owned());
+    let pending = {
+        let mut touched = cx.global::<Drafts>().touched.borrow_mut();
+        let delete = touched.entry(key.clone()).or_default();
+        if delete.is_some() {
+            return;
+        }
+        // A write cancels this request even if another delete follows for the same key.
+        Rc::downgrade(delete.insert(Rc::new(())))
+    };
     let group = tracing::info_span!("document-draft-delete", extension).entered();
-    let values = (extension.to_owned(), key.to_owned());
-    let delete = owner(cx).write_data(cx, move |db| {
-        db.execute(
-            r#"DELETE FROM "yard.unsaved_drafts" WHERE extension = ?1 AND key = ?2"#,
-            values,
-        )
-    });
-    cx.background_spawn(
+    let mut delete = queue_delete(cx, &key);
+    let group = group.exit();
+    cx.spawn(async move |cx| {
         async move {
-            match delete.await {
-                Ok(count) => tracing::debug!(count, "draft deleted"),
-                Err(err) => log::warn!(
+            loop {
+                let err = match delete.await {
+                    Ok(count) => {
+                        tracing::debug!(count, "draft deleted");
+                        break;
+                    }
+                    Err(err) => err,
+                };
+                log::warn!(
                     "could not delete document draft: {}",
                     data_error_reason(&err)
-                ),
+                );
+                if !matches!(err, DataError::Busy) {
+                    break;
+                }
+                cx.background_executor().timer(BUSY_RETRY_DELAY).await;
+                if pending.upgrade().is_none() {
+                    return;
+                }
+                tracing::debug!("retrying draft delete");
+                delete = cx.update(|cx| queue_delete(cx, &key));
+            }
+            if pending.upgrade().is_some() {
+                cx.update(|cx| {
+                    cx.global::<Drafts>().touched.borrow_mut().insert(key, None);
+                });
             }
         }
-        .instrument(group.exit()),
-    )
+        .instrument(group)
+        .await;
+    })
     .detach();
+}
+
+fn queue_delete(cx: &App, key: &DraftKey) -> Task<Result<usize, DataError>> {
+    change_draft(
+        cx,
+        r#"DELETE FROM "yard.unsaved_drafts" WHERE extension = ?1 AND key = ?2"#,
+        key.clone(),
+    )
 }

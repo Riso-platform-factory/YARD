@@ -293,13 +293,30 @@ impl TrackedDocument {
         let group = group.exit();
         let handle = self.clone();
         cx.spawn(async move |cx| {
-            if write.instrument(group).await {
+            async move {
+                let outcome = write.await;
+                if matches!(outcome, drafts::WriteOutcome::Busy) {
+                    // Re-arming the queue immediately would make quit drain the retry too.
+                    cx.background_executor()
+                        .timer(drafts::BUSY_RETRY_DELAY)
+                        .await;
+                }
                 cx.update(|cx| {
-                    if handle.current_draft(cx, revision, &saved).is_some() {
-                        saved.write(cx, true);
+                    let Some((_, draft)) = handle.current_draft(cx, revision, &saved) else {
+                        return;
+                    };
+                    match outcome {
+                        drafts::WriteOutcome::Written => saved.write(cx, true),
+                        drafts::WriteOutcome::Busy => {
+                            tracing::debug!("retrying draft write after the next snapshot");
+                            draft.queue.changed(cx);
+                        }
+                        drafts::WriteOutcome::Failed => {}
                     }
                 });
             }
+            .instrument(group)
+            .await;
         })
         .detach();
     }

@@ -35,7 +35,7 @@ const DRAFTS_TABLE: &str = "yard.unsaved_drafts";
 const MAX_DRAFT_BYTES: usize = 16 * 1024 * 1024;
 const OVERSIZED_BYTES: usize = MAX_DRAFT_BYTES + 1;
 const QUIET_DELAY: Duration = Duration::from_millis(500);
-const DB_TIMEOUT: Duration = Duration::from_secs(5);
+const WAIT_LIMIT: Duration = Duration::from_secs(30);
 const DIAGNOSTIC_BRIDGE: &str = "diagnostic_bridge";
 
 const CANARY_KEY: &str = "CANARY_DRAFT_KEY_9f3a";
@@ -330,8 +330,24 @@ fn draft_row_count(data_file: &Path) -> Option<i64> {
     .ok()
 }
 
+fn warnings_and_errors() -> String {
+    let guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
+    let lines: Vec<_> = guard
+        .as_ref()
+        .into_iter()
+        .flat_map(|captured| &captured.diagnostics)
+        .filter(|record| matches!(record.level, log::Level::Warn | log::Level::Error))
+        .map(|record| format!("[{}] {}: {}", record.level, record.target, record.message))
+        .collect();
+    if lines.is_empty() {
+        "none".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
 fn wait_for_row_count(app: &mut TestAppContext, data_file: &Path, expected: i64) {
-    let deadline = Instant::now() + DB_TIMEOUT;
+    let deadline = Instant::now() + WAIT_LIMIT;
     loop {
         app.run_until_parked();
         if draft_row_count(data_file) == Some(expected) {
@@ -339,7 +355,9 @@ fn wait_for_row_count(app: &mut TestAppContext, data_file: &Path, expected: i64)
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for {DRAFTS_TABLE} row count == {expected}"
+            "timed out after {WAIT_LIMIT:?} waiting for {DRAFTS_TABLE} row count == {expected}, last={:?}\nlogs (warnings/errors):\n{}",
+            draft_row_count(data_file),
+            warnings_and_errors()
         );
         thread::sleep(Duration::from_millis(10));
     }
@@ -414,7 +432,7 @@ fn document_drafts_logging_groups_size_warn_and_privacy(cx: &mut TestAppContext)
                 .advance_clock(QUIET_DELAY + Duration::from_millis(50));
             wait_for_row_count(&mut app, &data_file, 1);
             // Wait for the oversized draft task to emit its WARN before tearing down Run 1.
-            let warn_deadline = Instant::now() + DB_TIMEOUT;
+            let warn_deadline = Instant::now() + WAIT_LIMIT;
             loop {
                 app.run_until_parked();
                 let has_warn = CAPTURED
@@ -431,7 +449,8 @@ fn document_drafts_logging_groups_size_warn_and_privacy(cx: &mut TestAppContext)
                 }
                 assert!(
                     Instant::now() < warn_deadline,
-                    "timed out waiting for oversized draft WARN"
+                    "timed out after {WAIT_LIMIT:?} waiting for oversized draft WARN\nlogs (warnings/errors):\n{}",
+                    warnings_and_errors()
                 );
                 thread::sleep(Duration::from_millis(10));
             }
@@ -457,9 +476,18 @@ fn document_drafts_logging_groups_size_warn_and_privacy(cx: &mut TestAppContext)
                 shell::extensions_loaded(cx);
                 shell::files_ready(cx);
             });
-            let deadline = Instant::now() + DB_TIMEOUT;
-            while calls.get() == 0 && Instant::now() < deadline {
+            let deadline = Instant::now() + WAIT_LIMIT;
+            loop {
                 app.run_until_parked();
+                if calls.get() > 0 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out after {WAIT_LIMIT:?} waiting for on_recovered_drafts ({} < 1)\nlogs (warnings/errors):\n{}",
+                    calls.get(),
+                    warnings_and_errors()
+                );
                 thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(calls.get(), 1);

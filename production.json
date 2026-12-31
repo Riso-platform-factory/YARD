@@ -372,10 +372,10 @@
   "yard_shell/documents": {
     "files": {
       "crates/yard_shell/src/documents.rs": "8ebdfca7b039965a",
-      "crates/yard_shell/src/documents/drafts.rs": "a93700420b8a5304",
+      "crates/yard_shell/src/documents/drafts.rs": "77d2a8812c89a832",
       "crates/yard_shell/src/documents/picker.rs": "9f8f894a54f249b0",
       "crates/yard_shell/src/documents/store.rs": "33e0dcfdd468d776",
-      "crates/yard_shell/src/documents/unsaved.rs": "87cc901977479dea"
+      "crates/yard_shell/src/documents/unsaved.rs": "3318681112d3782e"
     },
     "promoted": "2026-12-31"
   },

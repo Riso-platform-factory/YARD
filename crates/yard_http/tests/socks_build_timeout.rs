@@ -2,7 +2,8 @@
 //! host resolution): a request with a 1 s timeout ends within about 1 s with a timeout
 //! error, both on its own and when two requests start together.
 //!
-//! Alone in its binary so any abandoned slow DNS lookup terminates cleanly on exit.
+#[path = "support/socks.rs"]
+mod socks;
 
 use std::{
     future::Future,
@@ -17,10 +18,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use yard_http::{
-    HttpClient, NetworkSettings,
-    http_client::{AsyncBody, HttpClient as _, HttpRequestExt as _, Request},
-};
+use yard_http::http_client::{AsyncBody, HttpClient as _, HttpRequestExt as _, Request};
 
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWaker(thread::Thread);
@@ -134,18 +132,7 @@ fn assert_timeout_error(context: &str, err: &anyhow::Error) {
 #[test]
 fn request_timeout_covers_slow_socks_connection_build() {
     let origin = OriginServer::start();
-    let pid = std::process::id();
-
-    // `.local` triggers local mDNS resolution without external network traffic, which
-    // delays resolution well beyond 1 s on macOS.
-    let slow_proxy = format!("socks5://yard-slow-build-{pid}-a.local:1080");
-    let client = HttpClient::new(
-        "SocksBuildTimeoutTest/1.0",
-        &NetworkSettings {
-            proxy: Some(slow_proxy),
-        },
-    )
-    .unwrap();
+    let (client, lookup) = socks::pending_lookup("socks5");
 
     // 1. Single request with a 1 s timeout ends within about 1 s with a timeout error.
     let request = Request::builder()
@@ -161,12 +148,14 @@ fn request_timeout_covers_slow_socks_connection_build() {
         let _ = tx.send((result, started.elapsed()));
     });
 
+    lookup.wait();
     let (result, elapsed) = rx.recv_timeout(Duration::from_secs(3)).expect(
         "request with 1 s timeout must end within about 1 s while building a slow SOCKS connection (still blocked after 3 s)",
     );
     let err = result
         .map(|r| r.status())
         .expect_err("slow SOCKS build must fail with a timeout error");
+    lookup.finish(Vec::new());
     assert_timeout_error("single slow SOCKS build", &err);
     assert!(
         elapsed >= Duration::from_millis(800) && elapsed <= Duration::from_millis(2500),
@@ -180,14 +169,7 @@ fn request_timeout_covers_slow_socks_connection_build() {
 
     // 2. Two requests started together on the same client wait on the same slow build
     //    and both end within about 1 s with timeout errors.
-    let slow_proxy_pair = format!("socks5://yard-slow-build-{pid}-b.local:1080");
-    let pair_client = HttpClient::new(
-        "SocksBuildTimeoutPair/1.0",
-        &NetworkSettings {
-            proxy: Some(slow_proxy_pair),
-        },
-    )
-    .unwrap();
+    let (pair_client, lookup) = socks::pending_lookup("socks5");
     let req1 = Request::builder()
         .uri(origin.url("/secret-timeout?token=t123&n=1"))
         .timeout(Duration::from_secs(1))
@@ -209,9 +191,11 @@ fn request_timeout_covers_slow_socks_connection_build() {
         let _ = tx.send((r1, r2, started.elapsed()));
     });
 
+    lookup.wait();
     let (r1, r2, elapsed) = rx.recv_timeout(Duration::from_secs(3)).expect(
         "two concurrent requests with 1 s timeout must end within about 1 s while building a slow SOCKS connection (still blocked after 3 s)",
     );
+    lookup.finish(Vec::new());
     let e1 = r1
         .map(|r| r.status())
         .expect_err("first concurrent request must fail with timeout");

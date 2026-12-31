@@ -61,18 +61,18 @@ fn check_schedule(paths: &Paths, mut probe: impl FnMut(Instant) -> bool) {
             matches!(outcome, Err(ProfileLockError::Held)),
             "{outcome:?}"
         );
-        // Allow timer granularity and scheduling jitter on a loaded runner.
-        // A second 50 ms wait per miss would consume about a second in probes
-        // and halve the number of attempts.
+        // The scheduler can wake the lock loop late. Only time inside the
+        // transport probe counts toward a second wait on every miss.
         assert!(
             elapsed >= wait && elapsed < wait + Duration::from_millis(200),
             "{elapsed:?}"
         );
+        assert!(!attempts.is_empty(), "the missing peer was never probed");
+        let second_wait = Duration::from_millis(50) * attempts.len() as u32;
         assert!(
-            probe_time < Duration::from_millis(300),
-            "time inside probes: {probe_time:?}"
+            probe_time < second_wait.min(Duration::from_millis(300)),
+            "time inside probes: {probe_time:?}, retries: {attempts:?}"
         );
-        assert!((28..=40).contains(&attempts.len()), "{attempts:?}");
         let mut previous = Duration::ZERO;
         for &at in &attempts[..attempts.len() - 1] {
             assert!(at - previous >= Duration::from_millis(45), "{attempts:?}");

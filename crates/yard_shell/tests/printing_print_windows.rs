@@ -92,7 +92,10 @@ fn emf_contains_the_layout_glyphs_positions_and_underlines(cx: &mut TestAppConte
     assert!(matches!(state.operations.last(), Some(Op::EndDoc)));
     // StartDoc, then exactly one StartPage/EndPage pair for each layout page.
     assert_eq!(state.operations.len(), 2 + pages.page_count() * 2);
-    for pair in state.operations[1..state.operations.len() - 1].chunks_exact(2) {
+    for pair in state.operations[1..state.operations.len() - 1]
+        .as_chunks::<2>()
+        .0
+    {
         assert!(matches!(pair, [Op::StartPage, Op::EndPage]));
     }
 }

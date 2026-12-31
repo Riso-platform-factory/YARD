@@ -352,7 +352,8 @@ fn normalized_paths(
             if looks_like_path(&text) {
                 let normalized = text
                     .replace(&config_str, "<CONFIG>")
-                    .replace(&out_str, "<OUT>");
+                    .replace(&out_str, "<OUT>")
+                    .replace(std::path::MAIN_SEPARATOR, "/");
                 found.insert((context.clone(), key.clone(), normalized));
             }
         }

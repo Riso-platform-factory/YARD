@@ -157,11 +157,14 @@ fn start_logs() {
     // SAFETY: called once under `LOG_LOCK` before any test in this binary
     // touches environment variables or spawns background work.
     unsafe { std::env::set_var("XTASK_TEST_LIFECYCLE", "off") };
+    // Keep libtest's panic reporting. The application hook aborts on assertion failures.
+    let test_hook = std::panic::take_hook();
     yard_log::start(yard_product::Product::new(
         "xtask-test",
         "0.1.0",
         "dev.yard.xtask-test",
     ));
+    std::panic::set_hook(test_hook);
 }
 
 fn lock_logs() -> MutexGuard<'static, ()> {
@@ -529,7 +532,8 @@ fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
     );
 
     let publish_lines = lines_in(&groups[1]);
-    let blocker_path = blocker.display().to_string();
+    // The importer resolves the destination first, including Windows short names and prefixes.
+    let blocker_path = blocker.canonicalize().unwrap().display().to_string();
     let publish_reason = publish_err.to_string();
     assert!(
         publish_lines.iter().any(|&(level, message)| {

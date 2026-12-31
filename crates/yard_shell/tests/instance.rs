@@ -193,7 +193,7 @@ mod linux {
         let (instance, (urls, files)) = shell::start_instance(&paths, ID, arguments, "yard");
         assert!(matches!(instance, shell::Instance::Forwarded));
         assert_eq!(urls, ["yard://tour/a?token=secret"]);
-        assert_eq!(files, [absolute_path.clone()]);
+        assert_eq!(files, std::slice::from_ref(&absolute_path));
         let mut buffer = vec![0; 1024];
         let len = running.recv(&mut buffer).unwrap();
         let file_url = url::Url::from_file_path(&absolute_path).unwrap();

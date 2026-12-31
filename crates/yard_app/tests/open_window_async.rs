@@ -121,7 +121,17 @@ fn fatal_error_window_opens_prompt_and_exits_one_when_dismissed(root: &mut TestA
     let window = cx.windows()[0];
     assert_eq!(bounds(&mut cx, window).size, dimensions(420., 160.));
     assert_eq!(exit_code.get(), None, "stays open until prompt is answered");
-    cx.simulate_prompt_answer("OK");
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        let mut visual = gpui::VisualTestContext::from_window(window, &cx);
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_prompt());
+        });
+        visual.simulate_keystrokes("enter");
+    } else {
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+    }
     cx.run_until_parked();
     assert!(
         pending.now_or_never().is_some(),

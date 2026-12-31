@@ -198,7 +198,13 @@ impl Routes {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) type SocksLookup =
+    Arc<dyn Fn(&str, u16) -> io::Result<Vec<std::net::SocketAddr>> + Send + Sync>;
+
 struct Transport {
+    #[cfg(any(test, feature = "test-support"))]
+    socks_lookup: OnceLock<SocksLookup>,
     injected: Option<Arc<dyn http_client::HttpClient>>,
     proxy: Option<Url>,
     automatic: bool,
@@ -231,6 +237,8 @@ impl BuildState {
 impl Transport {
     fn new(proxy: Option<Url>, automatic: bool) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(any(test, feature = "test-support"))]
+            socks_lookup: OnceLock::new(),
             injected: None,
             proxy,
             automatic,
@@ -326,12 +334,22 @@ impl Transport {
                 .await
                 .map_err(|_| warn_failure("HTTP request failed"));
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let lookup = self.socks_lookup.get().cloned();
         let proxy = self.proxy.clone();
         let automatic = self.automatic;
         let user_agent = user_agent.clone();
         let client = self
             .client(timeout, started, move |connect_deadline| {
-                build_client(proxy, automatic, user_agent, connect_deadline).map(Arc::new)
+                build_client(
+                    proxy,
+                    automatic,
+                    user_agent,
+                    connect_deadline,
+                    #[cfg(any(test, feature = "test-support"))]
+                    lookup,
+                )
+                .map(Arc::new)
             })
             .await?;
         if let Some(timeout) = timeout {
@@ -404,6 +422,21 @@ impl HttpClient {
             .write()
             .unwrap() = Ok(Arc::new(Routes::Single(injected)));
         Ok(client)
+    }
+
+    /// Supplies DNS results for this explicit SOCKS proxy only.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_socks_lookup_for_test(self, lookup: SocksLookup) -> Self {
+        {
+            let routes = self.shared.get().unwrap().transport.read().unwrap();
+            let Routes::Single(transport) = routes.as_ref().unwrap().as_ref() else {
+                panic!("expected an explicit proxy");
+            };
+            assert!(transport.proxy.as_ref().is_some_and(is_socks));
+            assert!(transport.socks_lookup.set(lookup).is_ok());
+        }
+        self
     }
 
     /// Configures a proxy while keeping managed values out of diagnostics.
@@ -545,6 +578,11 @@ pub(crate) struct StreamRoute {
 
 #[allow(dead_code)]
 impl StreamRoute {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn socks_lookup(&self) -> Option<SocksLookup> {
+        self.transport.socks_lookup.get().cloned()
+    }
+
     pub(crate) fn profiles(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
         &self.transport.stream_profiles
     }
@@ -694,7 +732,11 @@ fn bypass_proxy(url: &Url, exclusions: &str) -> bool {
         })
 }
 
-fn resolve_socks_proxy(mut proxy: Url, deadline: Instant) -> Result<Url, &'static str> {
+fn resolve_socks_proxy(
+    mut proxy: Url,
+    deadline: Instant,
+    #[cfg(any(test, feature = "test-support"))] lookup: Option<SocksLookup>,
+) -> Result<Url, &'static str> {
     if !is_socks(&proxy)
         || proxy
             .host_str()
@@ -702,9 +744,13 @@ fn resolve_socks_proxy(mut proxy: Url, deadline: Instant) -> Result<Url, &'stati
     {
         return Ok(proxy);
     }
-    let addresses = proxy
-        .socket_addrs(|| Some(1080))
-        .map_err(|_| "HTTP proxy host could not be resolved")?;
+    let resolve = || proxy.socket_addrs(|| Some(1080));
+    #[cfg(any(test, feature = "test-support"))]
+    let resolve = || match lookup {
+        Some(lookup) => lookup(proxy.host_str().unwrap(), proxy.port().unwrap_or(1080)),
+        None => resolve(),
+    };
+    let addresses = resolve().map_err(|_| "HTTP proxy host could not be resolved")?;
     let mut addresses = addresses.into_iter();
     let address = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -734,6 +780,7 @@ fn build_client(
     automatic: bool,
     user_agent: HeaderValue,
     connect_deadline: Instant,
+    #[cfg(any(test, feature = "test-support"))] lookup: Option<SocksLookup>,
 ) -> Result<ReqwestClient, &'static str> {
     if automatic {
         let agent = std::str::from_utf8(user_agent.as_bytes())
@@ -747,7 +794,14 @@ fn build_client(
         .filter(|proxy| is_socks(proxy))
         .map(|_| connect_deadline);
     let proxy = proxy
-        .map(|proxy| resolve_socks_proxy(proxy, connect_deadline))
+        .map(|proxy| {
+            resolve_socks_proxy(
+                proxy,
+                connect_deadline,
+                #[cfg(any(test, feature = "test-support"))]
+                lookup,
+            )
+        })
         .transpose()?
         .map(explicit_proxy)
         .transpose()?;

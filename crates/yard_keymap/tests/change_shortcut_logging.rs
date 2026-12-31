@@ -27,8 +27,6 @@ const SECRET_DIR_TAG: &str = "yard-shortcut-secret-dir";
 const SECRET_FILE_NAME: &str = "secret-keymap-file.json";
 const SECRET_BROKEN_NAME: &str = "secret-broken-file.json";
 const SECRET_OBJECT_NAME: &str = "secret-object-file.json";
-const SECRET_LINK_NAME: &str = "secret-link-file.json";
-const SECRET_TARGET_NAME: &str = "private-target-keys.json";
 const SECRET_NOTE: &str = "private-note-marker";
 const SECRET_BROKEN_CONTENT: &str = "not-json-secret-content";
 const SECRET_OBJECT_CONTENT: &str =
@@ -587,6 +585,9 @@ fn change_shortcut_logs_every_contract_line_without_paths_or_content(cx: &mut Te
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
+
+        const SECRET_LINK_NAME: &str = "secret-link-file.json";
+        const SECRET_TARGET_NAME: &str = "private-target-keys.json";
 
         let target = temp.path().join(SECRET_TARGET_NAME);
         let target_str = target.to_str().unwrap().to_owned();

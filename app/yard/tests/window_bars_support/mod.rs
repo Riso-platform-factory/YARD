@@ -166,7 +166,10 @@ pub fn bar_items(cx: &mut App, ext: &Extension) {
         (Side::Center, "probe-title-center", "probe-status-center"),
         (Side::Right, "probe-title-right", "probe-status-right"),
     ] {
-        text_item(cx, ext, title, Bar::Title(side), title);
+        // A joined 16 rem segment on Windows also holds 108 px of caption buttons,
+        // two view icons and the toggle. The clipping cases supply their own long labels.
+        let label = if side == Side::Right { "R" } else { title };
+        text_item(cx, ext, title, Bar::Title(side), label);
         text_item(cx, ext, status, Bar::Status(side), status);
     }
 }

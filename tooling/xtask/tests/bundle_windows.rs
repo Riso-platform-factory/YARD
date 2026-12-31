@@ -667,7 +667,7 @@ fn windows_own_tools_are_required() {
     for (missing, unset) in [("tar.exe", false), ("certutil.exe", false), ("", true)] {
         let temp = tempdir();
         let mut host = host(temp.path());
-        let system32 = temp.path().join("Windows/System32");
+        let system32 = temp.path().join("Windows").join("System32");
         if unset {
             host.system_root = None;
         } else {

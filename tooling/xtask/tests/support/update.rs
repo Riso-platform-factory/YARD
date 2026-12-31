@@ -585,6 +585,8 @@ pub struct UpdateFixture {
 }
 
 pub fn write_yard_v1_files(yard: &Path) {
+    // Keep the checked-out file bytes identical to the fixture on every host.
+    write_file(&yard.join(".gitattributes"), "* text eol=lf\n");
     write_file(&yard.join("Cargo.toml"), YARD_V1_ROOT_MANIFEST);
     write_file(
         &yard.join("app/yard/Cargo.toml"),

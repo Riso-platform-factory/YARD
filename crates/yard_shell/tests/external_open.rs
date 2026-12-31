@@ -1174,24 +1174,26 @@ fn external_open_recorder_preserves_order_kinds_normalized_paths_and_drains(
     );
     assert_eq!(cx.read(|cx| ext.reveal_path(&folder, cx)), Ok(()));
 
-    let mut expected = vec![
-        ExternalOpenCall::Reveal(expected_reveal(&first)),
-        ExternalOpenCall::Open(expected_canonical(&folder)),
-        ExternalOpenCall::Open(expected_canonical(&first)),
-        ExternalOpenCall::Reveal(expected_reveal(&folder)),
-    ];
-
     #[cfg(unix)]
-    {
+    let alias = {
         use std::os::unix::fs::symlink;
         let alias = dir.path().join("second-link.txt");
         symlink(&second, &alias).unwrap();
         assert_eq!(cx.read(|cx| ext.open_path(&alias, cx)), Ok(()));
         assert_eq!(cx.read(|cx| ext.reveal_path(&alias, cx)), Ok(()));
-        expected.push(ExternalOpenCall::Open(expected_canonical(&second)));
-        expected.push(ExternalOpenCall::Reveal(expected_reveal(&alias)));
-    }
+        alias
+    };
 
+    let expected = vec![
+        ExternalOpenCall::Reveal(expected_reveal(&first)),
+        ExternalOpenCall::Open(expected_canonical(&folder)),
+        ExternalOpenCall::Open(expected_canonical(&first)),
+        ExternalOpenCall::Reveal(expected_reveal(&folder)),
+        #[cfg(unix)]
+        ExternalOpenCall::Open(expected_canonical(&second)),
+        #[cfg(unix)]
+        ExternalOpenCall::Reveal(expected_reveal(&alias)),
+    ];
     assert_eq!(cx.read(take_external_open_calls), expected);
     assert_eq!(cx.read(take_external_open_calls), Vec::new());
 

@@ -413,6 +413,7 @@ impl OpenDeadline {
 async fn resolve_socks_proxy(
     mut proxy: Url,
     deadline: &OpenDeadline,
+    #[cfg(any(test, feature = "test-support"))] resolver: Option<crate::client::SocksLookup>,
 ) -> Result<Url, WebSocketError> {
     let host = proxy.host_str().expect("validated proxy has a host");
     if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
@@ -424,7 +425,13 @@ async fn resolve_socks_proxy(
     // Dropping the task set aborts a queued lookup. Only a system lookup already
     // executing can outlive the open, and it never dials anything.
     let mut lookup = JoinSet::new();
-    lookup.spawn_blocking(move || (host.as_str(), port).to_socket_addrs());
+    lookup.spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(resolve) = resolver {
+            return resolve(&host, port).map(Vec::into_iter);
+        }
+        (host.as_str(), port).to_socket_addrs()
+    });
     let mut addresses = lookup
         .join_next()
         .await
@@ -510,7 +517,15 @@ async fn streaming_client(
 
     if socks {
         let proxy = route.proxy.take().expect("SOCKS route has a proxy");
-        route.proxy = Some(resolve_socks_proxy(proxy, deadline).await?);
+        route.proxy = Some(
+            resolve_socks_proxy(
+                proxy,
+                deadline,
+                #[cfg(any(test, feature = "test-support"))]
+                route.socks_lookup(),
+            )
+            .await?,
+        );
     }
     // Initialize the process-wide verifier once. A SOCKS address or fixture
     // trust root belongs to this open and is only used after shared setup.

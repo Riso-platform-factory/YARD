@@ -9523,6 +9523,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "yard_http",
  "yard_settings",
  "zed-reqwest",
 ]

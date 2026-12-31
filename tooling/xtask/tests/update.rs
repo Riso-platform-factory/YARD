@@ -56,7 +56,10 @@ fn updates_to_newer_yard_commit() {
     let expected_branch = fixture.expected_branch();
 
     let mut runner = UpdateRunner::new();
-    let outcome = update(&fixture.dev, &args_for(&fixture), &mut runner).unwrap();
+    // Exercise a verbatim working directory on Windows independently of the
+    // normal local path passed as a Git remote.
+    let root = fixture.dev.canonicalize().unwrap();
+    let outcome = update(&root, &args_for(&fixture), &mut runner).unwrap();
 
     match outcome {
         Updated::Done {
@@ -709,7 +712,10 @@ fn refuses_unrelated_history() {
     let fixture = UpdateFixture::standard();
     let unrelated = fixture.dev.with_file_name("unrelated");
     git_init(&unrelated);
-    let prefix = format!("--prefix={}/", unrelated.display());
+    let prefix = format!(
+        "--prefix={}/",
+        unrelated.to_string_lossy().replace('\\', "/")
+    );
     git(&fixture.dev, &["checkout-index", "--all", &prefix]);
     git_commit_all(&unrelated, "independent workspace");
     let before = RepoState::capture(&unrelated);

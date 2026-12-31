@@ -12,9 +12,11 @@ use std::{
 use yard_app::{Bars, Meet, SideBar};
 use yard_shell::{Extension, Shell, node_bounds, side_bar_state};
 
+type WindowCheck = fn(&mut Window, &mut App);
+
 thread_local! {
     static RESULT: Cell<Option<std::thread::Result<()>>> = const { Cell::new(None) };
-    static CHECK: Cell<Option<fn(&mut Window, &mut App)>> = const { Cell::new(None) };
+    static CHECK: Cell<Option<WindowCheck>> = const { Cell::new(None) };
     static NARROW: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -434,11 +436,11 @@ fn double_click_blank(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn run_native(narrow: bool, check: fn(&mut Window, &mut App)) {
+fn run_native(narrow: bool, check: WindowCheck) {
     run_native_probe(narrow, Some(check));
 }
 
-fn run_native_probe(narrow: bool, check: Option<fn(&mut Window, &mut App)>) {
+fn run_native_probe(narrow: bool, check: Option<WindowCheck>) {
     CHECK.set(check);
     NARROW.set(narrow);
     let mut bars = Bars::default()

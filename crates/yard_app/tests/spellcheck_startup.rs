@@ -238,6 +238,8 @@ mod scenarios {
             "macos"
         } else if cfg!(target_os = "windows") {
             "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
         } else {
             "unsupported"
         }
@@ -342,10 +344,14 @@ mod scenarios {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .expect("discovery task must complete");
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert!(
                 result.is_ok(),
-                "ordinary main-thread startup must initialize the native spell checker (macOS AppKit NSSpellChecker / Windows ISpellChecker), got {result:?}"
+                "ordinary main-thread startup must initialize the native spell checker (macOS AppKit NSSpellChecker / Windows ISpellChecker / Linux Hunspell), got {result:?}"
             );
         } else {
             assert_eq!(result, Err(SpellcheckUnavailable::UnsupportedSystem));
@@ -525,7 +531,11 @@ mod scenarios {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .expect("discovery task must complete");
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert!(
                 result.is_ok(),
                 "ordinary main-thread startup must initialize the native spell checker even when SpellcheckBackend::system() was preinstalled, got {result:?}"

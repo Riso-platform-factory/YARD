@@ -1,3 +1,5 @@
+/Cargo.lock text eol=lf
+examples/**/storyboard.toml text eol=lf
 crates/yard_ui/assets/icons/*.svg -text
 crates/yard_ui/assets/lucide/* text eol=lf
 crates/yard_ui/assets/fonts/lilex/OFL.txt -text

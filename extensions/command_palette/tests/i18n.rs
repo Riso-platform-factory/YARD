@@ -517,7 +517,7 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
             })
             .collect()
     });
-    let mut required = vec![
+    let required = vec![
         "yard::NewWindow",
         "yard::CloseWindow",
         "yard::Minimize",
@@ -538,9 +538,13 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         "text_input::Paste",
         "yard::Undo",
         "yard::Redo",
+        #[cfg(target_os = "macos")]
+        "yard::HideApp",
+        #[cfg(target_os = "macos")]
+        "yard::HideOthers",
+        #[cfg(target_os = "macos")]
+        "yard::ShowAll",
     ];
-    #[cfg(target_os = "macos")]
-    required.extend(["yard::HideApp", "yard::HideOthers", "yard::ShowAll"]);
 
     for required in required {
         assert!(
@@ -583,7 +587,7 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
 
 #[test]
 fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
-    let mut expected_actions: Vec<(&str, Vec<String>, Vec<String>)> = vec![
+    let expected_actions: Vec<(&str, Vec<String>, Vec<String>)> = vec![
         (
             "yard::Minimize",
             load_catalog_pair(&["yard: minimize", "yard: minimize window"]).0,
@@ -621,24 +625,30 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
             load_catalog_pair(&["text input: select all"]).0,
             load_catalog_pair(&["text input: select all"]).1,
         ),
+        #[cfg(target_os = "macos")]
+        {
+            let (en, vi) = load_catalog_pair(&["yard: hide app", "yard: hide application"]);
+            ("yard::HideApp", en, vi)
+        },
+        #[cfg(target_os = "macos")]
+        {
+            let (en, vi) = load_catalog_pair(&[
+                "yard: hide others",
+                "yard: hide other apps",
+                "yard: hide other applications",
+            ]);
+            ("yard::HideOthers", en, vi)
+        },
+        #[cfg(target_os = "macos")]
+        {
+            let (en, vi) = load_catalog_pair(&[
+                "yard: show all",
+                "yard: show all apps",
+                "yard: show all windows",
+            ]);
+            ("yard::ShowAll", en, vi)
+        },
     ];
-    #[cfg(target_os = "macos")]
-    {
-        let (en_hide, vi_hide) = load_catalog_pair(&["yard: hide app", "yard: hide application"]);
-        let (en_hide_others, vi_hide_others) = load_catalog_pair(&[
-            "yard: hide others",
-            "yard: hide other apps",
-            "yard: hide other applications",
-        ]);
-        let (en_show_all, vi_show_all) = load_catalog_pair(&[
-            "yard: show all",
-            "yard: show all apps",
-            "yard: show all windows",
-        ]);
-        expected_actions.push(("yard::HideApp", en_hide, vi_hide));
-        expected_actions.push(("yard::HideOthers", en_hide_others, vi_hide_others));
-        expected_actions.push(("yard::ShowAll", en_show_all, vi_show_all));
-    }
 
     let recorder = RecordingTextSystem::default();
     let mut cx = TestAppContext::build_with_text_system(

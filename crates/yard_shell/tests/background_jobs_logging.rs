@@ -421,13 +421,15 @@ fn panicking_unobserved_result_is_warned_and_preserves_success_and_capacity(
             }
 
             trace.assert_no_errors();
+            let records = trace.records();
             assert_eq!(
-                trace
-                    .records()
+                records
                     .iter()
-                    .filter(|record| record.level == log::Level::Warn)
+                    .filter(|record| record.level == log::Level::Warn
+                        && record.target == "yard_shell::background_jobs")
                     .count(),
-                2
+                2,
+                "{records:#?}"
             );
             let logs = format!(
                 "{:?} {:?} {:?}",

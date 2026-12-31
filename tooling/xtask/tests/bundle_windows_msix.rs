@@ -1303,7 +1303,12 @@ fn pinned_schema_adapted_patterns_match_upstream_restrictions_with_xmllint() {
     };
 
     let temp = tempdir();
-    let types_schema = schema_dir().join("AppxManifestTypes.xsd");
+    let types_schema = "AppxManifestTypes.xsd";
+    std::fs::copy(
+        schema_dir().join(types_schema),
+        temp.path().join(types_schema),
+    )
+    .unwrap();
     let long_resource = format!("ms-resource:{}", "a".repeat(257));
 
     // Positive and negative cases for every adapted simpleType pattern in
@@ -1405,7 +1410,7 @@ fn pinned_schema_adapted_patterns_match_upstream_restrictions_with_xmllint() {
                  schemaLocation=\"{}\"/>\
                  <xs:element name=\"p\" type=\"t:{type_name}\"/>\
                  </xs:schema>",
-                types_schema.display()
+                types_schema
             ),
         )
         .unwrap();

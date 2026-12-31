@@ -425,10 +425,10 @@ impl Drop for Fonts<'_> {
     fn drop(&mut self) {
         for handle in self.handles.drain(..) {
             // SAFETY: handles contains only owned successful font registrations; none is removed twice.
-            if unsafe { RemoveFontMemResourceEx(handle) }.as_bool() {
-                if let Some(hooks) = self.hooks {
-                    hooks.font_resource(handle.0 as isize, false);
-                }
+            if unsafe { RemoveFontMemResourceEx(handle) }.as_bool()
+                && let Some(hooks) = self.hooks
+            {
+                hooks.font_resource(handle.0 as isize, false);
             }
         }
     }
@@ -504,7 +504,7 @@ unsafe fn draw(
                     run.font.as_ptr().cast(),
                     run.font.len() as u32,
                     None,
-                    &mut count,
+                    &raw mut count,
                 )
             };
             if handle.is_invalid() {

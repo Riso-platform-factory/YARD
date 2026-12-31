@@ -32,7 +32,11 @@ pub fn tempdir() -> TempDir {
     ));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
-    TempDir(path.canonicalize().unwrap())
+    // Windows canonicalization prepends a verbatim prefix that Git and xmllint
+    // interpret as part of the filename. temp_dir already gives an absolute path.
+    #[cfg(not(windows))]
+    let path = path.canonicalize().unwrap();
+    TempDir(path)
 }
 
 /// A config under test of `yard_build_config`.

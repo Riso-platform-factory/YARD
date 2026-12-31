@@ -59,7 +59,7 @@ impl Server {
         })));
         let worker = thread::Builder::new().name("images-tour".into()).spawn({
             let listener = listener.clone();
-            move || thread::scope(|scope| run(scope, &listener, address))
+            move || run(&listener, address)
         })?;
         tracing::debug!(%address, "images-tour-server-listening");
 
@@ -159,11 +159,7 @@ impl Drop for Server {
     }
 }
 
-fn run<'scope>(
-    scope: &'scope thread::Scope<'scope, '_>,
-    state: &Mutex<Option<Listener>>,
-    address: SocketAddr,
-) {
+fn run(state: &Mutex<Option<Listener>>, address: SocketAddr) {
     loop {
         let accepted = {
             let mut state = state.lock().unwrap();
@@ -179,9 +175,11 @@ fn run<'scope>(
         };
         match accepted {
             Ok(socket) => {
+                // A pending Winsock read can outlive shutdown. The UI joins only
+                // the accept loop; each request owns its socket and I/O deadline.
                 if let Err(error) = thread::Builder::new()
                     .name("images-tour-request".into())
-                    .spawn_scoped(scope, move || serve_request(&socket, address))
+                    .spawn(move || serve_request(&socket, address))
                 {
                     log::warn!("Images tour could not start a request thread: {error}");
                 }
@@ -259,6 +257,7 @@ fn serve(mut socket: &TcpStream, address: SocketAddr) -> io::Result<()> {
             }
             return Ok(());
         }
+        log::trace!("images-tour-awaiting-headers");
     }
     // Close the connection once the header limit has been reached.
     Ok(())

@@ -1406,10 +1406,11 @@ fn assert_vendor_tar_matches_tree(
             normalized, expected.rel_path,
             "{label}: file path/order mismatch in vendor.tar"
         );
-        #[cfg(unix)]
-        let expected_mode = if expected.executable { 0o755 } else { 0o644 };
-        #[cfg(not(unix))]
-        let expected_mode = 0o644;
+        let expected_mode = if cfg!(unix) && expected.executable {
+            0o755
+        } else {
+            0o644
+        };
         assert_eq!(
             entry.mode, expected_mode,
             "{label}: file {} mode must be {:04o}, got {:04o}",
@@ -3867,6 +3868,7 @@ fn init_temp_git_repo(dir: &Path, lock_contents: &str) -> String {
         "[workspace]\nresolver = \"2\"\nmembers = [\"app/yard\"]\ndefault-members = [\"app/yard\"]\n",
     )
     .unwrap();
+    std::fs::write(dir.join(".gitattributes"), "/Cargo.lock text eol=lf\n").unwrap();
     std::fs::write(dir.join("Cargo.lock"), lock_contents).unwrap();
     std::fs::write(
         dir.join("app/yard/Cargo.toml"),
@@ -4185,7 +4187,10 @@ fn dirty_cargo_lock_or_manifest_is_refused_before_writing_anything() {
     .expect_err("tracked modification in selected package directory must be refused");
     assert!(failure.is_refusal(), "{failure:?}");
     assert!(
-        failure.reason.contains("app/yard") || failure.reason.contains("main.rs"),
+        failure
+            .reason
+            .contains(&Path::new("app").join("yard").display().to_string())
+            || failure.reason.contains("main.rs"),
         "dirty package refusal must name what differs: {failure}"
     );
     assert!(!runner.ran_cargo_vendor());
@@ -4233,7 +4238,10 @@ fn untracked_file_in_package_directory_is_refused_before_writing_anything() {
         "untracked package file must be a refusal, got {failure:?}"
     );
     assert!(
-        failure.reason.contains("app/yard") || failure.reason.contains("untracked_helper.rs"),
+        failure
+            .reason
+            .contains(&Path::new("app").join("yard").display().to_string())
+            || failure.reason.contains("untracked_helper.rs"),
         "untracked package file refusal must name what differs: {failure}"
     );
     assert!(
@@ -4256,7 +4264,10 @@ fn untracked_file_in_package_directory_is_refused_before_writing_anything() {
     .expect_err("untracked file in package dir must be refused with existing --out");
     assert!(failure.is_refusal(), "{failure:?}");
     assert!(
-        failure.reason.contains("app/yard") || failure.reason.contains("untracked_helper.rs"),
+        failure
+            .reason
+            .contains(&Path::new("app").join("yard").display().to_string())
+            || failure.reason.contains("untracked_helper.rs"),
         "{failure}"
     );
     assert_eq!(dir_snapshot(&existing_out), before);

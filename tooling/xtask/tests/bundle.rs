@@ -229,7 +229,7 @@ fn each_config_lays_out_its_bundle() {
         );
         assert_eq!(runner.commands[15].args[1], "-o");
         assert!(
-            runner.commands[15].args[2].ends_with(&format!("/{name}.app.dSYM")),
+            Path::new(&runner.commands[15].args[2]).ends_with(format!("{name}.app.dSYM")),
             "{folder}: dsymutil writes <staging>/<Name>.app.dSYM: {:?}",
             runner.commands[15].args
         );
@@ -912,6 +912,7 @@ rank = "alternate"
     assert_eq!(plist.get("UTExportedTypeDeclarations"), None);
 }
 
+#[cfg(unix)]
 fn contains_dsym(root: &Path) -> bool {
     if !root.is_dir() {
         return false;
@@ -930,6 +931,28 @@ fn contains_dsym(root: &Path) -> bool {
     false
 }
 
+#[cfg(windows)]
+#[test]
+fn dmg_refuses_to_publish_without_the_applications_symlink() {
+    let temp = tempdir();
+    let config = config_in(temp.path(), "Lab", "0.3.0", "test.yard.dsym", "yarddsym");
+    let text = std::fs::read_to_string(&config).unwrap() + "[release.macos]\ndmg = true\n";
+    std::fs::write(&config, text).unwrap();
+    let out = temp.path().join("out");
+    let mut runner = FakeRunner::new(temp.path());
+    let failure = bundle_macos(
+        &options(&config, &out),
+        &xtask::Secrets::default(),
+        &xtask::Interrupt::default(),
+        &mut runner,
+    )
+    .unwrap_err();
+    assert_eq!(failure.step, "dmg");
+    assert!(failure.reason.contains("symbolic links need a Unix system"));
+    assert!(entries(&out).is_empty());
+}
+
+#[cfg(unix)]
 #[test]
 fn dsym_runs_after_plutil_before_sign_and_stays_out_of_app_zip_and_dmg() {
     let temp = tempdir();

@@ -1481,7 +1481,10 @@ fn manifest_differences(
 
 fn developer_app_root(root: &Path, member: &Path) -> bool {
     member.components().count() == 2
-        && member.to_str().is_some_and(app_member)
+        && member.to_str().is_some_and(|path| {
+            // Glob expansion joins native paths. Cargo member patterns use slash separators.
+            app_member(&path.replace(std::path::MAIN_SEPARATOR, "/"))
+        })
         && root.join(member).join("Cargo.toml").is_file()
 }
 

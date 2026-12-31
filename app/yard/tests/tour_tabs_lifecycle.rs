@@ -2,7 +2,9 @@
 mod tour_tabs_support;
 mod window_bars_support;
 use gpui::TestAppContext;
-use std::{collections::BTreeSet, time::Duration};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::collections::BTreeSet;
+use std::time::Duration;
 use tour_tabs_support::*;
 use yard_shell::Extension;
 use yard_test::{TestApp, capture_trace};

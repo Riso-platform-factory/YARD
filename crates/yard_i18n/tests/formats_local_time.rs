@@ -4,7 +4,7 @@
 //! This file holds a single test so `TZ` can be set before any thread or `chrono::Local`
 //! lookup reads the process environment.
 
-use chrono::{NaiveDate, NaiveTime, Timelike};
+use chrono::{NaiveDate, NaiveTime};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yard_i18n::{
     DateLength, TimeLength, format_date_time_for, format_time_for, to_local_date_time,
@@ -49,6 +49,8 @@ fn local_time_respects_dst_winter_and_summer_offsets_and_converts_leap_seconds()
 
     #[cfg(unix)]
     {
+        use chrono::Timelike;
+
         // Europe/Berlin is CET (UTC+01:00) in January and CEST (UTC+02:00) in July.
         assert_eq!(
             winter_local.date(),

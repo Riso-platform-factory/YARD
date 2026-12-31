@@ -83,6 +83,11 @@ fn write_msix_config(folder: &Path, name: &str, version: &str) -> PathBuf {
     path
 }
 
+fn sorted<const N: usize>(mut names: [String; N]) -> [String; N] {
+    names.sort();
+    names
+}
+
 fn entries(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .unwrap()
@@ -197,11 +202,11 @@ fn inno_publishes_pdb_under_its_original_name_and_excludes_it_from_payload_and_z
     let symbols_dir = out.join(format!("Lab Notes Pro-0.2.0-windows-{arch}-symbols"));
     assert_eq!(
         entries(&out),
-        [
+        sorted([
             format!("Lab Notes Pro-0.2.0-{arch}-setup.exe"),
             format!("Lab Notes Pro-0.2.0-windows-{arch}-symbols"),
             format!("Lab Notes Pro-0.2.0-windows-{arch}.zip"),
-        ],
+        ]),
         "symbols folder must be published alongside setup and zip"
     );
     assert_eq!(
@@ -342,10 +347,10 @@ fn inno_without_pdb_succeeds_and_publishes_no_symbols_folder() {
     assert_eq!(bundled.symbols, None);
     assert_eq!(
         entries(&out),
-        [
+        sorted([
             format!("Lab-0.1.0-{arch}-setup.exe"),
             format!("Lab-0.1.0-windows-{arch}.zip"),
-        ],
+        ]),
         "no symbols folder when Cargo reports no PDB"
     );
 }
@@ -575,10 +580,10 @@ fn inno_without_pdb_removes_stale_symbols_folder_and_restores_on_failure() {
         assert!(!stale.exists(), "stale symbols folder must be removed");
         assert_eq!(
             entries(&out),
-            [
+            sorted([
                 format!("Lab-0.1.0-{arch}-setup.exe"),
                 format!("Lab-0.1.0-windows-{arch}.zip"),
-            ]
+            ])
         );
     }
 

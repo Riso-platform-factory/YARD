@@ -53,6 +53,8 @@ struct WindowBar {
     focus: Option<FocusHandle>,
     entered: Option<Entered>,
     mouse_exited: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_hover: Option<bool>,
     alt_tap: bool,
     activation_alt: bool,
     tap_modifiers: Modifiers,
@@ -246,6 +248,14 @@ pub fn set_menu_bar_always_underline(cx: &mut App, enabled: bool) {
 #[doc(hidden)]
 pub fn set_menu_bar_system_always_underline(cx: &mut App, enabled: bool) {
     cx.set_global(SimulatedKeyboardCues(enabled));
+}
+
+/// GPUI's test window stores the native hover callback but cannot dispatch it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn simulate_window_hover(window: &mut Window, cx: &mut App, hovered: bool) {
+    let id = window.window_handle().window_id();
+    state(cx).windows.entry(id).or_default().simulated_hover = Some(hovered);
+    window.refresh();
 }
 
 /// Overrides the host policy for testing and review.
@@ -523,8 +533,13 @@ fn button_element(
     // GPUI retains the last hit test after MouseExited, so gate its hover callback until reentry.
     let mouse_exited = window_bar(window, cx).is_some_and(|bar| bar.mouse_exited);
     // GPUI's platform hover-status callback refreshes the window, including on Windows mouse leave.
+    let window_hovered = window.is_window_hovered();
+    #[cfg(any(test, feature = "test-support"))]
+    let window_hovered = window_bar(window, cx)
+        .and_then(|bar| bar.simulated_hover)
+        .unwrap_or(window_hovered);
     let hovered = button.hovered.get()
-        && window.is_window_hovered()
+        && window_hovered
         && !mouse_exited
         && !window.last_input_was_keyboard();
     let hover_state = button.hovered.clone();

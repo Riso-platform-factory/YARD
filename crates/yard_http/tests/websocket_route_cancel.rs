@@ -2,7 +2,8 @@
 //! or connect is pending) opens no connection afterwards, and the open deadline covers
 //! slow SOCKS route setup.
 //!
-//! Alone in its binary so any abandoned slow OS DNS lookup terminates cleanly on exit.
+#[path = "support/socks.rs"]
+mod socks;
 
 #[path = "support/websocket.rs"]
 #[allow(dead_code)]
@@ -11,7 +12,7 @@ mod support;
 use std::{
     future::Future,
     io::{ErrorKind, Read},
-    net::{IpAddr, SocketAddr, TcpListener},
+    net::{SocketAddr, TcpListener},
     pin::Pin,
     sync::{
         Arc,
@@ -25,7 +26,7 @@ use std::{
 use support::block_on;
 use yard_http::{
     EventStreamOptions, HttpClient, NetworkSettings, WebSocketClock, WebSocketError,
-    WebSocketOptions, http_client::Url,
+    WebSocketOptions,
 };
 
 struct ThreadWaker(thread::Thread);
@@ -54,45 +55,6 @@ impl WebSocketClock for LookupClock {
     }
 }
 
-fn bind_all_localhost_listeners() -> (u16, Vec<TcpListener>) {
-    let resolved = Url::parse("socks5://localhost:0")
-        .unwrap()
-        .socket_addrs(|| Some(1080))
-        .expect("localhost must resolve");
-    let mut ips: Vec<IpAddr> = Vec::new();
-    for addr in resolved {
-        if !ips.contains(&addr.ip()) {
-            ips.push(addr.ip());
-        }
-    }
-    assert!(!ips.is_empty(), "localhost resolved to no addresses");
-
-    for _ in 0..16 {
-        let first = TcpListener::bind(SocketAddr::new(ips[0], 0)).unwrap();
-        let port = first.local_addr().unwrap().port();
-        first.set_nonblocking(true).unwrap();
-
-        let mut listeners = vec![first];
-        let mut all_bound = true;
-        for &ip in &ips[1..] {
-            match TcpListener::bind(SocketAddr::new(ip, port)) {
-                Ok(listener) => {
-                    listener.set_nonblocking(true).unwrap();
-                    listeners.push(listener);
-                }
-                Err(_) => {
-                    all_bound = false;
-                    break;
-                }
-            }
-        }
-        if all_bound {
-            return (port, listeners);
-        }
-    }
-    panic!("could not bind a shared port across all resolved localhost addresses");
-}
-
 fn assert_no_accept_for(listeners: &[&TcpListener], duration: Duration, label: &str) {
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline {
@@ -112,52 +74,36 @@ fn assert_no_accept_for(listeners: &[&TcpListener], duration: Duration, label: &
     }
 }
 
-fn assert_drop_during_localhost_lookup<F: Future>(
+fn assert_drop_during_lookup<F: Future>(
     scheme: &str,
     origin: &TcpListener,
     open: impl Fn(HttpClient, SocketAddr, Arc<dyn WebSocketClock>) -> F,
 ) {
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut cx = Context::from_waker(&waker);
-    let mut pending_lookups = Vec::new();
-
-    for _ in 0..100 {
-        let (socks_port, socks_listeners) = bind_all_localhost_listeners();
-        let client = HttpClient::new(
-            "StreamRouteCancelLookup/1.0",
-            &NetworkSettings {
-                proxy: Some(format!("{scheme}://localhost:{socks_port}")),
-            },
-        )
-        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for _ in 0..5 {
+        let (client, lookup) = socks::pending_lookup(scheme);
         let clock = Arc::new(LookupClock {
             polling_thread: thread::current().id(),
             timers: AtomicUsize::new(0),
         });
-        let lookup_pending = {
+        {
             let mut future =
                 std::pin::pin!(open(client, origin.local_addr().unwrap(), clock.clone()));
             assert!(future.as_mut().poll(&mut cx).is_pending());
-            // One timer is the open deadline. A second timer means this poll passed DNS and
-            // reached the socket probe, so its connection could already be queued for accept.
-            clock.timers.load(Ordering::Relaxed) == 1
-        };
-        if lookup_pending {
-            pending_lookups.push(socks_listeners);
-            if pending_lookups.len() == 5 {
-                break;
-            }
+            lookup.wait();
+            assert_eq!(
+                clock.timers.load(Ordering::Relaxed),
+                1,
+                "only the open deadline"
+            );
         }
+        lookup.finish(vec![listener.local_addr().unwrap()]);
     }
-
-    assert_eq!(
-        pending_lookups.len(),
-        5,
-        "expected five pending DNS lookups"
-    );
-    let watched: Vec<_> = pending_lookups.iter().flatten().chain([origin]).collect();
     assert_no_accept_for(
-        &watched,
+        &[&listener, origin],
         Duration::from_millis(400),
         "dropped SOCKS hostname lookup",
     );
@@ -167,7 +113,7 @@ fn assert_drop_during_localhost_lookup<F: Future>(
 fn dropping_open_during_socks_hostname_lookup_opens_no_connection_afterwards() {
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     origin.set_nonblocking(true).unwrap();
-    assert_drop_during_localhost_lookup("socks5", &origin, |client, addr, clock| async move {
+    assert_drop_during_lookup("socks5", &origin, |client, addr, clock| async move {
         client
             .upgrade_websocket(
                 WebSocketOptions::new(format!("wss://{addr}/cancel-lookup"))
@@ -186,25 +132,18 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut cx = Context::from_waker(&waker);
 
-    // 1. Dropping while a slow `.local` SOCKS hostname lookup is pending returns immediately
+    // 1. Dropping while a slow SOCKS hostname lookup is pending returns immediately
     //    and never dials origin.
-    let pid = std::process::id();
-    let slow_socks = format!("socks5://yard-ws-cancel-{pid}-a.local:1080");
-    let slow_client = HttpClient::new(
-        "WsRouteCancelSlowDns/1.0",
-        &NetworkSettings {
-            proxy: Some(slow_socks),
-        },
-    )
-    .unwrap();
+    let (slow_client, lookup) = socks::pending_lookup("socks5");
     let drop_started = {
         let mut fut = std::pin::pin!(slow_client.upgrade_websocket(WebSocketOptions::new(
             format!("wss://{origin_addr}/slow-dns-cancel")
         )));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
-        thread::sleep(Duration::from_millis(50));
+        lookup.wait();
         Instant::now()
     };
+    lookup.finish(Vec::new());
     assert!(
         drop_started.elapsed() < Duration::from_millis(200),
         "dropping a pending slow SOCKS DNS open must return promptly, took {:?}",
@@ -217,13 +156,7 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
     );
 
     // 2. The open deadline covers slow SOCKS route setup and returns `Timeout`, not `Proxy`.
-    let slow_deadline_client = HttpClient::new(
-        "WsRouteDeadlineSlowDns/1.0",
-        &NetworkSettings {
-            proxy: Some(format!("socks5://yard-ws-cancel-{pid}-b.local:1080")),
-        },
-    )
-    .unwrap();
+    let (slow_deadline_client, lookup) = socks::pending_lookup("socks5");
     let started = Instant::now();
     let err = block_on(
         slow_deadline_client.upgrade_websocket(
@@ -234,6 +167,8 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
     .err()
     .expect("slow SOCKS route setup must time out at the open deadline");
     let elapsed = started.elapsed();
+    lookup.wait();
+    lookup.finish(Vec::new());
     assert_eq!(
         err,
         WebSocketError::Timeout,
@@ -342,14 +277,14 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
 }
 
 #[test]
-fn dropping_websocket_and_sse_open_during_socks5h_localhost_lookup_on_non_tokio_executor() {
+fn dropping_websocket_and_sse_open_during_socks5h_hostname_lookup_on_non_tokio_executor() {
     let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_addr = origin_listener.local_addr().unwrap();
     origin_listener.set_nonblocking(true).unwrap();
 
     // Dropping each open on a non-Tokio executor while the SOCKS5h lookup is pending
     // must never dial the proxy or origin.
-    assert_drop_during_localhost_lookup(
+    assert_drop_during_lookup(
         "socks5h",
         &origin_listener,
         |client, addr, clock| async move {
@@ -361,7 +296,7 @@ fn dropping_websocket_and_sse_open_during_socks5h_localhost_lookup_on_non_tokio_
                 .await
         },
     );
-    assert_drop_during_localhost_lookup(
+    assert_drop_during_lookup(
         "socks5h",
         &origin_listener,
         |client, addr, clock| async move {
@@ -373,7 +308,7 @@ fn dropping_websocket_and_sse_open_during_socks5h_localhost_lookup_on_non_tokio_
                 .await
         },
     );
-    assert_drop_during_localhost_lookup(
+    assert_drop_during_lookup(
         "socks5h",
         &origin_listener,
         |client, addr, clock| async move {
@@ -389,24 +324,18 @@ fn dropping_websocket_and_sse_open_during_socks5h_localhost_lookup_on_non_tokio_
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut cx = Context::from_waker(&waker);
 
-    // 2. Dropping an SSE open while a slow `.local` `socks5h://` hostname lookup is pending
+    // 2. Dropping an SSE open while a slow `socks5h://` hostname lookup is pending
     //    on a non-Tokio executor returns promptly and opens no connection to origin.
-    let pid = std::process::id();
-    let slow_sse_client = HttpClient::new(
-        "SseSocks5hCancelSlowDns/1.0",
-        &NetworkSettings {
-            proxy: Some(format!("socks5h://yard-sse-cancel-{pid}.local:1080")),
-        },
-    )
-    .unwrap();
+    let (slow_sse_client, lookup) = socks::pending_lookup("socks5h");
     let drop_started = {
         let mut fut = std::pin::pin!(slow_sse_client.open_event_stream(EventStreamOptions::new(
             format!("https://{origin_addr}/slow-sse-dns-cancel")
         )));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
-        thread::sleep(Duration::from_millis(50));
+        lookup.wait();
         Instant::now()
     };
+    lookup.finish(Vec::new());
     assert!(
         drop_started.elapsed() < Duration::from_millis(200),
         "dropping a pending slow socks5h SSE open must return promptly, took {:?}",

@@ -2135,10 +2135,19 @@ pub fn assert_refused_text(lines: Vec<String>, baseline: &[String], name: &str, 
             .iter()
             .find(|e| e.name == name)
             .unwrap();
+        // With forced colors the caption glyphs are shaped after the page tab.
+        let caption = if cfg!(windows) && name == "windows_forced_colors_tour" {
+            let caption = expected.split_off(expected.len() - 3);
+            assert_eq!(caption, ["\u{e921}", "\u{e922}", "\u{e8bb}"]);
+            caption
+        } else {
+            Vec::new()
+        };
         expected.push(entry.title.to_string());
         if entry.cases.len() > 1 {
             expected.extend(entry.cases.iter().map(|case| case.to_string()));
         }
+        expected.extend(caption);
         expected.push("Unknown or refused tour case".to_string());
     }
     assert_eq!(lines, expected);

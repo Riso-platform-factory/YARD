@@ -200,32 +200,27 @@ fn assert_universal_commands(
     let arm64_exe = runner
         .target_dir
         .join("aarch64-apple-darwin/release")
-        .join(binary)
-        .display()
-        .to_string();
+        .join(binary);
     let x86_64_exe = runner
         .target_dir
         .join("x86_64-apple-darwin/release")
-        .join(binary)
-        .display()
-        .to_string();
+        .join(binary);
 
     let lipo_create = &runner.commands[5];
     assert_eq!(lipo_create.args.len(), 5, "{:?}", lipo_create.args);
     let joined_path = lipo_create.args[4].as_str();
     assert!(!joined_path.is_empty());
-    assert_ne!(joined_path, arm64_exe);
-    assert_ne!(joined_path, x86_64_exe);
+    assert_ne!(Path::new(joined_path), arm64_exe);
+    assert_ne!(Path::new(joined_path), x86_64_exe);
     assert!(
         !Path::new(joined_path).starts_with(&runner.target_dir),
         "lipo -output must lie outside the fake Cargo target folder {:?}: {joined_path}",
         runner.target_dir
     );
-    assert_eq!(
-        lipo_create.args,
-        ["-create", &arm64_exe, &x86_64_exe, "-output", joined_path],
-        "lipo -create joins arm64 then x86_64 into -output <path>"
-    );
+    assert_eq!(lipo_create.args[0], "-create");
+    assert_eq!(Path::new(&lipo_create.args[1]), arm64_exe);
+    assert_eq!(Path::new(&lipo_create.args[2]), x86_64_exe);
+    assert_eq!(lipo_create.args[3], "-output");
 
     let lipo_archs = &runner.commands[6];
     assert_eq!(

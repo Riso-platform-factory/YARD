@@ -7,8 +7,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(unix)]
+use yard_settings::WriteRefusal;
 use yard_settings::{
-    FileResetOutcome, Settings, WriteRefusal, file_problem, get, init, load, register, reset_file,
+    FileResetOutcome, Settings, file_problem, get, init, load, register, reset_file,
 };
 
 struct TempDir(PathBuf);

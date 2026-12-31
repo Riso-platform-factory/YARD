@@ -328,7 +328,7 @@ fn boot_shell_app(
     let handle = app.window();
     cx.update_window(handle.into(), |_, window, cx| {
         window.resize(size(px(1200.), px(800.)));
-        window.refresh();
+        yard_shell::simulate_window_hover(window, cx, true);
         window.draw(cx).clear(cx);
     })
     .unwrap();
@@ -1456,6 +1456,23 @@ fn shell_menu_bar_item_clears_hover_on_mouse_exit(cx: &mut TestAppContext) {
                 .iter()
                 .any(|q| q.has_all_borders()),
             "{palette_name}: hovering File must paint a hover outline before mouse exit"
+        );
+
+        visual.update(|window, cx| yard_shell::simulate_window_hover(window, cx, false));
+        let (after_leave, underlines) = draw_with_underlines(&mut visual);
+        check_menu_item_at_rest(
+            &after_leave,
+            &underlines,
+            file_btn,
+            roles,
+            &format!("{palette_name}: File after platform hover loss"),
+            &mut failures,
+        );
+        visual.update(|window, cx| yard_shell::simulate_window_hover(window, cx, true));
+        assert!(
+            quads_in(&draw(&mut visual), file_btn)
+                .iter()
+                .any(|q| q.has_all_borders())
         );
 
         // Pointer leaves the window: GPUI retains the previous mouse_position,

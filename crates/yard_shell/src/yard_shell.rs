@@ -64,6 +64,8 @@ mod instance;
 pub use instance::*;
 
 mod menu_bar;
+#[cfg(any(test, feature = "test-support"))]
+pub use menu_bar::simulate_window_hover;
 pub use menu_bar::{
     force_menu_bar, menu_bar_a11y_nodes, register_menu_bar, set_menu_bar_always_underline,
     set_menu_bar_system_always_underline,

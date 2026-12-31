@@ -2528,6 +2528,9 @@ fn deb_version_grammar_refuses_invalid_and_accepts_valid_debian_versions() {
             label: "tilde-prerelease",
             version: "1.0~rc1",
         },
+        // A colon cannot appear in a Windows filename. The Windows host refusal
+        // is exercised by bundle_linux_package_refuses_non_linux_host.
+        #[cfg(not(windows))]
         VersionCase {
             label: "epoch-and-revision",
             version: "2:1.0-1",

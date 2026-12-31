@@ -131,6 +131,8 @@ fn has_absolute_path(text: &str) -> bool {
 
 #[gpui::test]
 fn start_hang_monitor_opens_hang_monitor_group_with_debug_thresholds(cx: &mut TestAppContext) {
+    // GPUI waits for the real HangDetection thread to acknowledge its final flush at shutdown.
+    cx.executor().allow_parking();
     let capture = Capture::default();
     let records = capture.records.clone();
     tracing::subscriber::with_default(capture, || {

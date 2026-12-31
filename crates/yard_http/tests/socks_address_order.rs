@@ -1,4 +1,4 @@
-//! A SOCKS proxy at `localhost` prefers the first address returned by the resolver
+//! A SOCKS proxy at `proxy.test` prefers the first address returned by the resolver
 //! and falls back to the second within one request timeout if the first refuses.
 
 use std::{
@@ -15,7 +15,7 @@ use std::{
 };
 use yard_http::{
     HttpClient, NetworkSettings,
-    http_client::{AsyncBody, HttpClient as _, HttpRequestExt as _, Request, StatusCode, Url},
+    http_client::{AsyncBody, HttpClient as _, HttpRequestExt as _, Request, StatusCode},
     read_limited,
 };
 
@@ -247,40 +247,23 @@ fn handle_socks5(mut client: TcpStream, connects: Arc<AtomicUsize>) -> io::Resul
 
 #[test]
 fn socks_proxy_tries_resolved_addresses_in_order() {
-    let mut proxy = Url::parse("socks5://localhost:0").unwrap();
-    let resolved = proxy.socket_addrs(|| Some(1080)).unwrap();
-    if let [only] = resolved.as_slice() {
-        // libtest has no dynamic skip. This binary contains only this test, so exit
-        // before the harness records a pass and write directly to stderr.
-        writeln!(
-            io::stderr().lock(),
-            "SKIP socks_proxy_tries_resolved_addresses_in_order: localhost resolved to only {}",
-            only.ip()
-        )
-        .unwrap();
-        std::process::exit(0);
-    }
-    let [first, second, ..] = resolved.as_slice() else {
-        panic!("localhost resolved to no addresses");
-    };
-    assert_ne!(first, second, "the first two addresses must be distinct");
-
     let origin = OriginServer::start();
-    let second_socks = Socks5Server::start(*second);
-    let port = second_socks.addr.port();
-    let mut first_addr = *first;
-    first_addr.set_port(port);
-    let first_socks = Socks5Server::start(first_addr);
-    proxy.set_port(Some(port)).unwrap();
+    let first_socks = Socks5Server::start("127.0.0.1:0".parse().unwrap());
+    let second_socks = Socks5Server::start("127.0.0.1:0".parse().unwrap());
+    let addresses = [first_socks.addr, second_socks.addr];
 
     let request_through = |path| {
         let client = HttpClient::new(
             "SocksOrderTest/1.0",
             &NetworkSettings {
-                proxy: Some(proxy.to_string()),
+                proxy: Some("socks5://proxy.test:1080".into()),
             },
         )
-        .unwrap();
+        .unwrap()
+        .with_socks_lookup_for_test(Arc::new(move |host, port| {
+            assert_eq!((host, port), ("proxy.test", 1080));
+            Ok(addresses.to_vec())
+        }));
         let request = Request::builder()
             .uri(origin.url(path))
             .timeout(Duration::from_secs(5))
@@ -300,12 +283,12 @@ fn socks_proxy_tries_resolved_addresses_in_order() {
 
     // Close the first listener and use a fresh client so it resolves the proxy again.
     drop(first_socks);
-    assert_eq!(
-        TcpStream::connect_timeout(&first_addr, Duration::from_secs(1))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::ConnectionRefused,
-        "the first address {first_addr} must refuse connections"
+    // Winsock may time out on a closed loopback port instead of refusing immediately.
+    let error = TcpStream::connect_timeout(&addresses[0], Duration::from_secs(1)).unwrap_err();
+    assert!(
+        error.kind() == io::ErrorKind::ConnectionRefused
+            || (cfg!(windows) && error.kind() == io::ErrorKind::TimedOut),
+        "first proxy listener should be closed: {error}"
     );
     request_through("/fallback");
     assert_eq!(second_socks.connects.load(Ordering::SeqCst), 1);

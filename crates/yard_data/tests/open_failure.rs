@@ -14,16 +14,10 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    thread,
-    time::Duration,
 };
 use yard_data::{DataError, Database, rusqlite};
 
 type MigrationSteps = &'static [&'static str];
-
-/// Longer than `DatabaseThread`'s one-second pause between two attempts to reopen a file
-/// that failed transiently. Used only to wait out that backoff, never to wait for requests.
-const REOPEN_PAUSE: Duration = Duration::from_millis(1500);
 
 const A_STEP_1: &str = r#"CREATE TABLE "a.t" (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"#;
 const A_STEP_2: &str = r#"ALTER TABLE "a.t" ADD COLUMN done INTEGER NOT NULL DEFAULT 0"#;
@@ -322,7 +316,11 @@ fn busy_newer_and_a_failed_migration_do_not_report() {
 #[cfg(unix)]
 mod unix_open_failure {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, thread, time::Duration};
+
+    /// Longer than `DatabaseThread`'s one-second pause between two attempts to reopen a file
+    /// that failed transiently. Used only to wait out that backoff, never to wait for requests.
+    const REOPEN_PAUSE: Duration = Duration::from_millis(1500);
 
     /// A path with every permission taken away, restored on drop.
     struct Unreadable {

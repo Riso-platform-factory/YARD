@@ -576,17 +576,12 @@ fn cli_ad_hoc_bundles_permissions_lints_all_files_before_signing_and_cleans_stag
                 signing_calls
             );
             assert_eq!(
-                signing_calls[0].1.args.last().map(String::as_str),
-                Some(
-                    staged_app
-                        .join("Contents/MacOS/Lab-bin")
-                        .to_string_lossy()
-                        .as_ref()
-                )
+                signing_calls[0].1.args.last().map(Path::new),
+                Some(staged_app.join("Contents/MacOS/Lab-bin").as_path())
             );
             assert_eq!(
-                signing_calls[1].1.args.last().map(String::as_str),
-                Some(staged_app.to_string_lossy().as_ref())
+                signing_calls[1].1.args.last().map(Path::new),
+                Some(staged_app.as_path())
             );
         } else {
             assert_eq!(
@@ -596,8 +591,8 @@ fn cli_ad_hoc_bundles_permissions_lints_all_files_before_signing_and_cleans_stag
                 signing_calls
             );
             assert_eq!(
-                signing_calls[0].1.args.last().map(String::as_str),
-                Some(staged_app.to_string_lossy().as_ref())
+                signing_calls[0].1.args.last().map(Path::new),
+                Some(staged_app.as_path())
             );
         }
 
@@ -783,8 +778,7 @@ fn cli_developer_id_signing_uses_generated_entitlements_for_binary_and_app() {
         .iter()
         .find(|(_, cmd, _)| {
             !cmd.args.iter().any(|arg| arg == "--verify")
-                && cmd.args.last().map(String::as_str)
-                    == Some(staged_bin.to_string_lossy().as_ref())
+                && cmd.args.last().map(Path::new) == Some(staged_bin.as_path())
         })
         .expect("Developer ID must sign the binary");
     let app_sign = observed
@@ -792,8 +786,7 @@ fn cli_developer_id_signing_uses_generated_entitlements_for_binary_and_app() {
         .iter()
         .find(|(_, cmd, _)| {
             !cmd.args.iter().any(|arg| arg == "--verify")
-                && cmd.args.last().map(String::as_str)
-                    == Some(staged_app.to_string_lossy().as_ref())
+                && cmd.args.last().map(Path::new) == Some(staged_app.as_path())
         })
         .expect("Developer ID must sign the app bundle");
     assert!(

@@ -3,10 +3,9 @@
 //! Every dictionary is tiny and written at runtime into a test's `TempDir`; no
 //! distribution or LibreOffice dictionary is stored in the repository.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::{fs, path::Path};
 
 /// "vườnn" decomposed (NFD): v, u + horn, o + horn + grave, n, n (11 UTF-8 bytes).
 pub const VUONN_NFD: &str = "vu\u{31B}o\u{31B}\u{300}nn";

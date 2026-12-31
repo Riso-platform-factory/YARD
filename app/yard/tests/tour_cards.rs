@@ -770,11 +770,26 @@ fn verify_typography_and_filled_buttons(spec: TourSpec) {
         .iter()
         .filter(|(size, color)| size == "Small" && color != "Muted")
         .collect();
-    assert!(
-        non_muted_small.is_empty(),
-        "{}: every 12 px (Small) label in the card, including section headings, must use text_muted (TextColor::Muted); non-muted={non_muted_small:?}",
-        spec.name,
-    );
+    // The sample contributes one enabled and one disabled title-bar menu.
+    if spec.name == APP_MENU_BAR_TOUR.name && cfg!(any(target_os = "windows", target_os = "linux"))
+    {
+        for id in ["app-menu-0", "app-menu-1"] {
+            assert!(visual.debug_bounds(id).is_some());
+        }
+        assert_eq!(
+            non_muted_small,
+            [
+                &("Small".into(), "Default".into()),
+                &("Small".into(), "Disabled".into())
+            ]
+        );
+    } else {
+        assert!(
+            non_muted_small.is_empty(),
+            "{}: every 12 px (Small) label in the card, including section headings, must use text_muted (TextColor::Muted); non-muted={non_muted_small:?}",
+            spec.name,
+        );
+    }
     let small_muted_count = card_labels
         .iter()
         .filter(|(size, color)| size == "Small" && color == "Muted")

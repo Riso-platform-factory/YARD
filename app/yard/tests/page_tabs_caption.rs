@@ -2,8 +2,11 @@
 #[path = "window_bars_support/pages.rs"]
 mod pages;
 mod window_bars_support;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use gpui::{AnyWindowHandle, Pixels, TestAppContext, VisualTestContext, point, px};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use pages::*;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use window_bars_support::*;
 
 yard_test::install_before_main!();

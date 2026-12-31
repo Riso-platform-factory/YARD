@@ -236,14 +236,21 @@ fn the_app_then_the_installer_are_signed_with_the_pfx() {
         assert!(!arg.contains(PASSWORD), "{arg}");
         assert!(!arg.contains(pfx.to_str().unwrap()), "{arg}");
     }
-    let signtool_path = temp.path().join("tools/signtool.exe");
-    for (key, value) in [
-        ("XTASK_SIGN_SIGNTOOL", signtool_path.to_str().unwrap()),
+    for (key, path) in [
         (
-            "XTASK_SIGN_POWERSHELL",
-            powershell(temp.path()).to_str().unwrap(),
+            "XTASK_SIGN_SIGNTOOL",
+            temp.path().join("tools/signtool.exe"),
         ),
-        ("XTASK_SIGN_PFX", pfx.to_str().unwrap()),
+        ("XTASK_SIGN_POWERSHELL", powershell(temp.path())),
+        ("XTASK_SIGN_PFX", pfx),
+    ] {
+        assert_eq!(
+            env(iscc, key).flatten().map(Path::new),
+            Some(path.as_path()),
+            "{key} on ISCC"
+        );
+    }
+    for (key, value) in [
         ("XTASK_SIGN_PASSWORD", PASSWORD),
         ("XTASK_SIGN_TIMESTAMP_URL", "http://timestamp.digicert.com"),
         ("XTASK_SIGN_THUMBPRINT", THUMBPRINT),

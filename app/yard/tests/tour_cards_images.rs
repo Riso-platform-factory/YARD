@@ -393,6 +393,30 @@ fn advance(tour: &mut BootedTour, duration: Duration) {
     tour.redraw();
 }
 
+fn remote_diagnostics(trace: &Trace) -> String {
+    let groups: Vec<_> = trace
+        .groups()
+        .into_iter()
+        .filter(|group| {
+            matches!(group.name.as_str(), "image-load" | "http-request")
+                || group.name.starts_with("images-tour")
+        })
+        .collect();
+    let lines: Vec<_> = trace
+        .lines()
+        .into_iter()
+        .filter(|line| {
+            line.message.starts_with("images-tour")
+                || groups.iter().any(|group| line.group == Some(group.id))
+        })
+        .collect();
+    format!(
+        "Warnings: {:?}\nErrors: {:?}\nLines: {lines:#?}\nGroups: {groups:#?}",
+        trace.warnings(),
+        trace.errors()
+    )
+}
+
 #[track_caller]
 fn wait_until(
     tour: &mut BootedTour,
@@ -405,27 +429,15 @@ fn wait_until(
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !ready() {
         if std::time::Instant::now() >= deadline {
-            let groups: Vec<_> = trace
-                .groups()
-                .into_iter()
-                .filter(|group| {
-                    matches!(group.name.as_str(), "image-load" | "http-request")
-                        || group.name.starts_with("images-tour")
-                })
-                .collect();
-            let lines: Vec<_> = trace
-                .lines()
-                .into_iter()
-                .filter(|line| {
-                    line.message.starts_with("images-tour")
-                        || groups.iter().any(|group| line.group == Some(group.id))
-                })
-                .collect();
-            panic!("Timed out waiting for {condition}\nGroups: {groups:#?}\nLines: {lines:#?}");
+            panic!(
+                "Timed out waiting for {condition}\n{}",
+                remote_diagnostics(trace)
+            );
         }
         std::thread::sleep(Duration::from_millis(5));
-        tour.visual().run_until_parked();
-        tour.redraw();
+        // GPUI redraws invalidated views. Forcing a full redraw on every poll
+        // starves the loopback futures on the single-threaded test executor.
+        tour.cx.run_until_parked();
     }
 }
 
@@ -444,6 +456,9 @@ fn remote_uses_loopback_and_reloads_from_cache_even_after_the_server_stops() {
         ];
         let mut tour =
             BootedTour::open_custom(&extensions, Some((ENV, "remote")), &[], 16., 1400., 900.);
+        // Tokio wakes GPUI from real HTTP workers. Otherwise the test scheduler captures
+        // a backtrace under its lock on every wake, consuming the loopback request budget.
+        tour.cx.executor().allow_parking();
         let probe = tour.cx.read(|cx| cx.global::<ImageProbe>().clone());
         tour.redraw();
         let initial = snapshots(&probe, REMOTE);
@@ -496,7 +511,8 @@ fn remote_uses_loopback_and_reloads_from_cache_even_after_the_server_stops() {
                     .iter()
                     .any(|line| line.level == tracing::Level::INFO
                         && field(&line.fields, "reason").contains(reason))),
-                "missing INFO refusal for {reason}: {refused:?}"
+                "missing INFO refusal for {reason}\n{}",
+                remote_diagnostics(trace)
             );
         }
         let cached = || {
@@ -734,7 +750,7 @@ fn unrelated_https_image_uses_the_regular_client_while_the_tour_is_mounted() {
 #[test]
 fn offline_returns_promptly_while_a_client_leaves_headers_incomplete() {
     let _lock = lock_tests();
-    capture_logs(|trace| {
+    capture_logs_on_all_threads(|trace| {
         let mut tour = open_remote(&[]);
         tour.redraw();
         let address = server_address(trace).expect("mounted tour should start a listener");
@@ -742,8 +758,12 @@ fn offline_returns_promptly_while_a_client_leaves_headers_incomplete() {
         client
             .write_all(b"GET /good HTTP/1.1\r\nX-Incomplete: ")
             .unwrap();
-        // Allow the worker to enter its read with a partial request on the socket.
-        std::thread::sleep(Duration::from_millis(50));
+        wait_until(&mut tour, trace, "partially read request headers", || {
+            trace
+                .records()
+                .iter()
+                .any(|line| line.message == "images-tour-awaiting-headers")
+        });
         let started = Instant::now();
         click(&mut tour.visual(), OFFLINE);
         assert!(

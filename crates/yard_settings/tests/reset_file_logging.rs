@@ -6,7 +6,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
-use yard_settings::{FileResetOutcome, Settings, WriteRefusal, init, load, register, reset_file};
+#[cfg(unix)]
+use yard_settings::WriteRefusal;
+use yard_settings::{FileResetOutcome, Settings, init, load, register, reset_file};
 use yard_test::{Trace, capture_logs, capture_trace};
 
 yard_test::install_before_main!();

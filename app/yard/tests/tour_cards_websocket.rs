@@ -985,7 +985,11 @@ fn echo_case_connects_echoes_text_and_binary_and_closes_cleanly() {
 
     let trace_frames: Vec<_> = events
         .iter()
-        .filter(|e| e.span_id == Some(ws_span.id) && e.level == tracing::Level::TRACE)
+        .filter(|e| {
+            e.span_id == Some(ws_span.id)
+                && e.level == tracing::Level::TRACE
+                && e.target.starts_with("yard_http::")
+        })
         .collect();
     assert!(
         trace_frames.len() >= 4,

@@ -6,10 +6,11 @@ use gpui::{
     accesskit::{Live, TreeUpdate},
 };
 use serde_json::{Map, Value};
-use std::{fs, path::PathBuf};
+use std::fs;
+#[cfg(unix)]
+use std::path::PathBuf;
 use support::Fixture;
 
-const CALLOUT: &str = "settings-file-problem";
 const RESET_FILE: &str = "settings-file-reset";
 const CONFIRM_RESET: &str = "settings-file-reset-confirm";
 
@@ -55,6 +56,7 @@ impl Drop for RestorePermissions {
 #[cfg(unix)]
 #[gpui::test]
 fn refused_reset_keeps_callout_announces_failure_and_focuses_reset_button(cx: &mut TestAppContext) {
+    const CALLOUT: &str = "settings-file-problem";
     let broken = "{\n  \"a\": ?\n}";
     let mut f = Fixture::new(cx, broken);
     let before = f.bytes();

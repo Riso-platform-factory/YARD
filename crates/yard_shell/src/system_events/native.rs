@@ -165,6 +165,7 @@ fn sleep_capability(cx: &App) -> SystemReading<()> {
         .into()
 }
 
+#[cfg(not(windows))]
 fn unavailable() -> Readings {
     Readings {
         power_source: Some(SystemReading::Unavailable),

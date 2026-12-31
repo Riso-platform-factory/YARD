@@ -586,9 +586,9 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
         );
         assert_eq!(saved[1].display, Some(display_id));
 
-        // On screens that do not have the saved screen's UUID, feature 7's
-        // rule gives no placement: every window still reads back, to open
-        // at the default place. GPUI 0.3 derives TestDisplay's UUID from
+        // On screens that do not have the saved screen's UUID, every window
+        // keeps its saved bounds with no display, so startup can fit it onto
+        // the primary display. GPUI 0.3 derives TestDisplay's UUID from
         // DisplayId(1) deterministically across test apps, so rewrite the
         // saved UUID in a copy to simulate a different screen.
         let other_file = temp.path().join("other_screen.json");
@@ -604,8 +604,8 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
             .update(|cx| saved_session(cx, &other_file))
             .expect("a saved session");
         assert_eq!(saved.len(), 2);
-        for window in &saved {
-            assert_eq!(window.bounds, None);
+        for (window, bounds) in saved.iter().zip([first_bounds, second_saved]) {
+            assert_eq!(window.bounds, Some(gpui::WindowBounds::Windowed(bounds)));
             assert_eq!(window.display, None);
         }
 

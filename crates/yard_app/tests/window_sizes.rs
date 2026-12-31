@@ -4,7 +4,7 @@ mod support;
 use futures::FutureExt as _;
 use gpui::{AppContext, DisplayId, TestAppContext, VisualTestContext, WindowBounds, point, px};
 use serde_json::json;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, fs, rc::Rc, time::Duration};
 use support::{
     Fixture, application, bounds, dimensions, rect, save_window, saved_rect, write_json,
 };
@@ -287,32 +287,463 @@ fn session_restore_grows_small_bounds_and_keeps_the_window_reachable(cx: &mut Te
     assert!(restored.bottom() <= visible.bottom(), "{restored:?}");
 }
 
+fn gone_display_uuid(cx: &TestAppContext, id: DisplayId) -> String {
+    cx.simulate_display_added(id, None);
+    let uuid = cx
+        .update(|cx| cx.find_display(id).unwrap().uuid().unwrap())
+        .to_string();
+    cx.simulate_display_removed(id);
+    assert!(cx.update(|cx| cx.find_display(id).is_none()));
+    uuid
+}
+
+fn saved_state_rect(state: &str, x: f32, y: f32, width: f32, height: f32) -> serde_json::Value {
+    json!({"state": state, "x": x, "y": y, "width": width, "height": height})
+}
+
+fn save_session_window(
+    paths: &yard_paths::Paths,
+    display: Option<&str>,
+    bounds: serde_json::Value,
+) {
+    write_json(
+        &paths.session_file(),
+        json!({
+            "version": 1,
+            "windows": [{
+                "display": display,
+                "bounds": bounds,
+                "layout": "yard.default",
+                "layers": {"yard.default": []}
+            }]
+        }),
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SavedSource {
+    SessionGone,
+    WindowFileGone,
+    SessionNone,
+}
+
 #[gpui::test]
-fn disconnected_saved_display_falls_back_to_centered_application_size(cx: &mut TestAppContext) {
+fn disconnected_saved_display_keeps_its_saved_size_on_the_primary_display(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut cx = cx.new_app();
     let app = application().window_defaults(WindowDefaults {
         initial_size: Some(dimensions(800., 600.)),
         min_size: None,
     });
-    let disconnected = DisplayId::from(23);
-    cx.simulate_display_added(disconnected, None);
-    let uuid = cx.update(|cx| cx.find_display(disconnected).unwrap().uuid().unwrap());
+    let uuid = gone_display_uuid(&cx, DisplayId::from(23));
     let file = fixture.paths.window_file();
-    save_window(&file, &uuid.to_string(), saved_rect(40., 55., 950., 720.));
-    cx.simulate_display_removed(disconnected);
+    save_window(&file, &uuid, saved_rect(40., 55., 950., 720.));
 
-    let (pending, visible) = cx.update(|cx| {
+    let (observed, pending, visible) = cx.update(|cx| {
         fixture.init(cx, app);
-        assert!(cx.find_display(disconnected).is_none());
+        let observed = observe_placements(cx);
         let visible = cx.primary_display().unwrap().visible_bounds();
-        (open_window(cx, app, Some(file), None), visible)
+        (observed, open_window(cx, app, Some(file), None), visible)
     });
     cx.run_until_parked();
     let window = pending.now_or_never().expect("window open completed");
+    let expected = rect(40., 55., 950., 720.);
     let actual = bounds(&mut cx, window);
-    assert_eq!(actual.size, dimensions(800., 600.));
-    assert_eq!(actual.center(), visible.center());
+    assert_eq!(actual, expected);
+    assert!(visible.contains(&actual.origin), "{actual:?}");
+    assert!(actual.right() <= visible.right(), "{actual:?}");
+    assert!(actual.bottom() <= visible.bottom(), "{actual:?}");
+    assert_eq!(
+        *observed.borrow(),
+        [(Some(WindowBounds::Windowed(expected)), None)]
+    );
+}
+
+#[gpui::test]
+fn lost_or_missing_saved_display_fits_onto_primary_visible_area(cx: &mut TestAppContext) {
+    for source in [
+        SavedSource::SessionGone,
+        SavedSource::WindowFileGone,
+        SavedSource::SessionNone,
+    ] {
+        let cx = cx.new_app();
+        let gone_uuid = gone_display_uuid(&cx, DisplayId::from(23));
+        let visible = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+        let vx = f32::from(visible.origin.x);
+        let vy = f32::from(visible.origin.y);
+        let vw = f32::from(visible.size.width);
+        let vh = f32::from(visible.size.height);
+
+        for (label, saved, expected) in [
+            (
+                "inside",
+                rect(vx + 40., vy + 55., 950., 720.),
+                rect(vx + 40., vy + 55., 950., 720.),
+            ),
+            (
+                "right",
+                rect(vx + vw - 200., vy + 55., 950., 720.),
+                rect(vx + vw - 950., vy + 55., 950., 720.),
+            ),
+            (
+                "negative-origin",
+                rect(vx - 140., vy - 60., 950., 720.),
+                rect(vx, vy, 950., 720.),
+            ),
+            (
+                "oversized",
+                rect(vx - 50., vy - 30., vw + 400., vh + 300.),
+                visible,
+            ),
+        ] {
+            let fixture = Fixture::new();
+            let mut app_cx = cx.new_app();
+            let app = application();
+            let saved_json = saved_rect(
+                saved.origin.x.into(),
+                saved.origin.y.into(),
+                saved.size.width.into(),
+                saved.size.height.into(),
+            );
+            let observed = app_cx.update(|cx| {
+                fixture.init(cx, app);
+                observe_placements(cx)
+            });
+            let opened = match source {
+                SavedSource::SessionGone => {
+                    save_session_window(&fixture.paths, Some(&gone_uuid), saved_json);
+                    app_cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+                    app_cx.run_until_parked();
+                    app_cx.windows()[0]
+                }
+                SavedSource::SessionNone => {
+                    save_session_window(&fixture.paths, None, saved_json);
+                    app_cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+                    app_cx.run_until_parked();
+                    app_cx.windows()[0]
+                }
+                SavedSource::WindowFileGone => {
+                    let file = fixture.paths.window_file();
+                    save_window(&file, &gone_uuid, saved_json);
+                    let pending = app_cx.update(|cx| open_window(cx, app, Some(file), None));
+                    app_cx.run_until_parked();
+                    pending.now_or_never().expect("window open completed")
+                }
+            };
+            let actual = bounds(&mut app_cx, opened);
+            assert_eq!(actual, expected, "{source:?} {label}");
+            assert!(
+                visible.contains(&actual.origin),
+                "{source:?} {label}: {actual:?}"
+            );
+            assert!(
+                actual.right() <= visible.right() && actual.bottom() <= visible.bottom(),
+                "{source:?} {label}: {actual:?}"
+            );
+            assert_eq!(
+                *observed.borrow(),
+                [(Some(WindowBounds::Windowed(expected)), None)],
+                "{source:?} {label}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn lost_or_missing_display_preserves_fullscreen_with_fitted_rectangle(cx: &mut TestAppContext) {
+    for source in [
+        SavedSource::SessionGone,
+        SavedSource::WindowFileGone,
+        SavedSource::SessionNone,
+    ] {
+        let fixture = Fixture::new();
+        let cx = cx.new_app();
+        let gone_uuid = gone_display_uuid(&cx, DisplayId::from(23));
+        let visible = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+        let vx = f32::from(visible.origin.x);
+        let vy = f32::from(visible.origin.y);
+        let vw = f32::from(visible.size.width);
+        let saved_json = saved_state_rect("fullscreen", vx + vw - 100., vy - 40., 950., 720.);
+        let expected_bounds = WindowBounds::Fullscreen(rect(vx + vw - 950., vy, 950., 720.));
+        let app = application();
+        let observed = cx.update(|cx| {
+            fixture.init(cx, app);
+            observe_placements(cx)
+        });
+        match source {
+            SavedSource::SessionGone => {
+                save_session_window(&fixture.paths, Some(&gone_uuid), saved_json);
+                cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+                cx.run_until_parked();
+            }
+            SavedSource::SessionNone => {
+                save_session_window(&fixture.paths, None, saved_json);
+                cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+                cx.run_until_parked();
+            }
+            SavedSource::WindowFileGone => {
+                let file = fixture.paths.window_file();
+                save_window(&file, &gone_uuid, saved_json);
+                let pending = cx.update(|cx| open_window(cx, app, Some(file), None));
+                cx.run_until_parked();
+                let _ = pending.now_or_never().expect("window open completed");
+            }
+        }
+        assert_eq!(
+            *observed.borrow(),
+            [(Some(expected_bounds), None)],
+            "{source:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn minimum_size_holds_when_saved_display_is_gone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut cx = cx.new_app();
+    let app = application().window_defaults(WindowDefaults {
+        initial_size: Some(dimensions(800., 600.)),
+        min_size: Some(dimensions(640., 480.)),
+    });
+    let gone_uuid = gone_display_uuid(&cx, DisplayId::from(23));
+    let visible = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+    let vx = f32::from(visible.origin.x);
+    let vy = f32::from(visible.origin.y);
+    let vw = f32::from(visible.size.width);
+    let vh = f32::from(visible.size.height);
+    let file = fixture.paths.window_file();
+    save_window(
+        &file,
+        &gone_uuid,
+        saved_rect(vx + vw - 100., vy + vh - 80., 300., 200.),
+    );
+
+    let (observed, pending) = cx.update(|cx| {
+        fixture.init(cx, app);
+        let observed = observe_placements(cx);
+        (observed, open_window(cx, app, Some(file), None))
+    });
+    cx.run_until_parked();
+    let window = pending.now_or_never().expect("window open completed");
+    let expected = rect(vx + vw - 640., vy + vh - 480., 640., 480.);
+    assert_eq!(bounds(&mut cx, window), expected);
+    assert_eq!(
+        *observed.borrow(),
+        [(Some(WindowBounds::Windowed(expected)), None)]
+    );
+}
+
+#[gpui::test]
+fn kept_window_whose_display_is_removed_after_close_reopens_fitted_on_primary(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let mut cx = cx.new_app();
+    let second = DisplayId::from(23);
+    cx.simulate_display_added(second, None);
+    let visible = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+    let vx = f32::from(visible.origin.x);
+    let vy = f32::from(visible.origin.y);
+    let vw = f32::from(visible.size.width);
+    let saved = rect(vx + vw - 200., vy - 40., 950., 720.);
+    let expected = rect(vx + vw - 950., vy, 950., 720.);
+    cx.update(|cx| {
+        let app = application();
+        fixture.init(cx, app);
+        yard_shell::set_last_window_policy(cx, yard_shell::LastWindowPolicy::KeepAlive);
+        let second_uuid = cx.find_display(second).unwrap().uuid().unwrap().to_string();
+        save_window(
+            &fixture.paths.window_file(),
+            &second_uuid,
+            saved_rect(
+                saved.origin.x.into(),
+                saved.origin.y.into(),
+                saved.size.width.into(),
+                saved.size.height.into(),
+            ),
+        );
+        yard_app::open_initial_windows(cx, app, &fixture.paths);
+    });
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let saved_bounds = window
+        .update(&mut cx, |_, window, cx| {
+            assert_eq!(window.display(cx).map(|display| display.id()), Some(second));
+            window.inner_window_bounds()
+        })
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(window, &cx);
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    assert!(cx.windows().is_empty());
+
+    // Remove the display only after close so the kept entry still names its UUID.
+    cx.simulate_display_removed(second);
+    let observed = cx.update(|cx| {
+        let kept = yard_shell::kept_session_window(cx).expect("last window was kept");
+        assert_eq!(kept.bounds, Some(saved_bounds));
+        assert_eq!(kept.display, None);
+        let observed = observe_placements(cx);
+        yard_shell::reopen(cx);
+        observed
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    let reopened = cx.windows()[0];
+    assert_eq!(bounds(&mut cx, reopened), expected);
+    assert_eq!(
+        *observed.borrow(),
+        [(Some(WindowBounds::Windowed(expected)), None)]
+    );
+}
+
+#[gpui::test]
+fn invalid_saved_size_with_gone_display_opens_at_default_size(cx: &mut TestAppContext) {
+    for source in ["window.json", "session.json"] {
+        let fixture = Fixture::new();
+        let mut cx = cx.new_app();
+        let app = application().window_defaults(WindowDefaults {
+            initial_size: Some(dimensions(800., 600.)),
+            min_size: None,
+        });
+        let gone_uuid = gone_display_uuid(&cx, DisplayId::from(23));
+        let visible = cx.update(|cx| {
+            fixture.init(cx, app);
+            cx.primary_display().unwrap().visible_bounds()
+        });
+        let window = if source == "window.json" {
+            let file = fixture.paths.window_file();
+            save_window(&file, &gone_uuid, saved_rect(120., 130., 0., 650.));
+            let pending = cx.update(|cx| open_window(cx, app, Some(file), None));
+            cx.run_until_parked();
+            pending.now_or_never().expect("window open completed")
+        } else {
+            save_session_window(
+                &fixture.paths,
+                Some(&gone_uuid),
+                saved_rect(120., 130., 0., 650.),
+            );
+            cx.update(|cx| yard_app::open_initial_windows(cx, app, &fixture.paths));
+            cx.run_until_parked();
+            cx.windows()[0]
+        };
+        let actual = bounds(&mut cx, window);
+        assert_eq!(actual.size, dimensions(800., 600.), "{source}");
+        assert_eq!(actual.center(), visible.center(), "{source}");
+    }
+}
+
+#[gpui::test]
+fn session_with_one_gone_and_one_connected_display_passes_connected_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let cx = cx.new_app();
+    let connected = DisplayId::from(23);
+    cx.simulate_display_added(connected, None);
+    let gone_uuid = gone_display_uuid(&cx, DisplayId::from(24));
+    let visible = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+    let vx = f32::from(visible.origin.x);
+    let vy = f32::from(visible.origin.y);
+    let vw = f32::from(visible.size.width);
+    let observed = cx.update(|cx| {
+        let app = application();
+        fixture.init(cx, app);
+        let observed = observe_placements(cx);
+        let connected_uuid = cx
+            .find_display(connected)
+            .unwrap()
+            .uuid()
+            .unwrap()
+            .to_string();
+        write_json(
+            &fixture.paths.session_file(),
+            json!({"version": 1, "windows": [
+                {
+                    "display": gone_uuid,
+                    "bounds": saved_rect(vx + vw - 200., vy - 60., 950., 720.),
+                    "layout": "yard.default",
+                    "layers": {"yard.default": []}
+                },
+                {
+                    "display": connected_uuid,
+                    "bounds": saved_rect(-140., -60., 850., 640.),
+                    "layout": "yard.default",
+                    "layers": {"yard.default": []}
+                }
+            ]}),
+        );
+        yard_app::open_initial_windows(cx, app, &fixture.paths);
+        observed
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    assert_eq!(
+        *observed.borrow(),
+        [
+            (
+                Some(WindowBounds::Windowed(rect(vx + vw - 950., vy, 950., 720.))),
+                None
+            ),
+            (
+                Some(WindowBounds::Windowed(rect(-140., -60., 850., 640.))),
+                Some(connected)
+            ),
+        ]
+    );
+}
+
+#[gpui::test]
+fn save_after_starting_with_gone_display_keeps_saved_size_in_session_json(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let cx = cx.new_app();
+    let app = application().window_defaults(WindowDefaults {
+        initial_size: Some(dimensions(800., 600.)),
+        min_size: None,
+    });
+    let gone_uuid = gone_display_uuid(&cx, DisplayId::from(23));
+    let visible = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+    let vx = f32::from(visible.origin.x);
+    let vy = f32::from(visible.origin.y);
+    save_session_window(
+        &fixture.paths,
+        Some(&gone_uuid),
+        saved_rect(vx + 40., vy + 55., 950., 720.),
+    );
+    cx.update(|cx| {
+        fixture.init(cx, app);
+        yard_app::open_initial_windows(cx, app, &fixture.paths);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture.paths.session_file()).unwrap()).unwrap();
+    let windows = saved["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0]["bounds"]["state"], "windowed");
+    assert_eq!(windows[0]["bounds"]["width"], 950.);
+    assert_eq!(windows[0]["bounds"]["height"], 720.);
+}
+
+#[gpui::test]
+fn explicit_bounds_with_gone_saved_display_are_passed_on_unchanged(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let cx = cx.new_app();
+    let gone_uuid = gone_display_uuid(&cx, DisplayId::from(23));
+    let explicit = WindowBounds::Windowed(rect(-140., -60., 950., 720.));
+    let file = fixture.paths.window_file();
+    save_window(&file, &gone_uuid, saved_rect(40., 55., 700., 500.));
+    let (observed, pending) = cx.update(|cx| {
+        let app = application();
+        fixture.init(cx, app);
+        let observed = observe_placements(cx);
+        (observed, open_window(cx, app, Some(file), Some(explicit)))
+    });
+    cx.run_until_parked();
+    let _ = pending.now_or_never().expect("window open completed");
+    assert_eq!(*observed.borrow(), [(Some(explicit), None)]);
 }
 
 #[gpui::test]

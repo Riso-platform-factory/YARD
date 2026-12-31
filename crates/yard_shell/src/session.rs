@@ -37,9 +37,9 @@ const SAVE_DELAY: Duration = Duration::from_millis(100);
 /// One window of the saved session: what the startup needs to open it.
 #[derive(Clone, Debug)]
 pub struct SessionWindow {
-    /// The window's bounds, or `None` when no screen has the saved UUID.
+    /// The window's bounds, or `None` after a failed open.
     pub bounds: Option<WindowBounds>,
-    /// The screen with the saved UUID, or `None` for the default place.
+    /// The screen with the saved UUID, or `None` for the primary display.
     pub display: Option<DisplayId>,
     /// The named layout the window showed.
     pub layout: String,
@@ -140,7 +140,7 @@ pub fn saved_session(cx: &App, file: &Path) -> Option<Vec<SessionWindow>> {
         .map(|(window, layers)| {
             let display = restore_display(&displays, window.display.as_deref());
             SessionWindow {
-                bounds: display.map(|_| (&window.bounds).into()),
+                bounds: Some((&window.bounds).into()),
                 display,
                 layout: window.layout,
                 layers,
@@ -194,7 +194,7 @@ fn restore_display(displays: &[Rc<dyn PlatformDisplay>], saved: Option<&str>) ->
     if display.is_none() {
         tracing::info!(
             display = saved,
-            "no screen has the saved UUID; the window opens at the default place"
+            "no screen has the saved UUID; the window opens on the primary display"
         );
     }
     display.map(|display| display.id())
@@ -391,7 +391,7 @@ pub fn kept_session_window(cx: &App) -> Option<SessionWindow> {
     let kept = state.kept.as_ref()?;
     let display = restore_display(&cx.displays(), kept.display.as_deref());
     Some(SessionWindow {
-        bounds: (display.is_some() || kept.display.is_none()).then_some(kept.bounds),
+        bounds: Some(kept.bounds),
         display,
         layout: kept.layout.clone(),
         layers: kept.layers.clone(),

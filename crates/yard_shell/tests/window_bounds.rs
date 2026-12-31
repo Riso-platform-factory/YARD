@@ -278,7 +278,7 @@ fn saved_bounds_for_every_state_read_back_the_same(cx: &mut TestAppContext) {
         ] {
             write_saved(&file, &display_uuid, state, bounds);
             let saved = app.update(|cx| saved_window_bounds(cx, &file));
-            assert_eq!(saved, Some((expected, display_id)), "{state}");
+            assert_eq!(saved, Some((expected, Some(display_id))), "{state}");
         }
         assert!(warnings().is_empty(), "{:?}", warnings());
         assert!(errors().is_empty(), "{:?}", errors());
@@ -365,32 +365,38 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
     });
 }
 
-// A saved UUID that no screen has gives `None` with the INFO: the window
-// opens at the default place, as Zed's `build_window_options` finds no
-// display.
+// A saved UUID that no screen has returns the saved bounds with no display
+// and logs the INFO that the window opens on the primary display.
 #[gpui::test]
-fn a_saved_uuid_no_screen_has_gives_none(cx: &mut TestAppContext) {
+fn a_saved_uuid_no_screen_has_keeps_its_bounds_without_a_display(cx: &mut TestAppContext) {
     captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let app = cx.new_app();
+        let bounds = gpui::Bounds::new(
+            gpui::point(px(120.), px(80.)),
+            gpui::size(px(1024.), px(768.)),
+        );
         write_saved(
             &file,
             "00000000-0000-0000-0000-000000000000",
             "windowed",
-            gpui::Bounds::new(
-                gpui::point(px(120.), px(80.)),
-                gpui::size(px(1024.), px(768.)),
-            ),
+            bounds,
         );
 
         let mark = trace.mark();
         let stacks = trace.stack_mark();
-        assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
+        assert_eq!(
+            app.update(|cx| saved_window_bounds(cx, &file)),
+            Some((gpui::WindowBounds::Windowed(bounds), None))
+        );
         let lines = trace.since(mark);
         assert!(
             lines.iter().any(|line| {
-                line.starts_with("window-bounds-restore") && line.contains(": INFO")
+                line.starts_with("window-bounds-restore")
+                    && line.contains(": INFO")
+                    && line.contains("no screen has the saved UUID")
+                    && line.contains("primary display")
             }),
             "missing the INFO inside window-bounds-restore in {lines:#?}"
         );
@@ -562,7 +568,7 @@ fn resizes_inside_the_100_ms_wait_write_the_file_once(cx: &mut TestAppContext) {
                     gpui::point(px(100.), px(60.)),
                     gpui::size(px(1100.), px(900.)),
                 )),
-                display_id
+                Some(display_id)
             ))
         );
         assert!(warnings().is_empty(), "{:?}", warnings());

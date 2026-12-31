@@ -1382,9 +1382,10 @@ fn resolve_window_geometry(
     };
     let requested_minimum = window.min_size.or(app.min_size);
 
-    // Preserve legacy placement inputs, including explicit bounds paired with
-    // a saved display and kept bounds without a display.
+    // Explicit bounds without configured sizes, saved placements with a
+    // display, and unconfigured defaults are passed on as they are.
     let fit = requested_minimum.is_some()
+        || (explicit.is_none() && saved.is_some() && saved_display.is_none())
         || ((explicit.is_some() || saved.is_none())
             && (window.initial_size.is_some() || app.initial_size.is_some()));
     if !fit {
@@ -1536,9 +1537,7 @@ fn open_configured_window(
         .and_then(|file| yard_shell::saved_window_bounds(cx, file));
     let (saved, display) = match &session {
         Some(session) => (session.bounds, session.display),
-        None => saved_file.map_or((None, None), |(bounds, display)| {
-            (Some(bounds), Some(display))
-        }),
+        None => saved_file.map_or((None, None), |(bounds, display)| (Some(bounds), display)),
     };
     let (saved, display) = if saved.is_some_and(|bounds| !valid_saved_bounds(bounds)) {
         (None, None)

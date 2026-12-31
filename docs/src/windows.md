@@ -53,7 +53,7 @@ For a maximized window, both files keep the windowed bounds it returns to when i
 - On Linux X11, GPUI reports the screen as a maximized window's bounds and keeps no restore rectangle, so YARD keeps the last windowed bounds itself, starting from the saved ones (#234).
 - GPUI does not open a window maximized on X11 or Windows, so YARD maximizes it itself: on X11 right after the window is activated, and on Windows when the window is first shown (#229).
 
-On startup, a usable `session.json` (valid version `1` with at least one window) takes precedence over `window.json` and `layout.json`, reopening every window in order with its saved bounds, named layout, and user layers. If `session.json` is missing, unreadable, empty, or uses an unsupported version, YARD falls back to opening a single window using `window.json` and `layout.json`. If a saved display UUID is no longer connected, the window opens at the operating system's default placement.
+On startup, a usable `session.json` (valid version `1` with at least one window) takes precedence over `window.json` and `layout.json`, reopening every window in order with its saved bounds, named layout, and user layers. If `session.json` is missing, unreadable, empty, or uses an unsupported version, YARD falls back to opening a single window using `window.json` and `layout.json`. If the saved display is no longer connected, or an entry names none, the window keeps its saved size and state and opens on the primary display, moved by as little as needed to lie inside its visible area; a size larger than that area is cut to it.
 
 ## Overlays: Modals, Toasts, and Prompts
 

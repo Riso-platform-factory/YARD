@@ -171,7 +171,7 @@ impl From<&SavedBounds> for WindowBounds {
 }
 
 /// The saved bounds and screen for the next window, or `None` for the default.
-pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, DisplayId)> {
+pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, Option<DisplayId>)> {
     let restored = load_window_bounds(cx, file);
     // A standalone tracker can start before the shell, after the file was checked.
     if let Some(files) = cx.try_global::<SavedFiles>() {
@@ -185,7 +185,7 @@ pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, Displ
     restored
 }
 
-fn load_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, DisplayId)> {
+fn load_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, Option<DisplayId>)> {
     let _group = tracing::info_span!("window-bounds-restore", file = %file.display()).entered();
     let loaded = yard_migrate::load(file, &WINDOW_FORMAT, |value| {
         serde_json::from_value::<SavedWindow>(value).map_err(|error| error.to_string())
@@ -200,19 +200,18 @@ fn load_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, DisplayId)
             .uuid()
             .is_ok_and(|uuid| uuid.to_string().eq_ignore_ascii_case(&saved.display))
     });
-    let Some(display) = display else {
+    if display.is_none() {
         tracing::info!(
             display = saved.display.as_str(),
-            "no screen has the saved UUID; the window opens at the default place"
+            "no screen has the saved UUID; the window opens on the primary display"
         );
-        return None;
-    };
+    }
     tracing::debug!(
         state = saved.bounds.state.name(),
         display = saved.display.as_str(),
         "restored"
     );
-    Some(((&saved.bounds).into(), display.id()))
+    Some(((&saved.bounds).into(), display.map(|display| display.id())))
 }
 
 /// Saves `window`'s bounds to `file` when they change, as described above.

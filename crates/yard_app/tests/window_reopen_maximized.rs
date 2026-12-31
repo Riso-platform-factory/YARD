@@ -479,3 +479,99 @@ fn reopened_maximized_on_screen_bounds_startup_keeps_saved_bounds() {
     assert_eq!(window_json["bounds"]["width"], 846.);
     assert_eq!(window_json["bounds"]["height"], 553.);
 }
+
+#[test]
+fn lost_or_missing_display_preserves_maximized_with_fitted_rectangle() {
+    let gone_uuid = "00000000-0000-0000-0000-000000000000";
+    for (label, use_session, display) in [
+        ("window.json gone display", false, Some(gone_uuid)),
+        ("session.json gone display", true, Some(gone_uuid)),
+        ("session.json no display", true, None),
+    ] {
+        let fixture = Fixture::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let events_out = Rc::clone(&events);
+        let expected = Rc::new(RefCell::new(None::<Bounds<Pixels>>));
+        let expected_out = Rc::clone(&expected);
+
+        run_with_window_platform(
+            PlatformConfig {
+                honor_maximized_on_open: false,
+                ..Default::default()
+            },
+            move |cx, control| {
+                init_app_with_memory_backends(cx, &fixture);
+                assert_ne!(control.display_uuid(), gone_uuid);
+                let visible = cx.primary_display().unwrap().visible_bounds();
+                let vx = f32::from(visible.origin.x);
+                let vy = f32::from(visible.origin.y);
+                let vw = f32::from(visible.size.width);
+                let saved = json!({
+                    "state": "maximized",
+                    "x": vx + vw - 100.,
+                    "y": vy - 40.,
+                    "width": 950.,
+                    "height": 720.,
+                });
+                *expected_out.borrow_mut() = Some(rect(vx + vw - 950., vy, 950., 720.));
+                if use_session {
+                    support::write_json(
+                        &fixture.paths.session_file(),
+                        json!({
+                            "version": 1,
+                            "windows": [{
+                                "display": display,
+                                "bounds": saved,
+                                "layout": "yard.default",
+                                "layers": {"yard.default": []}
+                            }]
+                        }),
+                    );
+                } else {
+                    save_window(&fixture.paths.window_file(), display.unwrap(), saved);
+                }
+                let control_done = control.clone();
+                let events_done = Rc::clone(&events_out);
+                let paths = fixture.paths.clone();
+                yard_app::open_initial_windows_with_completion(
+                    cx,
+                    application(),
+                    &paths,
+                    move |cx| {
+                        let _keep_fixture = &fixture;
+                        *events_done.borrow_mut() = control_done.events();
+                        yard_shell::prepare_to_quit(cx, |cx| cx.quit());
+                    },
+                );
+            },
+        );
+
+        let expected = expected.borrow().expect("expected bounds recorded");
+        let events = events.borrow();
+        assert_eq!(
+            events.first(),
+            Some(&WindowEvent::OpenWindow {
+                window_bounds: WindowBounds::Maximized(expected),
+            }),
+            "{label}: events={events:?}"
+        );
+        let activate_index = events
+            .iter()
+            .position(|event| matches!(event, WindowEvent::Activate))
+            .unwrap_or_else(|| panic!("{label}: expected Activate; events={events:?}"));
+        let zoom_positions: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| matches!(event, WindowEvent::Zoom).then_some(index))
+            .collect();
+        assert_eq!(
+            zoom_positions.len(),
+            1,
+            "{label}: expected zoom once; events={events:?}"
+        );
+        assert!(
+            zoom_positions[0] > activate_index,
+            "{label}: expected zoom after activate; events={events:?}"
+        );
+    }
+}

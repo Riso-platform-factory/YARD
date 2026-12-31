@@ -517,7 +517,7 @@ fn fullscreen_window_saves_with_last_normal_size_under_x11_bounds_and_returns_to
 
     assert_eq!(
         app.update(|cx| saved_window_bounds(cx, &window_file)),
-        Some((WindowBounds::Fullscreen(expected_normal), display_id))
+        Some((WindowBounds::Fullscreen(expected_normal), Some(display_id)))
     );
     let restored_session = app
         .update(|cx| saved_session(cx, &session_file))

@@ -277,7 +277,7 @@ fn negative_coordinates_are_saved_and_read_back(cx: &mut TestAppContext) {
                     gpui::point(px(-1440.), px(-200.)),
                     gpui::size(px(820.), px(610.)),
                 )),
-                display_id
+                Some(display_id)
             ))
         );
         assert!(at_level(log::Level::Warn).is_empty());
@@ -320,7 +320,7 @@ fn a_file_with_extra_fields_is_read(cx: &mut TestAppContext) {
                     gpui::point(px(10.), px(20.)),
                     gpui::size(px(640.), px(480.)),
                 )),
-                display_id
+                Some(display_id)
             ))
         );
         assert!(at_level(log::Level::Warn).is_empty());

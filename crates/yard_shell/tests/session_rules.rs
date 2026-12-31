@@ -289,13 +289,17 @@ fn hide(node: &str) -> serde_json::Value {
     json!([{"op": "hide", "node": node}])
 }
 
-// A window whose screen is gone opens at the default place, as feature 7's
-// rule says, with its layers.
+// A window whose screen is gone keeps its bounds with no display, logs that it
+// opens on the primary display, and keeps its layers.
 #[gpui::test]
-fn a_window_on_a_screen_that_is_gone_opens_at_the_default_place(cx: &mut TestAppContext) {
+fn a_window_on_a_screen_that_is_gone_keeps_its_bounds(cx: &mut TestAppContext) {
     captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
+        let saved_bounds = gpui::Bounds::new(
+            gpui::point(px(333.), px(222.)),
+            gpui::size(px(444.), px(321.)),
+        );
         fs::write(
             &file,
             json!({
@@ -316,22 +320,26 @@ fn a_window_on_a_screen_that_is_gone_opens_at_the_default_place(cx: &mut TestApp
             .update(|cx| saved_session(cx, &file))
             .expect("a saved session");
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].bounds, None);
+        assert_eq!(
+            saved[0].bounds,
+            Some(gpui::WindowBounds::Windowed(saved_bounds))
+        );
         assert_eq!(saved[0].display, None);
         assert!(
-            trace
-                .lines()
-                .iter()
-                .any(|line| line.starts_with("session-restore: INFO")
-                    && line.contains("no screen has the saved UUID")),
+            trace.lines().iter().any(|line| {
+                line.starts_with("session-restore: INFO")
+                    && line.contains("no screen has the saved UUID")
+                    && line.contains("primary display")
+            }),
             "{:#?}",
             trace.lines()
         );
 
-        let default = open(&mut app);
-        let default_bounds = inner_bounds(default, &mut app);
         let window = reopen(&mut app, &saved[0]);
-        assert_eq!(inner_bounds(window, &mut app), default_bounds);
+        assert_eq!(
+            inner_bounds(window, &mut app),
+            gpui::WindowBounds::Windowed(saved_bounds)
+        );
         activate(window, &mut app);
         assert!(hidden(&mut app, "b"));
         assert!(problems().is_empty(), "{:?}", problems());

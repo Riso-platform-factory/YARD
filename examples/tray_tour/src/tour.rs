@@ -5,7 +5,7 @@ use gpui::{
     Render, Styled, Window, div,
 };
 use image::{ImageFormat, Rgba, RgbaImage};
-use yard_shell::{Extension, NewWindow, Quit, Tray, TrayError, TrayIcon};
+use yard_shell::{Extension, NewWindow, Quit, Tray, TrayError, TrayIcon, TrayStatus};
 use yard_ui::{
     ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
     StatusLine, v_flex,
@@ -18,6 +18,7 @@ struct State {
     hello: usize,
     inner: usize,
     activations: usize,
+    tray_status: Option<TrayStatus>,
     result: String,
     invalid_result: String,
     held: Option<Command>,
@@ -49,6 +50,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
         let mut state = activate.borrow_mut();
         state.activations += 1;
         state.result = "Activated".into();
+        cx.refresh_windows();
+    });
+    let status = state.clone();
+    ext.on_tray_status(cx, move |tray_status, cx| {
+        status.borrow_mut().tray_status = Some(tray_status);
         cx.refresh_windows();
     });
 
@@ -164,11 +170,22 @@ impl Command {
             Ok(message) => message.into(),
             Err(error) => format!("{error:?} · {error}"),
         };
+        let tray_status = if succeeded && matches!(self, Self::Show | Self::ChangeMenu) {
+            card.extension.tray_status(cx)
+        } else {
+            None
+        };
         let mut state = card.state.borrow_mut();
         if succeeded {
             match self {
-                Self::Show | Self::ChangeMenu => state.held = Some(self),
-                Self::Remove => state.held = None,
+                Self::Show | Self::ChangeMenu => {
+                    state.held = Some(self);
+                    state.tray_status = tray_status;
+                }
+                Self::Remove => {
+                    state.held = None;
+                    state.tray_status = None;
+                }
                 Self::Invalid => {}
             }
         }
@@ -235,6 +252,13 @@ impl Render for Card {
                                 state.hello, state.inner, state.activations
                             ))),
                     )
+                    .children(state.tray_status.map(|status| {
+                        StatusLine::new(match status {
+                            TrayStatus::Waiting => "Waiting for a tray",
+                            TrayStatus::Shown => "Tray shown",
+                            TrayStatus::Failed => "Tray failed",
+                        })
+                    }))
                     .children(
                         (!state.result.is_empty()).then(|| StatusLine::new(state.result.clone())),
                     ),

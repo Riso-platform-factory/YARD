@@ -567,12 +567,12 @@
   },
   "yard_shell/tray": {
     "files": {
-      "crates/yard_shell/src/tray.rs": "1e1f5173f6269450",
-      "crates/yard_shell/src/tray/linux.rs": "d93b656a7b89838f",
+      "crates/yard_shell/src/tray.rs": "6b90d36220b560c9",
+      "crates/yard_shell/src/tray/linux.rs": "7b87c0ac4b45a4e7",
       "crates/yard_shell/src/tray/macos.rs": "e0e58311bdd5bc45",
       "crates/yard_shell/src/tray/windows.rs": "e93b64098b722341"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2026-12-31"
   },
   "yard_shell/undo_stack": {
     "files": {

@@ -71,6 +71,23 @@ impl TrayIcon {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayStatus {
+    Shown,
+    Waiting,
+    Failed,
+}
+
+impl fmt::Display for TrayStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Shown => "shown",
+            Self::Waiting => "waiting",
+            Self::Failed => "failed",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayError {
     AlreadyOwned,
     InvalidIcon,
@@ -134,13 +151,19 @@ struct MemoryItem {
 
 #[derive(Clone)]
 struct Events {
+    icon_id: u64,
     revision: u64,
-    sender: mpsc::UnboundedSender<(u64, Event)>,
+    sender: mpsc::UnboundedSender<(u64, u64, Event)>,
 }
 
 enum Event {
     Activate,
     Menu(Vec<usize>, Option<gpui::AnyWindowHandle>),
+    Status {
+        status: TrayStatus,
+        reason: Option<String>,
+        no_watcher: bool,
+    },
     #[cfg(windows)]
     OpenMenu {
         tray: isize,
@@ -151,7 +174,17 @@ enum Event {
 
 impl Events {
     fn send(&self, event: Event) {
-        let _ = self.sender.unbounded_send((self.revision, event));
+        let _ = self
+            .sender
+            .unbounded_send((self.icon_id, self.revision, event));
+    }
+
+    fn send_status(&self, status: TrayStatus, reason: Option<String>, no_watcher: bool) {
+        self.send(Event::Status {
+            status,
+            reason,
+            no_watcher,
+        });
     }
 }
 
@@ -183,6 +216,11 @@ impl TrayBackend {
         self.with_item(|item| item.events.send(Event::Menu(path.to_vec(), None)));
     }
 
+    /// Delivers a status change for the current icon through the status path.
+    pub fn simulate_status(&self, status: TrayStatus) {
+        self.with_item(|item| item.events.send_status(status, None, false));
+    }
+
     /// Returns the current icon's (width, height) in pixels.
     pub fn icon_size(&self) -> Option<(u32, u32)> {
         self.with_item(|item| item.size)
@@ -209,17 +247,26 @@ impl TrayBackend {
 }
 
 type Handler = Rc<dyn Fn(&mut App)>;
+type StatusHandler = Rc<dyn Fn(TrayStatus, &mut App)>;
 type MenuActions = BTreeMap<Vec<usize>, Box<dyn Action>>;
+
+#[derive(Default)]
+struct Handlers {
+    activate: Option<Handler>,
+    status: Option<StatusHandler>,
+}
 
 #[derive(Default)]
 struct TrayState {
     backend: Option<TrayBackend>,
-    sender: Option<mpsc::UnboundedSender<(u64, Event)>>,
+    sender: Option<mpsc::UnboundedSender<(u64, u64, Event)>>,
+    delivery: Option<gpui::Task<()>>,
     missing_logged: bool,
     shutting_down: bool,
+    next_icon_id: u64,
     revision: u64,
     shown: Option<Shown>,
-    handlers: BTreeMap<String, Handler>,
+    handlers: BTreeMap<String, Handlers>,
     window_observers: BTreeMap<WindowId, Subscription>,
     activation_history: Vec<AnyWindowHandle>,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -228,28 +275,44 @@ struct TrayState {
 
 struct Shown {
     owner: String,
+    icon_id: u64,
     revision: u64,
+    status: TrayStatus,
+    // Tracks the last status delivered to handlers so the first non-Waiting status fires once.
+    reported_status: Option<TrayStatus>,
+    no_watcher_logged: bool,
     actions: MenuActions,
 }
 
 impl Global for TrayState {}
 
 impl TrayState {
-    fn clear(&mut self) {
-        if self.shown.take().is_none() {
-            return;
-        }
+    fn clear(&mut self) -> Option<gpui::Task<()>> {
+        self.shown.take()?;
         if let Some(TrayBackend {
             kind: BackendKind::Memory(memory),
         }) = &self.backend
         {
             memory.lock().unwrap().current = None;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        drop(self.native.take());
+        #[cfg(target_os = "linux")]
+        {
+            self.native.take().and_then(platform::NativeTray::shutdown)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            #[cfg(any(target_os = "macos", windows))]
+            drop(self.native.take());
+            None
+        }
     }
 
-    fn show(&mut self, owner: &str, tray: Tray) -> Result<(), TrayError> {
+    fn show(
+        &mut self,
+        owner: &str,
+        tray: Tray,
+        #[cfg(target_os = "linux")] executor: &gpui::BackgroundExecutor,
+    ) -> Result<(), TrayError> {
         if self.shutting_down {
             return Err(TrayError::Unavailable);
         }
@@ -276,16 +339,21 @@ impl TrayState {
         let image = reader.decode().map_err(|_| TrayError::InvalidIcon)?;
         let mut actions = BTreeMap::new();
         let menu = snapshot(tray.menu, &mut Vec::new(), true, &mut actions);
-        self.revision += 1;
+        let icon_id = self
+            .shown
+            .as_ref()
+            .map_or(self.next_icon_id + 1, |shown| shown.icon_id);
+        let revision = self.revision + 1;
         let events = Events {
-            revision: self.revision,
+            icon_id,
+            revision,
             sender: self
                 .sender
                 .as_ref()
                 .expect("installed tray receiver")
                 .clone(),
         };
-        match &backend.kind {
+        let backend_status = match &backend.kind {
             BackendKind::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 if let Some(error) = memory.next_error.take() {
@@ -296,40 +364,83 @@ impl TrayState {
                     template: tray.icon.template,
                     tooltip: tray.tooltip.map(|text| text.to_string()),
                     menu,
-                    events,
+                    events: events.clone(),
                 });
+                TrayStatus::Shown
             }
             BackendKind::System(product) => {
                 let tooltip = tray.tooltip.as_deref().unwrap_or(product);
                 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-                platform::NativeTray::set(
-                    &mut self.native,
-                    product,
-                    tooltip,
-                    &tray.icon,
-                    &image,
-                    &menu,
-                    events,
-                )?;
+                {
+                    platform::NativeTray::set(
+                        &mut self.native,
+                        product,
+                        tooltip,
+                        &tray.icon,
+                        &image,
+                        &menu,
+                        events.clone(),
+                        #[cfg(target_os = "linux")]
+                        executor,
+                    )?;
+                    if cfg!(target_os = "linux") {
+                        TrayStatus::Waiting
+                    } else {
+                        TrayStatus::Shown
+                    }
+                }
                 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 {
                     let _ = tooltip;
                     return Err(TrayError::Unavailable);
                 }
             }
-        }
+        };
+        self.next_icon_id = self.next_icon_id.max(icon_id);
+        self.revision = revision;
+        let (status, reported_status, no_watcher_logged, notify_status) = match &self.shown {
+            Some(previous) => {
+                let retrying = previous.status == TrayStatus::Failed;
+                let status = if retrying {
+                    backend_status
+                } else {
+                    previous.status
+                };
+                (
+                    status,
+                    previous.reported_status,
+                    previous.no_watcher_logged,
+                    retrying.then_some(status),
+                )
+            }
+            None => (
+                backend_status,
+                None,
+                false,
+                (backend_status != TrayStatus::Waiting).then_some(backend_status),
+            ),
+        };
         self.shown = Some(Shown {
             owner: owner.into(),
-            revision: self.revision,
+            icon_id,
+            revision,
+            status,
+            reported_status,
+            no_watcher_logged,
             actions,
         });
+        if let Some(status) = notify_status {
+            events.send_status(status, None, false);
+        }
         Ok(())
     }
 }
 
 impl Drop for TrayState {
     fn drop(&mut self) {
-        self.clear();
+        if let Some(task) = self.clear() {
+            task.detach();
+        }
     }
 }
 
@@ -389,8 +500,8 @@ pub fn set_tray_backend(cx: &mut App, backend: TrayBackend) {
             let _ = window.update(cx, |_, window, cx| observe_shell_window(window, cx));
         }
     });
-    cx.spawn(async move |cx| {
-        while let Some((revision, event)) = receiver.next().await {
+    let delivery = cx.spawn(async move |cx| {
+        while let Some((icon_id, revision, event)) = receiver.next().await {
             #[cfg(windows)]
             if let Event::OpenMenu {
                 tray,
@@ -402,15 +513,19 @@ pub fn set_tray_backend(cx: &mut App, backend: TrayBackend) {
                 platform::post_menu(tray, revision, target, position);
                 continue;
             }
-            cx.update(|cx| deliver(revision, event, cx));
+            cx.update(|cx| deliver(icon_id, revision, event, cx));
         }
-    })
-    .detach();
+    });
+    cx.global_mut::<TrayState>().delivery = Some(delivery);
     cx.on_app_quit(|cx| {
         let state = cx.default_global::<TrayState>();
         state.shutting_down = true;
-        state.clear();
-        async {}
+        let shutdown = state.clear();
+        async move {
+            if let Some(task) = shutdown {
+                task.await;
+            }
+        }
     })
     .detach();
 }
@@ -423,9 +538,16 @@ impl Extension {
             items = tray.menu.len()
         )
         .entered();
+        #[cfg(target_os = "linux")]
+        let executor = cx.background_executor().clone();
         let state = cx.default_global::<TrayState>();
         let updating = state.shown.is_some();
-        let result = state.show(&self.name, tray);
+        let result = state.show(
+            &self.name,
+            tray,
+            #[cfg(target_os = "linux")]
+            &executor,
+        );
         match result {
             Ok(()) if updating => tracing::debug!("updated"),
             Ok(()) => tracing::debug!("shown"),
@@ -449,20 +571,44 @@ impl Extension {
         {
             let _group =
                 tracing::info_span!("tray-remove", extension = self.name.as_str()).entered();
-            state.clear();
+            if let Some(task) = state.clear() {
+                task.detach();
+            }
             tracing::debug!("removed");
         }
     }
 
+    pub fn tray_status(&self, cx: &App) -> Option<TrayStatus> {
+        cx.try_global::<TrayState>()
+            .and_then(|state| state.shown.as_ref())
+            .filter(|shown| shown.owner == self.name)
+            .map(|shown| shown.status)
+    }
+
     pub fn on_tray_activate(&self, cx: &mut App, handler: impl Fn(&mut App) + 'static) {
-        let previous = cx
+        let entry = cx
             .default_global::<TrayState>()
             .handlers
-            .insert(self.name.clone(), Rc::new(handler));
-        if previous.is_some() {
+            .entry(self.name.clone())
+            .or_default();
+        if entry.activate.replace(Rc::new(handler)).is_some() {
             tracing::debug!(
                 extension = self.name.as_str(),
                 "replaced tray activation handler"
+            );
+        }
+    }
+
+    pub fn on_tray_status(&self, cx: &mut App, handler: impl Fn(TrayStatus, &mut App) + 'static) {
+        let entry = cx
+            .default_global::<TrayState>()
+            .handlers
+            .entry(self.name.clone())
+            .or_default();
+        if entry.status.replace(Rc::new(handler)).is_some() {
+            tracing::debug!(
+                extension = self.name.as_str(),
+                "replaced tray status handler"
             );
         }
     }
@@ -513,7 +659,70 @@ fn snapshot(
     menu
 }
 
-fn deliver(revision: u64, event: Event, cx: &mut App) {
+fn deliver_status(
+    icon_id: u64,
+    status: TrayStatus,
+    reason: Option<String>,
+    no_watcher: bool,
+    cx: &mut App,
+) {
+    let state = cx.global_mut::<TrayState>();
+    let Some(shown) = state
+        .shown
+        .as_mut()
+        .filter(|shown| shown.icon_id == icon_id)
+    else {
+        return;
+    };
+    let warn_no_watcher = status == TrayStatus::Waiting && no_watcher && !shown.no_watcher_logged;
+    if warn_no_watcher {
+        shown.no_watcher_logged = true;
+    }
+    let changed = shown.reported_status != Some(status)
+        && !(shown.reported_status.is_none() && status == TrayStatus::Waiting);
+    if !changed {
+        if warn_no_watcher {
+            let owner = shown.owner.clone();
+            tracing::warn!(extension = owner.as_str(), "no tray on this desktop yet");
+            log::warn!("no tray on this desktop yet for {owner}");
+        }
+        return;
+    }
+    shown.status = status;
+    shown.reported_status = Some(status);
+    let owner = shown.owner.clone();
+    let handler = state
+        .handlers
+        .get(&owner)
+        .and_then(|handlers| handlers.status.clone());
+    let _group =
+        tracing::info_span!("tray-status", extension = owner.as_str(), status = ?status).entered();
+    if warn_no_watcher {
+        tracing::warn!("no tray on this desktop yet");
+        log::warn!("no tray on this desktop yet for {owner}");
+    } else if status == TrayStatus::Failed {
+        let reason = reason.as_deref().unwrap_or("tray icon failed");
+        tracing::warn!(reason, "tray icon failed");
+        log::warn!("tray icon for {owner} failed: {reason}");
+    }
+    if let Some(handler) = handler {
+        handler(status, cx);
+        tracing::debug!("handled");
+    } else {
+        tracing::debug!("no handler");
+    }
+}
+
+fn deliver(icon_id: u64, revision: u64, event: Event, cx: &mut App) {
+    if let Event::Status {
+        status,
+        reason,
+        no_watcher,
+    } = event
+    {
+        deliver_status(icon_id, status, reason, no_watcher, cx);
+        return;
+    }
     let state = cx.global::<TrayState>();
     let Some(shown) = state
         .shown
@@ -525,7 +734,10 @@ fn deliver(revision: u64, event: Event, cx: &mut App) {
     let owner = shown.owner.clone();
     match event {
         Event::Activate => {
-            let handler = state.handlers.get(&owner).cloned();
+            let handler = state
+                .handlers
+                .get(&owner)
+                .and_then(|handlers| handlers.activate.clone());
             let _group = tracing::info_span!("tray-activate", extension = owner.as_str()).entered();
             if let Some(handler) = handler {
                 handler(cx);
@@ -573,6 +785,7 @@ fn deliver(revision: u64, event: Event, cx: &mut App) {
             crate::dispatch_action(cx, action.as_ref());
             tracing::debug!(target = "application", "dispatched");
         }
+        Event::Status { .. } => unreachable!("handled before revision lookup"),
         #[cfg(windows)]
         Event::OpenMenu { .. } => unreachable!("handled before dispatch"),
     }

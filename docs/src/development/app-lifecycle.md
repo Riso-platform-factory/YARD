@@ -25,15 +25,18 @@ The slice is built and committed in two parts.
 // in the app's startup, or an extension's init
 yard_shell::set_last_window_policy(cx, LastWindowPolicy::Quit); // a single-window macOS utility
 
-// a tray extension, once set_tray succeeded
-ext.set_keep_alive(true, cx);
+// a tray extension: only while the system shows its icon
+let keep_alive = ext.clone();
+ext.on_tray_status(cx, move |status, cx| {
+    keep_alive.set_keep_alive(status == TrayStatus::Shown, cx);
+});
 ```
 
 - **`LastWindowPolicy`** has three values:
   - `PlatformDefault`: stay alive on macOS, quit on Linux and Windows. It is the default.
   - `Quit`: always quit.
   - `KeepAlive`: always stay alive.
-- **`Extension::set_keep_alive(bool, cx)`:** while any extension keeps the app alive, closing the last window does not quit, whatever the policy. A tray extension sets it after `set_tray` succeeds and clears it on `remove_tray`, so a tray extension alone never keeps an invisible process on a desktop without a tray. The application's policy, or another extension's keep-alive, can still keep a windowless process running.
+- **`Extension::set_keep_alive(bool, cx)`:** while any extension keeps the app alive, closing the last window does not quit, whatever the policy. A tray extension follows its [`TrayStatus`](./tray.md) with it and clears it on `remove_tray`, so a tray extension alone never keeps an invisible process on a desktop without a tray. The application's policy, or another extension's keep-alive, can still keep a windowless process running.
 - **The policy is set in Rust, not in `product.toml`:** it is behavior at runtime, not packaging.
 
 ### What happens

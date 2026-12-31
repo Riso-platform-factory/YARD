@@ -10,7 +10,7 @@ use store::TaskList;
 use yard_i18n::t;
 use yard_settings::Settings;
 use yard_shell::{
-    CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt, Quit, Tray, TrayIcon,
+    CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt, Quit, Tray, TrayIcon, TrayStatus,
 };
 
 gpui::actions!(tasks, [Show]);
@@ -134,8 +134,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
             }
         });
     });
+    let keep_alive = ext.clone();
+    ext.on_tray_status(cx, move |status, cx| {
+        keep_alive.set_keep_alive(status == TrayStatus::Shown, cx);
+    });
     if update_tray(ext, cx) {
-        ext.set_keep_alive(true, cx);
         let extension = ext.clone();
         yard_i18n::on_locale_change(cx, move |cx| {
             update_tray(&extension, cx);

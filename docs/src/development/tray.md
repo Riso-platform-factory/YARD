@@ -34,11 +34,21 @@ ext.set_tray(
     cx,
 )?;
 ext.on_tray_activate(cx, |cx| show_main_window(cx));
+let keep_alive = ext.clone();
+ext.on_tray_status(cx, move |status, cx| {
+    keep_alive.set_keep_alive(status == TrayStatus::Shown, cx);
+});
 ```
 
-- **`Extension::set_tray(tray: Tray, cx: &mut App) -> Result<(), TrayError>`** puts the icon up, or replaces the icon, tooltip, and menu of the extension's own icon.
+- **`Extension::set_tray(tray: Tray, cx: &mut App) -> Result<(), TrayError>`** puts the icon up, or replaces the icon, tooltip, and menu of the extension's own icon. It never waits for the system. On Linux `Ok` means that the icon is accepted; whether a tray shows it is its status.
 - **`Extension::remove_tray(cx: &mut App)`** takes it down. It does nothing if this extension has no icon.
 - **`Extension::on_tray_activate(cx, handler: impl Fn(&mut App) + 'static)`** registers one handler, which runs when the user activates the icon. A second registration by the same extension replaces the first, with a `debug` line.
+- **`Extension::tray_status(cx: &App) -> Option<TrayStatus>`** says whether the system shows the icon; `None` when this extension has no icon.
+- **`Extension::on_tray_status(cx, handler: impl Fn(TrayStatus, &mut App) + 'static)`** registers one handler for its changes; a second registration by the same extension replaces the first.
+- **`TrayStatus`** (`Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`):
+  - `Shown`: the system's tray took the icon;
+  - `Waiting` (Linux only): no tray has taken it yet, or the tray went away. The icon appears by itself when a tray starts;
+  - `Failed` (Linux only): the session bus cannot be reached, or the tray refused the icon. The next `set_tray` tries again.
 - **`Tray`** has an icon, an optional tooltip, and a menu (`Vec<gpui::MenuItem>`, empty by default).
 - **`TrayIcon::png(bytes)`** is a PNG, decoded with the `image` crate the workspace already has. `.template(true)` marks it as a macOS template image, drawn in the menu bar's own colour. It is ignored elsewhere.
 - **`TrayError`** (`Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, `Display`, `Error`), with fixed texts:
@@ -67,13 +77,18 @@ ext.on_tray_activate(cx, |cx| show_main_window(cx));
 - **A stale menu never runs a newer action.** Each `set_tray` gives every item a new identity on every system, so a menu that was open before an update, or an event still queued from it, is ignored.
 - **The shell tracks the most recently active window** for this: each YARD window, when it becomes active, becomes the most recent one, and a closed window is forgotten. On Windows the window active at the click is used first when there was one.
 - **Labels render the same on every system:** `&` is escaped on Windows, and `_` on Linux, where both mark a keyboard accelerator. A non-square icon keeps its aspect ratio.
-- **Linux without a tray:** with no StatusNotifierWatcher on the session bus (GNOME without the AppIndicator extension, most CI), `set_tray` returns `Unavailable`. Nothing is shown, and the application goes on.
+- **The status:**
+  - Just after `set_tray` it is `Shown` on macOS, on Windows, and with the memory backend, and `Waiting` for a new icon on Linux. An update keeps the status it had; after `Failed` it is `Waiting` again.
+  - The handler runs after `set_tray` has returned: once for the status of a new icon that is not `Waiting`, then once for each change.
+  - No status arrives for an icon that was removed. A status belongs to the icon and not to one of its menus, so an update never loses one.
+- **Linux without a tray:** with no StatusNotifierWatcher on the session bus (GNOME without the AppIndicator extension, most CI), or before the panel has started, the status is `Waiting`. The icon and the menu that were set last are shown when a tray starts, and again after the panel restarts.
+- **Linux never blocks the application:** one background task per icon talks to the session bus. When several icons or menus are set while it waits, only the last is applied. A tray that takes the registration and never answers leaves the status at `Waiting`; `set_tray`, `remove_tray`, and quit go on. Quit waits for the task only within GPUI's own limit for quit work.
 - **Before the tray backend is set up** (`yard_shell::set_tray_backend`), `set_tray` returns `Unavailable` with one `ERROR` per application.
 
 ## Setup and tests
 
 - **`yard_shell::set_tray_backend(cx, TrayBackend::system(product_name))`** is called once at startup. The product name is the Linux item's title and the tooltip default.
-- **`TrayBackend::memory()`** is for tests. It records the current icon (its size and template flag), tooltip, and menu (labels, action names, separators, submenus). `simulate_activate()` and `simulate_menu(path)` deliver events through the same path as the system backends, and `fail_next(TrayError)` injects a failure. It is `Clone`, and clones share one state.
+- **`TrayBackend::memory()`** is for tests. It records the current icon (its size and template flag), tooltip, and menu (labels, action names, separators, submenus). `simulate_activate()`, `simulate_menu(path)`, and `simulate_status(TrayStatus)` deliver events through the same path as the system backends, and `fail_next(TrayError)` injects a failure. It is `Clone`, and clones share one state.
 - **While the part is under review**, `review.rs` sets the system backend. **At promotion:**
   - `yard_app/startup` sets it from the product;
   - `yard_test/harness` sets a memory backend in `TestApp::boot`, through `yard_app::init_with_backends`, which replaced `init_with_secret_store`.
@@ -84,6 +99,7 @@ ext.on_tray_activate(cx, |cx| show_main_window(cx));
 
 - **`tray-set{extension, items}`** surrounds `set_tray`: `debug` "shown" or "updated"; `info` "refused" with `reason` for `AlreadyOwned` and `InvalidIcon`; `warn` plus one `log::warn!` for `Unavailable` and `Failed`.
 - **`tray-remove{extension}`**, `debug` "removed".
+- **`tray-status{extension, status}`** around a delivered change of the status: `debug` "handled", or "no handler"; `warn` plus one `log::warn!` for `Failed`, with its reason. The first time that the desktop has no tray logs one WARN per icon ("no tray on this desktop yet"); a tray that restarts later adds nothing to the diagnostic log.
 - **`tray-activate{extension}`** around a delivered activation: `debug` "handled", or "no handler".
 - **`tray-menu-action{extension, action}`** around scheduling a chosen item's action: `debug` "dispatched" with `target` = `window`, `last active window`, `first window`, or `application`. GPUI runs a window's action just after, in the window's own `extension-action` group.
 - Menu labels and the tooltip are the extension's own text and may be logged. Nothing else of the user's data passes through.
@@ -91,8 +107,8 @@ ext.on_tray_activate(cx, |cx| show_main_window(cx));
 ## Parts
 
 - **`yard_shell/tray`** (`crates/yard_shell/src/dev/tray.rs`, declared in `src/dev.rs`):
-  - `Tray`, `TrayIcon`, `TrayError`, `TrayBackend` with its system and memory backends, and `set_tray_backend`;
-  - the three methods, the rules, and the logging;
+  - `Tray`, `TrayIcon`, `TrayError`, `TrayStatus`, `TrayBackend` with its system and memory backends, and `set_tray_backend`;
+  - the extension's methods, the rules, and the logging;
   - the system code for each OS in `#[cfg(target_os = …)]` sections.
 
   It adds to `yard_shell`'s dependencies, with the versions already locked except `ksni`:
@@ -109,6 +125,8 @@ ext.on_tray_activate(cx, |cx| show_main_window(cx));
   - `simulate_activate` reaching the handler, and "no handler";
   - each injected failure;
   - the missing-backend `ERROR`;
+  - the status, its handler, and `simulate_status`;
+  - on Linux, with a private `dbus-daemon` and a watcher of the test: absent, late, restarting, and one that never answers (`crates/yard_shell/tests/tray_linux_dbus.rs`);
   - in their own file, run 20 times: the groups, fields, and levels.
 - **Test extension `examples/tray_tour`**, named in `review.rs`.
   - In `cargo run -p yard dev` it is the **System tray** tab, opened from the Tours list or with **Tours: Open System tray**; it does nothing until the tab is first selected, and `TRAY_TOUR=<case>` opens the tab on that case at startup.
@@ -122,7 +140,8 @@ ext.on_tray_activate(cx, |cx| show_main_window(cx));
 
 ## Known limits
 
-- **GNOME shows no tray** without the AppIndicator extension. `set_tray` then returns `Unavailable`, and an extension should not rely on the icon to bring the application back.
+- **GNOME shows no tray** without the AppIndicator extension. The status then stays `Waiting`, and an extension should not rely on the icon to bring the application back.
+- **`Shown` on Linux means that the tray took the icon.** Whether the panel draws it cannot be asked: the known watchers always answer that they do.
 - **macOS has no separate activation when there is a menu**: the click opens the menu, as for every status item.
 - **The legacy X11 system tray (XEmbed)** is not supported, only StatusNotifierItem.
 - **On Windows, the click-time window is resolved on the UI thread just before the popup opens.** If focus moves to another window in that moment, the action follows the usual order (active window, most recently active window, first window, application).

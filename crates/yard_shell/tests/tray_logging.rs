@@ -358,6 +358,10 @@ fn tray_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
     );
     assert_no_warn_or_error(&events, &diagnostics);
 
+    // Drain the initial tray-status delivery queued by set_tray so later steps only see their own spans.
+    cx.run_until_parked();
+    let _ = take_step();
+
     // 2. Update with an unsupported MenuItem::os_submenu: tray-set{extension="notes"} with
     //    an INFO line for the omitted item and DEBUG "updated".
     cx.update(|cx| {

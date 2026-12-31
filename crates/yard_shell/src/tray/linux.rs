@@ -1,14 +1,22 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use futures::executor::block_on;
+use futures::{
+    StreamExt as _,
+    channel::mpsc,
+    future::{Either, select},
+};
+use gpui::{BackgroundExecutor, Task};
 use ksni::{
-    Icon, ToolTip, TrayMethods as _,
+    Icon, OfflineReason, ToolTip, TrayMethods as _,
     menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu},
 };
 
-use super::{Event, Events, TrayError, TrayIcon, TrayMenuItemSnapshot as Item};
+use super::{Event, Events, TrayError, TrayIcon, TrayMenuItemSnapshot as Item, TrayStatus};
 
-pub(super) struct NativeTray(ksni::Handle<Notifier>);
+pub(super) struct NativeTray {
+    sender: Option<mpsc::UnboundedSender<Notifier>>,
+    task: Option<Task<()>>,
+}
 
 struct Notifier {
     title: String,
@@ -17,10 +25,11 @@ struct Notifier {
     items: Vec<Item>,
     alternate_layout: bool,
     events: Events,
-    watcher_online: AtomicBool,
+    watcher_online: Arc<Mutex<bool>>,
 }
 
 impl NativeTray {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set(
         slot: &mut Option<Self>,
         product: &str,
@@ -29,12 +38,13 @@ impl NativeTray {
         image: &image::DynamicImage,
         items: &[Item],
         events: Events,
+        executor: &BackgroundExecutor,
     ) -> Result<(), TrayError> {
         let mut pixels = image.to_rgba8().into_raw();
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.rotate_right(1);
         }
-        let mut notifier = Notifier {
+        let notifier = Notifier {
             title: product.into(),
             tooltip: tooltip.into(),
             icon: Icon {
@@ -45,52 +55,133 @@ impl NativeTray {
             items: items.to_vec(),
             alternate_layout: false,
             events,
-            watcher_online: AtomicBool::new(true),
+            watcher_online: Arc::new(Mutex::new(true)),
         };
 
-        if let Some(tray) = slot.as_ref().filter(|tray| !tray.0.is_closed()) {
-            // TODO(foreground-blocking): Tray updates wait for D-Bus. Await updates on a worker.
-            // https://github.com/Riso-platform-factory/YARD/issues/223
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "TODO(foreground-blocking): tray update"
-            )]
-            return block_on(tray.0.update(|tray| {
-                if !*tray.watcher_online.get_mut() {
-                    return Err(TrayError::Unavailable);
-                }
-                notifier.alternate_layout = !tray.alternate_layout;
-                *tray = notifier;
-                Ok(())
-            }))
-            .ok_or(TrayError::Failed)?;
+        if let Some(sender) = slot.as_ref().and_then(|tray| tray.sender.as_ref()) {
+            return sender
+                .unbounded_send(notifier)
+                .map_err(|_| TrayError::Failed);
         }
-        // TODO(foreground-blocking): Tray registration waits for D-Bus. Register on a worker.
-        // https://github.com/Riso-platform-factory/YARD/issues/223
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "TODO(foreground-blocking): tray registration"
-        )]
-        let handle = block_on(notifier.spawn()).map_err(|error| match error {
-            ksni::Error::Dbus(_) | ksni::Error::Watcher(_) | ksni::Error::WontShow => {
-                TrayError::Unavailable
-            }
-            _ => TrayError::Failed,
-        })?;
-        *slot = Some(Self(handle));
+
+        let (sender, receiver) = mpsc::unbounded();
+        sender
+            .unbounded_send(notifier)
+            .map_err(|_| TrayError::Failed)?;
+        let task = executor.spawn(run(receiver));
+        *slot = Some(Self {
+            sender: Some(sender),
+            task: Some(task),
+        });
         Ok(())
+    }
+
+    pub(super) fn shutdown(mut self) -> Option<Task<()>> {
+        self.sender.take();
+        self.task.take()
     }
 }
 
 impl Drop for NativeTray {
     fn drop(&mut self) {
-        // TODO(foreground-blocking): Dropping the tray waits for shutdown. Hand shutdown to a worker.
-        // https://github.com/Riso-platform-factory/YARD/issues/223
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "TODO(foreground-blocking): tray shutdown"
-        )]
-        block_on(self.0.shutdown());
+        self.sender.take();
+        // Detach so remove_tray and app drop never wait; the task closes the connection on its own.
+        if let Some(task) = self.task.take() {
+            task.detach();
+        }
+    }
+}
+
+async fn run(mut rx: mpsc::UnboundedReceiver<Notifier>) {
+    let mut next: Option<Notifier> = None;
+    let mut handle: Option<ksni::Handle<Notifier>> = None;
+
+    'outer: loop {
+        let mut notifier = match next.take() {
+            Some(notifier) => notifier,
+            None => match rx.next().await {
+                Some(notifier) => notifier,
+                None => break,
+            },
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(newer) => notifier = newer,
+                Err(mpsc::TryRecvError::Closed) => break 'outer,
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+
+        if handle.as_ref().is_some_and(ksni::Handle::is_closed) {
+            handle = None;
+        }
+
+        if let Some(current) = handle.take() {
+            let events = notifier.events.clone();
+            let (update_ok, closed_channel) = {
+                let update = Box::pin(current.update(|tray| {
+                    notifier.alternate_layout = !tray.alternate_layout;
+                    notifier.watcher_online = Arc::clone(&tray.watcher_online);
+                    *tray = notifier;
+                }));
+                match select(update, rx.next()).await {
+                    Either::Left((Some(()), _)) => (true, false),
+                    Either::Left((None, _)) => (false, false),
+                    Either::Right((Some(newer), _)) => {
+                        next = Some(newer);
+                        (true, false)
+                    }
+                    Either::Right((None, _)) => (true, true),
+                }
+            };
+            if closed_channel {
+                current.shutdown().await;
+                break 'outer;
+            }
+            if update_ok {
+                handle = Some(current);
+            } else {
+                events.send_status(
+                    TrayStatus::Failed,
+                    Some("tray service closed".into()),
+                    false,
+                );
+            }
+            continue;
+        }
+
+        let events = notifier.events.clone();
+        let online = Arc::clone(&notifier.watcher_online);
+        let spawned = {
+            let mut spawn = Box::pin(notifier.assume_sni_available(true).spawn());
+            loop {
+                match select(spawn.as_mut(), rx.next()).await {
+                    Either::Left((result, _)) => break result,
+                    Either::Right((Some(newer), _)) => {
+                        next = Some(newer);
+                    }
+                    Either::Right((None, _)) => break 'outer,
+                }
+            }
+        };
+        match spawned {
+            Ok(new_handle) => {
+                {
+                    let online = online.lock().unwrap_or_else(|e| e.into_inner());
+                    if *online {
+                        events.send_status(TrayStatus::Shown, None, false);
+                    }
+                }
+                handle = Some(new_handle);
+            }
+            Err(error) => {
+                events.send_status(TrayStatus::Failed, Some(error.to_string()), false);
+            }
+        }
+    }
+
+    if let Some(handle) = handle {
+        handle.shutdown().await;
     }
 }
 
@@ -146,11 +237,26 @@ impl ksni::Tray for Notifier {
     }
 
     fn watcher_online(&self) {
-        self.watcher_online.store(true, Ordering::Relaxed);
+        let mut online = self
+            .watcher_online
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *online = true;
+        self.events.send_status(TrayStatus::Shown, None, false);
     }
 
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        self.watcher_online.store(false, Ordering::Relaxed);
+    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+        let mut online = self
+            .watcher_online
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *online = false;
+        let no_watcher = matches!(
+            reason,
+            OfflineReason::Error(ksni::Error::Watcher(_) | ksni::Error::WontShow)
+        );
+        self.events
+            .send_status(TrayStatus::Waiting, None, no_watcher);
         true
     }
 }

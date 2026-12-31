@@ -37,7 +37,8 @@ It follows `ui-design-rules.md`:
 - **Virtualized.** The open nodes are flattened into visible rows, and only the visible rows are built; 100,000 nodes are fine.
 - **Cost of a change.** Opening, closing, or replacing children under a branch that is itself hidden changes no visible row and costs no work over them. A change that shows or hides rows rebuilds the visible rows once, as Zed's project panel does; never per frame.
 - **Wheel and scrollbar** as YARD's table and list: one axis per wheel event, the edges hand the wheel to the parent, YARD's scrollbar.
-- **Reveal.** The active row is kept in view.
+- **Reveal.** Keys, type-to-find, a click, and keyboard focus show the active row with the least scroll; so does closing the branch that held it, which makes its parent active. `set_active(&id, reveal, cx)` says whether it scrolls (`Reveal::Nearest` or `Reveal::Keep`).
+- **Changes keep the view.** Opening, closing, replacing, or loading a branch keeps the first visible row where it was, even when the active row moves.
 
 ## Selection
 
@@ -49,7 +50,7 @@ It follows `ui-design-rules.md`:
 
 ## Keyboard and focus
 
-- The tree is one tab stop with an active row; coming back restores it. When a focused tree that was empty gets rows, its first row becomes active.
+- The tree is one tab stop with an active row; coming back restores it. Focus from the keyboard makes the first row active when there is none and shows it; focus from the mouse leaves the choice to the click, so the tree never moves between the press and the release. When a focused tree that was empty gets rows, its first row becomes active.
 - `up`/`down` move; `right` opens a closed branch, or moves to the first child of an open one; `left` closes an open branch, or moves to the parent; `home`/`end` (and each system's corner keys, as `DataTable` binds them) go to the first and last visible row; `pageup`/`pagedown` move by a page.
 - `enter` activates the node (`Activated`); double-click opens or closes a branch, and activates a leaf.
 - `*` opens every sibling branch of the active node, lazy ones starting to load.
@@ -75,7 +76,7 @@ It follows `ui-design-rules.md`:
 | `tree-load-children{depth}` | a lazy load runs (spawned inside the group): loaded, cancelled at `debug`, failed at `WARN` |
 | `tree-activate{depth, via}` | a node is activated (`via` is `key` or `click`) |
 
-Movement, selection, type-to-find, and rows built log at `trace`. No label, id, typed text, data, or error text appears in any log line.
+Movement, a requested reveal, selection, type-to-find, and rows built log at `trace`. No label, id, typed text, data, or error text appears in any log line.
 
 ## Tests
 

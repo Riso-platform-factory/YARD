@@ -56,8 +56,9 @@ It follows `ui-design-rules.md`: rows are transparent at rest, hover is `ghost_e
 - The list is one tab stop. `tab` enters it on its active row (the first, or the last when it keeps to the bottom and the user has not moved) and leaves it; coming back restores the active row.
 - `up` and `down` move the active row; `pageup` and `pagedown` move by the rows that were visible (at least one); `home` and `end` (with each system's corner keys, as in `DataTable`) go to the first and last row.
 - After `end` on a list that keeps to the bottom, the active row follows the last row as rows arrive, until the user moves it; coming back to the list with `tab` does not stop following.
-- The active row is always brought into view, also when its height is unknown and when it is taller than the view (its top is shown).
-- When the active row is removed, the nearest remaining row becomes active; an empty list has none. Focus stays on the list.
+- **Reveal.** Keys, a click, and keyboard focus show the active row with the least scroll: a visible row does not move, a row above is aligned at the top, a row below at the bottom, and a row taller than the view shows its top. This holds when its height, or the height of the rows above it, is unknown.
+- `set_active(index, reveal, cx)` says whether it scrolls: `Reveal::Nearest` shows the row as a key does, `Reveal::Keep` changes the active row without moving the view. `scroll_to_item` puts its row at the top.
+- When the active row is removed, the nearest remaining row becomes active; an empty list has none. Focus stays on the list, and the view does not move (nor after `reset`).
 - Keys bound for the list do not reach the window around it.
 
 ## Accessibility
@@ -77,7 +78,7 @@ It follows `ui-design-rules.md`: rows are transparent at rest, hover is `ghost_e
 | `virtual-list-follow{following}` | following starts or stops |
 | `virtual-list-activate{index, via}` | a row is activated (`via` is `key` or `click`) |
 
-Rows built and the active row moving log at `trace`; a scroll area's wheel step logs at `trace`. No row text, label, or application id appears in any log line.
+Rows built, the active row moving, and a reveal that scrolls log at `trace`; a scroll area's wheel step logs at `trace`. No row text, label, or application id appears in any log line.
 
 ## Tests
 

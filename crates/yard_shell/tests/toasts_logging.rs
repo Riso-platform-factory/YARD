@@ -401,7 +401,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         hide_toast(&ext, window, &mut app);
         let drawn = lines_of(&trace, || draw(window, &mut app));
         assert_eq!(drawn_toast_kind(&drawn).as_deref(), Some("error"));
-        advance(&mut app, Duration::from_secs(10));
+        advance(&mut app, Duration::from_secs(30));
         draw(window, &mut app);
         // The pointer pauses the timer; what is left is resumed.
         show_toast(
@@ -470,22 +470,115 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
                 Toast::new(ToastKind::Info, format!("private-burst-message-{index}")),
             );
         }
-        let captured = trace.0.lock().unwrap();
-        let drops = &captured.lines[baseline.lines.len()..];
-        assert_eq!(
-            drops
+        {
+            let captured = trace.0.lock().unwrap();
+            let drops: Vec<String> = captured.lines[baseline.lines.len()..]
+                .iter()
+                .map(|line| line.replace('"', ""))
+                .collect();
+            let info_drops: Vec<&String> = drops
                 .iter()
                 .filter(|line| line.contains(": INFO") && line.contains("dropp"))
+                .collect();
+            assert_eq!(
+                info_drops.len(),
+                4,
+                "each capacity drop logs at INFO: {drops:#?}"
+            );
+            assert!(
+                info_drops.iter().all(|line| line.contains("kind=info")),
+                "each dropped info toast logs its kind: {info_drops:#?}"
+            );
+            assert!(
+                captured
+                    .spans
+                    .values()
+                    .chain(&captured.lines)
+                    .all(|line| !line.contains("private-burst-message-"))
+            );
+        }
+        // Drain the visible toast and the 20 waiting info toasts.
+        for _ in 0..21 {
+            hide_toast(&ext, window, &mut app);
+        }
+        // Queue 20 waiting errors behind one visible info, then verify drop and refusal logs.
+        show_toast(
+            &ext,
+            window,
+            &mut app,
+            Toast::new(ToastKind::Info, "private-error-queue-holder"),
+        );
+        for index in 0..20 {
+            show_toast(
+                &ext,
+                window,
+                &mut app,
+                Toast::new(ToastKind::Error, format!("private-error-burst-{index}")),
+            );
+        }
+        let refuse_start = trace.0.lock().unwrap().lines.len();
+        show_toast(
+            &ext,
+            window,
+            &mut app,
+            Toast::new(ToastKind::Warning, "private-refused-warning"),
+        );
+        show_toast(
+            &ext,
+            window,
+            &mut app,
+            Toast::new(ToastKind::Info, "private-refused-info"),
+        );
+        show_toast(
+            &ext,
+            window,
+            &mut app,
+            Toast::new(ToastKind::Error, "private-error-overflow"),
+        );
+        let captured = trace.0.lock().unwrap();
+        let error_queue_lines: Vec<String> = captured.lines[refuse_start..]
+            .iter()
+            .map(|line| line.replace('"', ""))
+            .collect();
+        for kind in ["warning", "info"] {
+            assert_eq!(
+                error_queue_lines
+                    .iter()
+                    .filter(|line| {
+                        line.contains(": INFO")
+                            && line.contains("refus")
+                            && line.contains(&format!("kind={kind}"))
+                    })
+                    .count(),
+                1,
+                "refusing a {kind} when 20 errors wait logs INFO with kind={kind}: {error_queue_lines:#?}"
+            );
+        }
+        assert_eq!(
+            error_queue_lines
+                .iter()
+                .filter(|line| {
+                    line.contains(": INFO") && line.contains("dropp") && line.contains("kind=error")
+                })
                 .count(),
-            4,
-            "each capacity drop logs at INFO: {drops:#?}"
+            1,
+            "dropping the oldest error logs INFO with kind=error: {error_queue_lines:#?}"
         );
         assert!(
-            captured
-                .spans
-                .values()
-                .chain(&captured.lines)
-                .all(|line| !line.contains("private-burst-message-"))
+            error_queue_lines
+                .iter()
+                .all(|line| !line.contains(": ERROR")),
+            "drops and refusals never log at ERROR: {error_queue_lines:#?}"
+        );
+        assert!(
+            captured.spans.values().chain(&captured.lines).all(|line| {
+                !line.contains("private-error-queue-holder")
+                    && !line.contains("private-error-burst-")
+                    && !line.contains("private-refused-warning")
+                    && !line.contains("private-refused-info")
+                    && !line.contains("private-error-overflow")
+            }),
+            "toast payload leaked into captured tracing"
         );
         baseline
     });
@@ -502,7 +595,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         .map(|span| span.replace('"', ""))
         .collect();
     // `toast-show{kind}` is logged per shown toast, with `timer started` at
-    // DEBUG and `duration_ms=10000` inside it.
+    // DEBUG inside it: 10000 ms for info/warning, 30000 ms for error.
     let shows_of = |kind: &str| {
         ordered
             .iter()
@@ -516,16 +609,22 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         .iter()
         .map(String::as_str)
         .filter(|line| {
-            group_of(line).starts_with("toast-show kind=")
+            let group = group_of(line);
+            let expected_ms = if group == "toast-show kind=error" {
+                "duration_ms=30000"
+            } else {
+                "duration_ms=10000"
+            };
+            group.starts_with("toast-show kind=")
                 && line.contains(": DEBUG")
                 && line.contains("timer started")
-                && line.contains("duration_ms=10000")
+                && line.contains(expected_ms)
         })
         .collect();
     assert_eq!(
         started.len(),
         9,
-        "every `toast-show` group logs `timer started` with `duration_ms=10000`: {lines:#?}"
+        "every `toast-show` group logs `timer started` with 10000 ms (info/warning) or 30000 ms (error): {lines:#?}"
     );
     for kind in ["info", "warning", "error"] {
         let group = format!("toast-show kind={kind}");

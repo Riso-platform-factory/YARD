@@ -530,7 +530,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "a3e97c259284661f",
+      "crates/yard_shell/src/shell.rs": "9e3d7e135ce2532d",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
@@ -995,9 +995,9 @@
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "7eb359c85ff89601"
+      "crates/yard_ui/src/toast_layer.rs": "861459df5dced4e7"
     },
-    "promoted": "2026-12-24"
+    "promoted": "2026-12-31"
   },
   "yard_ui/toggle_button_group": {
     "files": {

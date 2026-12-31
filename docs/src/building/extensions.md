@@ -72,12 +72,13 @@ ext.bind_keys(
 
 Extensions display transient UI above the window layout through their handle:
 
-- **Toasts:** Showing a toast replaces any currently visible toast in that window.
+- **Toasts:** One toast is visible in a window at a time; the others wait, errors first. A toast belongs to the extension that showed it:
   ```rust
   let toast = yard_ui::Toast::new(yard_ui::ToastKind::Info, "Saved")
       .action("Undo", |window, cx| { /* ... */ });
-  ext.show_toast(toast, window, cx);
-  ext.hide_toast(window, cx);
+  ext.show_toast(toast.key("saved"), window, cx); // replaces this extension's toast with that key
+  ext.hide_toast(window, cx);                     // the visible one, if it is this extension's
+  ext.hide_toast_key("saved", window, cx);        // visible or waiting
   ```
   `yard_shell::has_toast(window, cx)` reports whether a toast is visible.
 - **Modals:** Implement `yard_ui::ModalView` (which extends GPUI's `ManagedView` with an optional `fn dims_background(&self) -> bool`, default `false`). Opening a different modal type replaces the active modal; toggling the same type closes it:

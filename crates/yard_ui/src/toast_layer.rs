@@ -21,7 +21,6 @@ use std::{
 };
 use ui::{animation::AnimationDuration, prelude::*};
 
-const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(10);
 const MINIMUM_RESUME_DURATION: Duration = Duration::from_millis(800);
 const MAX_WAITING_TOASTS: usize = 20;
 
@@ -36,6 +35,13 @@ pub enum ToastKind {
     Error,
 }
 impl ToastKind {
+    fn duration(self) -> Duration {
+        match self {
+            Self::Info | Self::Warning => Duration::from_secs(10),
+            Self::Error => Duration::from_secs(30),
+        }
+    }
+
     fn a11y_role(self) -> Role {
         match self {
             Self::Info => Role::Status,
@@ -61,6 +67,7 @@ impl ToastKind {
 
 /// What a toast shows.
 pub struct Toast {
+    owner: Option<SharedString>,
     key: Option<SharedString>,
     kind: ToastKind,
     text: LocalizedText,
@@ -75,6 +82,7 @@ impl Toast {
     /// Creates a toast whose message is resolved whenever the toast is drawn.
     pub fn localized(kind: ToastKind, text: impl Fn(&App) -> SharedString + 'static) -> Self {
         Self {
+            owner: None,
             key: None,
             kind,
             text: Box::new(text),
@@ -82,10 +90,20 @@ impl Toast {
         }
     }
 
-    /// Replaces a visible or waiting toast with the same key in this window.
+    /// Scopes replacement and dismissal to an extension.
+    pub fn owner(mut self, name: impl Into<SharedString>) -> Self {
+        self.owner = Some(name.into());
+        self
+    }
+
+    /// Replaces a visible or waiting toast with the same owner and key in this window.
     pub fn key(mut self, id: impl Into<SharedString>) -> Self {
         self.key = Some(id.into());
         self
+    }
+
+    fn matches(&self, owner: Option<&str>, key: Option<&str>) -> bool {
+        self.owner.as_deref() == owner && key.is_none_or(|key| self.key.as_deref() == Some(key))
     }
 
     /// Sets the toast's one button, replacing any previous button.
@@ -198,7 +216,7 @@ impl ToastLayer {
             waiting: VecDeque::new(),
             id: 0,
             entrance_snapped: false,
-            duration_remaining: DEFAULT_TOAST_DURATION,
+            duration_remaining: Duration::ZERO,
             dismiss_timer: None,
             timer_generation: 0,
             hovered: false,
@@ -240,18 +258,19 @@ impl ToastLayer {
     }
 
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        if let Some(key) = toast.key.as_deref() {
-            if self.active_key() == Some(key) {
-                // Dismissal cancels the old timer and promotes the replacement immediately.
-                self.waiting.push_front(toast);
-                self.hide_toast(ToastHideReason::Replaced, cx);
+        if toast.key.is_some() {
+            let same_key =
+                |other: &Toast| other.matches(toast.owner.as_deref(), toast.key.as_deref());
+            if self
+                .active_toast
+                .as_ref()
+                .is_some_and(|active| same_key(&active.toast))
+            {
+                self.remove_active(ToastHideReason::Replaced.as_str(), cx);
+                self.promote(toast, cx);
                 return;
             }
-            if let Some(waiting) = self
-                .waiting
-                .iter_mut()
-                .find(|t| t.key.as_deref() == Some(key))
-            {
+            if let Some(waiting) = self.waiting.iter_mut().find(|t| same_key(t)) {
                 *waiting = toast;
                 return;
             }
@@ -260,9 +279,19 @@ impl ToastLayer {
             let waiting = (self.waiting.len() + 1).min(MAX_WAITING_TOASTS);
             let _group =
                 tracing::info_span!("toast-enqueue", kind = toast.kind.as_str(), waiting).entered();
-            if self.waiting.len() == MAX_WAITING_TOASTS
-                && let Some(dropped) = self.waiting.pop_front()
-            {
+            if self.waiting.len() == MAX_WAITING_TOASTS {
+                let index = match self.waiting.iter().position(|t| t.kind != ToastKind::Error) {
+                    Some(index) => index,
+                    None if toast.kind == ToastKind::Error => 0,
+                    None => {
+                        tracing::info!(
+                            kind = toast.kind.as_str(),
+                            "refused toast while only errors wait"
+                        );
+                        return;
+                    }
+                };
+                let dropped = self.waiting.remove(index).unwrap();
                 tracing::info!(kind = dropped.kind.as_str(), "dropped oldest waiting toast");
             }
             self.waiting.push_back(toast);
@@ -275,6 +304,7 @@ impl ToastLayer {
     fn promote(&mut self, toast: Toast, cx: &mut Context<Self>) {
         self.id += 1;
         self.entrance_snapped = false;
+        self.duration_remaining = toast.kind.duration();
         self.active_toast = Some(VisibleToast {
             controls: ToastControls {
                 action: toast
@@ -288,7 +318,6 @@ impl ToastLayer {
             painted: false,
             announcement_pending: Rc::new(Cell::new(true)),
         });
-        self.duration_remaining = DEFAULT_TOAST_DURATION;
         cx.notify();
     }
 
@@ -296,18 +325,25 @@ impl ToastLayer {
         self.dismiss(self.id, reason.as_str(), cx);
     }
 
-    fn active_key(&self) -> Option<&str> {
-        self.active_toast.as_ref()?.toast.key.as_deref()
+    /// Removes the owner's keyed toast, or only its visible toast when no key is given.
+    pub fn hide_owned(&mut self, owner: &str, key: Option<&str>, cx: &mut Context<Self>) {
+        self.hide_matching(Some(owner), key, cx);
     }
 
-    /// Removes only the toast with this key, whether visible or waiting.
+    /// Removes an unowned toast with this key, whether visible or waiting.
     pub fn hide_key(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.active_key() == Some(id) {
+        self.hide_matching(None, Some(id), cx);
+    }
+
+    fn hide_matching(&mut self, owner: Option<&str>, key: Option<&str>, cx: &mut Context<Self>) {
+        if self
+            .active_toast
+            .as_ref()
+            .is_some_and(|active| active.toast.matches(owner, key))
+        {
             self.hide_toast(ToastHideReason::HideToast, cx);
-        } else if let Some(index) = self
-            .waiting
-            .iter()
-            .position(|t| t.key.as_deref() == Some(id))
+        } else if key.is_some()
+            && let Some(index) = self.waiting.iter().position(|t| t.matches(owner, key))
         {
             self.waiting.remove(index);
             cx.notify();
@@ -315,23 +351,37 @@ impl ToastLayer {
     }
 
     fn dismiss(&mut self, id: usize, reason: &'static str, cx: &mut Context<Self>) {
-        if self.id != id {
+        if !self.is_current(id) {
             return;
         }
-        let Some(kind) = self.active_toast.as_ref().map(|active| active.toast.kind) else {
-            return;
-        };
-        {
-            let _group = tracing::info_span!("toast-hide", kind = kind.as_str(), reason).entered();
-            let active = self.active_toast.take().unwrap();
-            self.dismiss_timer.take();
-            self.hovered = false;
-            self.focused = false;
-            if let Some(window) = self.window {
-                let controls = active.controls;
-                let previous_focus = self.previous_focus.clone();
-                cx.defer(move |cx| {
-                    let _ = window.update(cx, |_, window, cx| {
+        self.remove_active(reason, cx);
+        let index = self
+            .waiting
+            .iter()
+            .position(|t| t.kind == ToastKind::Error)
+            .unwrap_or(0);
+        if let Some(next) = self.waiting.remove(index) {
+            self.promote(next, cx);
+        } else {
+            self.pointer = ToastPointer::Untracked;
+            cx.notify();
+        }
+    }
+
+    fn remove_active(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+        let kind = self.active_toast.as_ref().unwrap().toast.kind;
+        let _group = tracing::info_span!("toast-hide", kind = kind.as_str(), reason).entered();
+        let active = self.active_toast.take().unwrap();
+        self.dismiss_timer.take();
+        self.hovered = false;
+        self.focused = false;
+        if let Some(window) = self.window {
+            let controls = active.controls;
+            let previous_focus = self.previous_focus.clone();
+            cx.defer(move |cx| {
+                // The window can close before focus is restored.
+                window
+                    .update(cx, |_, window, cx| {
                         if controls.has_focus(window) {
                             if let Some(focus) = previous_focus.and_then(|focus| focus.upgrade()) {
                                 focus.focus(window, cx);
@@ -339,15 +389,9 @@ impl ToastLayer {
                                 window.blur(cx);
                             }
                         }
-                    });
-                });
-            }
-        }
-        if let Some(next) = self.waiting.pop_front() {
-            self.promote(next, cx);
-        } else {
-            self.pointer = ToastPointer::Untracked;
-            cx.notify();
+                    })
+                    .ok();
+            });
         }
     }
 
@@ -410,9 +454,9 @@ impl ToastLayer {
         self.inactive = !window.is_window_active();
         self.focused = active.controls.has_focus(window);
         if !self.is_paused() {
-            self.start_dismiss_timer(DEFAULT_TOAST_DURATION, cx);
+            self.start_dismiss_timer(self.duration_remaining, cx);
             tracing::debug!(
-                duration_ms = DEFAULT_TOAST_DURATION.as_millis() as u64,
+                duration_ms = self.duration_remaining.as_millis() as u64,
                 "timer started"
             );
         }

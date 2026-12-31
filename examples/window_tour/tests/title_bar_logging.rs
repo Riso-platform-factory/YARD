@@ -251,18 +251,26 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                         assert!(yard_shell::has_toast(window, cx));
                     });
                 }
-                for _ in 0..2 {
-                    assert!(visual.debug_bounds("TOAST-ACTION").is_none());
-                    let dismiss = visual.debug_bounds("TOAST-DISMISS").unwrap();
-                    visual.simulate_click(dismiss.center(), Default::default());
-                    visual.update(|window, cx| {
-                        window.refresh();
-                        let _ = window.draw(cx);
-                        assert!(yard_shell::has_toast(window, cx));
-                    });
-                }
+                assert!(visual.debug_bounds("TOAST-ACTION").is_none());
+                let dismiss = visual.debug_bounds("TOAST-DISMISS").unwrap();
+                visual.simulate_click(dismiss.center(), Default::default());
+                visual.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                    assert!(yard_shell::has_toast(window, cx));
+                });
+
                 let action = visual.debug_bounds("TOAST-ACTION").unwrap();
                 visual.simulate_click(action.center(), Default::default());
+                visual.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                    assert!(yard_shell::has_toast(window, cx));
+                });
+
+                assert!(visual.debug_bounds("TOAST-ACTION").is_none());
+                let dismiss = visual.debug_bounds("TOAST-DISMISS").unwrap();
+                visual.simulate_click(dismiss.center(), Default::default());
                 visual.update(|window, cx| {
                     window.refresh();
                     let _ = window.draw(cx);
@@ -532,6 +540,23 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     captured.spans
                 );
             }
+            let show_error = captured
+                .spans
+                .iter()
+                .find(|(_, recorded)| recorded.contains("toast-show kind=\"error\""))
+                .map(|(id, _)| *id)
+                .expect("missing toast-show kind=\"error\"");
+            let show_warning = captured
+                .spans
+                .iter()
+                .find(|(_, recorded)| recorded.contains("toast-show kind=\"warning\""))
+                .map(|(id, _)| *id)
+                .expect("missing toast-show kind=\"warning\"");
+            assert!(
+                show_error < show_warning,
+                "expected toast-show kind=\"error\" before toast-show kind=\"warning\" in {:?}",
+                captured.spans
+            );
             assert!(
                 captured
                     .spans

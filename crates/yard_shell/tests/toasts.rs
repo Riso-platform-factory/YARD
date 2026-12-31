@@ -19,6 +19,7 @@ const TITLE_BAR: f32 = if cfg!(windows) { 32. } else { 34. };
 // The toast's bottom edge rests this far above the window's bottom edge.
 const TOAST_LIFT: f32 = 40.;
 const TOAST_LIFETIME: Duration = Duration::from_secs(10);
+const ERROR_TOAST_LIFETIME: Duration = Duration::from_secs(30);
 const MINIMUM_RESUME: Duration = Duration::from_millis(800);
 // Past the 150 ms entry animation the toast rests at its final place.
 const ENTRY_SETTLED: Duration = Duration::from_millis(200);
@@ -456,7 +457,7 @@ fn with_less_than_0_8_seconds_left_the_toast_closes_0_8_seconds_after_the_pointe
         Toast::new(ToastKind::Error, "nearly gone"),
     );
     draw(window, cx);
-    advance(cx, TOAST_LIFETIME - Duration::from_millis(500));
+    advance(cx, ERROR_TOAST_LIFETIME - Duration::from_millis(500));
     draw(window, cx);
     let toast = bounds_of(&mut visual, "TOAST");
     visual.simulate_mouse_move(toast.center(), None, gpui::Modifiers::default());

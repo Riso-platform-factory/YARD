@@ -8330,17 +8330,26 @@ impl Extension {
     pub fn show_toast(&self, toast: yard_ui::Toast, window: &mut Window, cx: &mut App) {
         let _window_scope = window_scope(window, cx);
         if let Some(layer) = toast_layer(window, cx) {
-            layer.update(cx, |layer, cx| layer.show_toast(toast, cx));
+            layer.update(cx, |layer, cx| {
+                layer.show_toast(toast.owner(self.name.clone()), cx)
+            });
         }
     }
 
-    /// Closes the toast in this window, if one is shown.
+    /// Closes the visible toast if this extension owns it.
     pub fn hide_toast(&self, window: &mut Window, cx: &mut App) {
+        self.hide_owned_toast(None, window, cx);
+    }
+
+    /// Removes this extension's visible or waiting toast with the given key.
+    pub fn hide_toast_key(&self, key: &str, window: &mut Window, cx: &mut App) {
+        self.hide_owned_toast(Some(key), window, cx);
+    }
+
+    fn hide_owned_toast(&self, key: Option<&str>, window: &mut Window, cx: &mut App) {
         let _window_scope = window_scope(window, cx);
         if let Some(layer) = toast_layer(window, cx) {
-            layer.update(cx, |layer, cx| {
-                layer.hide_toast(yard_ui::ToastHideReason::HideToast, cx)
-            });
+            layer.update(cx, |layer, cx| layer.hide_owned(&self.name, key, cx));
         }
     }
 

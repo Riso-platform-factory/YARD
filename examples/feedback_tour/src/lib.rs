@@ -18,6 +18,7 @@ const ADVANCE: &str = "feedback-tour-advance";
 const SEND_THREE: &str = "feedback-tour-send-three";
 const SEND_FOLLOW_UP: &str = "feedback-tour-send-follow-up";
 const SEND_25: &str = "feedback-tour-send-25";
+const SEND_PRIORITY: &str = "feedback-tour-send-priority";
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -254,23 +255,21 @@ impl Tour {
     }
 
     fn queue(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let batch = |id, label, count| {
+        let batch = |id, label, count, error: Option<&'static str>| {
             let owner = self.owner.clone();
             control(
                 id,
                 Button::new(id, label).on_click(move |window, cx| {
                     let _span = tracing::info_span!("feedback-tour-send-batch", count).entered();
                     for number in 1..=count {
-                        let kind = match number % 3 {
-                            1 => ToastKind::Info,
-                            2 => ToastKind::Warning,
-                            _ => ToastKind::Error,
-                        };
                         owner.show_toast(
-                            Toast::new(kind, format!("Feedback toast {number}")),
+                            Toast::new(ToastKind::Info, format!("Feedback toast {number}")),
                             window,
                             cx,
                         );
+                    }
+                    if let Some(error) = error {
+                        owner.show_toast(Toast::new(ToastKind::Error, error), window, cx);
                     }
                 }),
             )
@@ -305,9 +304,15 @@ impl Tour {
                 .gap(Space::S8.rems(cx))
                 .child(
                     ActionRow::new()
-                        .child(batch(SEND_THREE, "Send three", 3))
+                        .child(batch(SEND_THREE, "Send three", 3, None))
                         .child(control(SEND_FOLLOW_UP, follow_up))
-                        .child(batch(SEND_25, "Send 25", 25)),
+                        .child(batch(SEND_25, "Send 25", 25, None))
+                        .child(batch(
+                            SEND_PRIORITY,
+                            "Send 25 infos and an error",
+                            25,
+                            Some("Import failed"),
+                        )),
                 )
                 .child(status(0, format!("Waiting: {waiting}"))),
             cx,

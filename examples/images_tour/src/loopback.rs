@@ -46,6 +46,7 @@ impl Server {
             "YardImagesTour/1",
             &NetworkSettings {
                 proxy: Some(format!("http://{address}")),
+                ..Default::default()
             },
         )?;
         let cache_root = extension

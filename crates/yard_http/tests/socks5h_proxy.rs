@@ -284,6 +284,7 @@ fn socks5h_proxy_scheme_is_accepted_and_configured() {
         "Socks5hTest/1.0",
         &NetworkSettings {
             proxy: Some("socks5h://127.0.0.1:1080".to_owned()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -319,6 +320,7 @@ fn socks5h_proxy_scheme_is_accepted_and_configured() {
     clear();
     client.reconfigure(&NetworkSettings {
         proxy: Some("socks5h://127.0.0.1:1081".to_owned()),
+        ..Default::default()
     });
     let cfg_spans: Vec<_> = spans()
         .into_iter()
@@ -348,6 +350,7 @@ fn socks5h_proxy_scheme_is_accepted_and_configured() {
     clear();
     client.reconfigure(&NetworkSettings {
         proxy: Some("socks5h://alice:top-secret@127.0.0.1:1081".to_owned()),
+        ..Default::default()
     });
     let cfg_spans: Vec<_> = spans()
         .into_iter()
@@ -375,6 +378,7 @@ fn socks5h_proxy_scheme_is_accepted_and_configured() {
     let socks_url = format!("socks5h://{}", fake_socks.addr);
     client.reconfigure(&NetworkSettings {
         proxy: Some(socks_url.clone()),
+        ..Default::default()
     });
     assert!(
         diagnostics().is_empty(),

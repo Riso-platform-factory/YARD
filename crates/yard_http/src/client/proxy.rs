@@ -27,20 +27,25 @@ fn normalized_url(value: &str) -> Option<Url> {
     Some(url)
 }
 
-pub(super) fn routes(
+pub(super) fn excepted(url: &Url, setting: &str, environment: Option<&str>) -> bool {
+    bypass_proxy(url, setting) || environment.is_some_and(|value| bypass_proxy(url, value))
+}
+
+fn environment_routes(
     setting: Option<&str>,
+    no_proxy: &str,
     environment: &[(&str, &str)],
-    desktop: Option<(&str, &str)>,
-    os_answer: Option<Result<&[&str], &str>>,
     url: &Url,
-) -> Result<Vec<String>, String> {
-    if let Some(setting) = setting.filter(|value| !value.is_empty()) {
-        return parse_proxy(setting)
-            .ok()
-            .and_then(|url| normalize(url.as_str()))
-            .map(|proxy| vec![proxy])
-            .ok_or_else(|| failure("invalid explicit proxy"));
-    }
+) -> Result<Option<Vec<String>>, String> {
+    let explicit = setting
+        .filter(|value| !value.is_empty())
+        .map(|setting| {
+            parse_proxy(setting)
+                .ok()
+                .and_then(|url| normalize(url.as_str()))
+                .ok_or_else(|| failure("invalid explicit proxy"))
+        })
+        .transpose()?;
     let env = |names: &[&str]| {
         names.iter().find_map(|name| {
             environment
@@ -49,8 +54,11 @@ pub(super) fn routes(
                 .map(|(_, value)| *value)
         })
     };
-    if env(&["NO_PROXY", "no_proxy"]).is_some_and(|value| bypass_proxy(url, value)) {
-        return Ok(vec!["DIRECT".into()]);
+    if excepted(url, no_proxy, env(&["NO_PROXY", "no_proxy"])) {
+        return Ok(Some(vec!["DIRECT".into()]));
+    }
+    if let Some(proxy) = explicit {
+        return Ok(Some(vec![proxy]));
     }
     let names = if url.scheme() == "https" {
         &["HTTPS_PROXY", "https_proxy"][..]
@@ -64,9 +72,17 @@ pub(super) fn routes(
         .or_else(|| env(&["ALL_PROXY", "all_proxy"]).filter(|value| !value.is_empty()))
     {
         return normalize(value)
-            .map(|proxy| vec![proxy])
+            .map(|proxy| Some(vec![proxy]))
             .ok_or_else(|| failure("invalid environment proxy host or port"));
     }
+    Ok(None)
+}
+
+fn routes(
+    desktop: Option<(&str, &str)>,
+    os_answer: Option<Result<&[&str], &str>>,
+    url: &Url,
+) -> Result<Vec<String>, String> {
     if let Some((kind, text)) = desktop
         && let Some(routes) = desktop_routes(kind, text, url)
     {
@@ -156,9 +172,7 @@ fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String
         return Some(Err(failure("empty or unsupported desktop proxy settings")));
     }
     let exclusions = if kind == "gnome" {
-        get("org.gnome.system.proxy.ignore-hosts")
-            .replace(['[', ']', '\'', ' '], "")
-            .replace("*.", ".")
+        get("org.gnome.system.proxy.ignore-hosts").replace(['[', ']', '\'', ' '], "")
     } else {
         get("NoProxyFor").to_owned()
     };
@@ -295,13 +309,25 @@ pub(super) fn next_route<'a>(routes: &'a [String], cursor: &mut usize) -> Option
     Some(route)
 }
 
-#[derive(Default)]
 pub(super) struct Resolver {
+    no_proxy: String,
+    #[cfg(feature = "test-support")]
+    pub(super) injected: std::sync::OnceLock<super::ProxyResolver>,
     #[cfg(windows)]
     windows: windows::Resolver,
 }
 
 impl Resolver {
+    pub(super) fn new(no_proxy: String) -> Self {
+        Self {
+            no_proxy,
+            #[cfg(feature = "test-support")]
+            injected: std::sync::OnceLock::new(),
+            #[cfg(windows)]
+            windows: windows::Resolver::default(),
+        }
+    }
+
     pub(super) fn discover(&self, url: &Url) -> Result<Vec<String>, String> {
         let environment: Vec<_> = std::env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
@@ -311,13 +337,12 @@ impl Resolver {
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         // Resolve desktop/OS settings only after explicit environment routes are exhausted.
-        let selected = routes(None, &environment, None, None, url);
-        if !matches!(&selected, Ok(routes) if routes == &["DIRECT"])
-            || environment.iter().any(|(key, value)| {
-                matches!(*key, "NO_PROXY" | "no_proxy") && bypass_proxy(url, value)
-            })
-        {
-            return selected;
+        if let Some(selected) = environment_routes(None, &self.no_proxy, &environment, url)? {
+            return Ok(selected);
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(resolve) = self.injected.get() {
+            return resolve(url);
         }
         let desktop = desktop_settings()?;
         let os = if desktop.is_none() {
@@ -341,8 +366,6 @@ impl Resolver {
                 .map_err(String::as_str)
         });
         routes(
-            None,
-            &environment,
             desktop.as_ref().map(|(kind, text)| (*kind, text.as_str())),
             answers
                 .as_ref()
@@ -397,9 +420,11 @@ pub fn proxy_routes_for_tests(
     os_answer: Option<Result<&[&str], &str>>,
     url: &str,
 ) -> Result<Vec<String>, String> {
-    Url::parse(url)
-        .map_err(|_| failure("invalid proxy destination"))
-        .and_then(|url| routes(setting, environment, desktop, os_answer, &url))
+    let url = Url::parse(url).map_err(|_| failure("invalid proxy destination"))?;
+    match environment_routes(setting, "", environment, &url)? {
+        Some(selected) => Ok(selected),
+        None => routes(desktop, os_answer, &url),
+    }
 }
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

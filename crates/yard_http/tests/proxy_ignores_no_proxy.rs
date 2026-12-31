@@ -1,4 +1,4 @@
-//! An explicit `network.proxy` carries every request and ignores `NO_PROXY`.
+//! An explicit unmanaged `network.proxy` honors `NO_PROXY` for matching hosts.
 //!
 //! Mutates `NO_PROXY` in this process, so this test runs alone in its own binary.
 
@@ -128,7 +128,7 @@ impl Drop for TestServer {
 }
 
 #[test]
-fn explicit_network_proxy_ignores_no_proxy_env_var() {
+fn explicit_network_proxy_honors_no_proxy_env_var() {
     // SAFETY: this file holds one test, and it has started no thread yet.
     unsafe {
         std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
@@ -156,6 +156,7 @@ fn explicit_network_proxy_ignores_no_proxy_env_var() {
         "NoProxyTest/1.0",
         &NetworkSettings {
             proxy: Some(proxy_url.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -164,26 +165,29 @@ fn explicit_network_proxy_ignores_no_proxy_env_var() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = block_on(read_limited(response, 1024)).unwrap();
     assert_eq!(
-        body, b"via-proxy",
-        "explicit network.proxy must ignore NO_PROXY and route through the proxy"
+        body, b"direct-origin",
+        "explicit unmanaged network.proxy must honor NO_PROXY and go direct"
     );
-    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
-    assert_eq!(origin_hits.load(Ordering::SeqCst), 0);
-    let seen_line = proxy_line.lock().unwrap().clone().unwrap_or_default();
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 1);
     assert!(
-        seen_line.contains(&origin.addr.to_string()),
-        "proxy must receive the origin address in the request line, got {seen_line:?}"
+        proxy_line.lock().unwrap().is_none(),
+        "proxy must not receive a request for an excepted host"
     );
 
-    // Reconfiguring to the explicit proxy must also ignore NO_PROXY.
-    client.reconfigure(&NetworkSettings { proxy: None });
+    // Reconfiguring to the explicit proxy must also honor NO_PROXY.
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
     client.reconfigure(&NetworkSettings {
         proxy: Some(proxy_url),
+        ..Default::default()
     });
     let response2 = block_on(client.get(&origin.url("/check2"), AsyncBody::empty(), true)).unwrap();
     assert_eq!(response2.status(), StatusCode::OK);
     let body2 = block_on(read_limited(response2, 1024)).unwrap();
-    assert_eq!(body2, b"via-proxy");
-    assert_eq!(proxy_hits.load(Ordering::SeqCst), 2);
-    assert_eq!(origin_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(body2, b"direct-origin");
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 2);
 }

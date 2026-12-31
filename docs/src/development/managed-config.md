@@ -19,7 +19,7 @@ A first, partial delivery of the roadmap row: three settings, read at start, wit
 | Policy name | Setting | Value |
 |---|---|---|
 | `ThemeMode` | `theme.mode` | `system`, `dark`, or `light` |
-| `ProxyUrl` | `network.proxy` | a proxy URL valid for the HTTP client, without user name or password |
+| `ProxyUrl` | `network.proxy` | a proxy URL valid for the HTTP client, without user name or password. No exception applies to it, neither `network.no_proxy` nor `NO_PROXY` |
 | `AutomaticUpdates` | `updates.automatic` (new, default on) | a boolean; off stops the updater from starting; on cannot enable updates where the build or the system has none |
 
 - Only these names are read; an unknown name or an invalid value is refused on its own, without affecting the others. Arrays, objects, extension settings, and arbitrary keys cannot be locked.

@@ -187,6 +187,7 @@ fn loopback_capability_with_trust_root_bypasses_http_and_socks_proxies() {
         "WsTlsLoopbackHttpProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", http_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -207,6 +208,7 @@ fn loopback_capability_with_trust_root_bypasses_http_and_socks_proxies() {
         "WsTlsLoopbackSocksProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5://{}", socks_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -239,6 +241,7 @@ fn wss_upgrade_routes_through_http_connect_proxy_with_no_direct_fallback() {
         "WsConnectProxyTest/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -310,6 +313,7 @@ fn wss_upgrade_routes_through_http_connect_proxy_with_no_direct_fallback() {
     origin.tcp_accepts.store(0, Ordering::SeqCst);
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("http://{}", refusing_proxy.addr)),
+        ..Default::default()
     });
 
     let err = block_on(client.upgrade_websocket(WebSocketOptions::new(origin.wss_url("/blocked"))))
@@ -326,6 +330,7 @@ fn wss_upgrade_routes_through_http_connect_proxy_with_no_direct_fallback() {
     // 4. Invalid proxy setting fails closed without touching origin.
     client.reconfigure(&NetworkSettings {
         proxy: Some("not a proxy url".to_owned()),
+        ..Default::default()
     });
     let err = block_on(client.upgrade_websocket(WebSocketOptions::new(origin.wss_url("/invalid"))))
         .err()
@@ -337,7 +342,10 @@ fn wss_upgrade_routes_through_http_connect_proxy_with_no_direct_fallback() {
     assert_eq!(origin.tcp_accepts.load(Ordering::SeqCst), 0);
 
     // 5. Reconfiguring back to direct recovers with the capability's scoped trust root.
-    client.reconfigure(&NetworkSettings { proxy: None });
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
     let mut direct = block_on(client.upgrade_websocket(
         WebSocketOptions::new(origin.wss_url("/direct")).loopback(trusted_cap(origin.addr)),
     ))
@@ -359,6 +367,7 @@ fn wss_upgrade_routes_through_socks5_proxy_with_no_direct_fallback() {
         "WsSocks5ProxyTest/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5://{}", socks.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -406,6 +415,7 @@ fn wss_upgrade_routes_through_socks5_proxy_with_no_direct_fallback() {
     origin.tcp_accepts.store(0, Ordering::SeqCst);
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("socks5://{}", refusing_socks.addr)),
+        ..Default::default()
     });
 
     let err =
@@ -457,6 +467,7 @@ fn upgraded_tls_stream_keeps_reading_after_reconfigure_to_refusing_proxy() {
     let refusing_proxy = ConnectProxy::start_refusing("407 Proxy Authentication Required");
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("http://{}", refusing_proxy.addr)),
+        ..Default::default()
     });
 
     // A new non-loopback wss:// open must hit the new refusing proxy.
@@ -486,6 +497,7 @@ fn socks5h_localhost_hostname_reaches_proxy_on_non_tokio_executor() {
         "WsSocks5hLocalhostUpgrade/1.0",
         &NetworkSettings {
             proxy: Some(proxy_url.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -501,6 +513,7 @@ fn socks5h_localhost_hostname_reaches_proxy_on_non_tokio_executor() {
         "WsSocks5hLocalhostConnect/1.0",
         &NetworkSettings {
             proxy: Some(proxy_url),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -528,6 +541,7 @@ fn socks5h_localhost_hostname_reaches_proxy_on_non_tokio_executor() {
         "WsSocks5hLocalhostTunnel/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5h://localhost:{}", tunnel_socks.port())),
+            ..Default::default()
         },
     )
     .unwrap();

@@ -29,6 +29,7 @@ let task = cx.background_spawn(async move {
 - **Requests run off the UI thread**, on the client's own runtime, as in Zed. Dropping the future cancels the request.
 - **Defaults:**
   - **Timeouts:** connect 10 s; a request may set its own total timeout.
+  - **A body that stops arriving:** after the headers, a wait of 60 seconds for the next bytes ends the read. Any byte starts the time again. It counts from a read that finds nothing to deliver, so a caller that is slow to take what has arrived is never cut off. A request changes this with the extension `yard_http::BodyIdleTimeout(Some(duration))`, or turns it off with `None`, for example for a long poll; it is kept over redirects. The read fails with `io::ErrorKind::TimedOut` and stays failed. Waiting for the headers has no limit of its own: a slow API may take minutes, and the total timeout covers it. SSE and WebSocket have their own idle rules ([websocket](./websocket.md)).
   - **Redirects:** up to 10. A redirect from `https` to `http` is refused.
   - **Schemes:** `http` and `https` are allowed. Any other is refused.
 - **`yard_http::read_limited(response, max)`** reads a body up to a limit, and refuses a larger one.
@@ -38,7 +39,15 @@ let task = cx.background_spawn(async move {
 - **Certificates** come from the system's store through `rustls-platform-verifier`, as Zed's `http_client_tls` does: Security framework on macOS, CryptoAPI on Windows, the system bundle on Linux. A corporate root the user's system trusts is trusted.
 - **Proxy:**
   - The new settings section `network` holds `proxy`, a URL (`http://`, `https://`, `socks5://`, `socks5h://`), as Zed's `proxy` setting does. A missing value, `null`, or an empty string means no proxy is set.
-  - A proxy set in `network.proxy` carries every request: `NO_PROXY` does not apply to it.
+  - `network.no_proxy` names the hosts to reach without a proxy, as `NO_PROXY` does: entries separated by commas. An entry is a host name (it and its subdomains; a leading `.` or `*.` means the same), an IP address (IPv6 with or without brackets), a network in CIDR form, or `*` for every host. Case and a final dot do not matter, and an entry that is none of these matches nothing. A name with letters outside ASCII is written in its `xn--` form. Zed reads only the variable; a desktop user has no environment to edit, so YARD has the setting too.
+
+    | Where the proxy comes from | Exceptions that apply |
+    |---|---|
+    | the administrator's `ProxyUrl` | none |
+    | `network.proxy` | `network.no_proxy` and `NO_PROXY`, together |
+    | the environment or the system | the same two, together, before the system is asked |
+
+  - An excepted host is reached directly, and a SOCKS proxy's name is not looked up for it. This is decided for each request, each hop of a redirect, and each stream. Loopback is not an exception by itself.
   - Without it, the standard variables apply as `reqwest` reads them: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`.
   - Without those, the system's proxy applies, read off the UI thread within the request's open deadline:
     - **macOS:** the HTTP, HTTPS, and SOCKS proxies and a PAC file or WPAD, through CFNetwork.
@@ -48,7 +57,7 @@ let task = cx.background_spawn(async move {
     A SOCKS proxy is used with remote name resolution (`socks5h`). YARD runs no PAC JavaScript of its own: on Linux, a desktop set to a PAC file or automatic configuration fails closed with one `WARN` asking for `network.proxy`.
   - **An unusable system answer fails closed:** a resolver failure, an empty or invalid answer, a set but invalid desktop proxy, or desktop settings that exist but cannot be read (`gsettings` times out or fails, `kioslaverc` cannot be read) fail the request with a proxy error and one `WARN` per cause, never sending it direct. Each cause has its own text. Only an explicit `DIRECT` from the system, a manual mode with no proxy set for the request's scheme, or no proxy configured anywhere goes direct, with no `WARN`. On a GNOME or KDE desktop, no settings source (no `kioslaverc`, and no `gsettings` program or no `org.gnome.system.proxy` schema) is no proxy configured, except inside a Flatpak sandbox (`/.flatpak-info` exists), where the host's settings cannot be seen and the request fails closed.
   - A change to the section rebuilds the client for the next requests.
-  - **An invalid `proxy` value fails closed:** an unparsable URL, another scheme, a username or password in the URL ([proxy-credentials](./proxy-credentials.md)), or a value that is not a string. The settings editor refuses these before writing them. Requests fail with a proxy error until it is fixed, and a `WARN` names the problem. Nothing goes out unproxied by mistake.
+  - **An invalid `proxy` value fails closed:** an unparsable URL, another scheme, a username or password in the URL ([proxy-credentials](./proxy-credentials.md)), or a value that is not a string. The settings editor refuses these before writing them. Requests fail with a proxy error until it is fixed, and a `WARN` names the problem. Nothing goes out unproxied by mistake: an excepted host is refused too. A `no_proxy` that is not a string counts as no exceptions, with a `WARN`, and leaves `proxy` in force.
   - A SOCKS proxy's host name, set or from the environment, is resolved off the UI thread, at the request. Each resolved address is tried in order, and the first that accepts a connection is used. A failure fails that request, never sends it direct, and is tried again at the next one.
   - A request's time limit covers building the connection too. Requests that arrive while one is being built for the same setting wait for it.
 - **The user agent** is `<Name>/<version> (<os>; <arch>)`, from the product. The engine hardcodes no name.
@@ -62,7 +71,7 @@ let task = cx.background_spawn(async move {
 
 ## Logging
 
-- **`http-configure{proxy}`:** on start and on every change. `proxy` gives only the scheme, host, and port, never the username or password. If the platform verifier fails to start, Zed's `http_client_tls` logs that itself and falls back to bundled roots.
+- **`http-configure{proxy, no_proxy_entries}`:** on start and on every change. `proxy` gives only the scheme, host, and port, never the username or password; `no_proxy_entries` is how many exceptions the setting has, never which. If the platform verifier fails to start, Zed's `http_client_tls` logs that itself and falls back to bundled roots.
 - **`http-request{caller, method, host}`:** around each request, with `status` and `elapsed_ms` at `debug`.
   - A failure is logged once, through `log` (the trace receives it through the bridge). An error returned to the caller, including one while reading the body, carries a fixed text and never the URL.
   - `yard_log` drops records and `tracing` events and spans below `WARN` from the HTTP stack's own crates (`reqwest`, `zed_reqwest`, `hyper`, `hyper_util`, `hyper_rustls`, `h2`, `rustls`; matched by crate name), in both logs, since their debug lines carry URLs. Their `WARN` and `ERROR` lines are kept with a fixed text, `HTTP stack warning` or `HTTP stack error`, since even those can carry a path.

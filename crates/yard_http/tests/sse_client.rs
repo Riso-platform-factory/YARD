@@ -308,6 +308,7 @@ fn malformed_urls_and_parser_normalized_userinfo_are_refused_before_route_or_con
         "SseMalformedUrlProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -315,6 +316,7 @@ fn malformed_urls_and_parser_normalized_userinfo_are_refused_before_route_or_con
         "SseMalformedUrlInvalidRoute/1.0",
         &NetworkSettings {
             proxy: Some("not a proxy url".to_owned()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -647,6 +649,7 @@ fn loopback_capability_reaches_only_exact_address_and_bypasses_proxies() {
         "SseLoopbackHttpProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", http_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -667,6 +670,7 @@ fn loopback_capability_reaches_only_exact_address_and_bypasses_proxies() {
         "SseLoopbackSocksProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5://{}", socks_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -699,6 +703,7 @@ fn proxy_and_tls_rules_classify_proxy_tls_and_timeout_without_direct_fallback() 
         "SseConnectProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", connect_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -732,6 +737,7 @@ fn proxy_and_tls_rules_classify_proxy_tls_and_timeout_without_direct_fallback() 
     let refusing_http = ConnectProxy::start_refusing("407 Proxy Authentication Required");
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("http://{}", refusing_http.addr)),
+        ..Default::default()
     });
     let origin_before = origin.tcp_accepts.load(Ordering::SeqCst);
     let err =
@@ -749,6 +755,7 @@ fn proxy_and_tls_rules_classify_proxy_tls_and_timeout_without_direct_fallback() 
     let refusing_socks = Socks5Proxy::start_refusing();
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("socks5://{}", refusing_socks.addr)),
+        ..Default::default()
     });
     let err =
         block_on(client.open_event_stream(EventStreamOptions::new(origin.https_url("/socks-ref"))))
@@ -761,6 +768,7 @@ fn proxy_and_tls_rules_classify_proxy_tls_and_timeout_without_direct_fallback() 
     let tunnel_socks = Socks5Proxy::start_tunnel();
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("socks5://{}", tunnel_socks.addr)),
+        ..Default::default()
     });
     let err =
         block_on(client.open_event_stream(EventStreamOptions::new(origin.https_url("/socks-tls"))))
@@ -780,6 +788,7 @@ fn socks5h_localhost_hostname_reaches_proxy_on_non_tokio_executor() {
         "SseSocks5hLocalhostRefuse/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5h://localhost:{}", refusing_socks.port())),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -810,6 +819,7 @@ fn socks5h_localhost_hostname_reaches_proxy_on_non_tokio_executor() {
         "SseSocks5hLocalhostTunnel/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5h://localhost:{}", tunnel_socks.port())),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -2114,6 +2124,7 @@ fn production_route_reconnect_uses_reconfigured_route_and_keeps_profiles_separat
             "SseProdRouteWarmBySse/1.0",
             &NetworkSettings {
                 proxy: Some(format!("socks5h://localhost:{}", socks_a.port())),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2179,6 +2190,7 @@ fn production_route_reconnect_uses_reconfigured_route_and_keeps_profiles_separat
         // Change proxy settings before attempt 2 fires.
         client.reconfigure(&NetworkSettings {
             proxy: Some(format!("http://{}", proxy_b.addr)),
+            ..Default::default()
         });
         clock.advance(Duration::from_secs(3));
 
@@ -2214,6 +2226,7 @@ fn production_route_reconnect_uses_reconfigured_route_and_keeps_profiles_separat
             "SseProdRouteWarmByHttp/1.0",
             &NetworkSettings {
                 proxy: Some(format!("socks5h://localhost:{}", socks_a.port())),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2305,6 +2318,7 @@ fn production_route_reconnect_uses_reconfigured_route_and_keeps_profiles_separat
 
         client.reconfigure(&NetworkSettings {
             proxy: Some(format!("http://{}", proxy_b.addr)),
+            ..Default::default()
         });
         clock.advance(Duration::from_secs(3));
 

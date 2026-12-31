@@ -22,6 +22,7 @@ use http_client::{
     http::{HeaderValue, header},
 };
 use reqwest_client::ReqwestClient;
+use serde::Deserialize as _;
 use std::{
     any::Any,
     future::Future,
@@ -36,27 +37,46 @@ use tracing::Instrument as _;
 
 const MAX_REDIRECTS: u32 = 10;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum wait for the next response body bytes. Defaults to 60 seconds
+/// when absent from a request. Insert `BodyIdleTimeout(None)` to disable it.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyIdleTimeout(pub Option<Duration>);
+
 type ResponseFuture = Pin<Box<dyn Future<Output = Result<Response<AsyncBody>>> + Send + 'static>>;
 
 struct SharedClient {
     user_agent: HeaderValue,
     transport: RwLock<Result<Arc<Routes>, &'static str>>,
     stream_context: OnceLock<Arc<dyn Any + Send + Sync>>,
-    #[allow(dead_code)]
     direct_streams: OnceLock<Arc<Transport>>,
 }
 
+#[cfg(feature = "test-support")]
 type ProxyResolver = Arc<dyn Fn(&Url) -> Result<Vec<String>, String> + Send + Sync>;
 
 enum Routes {
-    Single(Arc<Transport>),
+    Single {
+        transport: Arc<Transport>,
+        // Managed and injected transports allow no exceptions, even from the environment.
+        exceptions: Option<String>,
+        direct: OnceLock<Arc<Transport>>,
+    },
     Automatic(
         Mutex<std::collections::HashMap<String, Arc<Transport>>>,
-        ProxyResolver,
+        Arc<proxy::Resolver>,
     ),
 }
 
 impl Routes {
+    fn single(transport: Arc<Transport>, exceptions: Option<String>) -> Self {
+        Self::Single {
+            transport,
+            exceptions,
+            direct: OnceLock::new(),
+        }
+    }
+
     fn cached_route(
         cache: &Mutex<std::collections::HashMap<String, Arc<Transport>>>,
         route: &str,
@@ -79,15 +99,15 @@ impl Routes {
     }
 
     async fn resolve(
-        resolver: ProxyResolver,
+        resolver: Arc<proxy::Resolver>,
         url: &Url,
         timeout: Option<Duration>,
         started: Instant,
     ) -> Result<Vec<String>> {
         let target = url.clone();
         let span = tracing::Span::current();
-        let resolve =
-            reqwest_client::runtime().spawn_blocking(move || span.in_scope(|| resolver(&target)));
+        let resolve = reqwest_client::runtime()
+            .spawn_blocking(move || span.in_scope(|| resolver.discover(&target)));
         let budget = timeout
             .map(|timeout| remaining_timeout(timeout, started))
             .transpose()?
@@ -186,7 +206,19 @@ impl Routes {
 
     async fn select(&self, url: &Url) -> Result<Arc<Transport>> {
         match self {
-            Self::Single(transport) => Ok(transport.clone()),
+            Self::Single {
+                transport,
+                exceptions,
+                direct,
+            } => {
+                if exceptions.as_ref().is_some_and(|setting| {
+                    let env = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy"));
+                    proxy::excepted(url, setting, env.as_deref().ok())
+                }) {
+                    return Ok(direct.get_or_init(|| Transport::new(None, false)).clone());
+                }
+                Ok(transport.clone())
+            }
             Self::Automatic(cache, resolver) => {
                 let routes = Self::resolve(resolver.clone(), url, None, Instant::now()).await?;
                 let route = routes
@@ -420,7 +452,7 @@ impl HttpClient {
             .expect("initialized client")
             .transport
             .write()
-            .unwrap() = Ok(Arc::new(Routes::Single(injected)));
+            .unwrap() = Ok(Arc::new(Routes::single(injected, None)));
         Ok(client)
     }
 
@@ -430,7 +462,7 @@ impl HttpClient {
     pub fn with_socks_lookup_for_test(self, lookup: SocksLookup) -> Self {
         {
             let routes = self.shared.get().unwrap().transport.read().unwrap();
-            let Routes::Single(transport) = routes.as_ref().unwrap().as_ref() else {
+            let Routes::Single { transport, .. } = routes.as_ref().unwrap().as_ref() else {
                 panic!("expected an explicit proxy");
             };
             assert!(transport.proxy.as_ref().is_some_and(is_socks));
@@ -463,14 +495,10 @@ impl HttpClient {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn with_proxy_resolver_for_test(self, resolver: ProxyResolver) -> Self {
-        if let Some(shared) = self.shared.get() {
-            let mut routes = shared.transport.write().unwrap();
-            if matches!(&*routes, Ok(routes) if matches!(routes.as_ref(), Routes::Automatic(..))) {
-                *routes = Ok(Arc::new(Routes::Automatic(
-                    Mutex::new(std::collections::HashMap::new()),
-                    resolver,
-                )));
-            }
+        if let Some(shared) = self.shared.get()
+            && let Ok(Routes::Automatic(_, automatic)) = shared.transport.read().unwrap().as_deref()
+        {
+            assert!(automatic.injected.set(resolver).is_ok());
         }
         self
     }
@@ -501,7 +529,7 @@ impl HttpClient {
     pub fn reconfigure_with_managed_proxy(&self, network: &NetworkSettings, managed_proxy: bool) {
         if let Some(shared) = self.shared.get() {
             let mut transport = shared.transport.write().unwrap();
-            if matches!(&*transport, Ok(routes) if matches!(routes.as_ref(), Routes::Single(client) if client.injected.is_some()))
+            if matches!(&*transport, Ok(routes) if matches!(routes.as_ref(), Routes::Single { transport, .. } if transport.injected.is_some()))
             {
                 return;
             }
@@ -617,6 +645,7 @@ impl http_client::HttpClient for HttpClient {
                 method = %request.method(),
                 host = request.uri().host().unwrap_or(""),
             );
+            let body_span = span.clone();
             async move {
                 let started = Instant::now();
                 let Some(shared) = shared.get() else {
@@ -629,6 +658,10 @@ impl http_client::HttpClient for HttpClient {
                     .unwrap()
                     .clone()
                     .map_err(|reason| anyhow!(reason))?;
+                let idle_timeout = request
+                    .extensions()
+                    .get::<BodyIdleTimeout>()
+                    .map_or(Some(Duration::from_secs(60)), |timeout| timeout.0);
                 let response =
                     send_request(&transport, &shared.user_agent, request, started).await?;
                 tracing::debug!(
@@ -636,7 +669,7 @@ impl http_client::HttpClient for HttpClient {
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "request finished"
                 );
-                Ok(response.map(sanitize_body))
+                Ok(response.map(|body| sanitize_body(body, idle_timeout, body_span)))
             }
             .instrument(span)
             .await
@@ -663,7 +696,19 @@ fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Route
             Err(_) => "invalid".into(),
         }
     };
-    let _span = tracing::info_span!("http-configure", proxy = %label).entered();
+    let (no_proxy, invalid_no_proxy) = match network.no_proxy.as_deref() {
+        Some(INVALID_PROXY) => ("", true),
+        value => (value.unwrap_or_default(), false),
+    };
+    let _span = tracing::info_span!(
+        "http-configure",
+        proxy = %label,
+        no_proxy_entries = proxy_entries(no_proxy).count(),
+    )
+    .entered();
+    if invalid_no_proxy {
+        log::warn!("network.no_proxy must be text, ignoring proxy exceptions");
+    }
     match proxy {
         Ok(_) => tracing::debug!("configured"),
         Err(reason) => log::warn!("{reason}"),
@@ -676,9 +721,15 @@ fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Route
                         .set_scheme("socks5h")
                         .expect("SOCKS schemes use the same URL syntax");
                 }
-                Routes::Single(Transport::new(Some(proxy), false))
+                Routes::single(
+                    Transport::new(Some(proxy), false),
+                    (!managed_proxy).then(|| no_proxy.to_owned()),
+                )
             }
-            None => environment_routes(),
+            None => Routes::Automatic(
+                Mutex::default(),
+                Arc::new(proxy::Resolver::new(no_proxy.to_owned())),
+            ),
         })
     })
 }
@@ -687,49 +738,59 @@ pub(crate) fn is_socks(url: &Url) -> bool {
     matches!(url.scheme(), "socks4" | "socks4a" | "socks5" | "socks5h")
 }
 
-fn environment_routes() -> Routes {
-    let resolver = proxy::Resolver::default();
-    Routes::Automatic(
-        Mutex::new(std::collections::HashMap::new()),
-        Arc::new(move |url| resolver.discover(url)),
-    )
-}
-
-// Reqwest's NO_PROXY matcher is private. Apply its domain, address and CIDR
-// rules before waiting on SOCKS, so an excluded destination never waits on DNS.
-fn bypass_proxy(url: &Url, exclusions: &str) -> bool {
-    let host = url.host_str().unwrap_or("");
-    let address = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+fn proxy_entries(exclusions: &str) -> impl Iterator<Item = &str> {
     exclusions
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .any(|entry| {
-            if let Some(address) = address {
-                if let Some((network, prefix)) = entry.split_once('/') {
-                    return match (address, network.parse::<IpAddr>(), prefix.parse::<u32>()) {
-                        (IpAddr::V4(address), Ok(IpAddr::V4(network)), Ok(prefix))
-                            if prefix <= 32 =>
-                        {
-                            (u32::from(address) ^ u32::from(network)).leading_zeros() >= prefix
-                        }
-                        (IpAddr::V6(address), Ok(IpAddr::V6(network)), Ok(prefix))
-                            if prefix <= 128 =>
-                        {
-                            (u128::from(address) ^ u128::from(network)).leading_zeros() >= prefix
-                        }
-                        _ => false,
-                    };
-                }
-                return entry.parse::<IpAddr>() == Ok(address);
+}
+
+fn proxy_address(value: &str) -> Option<IpAddr> {
+    if let Some(literal) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        return literal.parse().ok().map(IpAddr::V6);
+    }
+    value.parse().ok()
+}
+
+fn bypass_proxy(url: &Url, exclusions: &str) -> bool {
+    let host = url.host_str().unwrap_or("");
+    let address = proxy_address(host);
+    let host = host.strip_suffix('.').unwrap_or(host);
+    proxy_entries(exclusions).any(|entry| {
+        if entry == "*" {
+            return true;
+        }
+        if let Some(address) = address {
+            let Some((network, prefix)) = entry.split_once('/') else {
+                return proxy_address(entry) == Some(address);
+            };
+            if !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+                return false;
             }
-            let domain = entry.strip_prefix('.').unwrap_or(entry);
-            entry == "*"
-                || host == domain
-                || host
-                    .strip_suffix(domain)
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        })
+            let Ok(prefix) = prefix.parse::<u32>() else {
+                return false;
+            };
+            return match (address, proxy_address(network)) {
+                (IpAddr::V4(address), Some(IpAddr::V4(network))) => {
+                    (u32::from(address) ^ u32::from(network)).leading_zeros() >= prefix
+                }
+                (IpAddr::V6(address), Some(IpAddr::V6(network))) => {
+                    (u128::from(address) ^ u128::from(network)).leading_zeros() >= prefix
+                }
+                _ => false,
+            };
+        }
+        let entry = entry.strip_suffix('.').unwrap_or(entry);
+        let domain = entry
+            .strip_prefix("*.")
+            .or_else(|| entry.strip_prefix('.'))
+            .unwrap_or(entry)
+            .to_ascii_lowercase();
+        !domain.is_empty()
+            && host
+                .strip_suffix(&domain)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+    })
 }
 
 fn resolve_socks_proxy(
@@ -1011,19 +1072,37 @@ fn warn_failure(reason: &'static str) -> anyhow::Error {
 
 const BODY_READ_ERROR: &str = "HTTP response body could not be read";
 
-#[derive(Debug)]
-struct BodyReadError;
+#[derive(Clone, Copy, Debug)]
+enum BodyReadError {
+    Read,
+    Idle,
+}
+
+impl BodyReadError {
+    fn into_io(self) -> io::Error {
+        let kind = match self {
+            Self::Read => io::ErrorKind::Other,
+            Self::Idle => io::ErrorKind::TimedOut,
+        };
+        io::Error::new(kind, self)
+    }
+}
 
 impl std::fmt::Display for BodyReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(BODY_READ_ERROR)
+        f.write_str(match self {
+            Self::Read => BODY_READ_ERROR,
+            Self::Idle => "HTTP response body idle timeout",
+        })
     }
 }
 
 impl std::error::Error for BodyReadError {}
 
 struct LoggedBody {
-    reader: Option<Pin<Box<dyn AsyncRead + Send + Sync>>>,
+    reader: Result<Pin<Box<dyn AsyncRead + Send + Sync>>, BodyReadError>,
+    idle_timeout: Option<Duration>,
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
     span: tracing::Span,
 }
 
@@ -1034,25 +1113,46 @@ impl AsyncRead for LoggedBody {
         buffer: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let Some(reader) = &mut this.reader else {
-            return Poll::Ready(Err(io::Error::other(BodyReadError)));
-        };
-        match ready!(reader.as_mut().poll_read(cx, buffer)) {
-            Ok(count) => Poll::Ready(Ok(count)),
-            Err(_) => {
-                this.reader = None;
-                this.span.in_scope(|| log::warn!("{BODY_READ_ERROR}"));
-                Poll::Ready(Err(io::Error::other(BodyReadError)))
-            }
+        let reader = this.reader.as_mut().map_err(|error| error.into_io())?;
+        if buffer.is_empty() {
+            return Poll::Ready(Ok(0));
         }
+        let error = match reader.as_mut().poll_read(cx, buffer) {
+            Poll::Ready(Ok(count)) => {
+                this.timer = None;
+                return Poll::Ready(Ok(count));
+            }
+            Poll::Ready(Err(_)) => BodyReadError::Read,
+            Poll::Pending => {
+                let Some(timeout) = this.idle_timeout else {
+                    return Poll::Pending;
+                };
+                let timer = this.timer.get_or_insert_with(|| {
+                    let _runtime = reqwest_client::runtime().enter();
+                    Box::pin(tokio::time::sleep(timeout))
+                });
+                ready!(timer.as_mut().poll(cx));
+                BodyReadError::Idle
+            }
+        };
+        this.timer = None;
+        this.reader = Err(error);
+        this.span.in_scope(|| log::warn!("{error}"));
+        Poll::Ready(Err(error.into_io()))
     }
 }
 
-fn sanitize_body(body: AsyncBody) -> AsyncBody {
+fn sanitize_body(
+    body: AsyncBody,
+    idle_timeout: Option<Duration>,
+    span: tracing::Span,
+) -> AsyncBody {
     match body.0 {
         Inner::AsyncReader(reader) => AsyncBody::from_reader(LoggedBody {
-            reader: Some(reader),
-            span: tracing::Span::current(),
+            reader: Ok(reader),
+            idle_timeout,
+            timer: None,
+            span,
         }),
         _ => body,
     }
@@ -1093,23 +1193,28 @@ pub struct NetworkSettings {
     #[serde(default, deserialize_with = "deserialize_proxy")]
     #[schemars(extend("x-yard-url-credentials" = "hide"))]
     pub proxy: Option<String>,
+    /// Comma-separated hosts, IP addresses, CIDR networks or * to reach directly.
+    /// Ignored when an administrator sets the proxy.
+    #[serde(default, deserialize_with = "deserialize_proxy")]
+    pub no_proxy: Option<String>,
+}
+
+const INVALID_PROXY: &str = "<invalid proxy>";
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ProxyValue {
+    Text(String),
+    Invalid(serde::de::IgnoredAny),
 }
 
 fn deserialize_proxy<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum ProxyValue {
-        Text(String),
-        Invalid(serde::de::IgnoredAny),
-    }
-
-    use serde::Deserialize as _;
     Ok(
         Option::<ProxyValue>::deserialize(deserializer)?.map(|value| match value {
             ProxyValue::Text(text) => text,
-            ProxyValue::Invalid(_) => String::from("<invalid proxy>"),
+            ProxyValue::Invalid(_) => String::from(INVALID_PROXY),
         }),
     )
 }

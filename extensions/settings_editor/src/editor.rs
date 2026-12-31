@@ -1516,7 +1516,9 @@ impl Render for SettingsEditor {
                 if members.is_empty() {
                     continue;
                 }
-                if page.key == "appearance" && subgroup == "theme" {
+                if page.key == "network" && subgroup == "proxy" {
+                    members.sort_by_key(|(_, _, name, _)| name.as_str() != "proxy");
+                } else if page.key == "appearance" && subgroup == "theme" {
                     members.sort_by_key(|(_, _, name, _)| {
                         ["mode", "light", "dark", "product_icon_theme"]
                             .iter()

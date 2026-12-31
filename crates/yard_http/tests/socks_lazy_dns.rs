@@ -239,6 +239,7 @@ fn socks_host_name_is_resolved_at_request_not_at_configuration() {
     let origin = OriginServer::start();
     let bad_socks = NetworkSettings {
         proxy: Some("socks5://no-such-host.invalid:1080".to_owned()),
+        ..Default::default()
     };
 
     // 1. `HttpClient::new` returns at once without a DNS failure or warning.
@@ -312,7 +313,10 @@ fn socks_host_name_is_resolved_at_request_not_at_configuration() {
 
     // 4. A later `reconfigure` to a working setting succeeds: the failure is not kept.
     clear();
-    client.reconfigure(&NetworkSettings { proxy: None });
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
     let ok = block_on(client.get(&origin.url("/recovered"), AsyncBody::empty(), true))
         .expect("reconfiguring to a working setting must succeed after SOCKS failure");
     assert_eq!(ok.status(), StatusCode::OK);

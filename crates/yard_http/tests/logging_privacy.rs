@@ -256,10 +256,14 @@ fn neither_log_contains_path_query_headers_body_or_proxy_credentials() {
         "PrivacyTest/1.0",
         &NetworkSettings {
             proxy: Some(proxy_url),
+            ..Default::default()
         },
     )
     .unwrap();
-    client.reconfigure(&NetworkSettings { proxy: None });
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
 
     // 2. Successful POST with secret path, query, header, and body; secret response header & body.
     let ok_req = Request::builder()

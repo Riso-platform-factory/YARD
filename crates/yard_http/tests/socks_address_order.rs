@@ -257,6 +257,7 @@ fn socks_proxy_tries_resolved_addresses_in_order() {
             "SocksOrderTest/1.0",
             &NetworkSettings {
                 proxy: Some("socks5://proxy.test:1080".into()),
+                ..Default::default()
             },
         )
         .unwrap()

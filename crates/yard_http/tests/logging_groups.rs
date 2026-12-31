@@ -275,6 +275,7 @@ fn http_configure_and_http_request_groups() {
         "GroupTest/1.0",
         &NetworkSettings {
             proxy: Some(proxy_with_creds),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -311,7 +312,10 @@ fn http_configure_and_http_request_groups() {
     let _ = cfg.id;
 
     // 2. Reconfigure to no proxy: emits another `http-configure` group.
-    client.reconfigure(&NetworkSettings { proxy: None });
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
     let (spans, _) = take_captured();
     let reconfigures: Vec<_> = spans
         .iter()

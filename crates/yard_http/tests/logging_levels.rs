@@ -303,6 +303,7 @@ fn logging_levels_match_contract() {
             "InvalidProxyLevel/1.0",
             &NetworkSettings {
                 proxy: Some("not a url".to_owned()),
+                ..Default::default()
             },
         )
         .unwrap();

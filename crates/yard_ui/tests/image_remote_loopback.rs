@@ -75,6 +75,7 @@ fn image_load_completes_a_real_http_round_trip_on_loopback() {
         "ImageLoopback/1",
         &NetworkSettings {
             proxy: Some(format!("http://{address}")),
+            ..Default::default()
         },
     )
     .unwrap();

@@ -230,6 +230,7 @@ fn dropping_open_during_pending_socks_connect_and_slow_dns_opens_no_connection()
         "WsRouteCancelStallingSocks/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5://{stalling_socks_addr}")),
+            ..Default::default()
         },
     )
     .unwrap();

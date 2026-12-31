@@ -8,13 +8,13 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "3b8284e883a00903",
+      "extensions/settings_editor/src/editor.rs": "ed71fb3ebd2cba38",
       "extensions/settings_editor/src/editor/fields.rs": "31b44e2aedc43db0",
-      "extensions/settings_editor/src/editor/labels.rs": "b3b1a2f72315cea7",
+      "extensions/settings_editor/src/editor/labels.rs": "86e410dd4036b36a",
       "extensions/settings_editor/src/editor/shortcuts.rs": "6feaef60831637cf",
       "extensions/settings_editor/src/editor/structured.rs": "224a9816dacc91fc"
     },
-    "promoted": "2026-12-28"
+    "promoted": "2026-12-31"
   },
   "yard/menus": {
     "files": {
@@ -70,8 +70,8 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "c272504e32e26aae",
-      "crates/yard_http/src/client/proxy.rs": "6d2a2e5564217573",
+      "crates/yard_http/src/client.rs": "dd51723cc9355782",
+      "crates/yard_http/src/client/proxy.rs": "51a0b7244a4bd237",
       "crates/yard_http/src/client/proxy_linux.rs": "bf2103eb79b9cc65",
       "crates/yard_http/src/client/proxy_macos.rs": "2897a6cbe7b9614d",
       "crates/yard_http/src/client/proxy_windows.rs": "ece330904781c047"

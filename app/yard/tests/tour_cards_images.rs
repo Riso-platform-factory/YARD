@@ -707,6 +707,7 @@ fn install_regular_client(cx: &mut App, extension: &Extension) {
         "YardImagesTourTest/1",
         &NetworkSettings {
             proxy: Some(format!("http://{address}")),
+            ..Default::default()
         },
     )
     .unwrap();

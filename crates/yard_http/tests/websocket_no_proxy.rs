@@ -1,6 +1,6 @@
 //! `NO_PROXY` in the environment is treated by `upgrade_websocket` exactly as the
 //! ordinary `HttpClient` treats it for the same `NetworkSettings`:
-//! - explicit `network.proxy` ignores `NO_PROXY` for both;
+//! - explicit unmanaged `network.proxy` honors `NO_PROXY` for both;
 //! - automatic mode (`network.proxy = None`) honors `NO_PROXY` for both HTTP and SOCKS
 //!   environment proxies, and routes through them when `NO_PROXY` does not exclude the host.
 //!
@@ -48,8 +48,8 @@ fn no_proxy_matches_ordinary_http_client_for_same_settings() {
         write_101_response(stream, key, &[], &[]);
     });
 
-    // 1. Explicit `network.proxy` with `NO_PROXY=127.0.0.1,localhost`:
-    //    BOTH ordinary `HttpClient` and `upgrade_websocket` ignore `NO_PROXY` and hit the proxy.
+    // 1. Explicit unmanaged `network.proxy` with `NO_PROXY=127.0.0.1,localhost`:
+    //    BOTH ordinary `HttpClient` and `upgrade_websocket` honor `NO_PROXY` and reach origin directly.
     let explicit_proxy = ConnectProxy::start_refusing("407 Proxy Authentication Required");
     // SAFETY: single test in this binary; no request is in flight.
     unsafe {
@@ -58,6 +58,7 @@ fn no_proxy_matches_ordinary_http_client_for_same_settings() {
     }
     let explicit_settings = NetworkSettings {
         proxy: Some(format!("http://{}", explicit_proxy.addr)),
+        ..Default::default()
     };
     let explicit_client = HttpClient::new("WsNoProxyExplicit/1.0", &explicit_settings).unwrap();
 
@@ -67,28 +68,30 @@ fn no_proxy_matches_ordinary_http_client_for_same_settings() {
         true,
     ));
     assert!(http_err.is_err());
-    let http_proxy_hits = explicit_proxy.connect_hits.load(Ordering::SeqCst);
+    let http_proxy_hits = explicit_proxy.tcp_accepts.load(Ordering::SeqCst);
     let http_origin_accepts = origin.tcp_accepts.load(Ordering::SeqCst);
-    assert!(
-        http_proxy_hits >= 1,
-        "ordinary HttpClient with explicit proxy must ignore NO_PROXY"
+    assert_eq!(
+        http_proxy_hits, 0,
+        "ordinary HttpClient with explicit unmanaged proxy must honor NO_PROXY"
     );
-    assert_eq!(http_origin_accepts, 0);
+    assert!(
+        http_origin_accepts >= 1,
+        "ordinary HttpClient with explicit unmanaged proxy and matching NO_PROXY must reach origin directly"
+    );
 
     let ws_err = block_on(
         explicit_client.upgrade_websocket(WebSocketOptions::new(origin.wss_url("/explicit-ws"))),
     )
     .err()
-    .expect("upgrade_websocket with explicit refusing proxy must fail");
-    assert_eq!(ws_err, WebSocketError::Proxy);
-    let ws_proxy_hits = explicit_proxy.connect_hits.load(Ordering::SeqCst) - http_proxy_hits;
+    .expect("direct untrusted origin after explicit proxy NO_PROXY bypass must fail TLS");
+    assert_eq!(ws_err, WebSocketError::Tls);
+    let ws_proxy_hits = explicit_proxy.tcp_accepts.load(Ordering::SeqCst) - http_proxy_hits;
     let ws_origin_accepts = origin.tcp_accepts.load(Ordering::SeqCst) - http_origin_accepts;
     assert_eq!(
-        ws_proxy_hits >= 1,
-        http_proxy_hits >= 1,
-        "upgrade_websocket must match ordinary HttpClient for explicit proxy + NO_PROXY"
+        ws_proxy_hits, 0,
+        "upgrade_websocket must match ordinary HttpClient for explicit unmanaged proxy + NO_PROXY"
     );
-    assert_eq!(ws_origin_accepts, 0);
+    assert!(ws_origin_accepts >= 1);
 
     // 2. Automatic mode (`network.proxy = None`) with `HTTPS_PROXY=http://...` and `NO_PROXY=127.0.0.1`:
     //    BOTH ordinary `HttpClient` and `upgrade_websocket` bypass the proxy and reach origin directly.

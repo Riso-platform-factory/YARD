@@ -42,6 +42,7 @@ pub(super) fn localized_field_title(section: &str, field: &str, cx: &App) -> Sha
     match (section, field) {
         ("language", "locale") => t(cx, "settings_editor.field.language.locale"),
         ("network", "proxy") => t(cx, "settings_editor.field.network.proxy"),
+        ("network", "no_proxy") => t(cx, "settings_editor.field.network.no_proxy"),
         ("updates", "automatic") => t(cx, "settings_editor.field.updates.automatic"),
         ("theme", "mode") => t(cx, "settings_editor.field.theme.mode"),
         ("theme", "dark") => t(cx, "settings_editor.field.theme.dark"),
@@ -67,6 +68,7 @@ pub(super) fn field_help(
     Some(match (section, field) {
         ("language", "locale") => t(cx, "settings_editor.help.language.locale"),
         ("network", "proxy") => t(cx, "settings_editor.help.network.proxy"),
+        ("network", "no_proxy") => t(cx, "settings_editor.help.network.no_proxy"),
         ("updates", "automatic") => t(cx, "settings_editor.help.updates.automatic"),
         ("theme", "mode") => t(cx, "settings_editor.help.theme.mode"),
         ("theme", "dark") => t(cx, "settings_editor.help.theme.dark"),

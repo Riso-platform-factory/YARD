@@ -30,6 +30,7 @@ pub fn pending_lookup(scheme: &str) -> (HttpClient, PendingLookup) {
         "PendingLookup/1.0",
         &NetworkSettings {
             proxy: Some(format!("{scheme}://proxy.test:1080")),
+            ..Default::default()
         },
     )
     .unwrap()

@@ -230,6 +230,7 @@ fn assert_refused(proxy: &str, expected_warning: &str) {
         "CredentialsTest/1.0",
         &NetworkSettings {
             proxy: Some(proxy.into()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -341,6 +342,7 @@ fn credential_free_proxy_still_carries_requests() {
         "CredentialsTest/1.0",
         &NetworkSettings {
             proxy: Some(proxy.url("")),
+            ..Default::default()
         },
     )
     .unwrap();

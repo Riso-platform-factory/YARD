@@ -568,6 +568,7 @@ fn websocket_connection_group_levels_and_privacy() {
             proxy: Some(format!(
                 "http://{SECRET_PROXY_USER}:{SECRET_PROXY_PASS}@{closed_addr}"
             )),
+            ..Default::default()
         },
     )
     .unwrap()

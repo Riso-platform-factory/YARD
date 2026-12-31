@@ -364,8 +364,8 @@ fn assert_saved_masked(saved: &str, exact: Option<&str>) {
     let field = f.text();
     assert_eq!(
         f.inputs.borrow().len(),
-        2,
-        "the page has a search input and the network.proxy field input"
+        3,
+        "the page has a search input, the network.proxy field input, and the network.no_proxy field input"
     );
     let input = f.proxy_input();
     // This is the real retained editor TextInput's AccessKit value, not a fixture input.

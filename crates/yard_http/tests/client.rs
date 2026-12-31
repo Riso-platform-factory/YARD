@@ -356,6 +356,7 @@ fn proxy_routes_requests_and_reconfigure_to_none_goes_direct() {
 
     let settings = NetworkSettings {
         proxy: Some(format!("http://{}", proxy.addr)),
+        ..Default::default()
     };
     let client = HttpClient::new("ProxyTest/1.0", &settings).unwrap();
 
@@ -373,7 +374,10 @@ fn proxy_routes_requests_and_reconfigure_to_none_goes_direct() {
     );
 
     // Reconfiguring proxy to None makes the next request go directly to origin.
-    client.reconfigure(&NetworkSettings { proxy: None });
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
     let direct = block_on(client.get(&origin.url("/check"), AsyncBody::empty(), true)).unwrap();
     assert_eq!(direct.status(), StatusCode::OK);
     let direct_body = block_on(read_limited(direct, 1024)).unwrap();
@@ -393,6 +397,7 @@ fn invalid_proxy_fails_closed_and_reconfigure_recovers() {
 
     let invalid = NetworkSettings {
         proxy: Some("not a url".to_owned()),
+        ..Default::default()
     };
     let client = HttpClient::new("InvalidProxyTest/1.0", &invalid).unwrap();
 
@@ -406,7 +411,10 @@ fn invalid_proxy_fails_closed_and_reconfigure_recovers() {
     );
 
     // Fixing the setting via reconfigure allows subsequent requests to succeed.
-    client.reconfigure(&NetworkSettings { proxy: None });
+    client.reconfigure(&NetworkSettings {
+        proxy: None,
+        ..Default::default()
+    });
     let recovered = block_on(client.get(&origin.url("/ok"), AsyncBody::empty(), true)).unwrap();
     assert_eq!(recovered.status(), StatusCode::OK);
     assert_eq!(origin_hits.load(Ordering::SeqCst), 1);

@@ -112,6 +112,7 @@ fn malformed_urls_and_parser_normalized_userinfo_are_refused_before_route_or_con
         "WsMalformedUrlProxy/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -119,6 +120,7 @@ fn malformed_urls_and_parser_normalized_userinfo_are_refused_before_route_or_con
         "WsMalformedUrlInvalidRoute/1.0",
         &NetworkSettings {
             proxy: Some("not a proxy url".to_owned()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -991,6 +993,7 @@ fn loopback_capability_bypasses_configured_http_and_socks_proxies() {
         "WsLoopbackHttpProxyTest/1.0",
         &NetworkSettings {
             proxy: Some(format!("http://{}", http_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1019,6 +1022,7 @@ fn loopback_capability_bypasses_configured_http_and_socks_proxies() {
         "WsLoopbackSocksProxyTest/1.0",
         &NetworkSettings {
             proxy: Some(format!("socks5://{}", socks_proxy.addr)),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1079,6 +1083,7 @@ fn upgraded_stream_keeps_reading_after_reconfigure_to_refusing_proxy() {
     let refusing_proxy = ConnectProxy::start_refusing("407 Proxy Authentication Required");
     client.reconfigure(&NetworkSettings {
         proxy: Some(format!("http://{}", refusing_proxy.addr)),
+        ..Default::default()
     });
 
     // Confirm a new non-loopback open actually hits the refusing proxy.

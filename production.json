@@ -493,9 +493,9 @@
   },
   "yard_shell/prompt": {
     "files": {
-      "crates/yard_shell/src/prompt.rs": "9a92dc311f317844"
+      "crates/yard_shell/src/prompt.rs": "312962e173923d5d"
     },
-    "promoted": "2026-12-16"
+    "promoted": "2026-12-31"
   },
   "yard_shell/register_strings": {
     "files": {
@@ -666,9 +666,9 @@
   },
   "yard_ui/client_decorations": {
     "files": {
-      "crates/yard_ui/src/client_decorations.rs": "52863328360d76c9"
+      "crates/yard_ui/src/client_decorations.rs": "bba2fd9baeb148e5"
     },
-    "promoted": "2026-12-03"
+    "promoted": "2026-12-31"
   },
   "yard_ui/colors": {
     "files": {

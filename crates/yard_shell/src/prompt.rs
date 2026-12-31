@@ -199,14 +199,14 @@ const DISMISSED: usize = usize::MAX;
 mod renderer {
     use super::DISMISSED;
     use gpui::{
-        App, AppContext, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+        App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
         IntoElement, MouseButton, ParentElement, PromptButton, PromptHandle, PromptLevel,
-        PromptResponse, Render, RenderablePromptHandle, Role, SharedString,
+        PromptResponse, Render, RenderablePromptHandle, Role, ScrollHandle, SharedString,
         StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative, rems,
     };
     use yard_ui::{
-        Button, ButtonStyle, Headline, Icon, IconName, Label, Space, TextColor, focus_ring, h_flex,
-        palette, raised_frame, v_flex,
+        Button, ButtonStyle, Headline, Icon, IconName, RichText, SelectableRichText, Space,
+        TextColor, client_backdrop, focus_ring, h_flex, palette, raised_frame, v_flex,
     };
 
     pub(super) fn build(
@@ -218,10 +218,19 @@ mod renderer {
         window: &mut Window,
         cx: &mut App,
     ) -> RenderablePromptHandle {
+        let message = SharedString::new(message);
         let view = cx.new(|cx| PromptView {
             level,
-            message: message.to_owned().into(),
-            detail: detail.map(|detail| detail.to_owned().into()),
+            detail: detail.filter(|detail| !detail.is_empty()).map(|detail| {
+                let text = RichText::new().text(detail.to_owned());
+                cx.new(|cx| {
+                    SelectableRichText::new(text, window, cx)
+                        .label(message.clone())
+                        .context_menu(false)
+                })
+            }),
+            message,
+            answer_scroll: ScrollHandle::new(),
             buttons: buttons
                 .iter()
                 .map(|button| (button.label().clone(), cx.focus_handle()))
@@ -238,7 +247,8 @@ mod renderer {
     struct PromptView {
         level: PromptLevel,
         message: SharedString,
-        detail: Option<SharedString>,
+        detail: Option<Entity<SelectableRichText>>,
+        answer_scroll: ScrollHandle,
         buttons: Vec<(SharedString, FocusHandle)>,
         cancel: usize,
         fallback: FocusHandle,
@@ -275,10 +285,14 @@ mod renderer {
                     let view = view.clone();
                     div()
                         .id(("prompt-button-focus", index))
+                        .debug_selector(move || format!("yard-prompt-answer-{index}"))
                         .relative()
+                        .min_w_0()
+                        .max_w_full()
                         .track_focus(focus)
                         .child(
                             Button::new(("prompt-button", index), label.clone())
+                                .truncate(true)
                                 .style(if index == 0 {
                                     ButtonStyle::Filled
                                 } else {
@@ -292,26 +306,63 @@ mod renderer {
                             element.child(focus_ring(cx))
                         })
                 });
+            let body = v_flex()
+                .id("yard-prompt-body")
+                .min_h_0()
+                .min_w_0()
+                .overflow_y_scroll()
+                .gap(Space::S12.rems(cx))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(Space::S8.rems(cx))
+                        .children(icon)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(Headline::new(self.message.clone())),
+                        ),
+                )
+                .children(self.detail.clone().map(|detail| {
+                    div()
+                        .debug_selector(|| "yard-prompt-detail".into())
+                        .flex_none()
+                        .child(detail)
+                }));
+            // The panel sizes to its content, so a percentage height on the answers
+            // cannot resolve against it. Bound them by the available panel height.
+            let margin = Space::S16.px(window, cx);
+            let mut panel_height = window.viewport_size().height - margin * 2.;
+            if let gpui::Decorations::Client { tiling } = window.window_decorations() {
+                let inset = window.client_inset().unwrap_or_default();
+                for tiled in [tiling.top, tiling.bottom] {
+                    if !tiled {
+                        panel_height -= inset;
+                    }
+                }
+            }
             let panel = raised_frame(
                 v_flex()
                     .id("yard-prompt")
+                    .debug_selector(|| "yard-prompt".into())
                     .role(Role::Dialog)
                     .aria_label(self.message.clone())
                     .w(rems(30.))
                     .max_w(relative(1.))
+                    .max_h(relative(1.))
                     .gap(Space::S12.rems(cx))
                     .p(Space::S16.rems(cx))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(body)
                     .child(
                         h_flex()
-                            .gap(Space::S8.rems(cx))
-                            .children(icon)
-                            .child(Headline::new(self.message.clone())),
-                    )
-                    .children(self.detail.clone().map(Label::new))
-                    .child(
-                        h_flex()
+                            .id("yard-prompt-answers")
+                            .track_scroll(&self.answer_scroll)
+                            .overflow_y_scroll()
+                            .max_h((panel_height / 2.).max(gpui::Pixels::ZERO))
+                            .flex_none()
                             .flex_wrap()
                             .justify_end()
                             .gap(Space::S8.rems(cx))
@@ -319,13 +370,13 @@ mod renderer {
                     ),
                 cx,
             );
-            div()
+            let backdrop = client_backdrop(window)
                 .id("yard-prompt-backdrop")
-                .size_full()
+                .debug_selector(|| "yard-prompt-backdrop".into())
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(Space::S16.rems(cx))
+                .p(margin)
                 .bg(backdrop)
                 .occlude()
                 .when(self.buttons.is_empty(), |element| {
@@ -344,25 +395,37 @@ mod renderer {
                     let focused = this
                         .buttons
                         .iter()
-                        .position(|(_, focus)| focus.contains_focused(window, cx))
-                        .unwrap_or(0);
-                    match event.keystroke.key.as_str() {
-                        "escape" => cx.emit(PromptResponse(this.cancel)),
-                        "enter" | "space" if count > 0 => cx.emit(PromptResponse(focused)),
-                        "tab" if count > 0 => {
-                            let step = if event.keystroke.modifiers.shift {
-                                count - 1
-                            } else {
-                                1
-                            };
-                            this.buttons[(focused + step) % count].1.focus(window, cx);
+                        .position(|(_, focus)| focus.contains_focused(window, cx));
+                    let modifiers = event.keystroke.modifiers;
+                    let mut focus_answer = |index: usize| {
+                        this.answer_scroll.scroll_to_item(index);
+                        this.buttons[index].1.focus(window, cx);
+                    };
+                    match (event.keystroke.key.as_str(), focused) {
+                        ("tab", _) if count > 0 && modifiers == gpui::Modifiers::shift() => {
+                            focus_answer((focused.unwrap_or(0) + count - 1) % count);
+                        }
+                        _ if modifiers.modified() => return,
+                        ("escape" | "enter" | "space", _) if event.is_held => return,
+                        ("escape", _) => cx.emit(PromptResponse(this.cancel)),
+                        _ if count == 0 => return,
+                        ("enter", _) => cx.emit(PromptResponse(focused.unwrap_or(0))),
+                        ("space", Some(index)) => cx.emit(PromptResponse(index)),
+                        ("tab", None) | ("home", Some(_)) => focus_answer(0),
+                        ("end", Some(_)) => focus_answer(count - 1),
+                        ("tab" | "right" | "down", Some(index)) => {
+                            focus_answer((index + 1) % count);
+                        }
+                        ("left" | "up", Some(index)) => {
+                            focus_answer((index + count - 1) % count);
                         }
                         _ => return,
                     }
                     window.prevent_default();
                     cx.stop_propagation();
                 }))
-                .child(panel)
+                .child(panel);
+            div().size_full().child(backdrop)
         }
     }
 }

@@ -49,6 +49,21 @@ pub fn client_content_width(window: &Window) -> Pixels {
     width.max(Pixels::ZERO)
 }
 
+/// A full-window overlay inside the client shadow, matching the frame's corners.
+pub fn client_backdrop(window: &Window) -> Div {
+    let backdrop = div().absolute().inset_0();
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return backdrop;
+    };
+    let inset = window.client_inset().unwrap_or_default();
+    backdrop
+        .rounded_client_corners(tiling)
+        .when(!tiling.top, |div| div.top(inset))
+        .when(!tiling.bottom, |div| div.bottom(inset))
+        .when(!tiling.left, |div| div.left(inset))
+        .when(!tiling.right, |div| div.right(inset))
+}
+
 /// Wraps a window's root. With client decorations it draws the window's
 /// frame, as Zed does: a shadow and rounded corners on the edges that are not
 /// tiled, a border, and resizing from the edges and corners, with their

@@ -14,6 +14,10 @@ The research for this slice read the pinned GPUI prompt code on all three system
 - **macOS** (`NSAlert`): the first button is the default (`return`); a `Cancel`-role button gets `escape`, which replaces `return` if that button is first.
 - **Windows** (`TaskDialogIndirect`): the first button is the default; `escape` chooses the `Cancel`-role answer, and does nothing when there is none.
 - **Linux:** YARD draws the prompt (`yard_shell/prompt`); it focuses the first answer, `return` takes the focused one, `escape` takes the `Cancel`-role answer or dismisses.
+  - The panel is never larger than the window less its margins. The message and the detail wrap and scroll together, and the answers stay visible under them. The answers take at most half of the panel's height; when they need more they scroll in their own area, and the answer that gets the focus is scrolled into view. An answer wider than the panel ends with an ellipsis and keeps its full accessible name.
+  - The dim layer covers the window and not its transparent shadow, with the window's rounded corners (`yard_ui::client_backdrop`).
+  - The detail is plain text that can be selected and copied. It has no context menu, since a prompt is above the menu layer.
+  - On an answer, the right and down arrows go to the next one and the left and up arrows to the previous one, wrapping as `tab` does; `home` and `end` go to the first and the last. While the detail has the focus these keys act on the text, `tab` goes to the first answer, and `return` takes the default. Only `shift-tab` has a modifier: a key pressed with any other does nothing here. `return`, `space`, and `escape` do nothing while held down, so the key that opened the prompt does not answer it.
 
 So the first answer is the default everywhere, unless it has the cancel role on macOS. GPUI cannot make a cancel-role answer the default on macOS without a patch.
 

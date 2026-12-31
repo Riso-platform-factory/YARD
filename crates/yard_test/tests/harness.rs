@@ -11,7 +11,21 @@ use yard_app::Application;
 use yard_paths::{Origin, Paths};
 use yard_product::Product;
 use yard_settings::Settings;
-use yard_shell::{AutostartStatus, Extension, SecretError, Tray, TrayIcon};
+use yard_shell::{AutostartError, AutostartStatus, Extension, SecretError, Tray, TrayIcon};
+
+fn run_autostart(
+    cx: &TestAppContext,
+    mut task: Task<Result<AutostartStatus, AutostartError>>,
+) -> Result<AutostartStatus, AutostartError> {
+    cx.run_until_parked();
+    let mut poll_cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::Pin::new(&mut task).poll(&mut poll_cx) {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => {
+            panic!("autostart task must complete once the executor parks")
+        }
+    }
+}
 use yard_test::TestApp;
 
 fn has_window_title(visual: &mut gpui::VisualTestContext, title: &str) -> bool {
@@ -261,22 +275,32 @@ fn boot_gives_extensions_an_in_memory_autostart_backend(cx: &mut TestAppContext)
         bars: yard_app::Bars::default(),
         window: Default::default(),
     };
+    struct InitialAutostart(Option<Task<Result<AutostartStatus, AutostartError>>>);
+    impl Global for InitialAutostart {}
+
     let _app = TestApp::builder()
         .application(application)
         .extension("autostart", |cx, extension| {
-            assert_eq!(extension.launch_at_login(cx), Ok(AutostartStatus::Disabled));
+            cx.set_global(InitialAutostart(Some(extension.launch_at_login(cx))));
             cx.set_global(AutostartExtension(extension.clone()));
         })
         .boot(cx);
 
-    cx.read(|cx| {
-        let extension = &cx.global::<AutostartExtension>().0;
-        assert_eq!(
-            extension.set_launch_at_login(true, cx),
-            Ok(AutostartStatus::Enabled)
-        );
-        assert_eq!(extension.launch_at_login(cx), Ok(AutostartStatus::Enabled));
+    let initial = cx.update(|cx| {
+        cx.global_mut::<InitialAutostart>()
+            .0
+            .take()
+            .expect("autostart extension ran")
     });
+    assert_eq!(run_autostart(cx, initial), Ok(AutostartStatus::Disabled));
+    let enabled = cx.read(|cx| {
+        cx.global::<AutostartExtension>()
+            .0
+            .set_launch_at_login(true, cx)
+    });
+    assert_eq!(run_autostart(cx, enabled), Ok(AutostartStatus::Enabled));
+    let after = cx.read(|cx| cx.global::<AutostartExtension>().0.launch_at_login(cx));
+    assert_eq!(run_autostart(cx, after), Ok(AutostartStatus::Enabled));
 }
 
 #[gpui::test]

@@ -343,6 +343,7 @@ fn batch1_autostart_tour() {
 
     // Check 6: README first case ("Click Enable twice -> Enabled on both clicks").
     let mut tour = BootedTour::open(AUTOSTART_TOUR, true, 16., 1400., 1600.);
+    tour.cx.run_until_parked();
     let initial = tour.shaped_lines();
     assert!(
         initial.iter().any(|line| line.contains("Disabled")),
@@ -352,12 +353,14 @@ fn batch1_autostart_tour() {
     let body = bounds(&mut visual, BODY);
     drop(visual);
     tour.activate_nth_button_in(body, 0);
+    tour.cx.run_until_parked();
     let after_first = tour.shaped_lines();
     assert!(
         after_first.iter().any(|line| line.contains("Enabled")),
         "autostart_tour: clicking Enable must report Enabled; got {after_first:?}",
     );
     tour.activate_nth_button_in(body, 0);
+    tour.cx.run_until_parked();
     let after_second = tour.shaped_lines();
     assert!(
         after_second.iter().any(|line| line.contains("Enabled")),

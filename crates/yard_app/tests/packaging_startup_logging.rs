@@ -25,6 +25,7 @@
 //! (`tracing::subscriber::with_default`), never a process-wide tracing subscriber,
 //! so the binary can be run 20 times without flakiness (AGENTS.md).
 
+use futures::FutureExt;
 use gpui::{App, Global, Menu, TestAppContext};
 use std::{
     cell::RefCell,
@@ -489,14 +490,23 @@ fn packaged_startup_logs_packaged_true_updates_off_and_redacts_url(cx: &mut Test
 
             // Exercise packaged autostart refusal under tracing + diagnostics too:
             // must log no WARN or ERROR.
-            app_cx.read(|cx| {
-                let ext = &cx.global::<CapturedExtension>().0;
-                assert_eq!(ext.launch_at_login(cx), Ok(AutostartStatus::NotSupported));
-                assert_eq!(
-                    ext.set_launch_at_login(true, cx),
-                    Err(AutostartError::NotSupported)
-                );
+            let read_task =
+                app_cx.read(|cx| cx.global::<CapturedExtension>().0.launch_at_login(cx));
+            app_cx.run_until_parked();
+            assert_eq!(
+                read_task.now_or_never(),
+                Some(Ok(AutostartStatus::NotSupported))
+            );
+            let set_task = app_cx.read(|cx| {
+                cx.global::<CapturedExtension>()
+                    .0
+                    .set_launch_at_login(true, cx)
             });
+            app_cx.run_until_parked();
+            assert_eq!(
+                set_task.now_or_never(),
+                Some(Err(AutostartError::NotSupported))
+            );
         });
         app_cx.quit();
         app_cx.run_until_parked();

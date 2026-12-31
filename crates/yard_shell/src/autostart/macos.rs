@@ -4,7 +4,7 @@ use super::{
 };
 use objc2::{
     msg_send,
-    rc::Retained,
+    rc::{Retained, autoreleasepool},
     runtime::{AnyClass, AnyObject},
 };
 use objc2_foundation::{NSError, NSOperatingSystemVersion, NSProcessInfo};
@@ -19,23 +19,23 @@ const ALREADY_REGISTERED: isize = 12;
 
 impl SystemBackend {
     pub(super) fn operate(&self, enabled: Option<bool>) -> Operation {
-        let exe = std::env::current_exe().map_err(OperationError::io)?;
-        // TODO(foreground-blocking): Autostart resolves the executable path. Moved off the UI thread by #223.
-        // https://github.com/Riso-platform-factory/YARD/issues/223
         #[allow(
             clippy::disallowed_methods,
-            reason = "TODO(foreground-blocking): autostart executable lookup"
+            reason = "the autostart queue resolves the bundle on the background executor"
         )]
-        let exe = exe.canonicalize().map_err(OperationError::io)?;
-        if !in_app_bundle(&exe)
-            || !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(
-                NSOperatingSystemVersion {
-                    majorVersion: 13,
-                    minorVersion: 0,
-                    patchVersion: 0,
-                },
-            )
-        {
+        let exe = self.exe()?.canonicalize().map_err(OperationError::io)?;
+        if !in_app_bundle(&exe) {
+            return unsupported(enabled);
+        }
+        autoreleasepool(|_| Self::service_operation(enabled))
+    }
+
+    fn service_operation(enabled: Option<bool>) -> Operation {
+        if !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+            majorVersion: 13,
+            minorVersion: 0,
+            patchVersion: 0,
+        }) {
             return unsupported(enabled);
         }
         let Some(class) = AnyClass::get(c"SMAppService") else {

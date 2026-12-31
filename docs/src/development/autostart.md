@@ -15,28 +15,39 @@ This slice lets an extension read and change whether the application starts at l
 ## What an extension writes
 
 ```rust
-match ext.launch_at_login(cx) {
+match ext.launch_at_login(cx).await {
     Ok(AutostartStatus::Enabled) => show_checked(true),
+    Ok(AutostartStatus::PathMismatch) => show_hint("Turn it on again to start this copy at login"),
     Ok(AutostartStatus::NeedsApproval) => show_hint("Allow it in System Settings › Login Items"),
     Ok(_) => show_checked(false),
     Err(error) => show_error(error.to_string()),
 }
-ext.set_launch_at_login(true, cx)?; // returns the status after the change
+ext.set_launch_at_login(true, cx).await?; // returns the status after the change
 ```
 
-- **`Extension::launch_at_login(cx: &App) -> Result<AutostartStatus, AutostartError>`** reads the current state.
-- **`Extension::set_launch_at_login(enabled: bool, cx: &App) -> Result<AutostartStatus, AutostartError>`** changes it, and returns the state after the change. Asking for the state it is already in succeeds without changing anything.
+- **`Extension::launch_at_login(cx: &App) -> Task<Result<AutostartStatus, AutostartError>>`** reads the current state.
+- **`Extension::set_launch_at_login(enabled: bool, cx: &App) -> Task<Result<AutostartStatus, AutostartError>>`** changes it, and returns the state after the change. Asking for the state it is already in succeeds without changing anything.
 - **There is one setting per application**, not per extension. Any extension may read or change it, for example a settings page or a tray menu. The group records which extension did.
-- **Both calls run on the UI thread.** Each is one short system call, or one small file or registry write.
+- **The work runs in the background, in order.** The application has one queue: every operation, from any extension, runs after the ones asked for before it. A change is carried out even when the caller drops its task, and quitting waits for the changes asked for before it, within the time GPUI gives to quit handlers.
 - **`AutostartStatus`** (`Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`):
   - `Enabled`;
   - `Disabled`;
+  - `PathMismatch` (Windows and Linux): the entry starts another program, for example the old path after the application was moved. Enabling writes the entry for the running program;
   - `NeedsApproval`: the system knows the entry, but the user must allow it (macOS "requires approval"; Windows, turned off in Task Manager);
   - `NotSupported`: an unbundled macOS build, macOS before 13, or another system.
 - **`AutostartError`** (`Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, `Display`, `Error`), with fixed texts that never hold a path:
   - `NotSupported` ("launch at login is not supported here");
   - `NeedsApproval` ("launch at login needs the user's approval in the system settings");
   - `Failed` ("launch at login failed").
+
+## An entry that starts another program
+
+- **Compared is the program,** not the whole line: the first argument of the `Run` value or of `Exec`, with its quoting undone, against the path of the running program. An entry with extra arguments for the same program is `Enabled`, and enabling leaves it as it is. Links are not followed.
+  - On Windows letter case does not matter, and a value that is not text, or names no program, is another program.
+  - On Linux an `Exec` without an absolute path is another program.
+- **YARD never repairs on its own,** only `set_launch_at_login(true)` does. An application that wants to repair at start reads the status and enables on `PathMismatch`. An entry that the user turned off never has that status: it stays `NeedsApproval` on Windows, and `Disabled` on Linux.
+- **The running program's path is taken once,** when the system backend is created. On Linux the system answers `… (deleted)` after an update replaced the file under a running application, and that must not be compared or written.
+- **macOS keeps the application's bundle, not a path,** so it never has this status.
 
 ## Each system
 
@@ -65,21 +76,21 @@ ext.set_launch_at_login(true, cx)?; // returns the status after the change
 ## Setup and tests
 
 - **`yard_shell::set_autostart_backend(cx, AutostartBackend::system(identifier, product_name))`** is called once at startup. Before it, both calls return `Err(Failed)` with one `ERROR` per application.
-- **`AutostartBackend::memory()`** is for tests. It starts `Disabled`, follows `set_launch_at_login`, and offers `set_status(AutostartStatus)` and `fail_next(AutostartError)`. Clones share one state.
+- **`AutostartBackend::memory()`** is for tests. It answers through the same queue, starts `Disabled`, follows `set_launch_at_login`, and offers `set_status(AutostartStatus)` and `fail_next(AutostartError)`. Clones share one state.
 - **`yard_app/startup` sets the system backend from the product.** `yard_app::Backends` has an `autostart_backend` field: `None` means the system one.
 - **`yard_test`'s `TestApp` sets a memory backend**, so an extension's tests never touch the login items of the machine running them.
-- **Creating the system backend touches nothing.** Only a read or a change reaches the system, so an application that never calls either leaves the login items alone.
+- **Creating the system backend** takes the running program's path and touches nothing else. Only a read or a change reaches the system, so an application that never calls either leaves the login items alone.
 
 ## Logging
 
 - **`autostart-status{extension}`** around a read, with `debug!(status, "checked")`.
 - **`autostart-set{extension, enabled}`** around a change, with `debug!(status, "updated")`.
 - **`NotSupported` and `NeedsApproval`** are `info!(reason, "refused")` when changing. They are the system's answer, not a failure.
-- **`Failed`** is `warn!` plus one `log::warn!`, with the system's numeric status where there is one. These events never carry the executable's path or the user's home. On Linux, the file is written through `yard_paths`, whose own write events name the file, as for every part that writes through it.
+- **`Failed`** is `warn!` plus one `log::warn!`, with the system's numeric status where there is one. These events never carry the executable's path or the user's home.
 
 ## Parts
 
-- **`yard_shell/autostart`** (`crates/yard_shell/src/dev/autostart.rs`, with `autostart/{macos,windows,linux}.rs`):
+- **`yard_shell/autostart`** (`crates/yard_shell/src/autostart.rs`, with `autostart/{macos,windows,linux}.rs`):
   - the two methods, `AutostartStatus`, `AutostartError`, `AutostartBackend` with its system and memory backends, and `set_autostart_backend`;
   - the rules and the logging.
 
@@ -89,7 +100,7 @@ ext.set_launch_at_login(true, cx)?; // returns the status after the change
   - `yard_paths` for the Linux file.
 - **`tooling/xtask` (dev tooling):** the Windows installer's `[Registry]` entry deletes the `Run` value at uninstall.
 - **Acceptance tests**, written first by a worker that does not write the code:
-  - against `AutostartBackend::memory()`: read, enable, disable, the repeats, `set_status`, `fail_next`, and the missing-backend `ERROR`;
+  - against `AutostartBackend::memory()`: read, enable, disable, the repeats, the order, a dropped task, a change just before quitting, `set_status`, `fail_next`, and the missing-backend `ERROR`;
   - in their own file, run 20 times: the logging;
   - unit tests in the part's `tests.rs` for:
     - the Linux file's content and parsing, and a round trip through a temporary folder: enable, read, disable, a hidden file left alone, a malformed file replaced, and a path with `=` refused;
@@ -104,7 +115,6 @@ ext.set_launch_at_login(true, cx)?; // returns the status after the change
 ## Known limits
 
 - **A development build on macOS reports `NotSupported`**: `SMAppService` needs the application's bundle. Test it with a review bundle.
-- **The entry starts the executable that set it.** If the application is moved or updated in place under another path, the entry points at the old path. Enabling again does not rewrite an entry that is already enabled, so the user, or the application, disables and enables it again.
 - **A Linux review bundle (`--dev`)** starts its inner executable, not the wrapper that adds `dev`.
 
 ## Not in this slice
@@ -112,3 +122,4 @@ ext.set_launch_at_login(true, cx)?; // returns the status after the change
 - Starting hidden or knowing the application was started at login. That needs roadmap #30, `app-lifecycle`.
 - A helper that opens the system's Login Items settings.
 - MSIX `StartupTask` (#38) and the Flatpak Background portal (#39).
+- AppImage, which YARD does not package: the program's path there is a mount that changes at every start.

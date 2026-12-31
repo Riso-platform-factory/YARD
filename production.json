@@ -306,12 +306,12 @@
   },
   "yard_shell/autostart": {
     "files": {
-      "crates/yard_shell/src/autostart.rs": "8a21c8a1ece78c17",
-      "crates/yard_shell/src/autostart/linux.rs": "5dd04eb769114f0e",
-      "crates/yard_shell/src/autostart/macos.rs": "3861ba789eb3344c",
-      "crates/yard_shell/src/autostart/windows.rs": "e80c57ed3e5d722c"
+      "crates/yard_shell/src/autostart.rs": "a72f0e30ae01be0e",
+      "crates/yard_shell/src/autostart/linux.rs": "ac9dcb4f584354dc",
+      "crates/yard_shell/src/autostart/macos.rs": "9fc7fb0d4eb3eeaa",
+      "crates/yard_shell/src/autostart/windows.rs": "62c001302ec0bac3"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-31"
   },
   "yard_shell/background_jobs": {
     "files": {

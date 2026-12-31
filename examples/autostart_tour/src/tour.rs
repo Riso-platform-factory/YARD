@@ -2,7 +2,7 @@ use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     Window, div,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 use yard_shell::{AutostartError, AutostartStatus, Extension};
 use yard_ui::{
     ActionRow, Button, Card as TourCard, CardScroll, Headline, HeadlineSize, SectionHeader, Space,
@@ -11,12 +11,24 @@ use yard_ui::{
 
 type Status = Result<AutostartStatus, AutostartError>;
 
-struct State {
-    status: Status,
-    enabled_during_run: bool,
-}
-
 pub fn init(cx: &mut App, ext: &Extension) {
+    let enabled_during_run = Rc::new(Cell::new(false));
+    let cleanup = enabled_during_run.clone();
+    let extension = ext.clone();
+    cx.on_app_quit(move |cx| {
+        let disable = cleanup
+            .get()
+            .then(|| extension.set_launch_at_login(false, cx));
+        async move {
+            if let Some(disable) = disable
+                && let Err(error) = disable.await
+            {
+                tracing::warn!(%error, "could not remove the tour login item");
+            }
+        }
+    })
+    .detach();
+
     let owner = ext.clone();
     crate::tour_page::register(
         cx,
@@ -26,42 +38,24 @@ pub fn init(cx: &mut App, ext: &Extension) {
         "AUTOSTART_TOUR",
         &["1"],
         move |_selected_case, _window, cx| {
-            let ext = &owner;
-
             let _group = tracing::info_span!("autostart-tour-init").entered();
-            let state = Rc::new(RefCell::new(State {
-                status: ext.launch_at_login(cx),
-                enabled_during_run: false,
-            }));
-            let quit_state = state.clone();
-            let extension = ext.clone();
-            cx.on_app_quit(move |cx| {
-                if quit_state.borrow().enabled_during_run {
-                    let _ = extension.set_launch_at_login(false, cx);
-                }
-                async {}
-            })
-            .detach();
-
-            let extension = ext.clone();
-            let view: gpui::AnyView = {
-                let card = cx.new(|_| Card {
-                    extension: extension.clone(),
-                    state: state.clone(),
-                });
-                cx.new(|_| CardScroll::new(card).with_title(|_| "Autostart".into()))
-                    .into()
-            };
-
+            let card = cx.new(|_| Card {
+                extension: owner.clone(),
+                enabled_during_run: enabled_during_run.clone(),
+                status: None,
+            });
+            card.update(cx, |card, cx| card.run(Command::Refresh, cx));
+            let view = cx.new(|_| CardScroll::new(card).with_title(|_| "Autostart".into()));
             tracing::debug!("placed the autostart tour card");
-            Some(view)
+            Some(view.into())
         },
     );
 }
 
 struct Card {
     extension: Extension,
-    state: Rc<RefCell<State>>,
+    enabled_during_run: Rc<Cell<bool>>,
+    status: Option<Status>,
 }
 
 #[derive(Clone, Copy)]
@@ -73,31 +67,47 @@ enum Command {
 
 impl Card {
     fn run(&mut self, command: Command, cx: &mut Context<Self>) {
-        let mut state = self.state.borrow_mut();
-        state.status = match command {
-            Command::Enable => self.extension.launch_at_login(cx).and_then(|before| {
-                let status = self.extension.set_launch_at_login(true, cx)?;
+        self.status = None;
+        cx.notify();
+        let extension = self.extension.clone();
+        let cleanup = self.enabled_during_run.clone();
+        let task = match command {
+            Command::Enable | Command::Refresh => extension.launch_at_login(cx),
+            Command::Disable => extension.set_launch_at_login(false, cx),
+        };
+        cx.spawn(async move |view, cx| {
+            let mut status = task.await;
+            if matches!(
+                status,
+                Ok(AutostartStatus::Disabled | AutostartStatus::PathMismatch)
+            ) {
+                cleanup.set(false);
+            }
+            if let (Command::Enable, Ok(before)) = (command, status) {
+                // Quit can arrive while the write is pending. A repair belongs to the user.
+                if before == AutostartStatus::Disabled {
+                    cleanup.set(true);
+                }
+                status = cx
+                    .update(|cx| extension.set_launch_at_login(true, cx))
+                    .await;
                 if before == AutostartStatus::Disabled
-                    && matches!(
+                    && !matches!(
                         status,
-                        AutostartStatus::Enabled | AutostartStatus::NeedsApproval
+                        Ok(AutostartStatus::Enabled) | Err(AutostartError::NeedsApproval)
                     )
                 {
-                    state.enabled_during_run = true;
+                    cleanup.set(false);
                 }
-                Ok(status)
-            }),
-            Command::Disable => self
-                .extension
-                .set_launch_at_login(false, cx)
-                .inspect(|status| {
-                    if *status == AutostartStatus::Disabled {
-                        state.enabled_during_run = false;
-                    }
-                }),
-            Command::Refresh => self.extension.launch_at_login(cx),
-        };
-        cx.refresh_windows();
+            }
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |card, cx| {
+                    card.status = Some(status);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 }
 
@@ -115,14 +125,24 @@ impl Render for Card {
                 .flex()
                 .self_start()
                 .debug_selector(|| id.to_string())
-                .child(Button::new(id, label).on_click(move |_, cx| {
-                    let _ = view.update(cx, |card, cx| card.run(command, cx));
-                }))
+                .child(
+                    Button::new(id, label)
+                        .disabled(self.status.is_none())
+                        .on_click(move |_, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |card, cx| card.run(command, cx));
+                            }
+                        }),
+                )
                 .into_any_element()
         });
-        let status = match self.state.borrow().status {
-            Ok(status) => format!("Launch at login: {status:?}"),
-            Err(error) => format!("Launch at login: {error:?} · {error}"),
+        let status = match self.status {
+            Some(Ok(AutostartStatus::PathMismatch)) => {
+                "PathMismatch · Click Enable to use this copy at login.".into()
+            }
+            Some(Ok(status)) => format!("Launch at login: {status:?}"),
+            Some(Err(error)) => format!("Launch at login: {error:?} · {error}"),
+            None => "Launch at login: checking".into(),
         };
         TourCard::new()
             .debug_selector(|| "autostart-tour-card".into())

@@ -41,7 +41,8 @@
 //!     redirects them for packaged apps).
 //!   - When not packaged: everything behaves as today.
 
-use gpui::{App, Global, Menu, TestAppContext};
+use futures::FutureExt;
+use gpui::{App, Global, Menu, Task, TestAppContext};
 use std::{
     cell::RefCell,
     fs,
@@ -61,6 +62,15 @@ use yard_product::Product;
 use yard_shell::{
     AutostartBackend, AutostartError, AutostartStatus, Extension, SecretStore, TrayBackend,
 };
+
+fn run_autostart(
+    cx: &TestAppContext,
+    task: Task<Result<AutostartStatus, AutostartError>>,
+) -> Result<AutostartStatus, AutostartError> {
+    cx.run_until_parked();
+    task.now_or_never()
+        .expect("autostart task must complete once the executor parks")
+}
 
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(5);
 const NEXT_UPDATE_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
@@ -420,27 +430,30 @@ fn packaged_startup_disables_run_key_autostart_and_reports_not_supported(cx: &mu
             );
         });
 
-        app_cx.read(|cx| {
+        let (status_task, enable_task, disable_task) = app_cx.read(|cx| {
             let ext = &cx.global::<CapturedExtension>().0;
-            assert_eq!(
+            (
                 ext.launch_at_login(cx),
-                Ok(AutostartStatus::NotSupported),
-                "{label}: packaged launch_at_login must report NotSupported without touching the Run key"
-            );
-            let enable_err = ext
-                .set_launch_at_login(true, cx)
-                .expect_err("packaged set_launch_at_login(true) must refuse");
-            assert_eq!(enable_err, AutostartError::NotSupported, "{label}");
-            assert_eq!(
-                enable_err.to_string(),
-                "launch at login is not supported here",
-                "{label}: refusal must have a fixed reason with no path"
-            );
-            let disable_err = ext
-                .set_launch_at_login(false, cx)
-                .expect_err("packaged set_launch_at_login(false) must refuse");
-            assert_eq!(disable_err, AutostartError::NotSupported, "{label}");
+                ext.set_launch_at_login(true, cx),
+                ext.set_launch_at_login(false, cx),
+            )
         });
+        assert_eq!(
+            run_autostart(&app_cx, status_task),
+            Ok(AutostartStatus::NotSupported),
+            "{label}: packaged launch_at_login must report NotSupported without touching the Run key"
+        );
+        let enable_err = run_autostart(&app_cx, enable_task)
+            .expect_err("packaged set_launch_at_login(true) must refuse");
+        assert_eq!(enable_err, AutostartError::NotSupported, "{label}");
+        assert_eq!(
+            enable_err.to_string(),
+            "launch at login is not supported here",
+            "{label}: refusal must have a fixed reason with no path"
+        );
+        let disable_err = run_autostart(&app_cx, disable_task)
+            .expect_err("packaged set_launch_at_login(false) must refuse");
+        assert_eq!(disable_err, AutostartError::NotSupported, "{label}");
         app_cx.quit();
         app_cx.run_until_parked();
     }
@@ -462,14 +475,20 @@ fn packaged_startup_disables_run_key_autostart_and_reports_not_supported(cx: &mu
                 memory_backends(),
             );
         });
-        app_cx.read(|cx| {
-            let ext = &cx.global::<CapturedExtension>().0;
-            assert_eq!(ext.launch_at_login(cx), Ok(AutostartStatus::Disabled));
-            assert_eq!(
-                ext.set_launch_at_login(true, cx),
-                Ok(AutostartStatus::Enabled)
-            );
+        let initial_task = app_cx.read(|cx| cx.global::<CapturedExtension>().0.launch_at_login(cx));
+        assert_eq!(
+            run_autostart(&app_cx, initial_task),
+            Ok(AutostartStatus::Disabled)
+        );
+        let enable_task = app_cx.read(|cx| {
+            cx.global::<CapturedExtension>()
+                .0
+                .set_launch_at_login(true, cx)
         });
+        assert_eq!(
+            run_autostart(&app_cx, enable_task),
+            Ok(AutostartStatus::Enabled)
+        );
         app_cx.quit();
         app_cx.run_until_parked();
     }
@@ -495,21 +514,19 @@ fn packaged_startup_disables_run_key_autostart_and_reports_not_supported(cx: &mu
                 },
             );
         });
-        app_cx.read(|cx| {
-            let ext = &cx.global::<CapturedExtension>().0;
-            let status = ext.launch_at_login(cx);
-            #[cfg(any(target_os = "windows", target_os = "linux"))]
-            assert_eq!(
-                status,
-                Ok(AutostartStatus::Disabled),
-                "unpackaged system autostart backend must report Disabled (not NotSupported) on Windows/Linux"
-            );
-            #[cfg(target_os = "macos")]
-            assert!(
-                status.is_ok(),
-                "unpackaged system autostart backend on macOS must succeed without error: {status:?}"
-            );
-        });
+        let status_task = app_cx.read(|cx| cx.global::<CapturedExtension>().0.launch_at_login(cx));
+        let status = run_autostart(&app_cx, status_task);
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        assert_eq!(
+            status,
+            Ok(AutostartStatus::Disabled),
+            "unpackaged system autostart backend must report Disabled (not NotSupported) on Windows/Linux"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            status.is_ok(),
+            "unpackaged system autostart backend on macOS must succeed without error: {status:?}"
+        );
         app_cx.quit();
         app_cx.run_until_parked();
     }

@@ -4,9 +4,19 @@
 //!
 //! Installs a process-wide diagnostic logger; alone in its binary.
 
-use gpui::TestAppContext;
+use futures::FutureExt;
+use gpui::{Task, TestAppContext};
 use std::sync::Mutex;
-use yard_shell::{AutostartError, Extension};
+use yard_shell::{AutostartError, AutostartStatus, Extension};
+
+fn run_task(
+    cx: &TestAppContext,
+    task: Task<Result<AutostartStatus, AutostartError>>,
+) -> Result<AutostartStatus, AutostartError> {
+    cx.run_until_parked();
+    task.now_or_never()
+        .expect("autostart task must complete once the executor parks")
+}
 
 static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
@@ -59,7 +69,10 @@ fn calls_without_backend_return_failed_with_one_error_per_app(cx: &mut TestAppCo
 
     // First application: first call (read) logs one ERROR; follow-up calls log none.
     assert_eq!(
-        first_app.read(|cx| first_notes.launch_at_login(cx)),
+        run_task(
+            &first_app,
+            first_app.read(|cx| first_notes.launch_at_login(cx))
+        ),
         Err(AutostartError::Failed),
         "first app launch_at_login without backend must return Failed"
     );
@@ -69,19 +82,34 @@ fn calls_without_backend_return_failed_with_one_error_per_app(cx: &mut TestAppCo
         1,
         "first call without backend in first app must log one ERROR: {first_initial:#?}"
     );
+    assert!(
+        first_initial
+            .iter()
+            .all(|(_, msg)| !msg.contains('/') && !msg.contains('\\')),
+        "missing-backend diagnostic must never hold a path: {first_initial:#?}"
+    );
 
     assert_eq!(
-        first_app.read(|cx| first_notes.set_launch_at_login(true, cx)),
+        run_task(
+            &first_app,
+            first_app.read(|cx| first_notes.set_launch_at_login(true, cx)),
+        ),
         Err(AutostartError::Failed),
         "first app set_launch_at_login(true) without backend must return Failed"
     );
     assert_eq!(
-        first_app.read(|cx| first_notes.set_launch_at_login(false, cx)),
+        run_task(
+            &first_app,
+            first_app.read(|cx| first_notes.set_launch_at_login(false, cx)),
+        ),
         Err(AutostartError::Failed),
         "first app set_launch_at_login(false) without backend must return Failed"
     );
     assert_eq!(
-        first_app.read(|cx| first_notes.launch_at_login(cx)),
+        run_task(
+            &first_app,
+            first_app.read(|cx| first_notes.launch_at_login(cx))
+        ),
         Err(AutostartError::Failed),
         "follow-up launch_at_login without backend in first app must return Failed"
     );
@@ -94,7 +122,10 @@ fn calls_without_backend_return_failed_with_one_error_per_app(cx: &mut TestAppCo
 
     // Second application: first call (write) logs one ERROR of its own; follow-up calls log none.
     assert_eq!(
-        second_app.read(|cx| second_notes.set_launch_at_login(true, cx)),
+        run_task(
+            &second_app,
+            second_app.read(|cx| second_notes.set_launch_at_login(true, cx)),
+        ),
         Err(AutostartError::Failed),
         "second app set_launch_at_login without backend must return Failed"
     );
@@ -104,14 +135,26 @@ fn calls_without_backend_return_failed_with_one_error_per_app(cx: &mut TestAppCo
         1,
         "first call without backend in second app must log one ERROR: {second_initial:#?}"
     );
+    assert!(
+        second_initial
+            .iter()
+            .all(|(_, msg)| !msg.contains('/') && !msg.contains('\\')),
+        "missing-backend diagnostic must never hold a path: {second_initial:#?}"
+    );
 
     assert_eq!(
-        second_app.read(|cx| second_notes.launch_at_login(cx)),
+        run_task(
+            &second_app,
+            second_app.read(|cx| second_notes.launch_at_login(cx)),
+        ),
         Err(AutostartError::Failed),
         "second app launch_at_login without backend must return Failed"
     );
     assert_eq!(
-        second_app.read(|cx| second_notes.set_launch_at_login(false, cx)),
+        run_task(
+            &second_app,
+            second_app.read(|cx| second_notes.set_launch_at_login(false, cx)),
+        ),
         Err(AutostartError::Failed),
         "second app set_launch_at_login(false) without backend must return Failed"
     );

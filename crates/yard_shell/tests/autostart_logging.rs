@@ -4,7 +4,8 @@
 //! and installs the process-wide diagnostic logger so no other test can race on
 //! tracing's callsite interest cache.
 
-use gpui::TestAppContext;
+use futures::FutureExt;
+use gpui::{Task, TestAppContext};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -211,6 +212,44 @@ fn events_in_span(events: &[EventRecord], span_id: u64) -> Vec<&EventRecord> {
         .collect()
 }
 
+fn run_task(
+    cx: &TestAppContext,
+    task: Task<Result<AutostartStatus, AutostartError>>,
+) -> Result<AutostartStatus, AutostartError> {
+    cx.run_until_parked();
+    task.now_or_never()
+        .expect("autostart task must complete once the executor parks")
+}
+
+fn assert_no_path(
+    spans: &[SpanRecord],
+    events: &[EventRecord],
+    diagnostics: &[(log::Level, String)],
+) {
+    for span in spans {
+        for value in span.fields.values() {
+            assert!(
+                !value.contains('/') && !value.contains('\\'),
+                "span field must never hold a path: {span:#?}"
+            );
+        }
+    }
+    for event in events {
+        for value in event.fields.values() {
+            assert!(
+                !value.contains('/') && !value.contains('\\'),
+                "event field must never hold a path: {event:#?}"
+            );
+        }
+    }
+    for (_, message) in diagnostics {
+        assert!(
+            !message.contains('/') && !message.contains('\\'),
+            "diagnostic log must never hold a path: {message:?}"
+        );
+    }
+}
+
 fn assert_no_warn_or_error(events: &[EventRecord], diagnostics: &[(log::Level, String)]) {
     let bad_events: Vec<_> = events
         .iter()
@@ -268,7 +307,7 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
     tracing::subscriber::with_default(trace.clone(), || {
         // 1. Read initial status: autostart-status{extension="notes"} with debug "checked" and status.
         assert_eq!(
-            cx.read(|cx| notes.launch_at_login(cx)),
+            run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Ok(AutostartStatus::Disabled)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -285,10 +324,11 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "expected DEBUG `checked` with status=`disabled`/`Disabled` inside autostart-status, got {in_span:#?}"
         );
         assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 2. Enable: autostart-set{extension="notes", enabled=true} with debug "updated" and status.
         assert_eq!(
-            cx.read(|cx| notes.set_launch_at_login(true, cx)),
+            run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Ok(AutostartStatus::Enabled)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -310,10 +350,11 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "expected DEBUG `updated` with status=`enabled`/`Enabled` inside autostart-set, got {in_span:#?}"
         );
         assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 3. Read enabled status: autostart-status{extension="notes"} with debug "checked" and status.
         assert_eq!(
-            cx.read(|cx| notes.launch_at_login(cx)),
+            run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Ok(AutostartStatus::Enabled)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -330,10 +371,11 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "expected DEBUG `checked` with status=`enabled`/`Enabled` inside autostart-status, got {in_span:#?}"
         );
         assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 4. Disable: autostart-set{extension="notes", enabled=false} with debug "updated".
         assert_eq!(
-            cx.read(|cx| notes.set_launch_at_login(false, cx)),
+            run_task(cx, cx.read(|cx| notes.set_launch_at_login(false, cx))),
             Ok(AutostartStatus::Disabled)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -355,11 +397,12 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "expected DEBUG `updated` with status=`disabled`/`Disabled` inside autostart-set, got {in_span:#?}"
         );
         assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 5. Refusal NotSupported: INFO "refused" with reason, no WARN/ERROR or diagnostic log.
         backend.set_status(AutostartStatus::NotSupported);
         assert_eq!(
-            cx.read(|cx| notes.set_launch_at_login(true, cx)),
+            run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Err(AutostartError::NotSupported)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -385,12 +428,13 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "refused NotSupported must not log DEBUG `updated`, got {in_span:#?}"
         );
         assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 6. Refusal NeedsApproval: INFO "refused" with reason, no WARN/ERROR or diagnostic log.
         backend.set_status(AutostartStatus::Disabled);
         backend.fail_next(AutostartError::NeedsApproval);
         assert_eq!(
-            cx.read(|cx| notes.set_launch_at_login(true, cx)),
+            run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Err(AutostartError::NeedsApproval)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -416,11 +460,12 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "refused NeedsApproval must not log DEBUG `updated`, got {in_span:#?}"
         );
         assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 7. Failed on set_launch_at_login: WARN inside autostart-set + one log::warn!, no ERROR.
         backend.fail_next(AutostartError::Failed);
         assert_eq!(
-            cx.read(|cx| notes.set_launch_at_login(true, cx)),
+            run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Err(AutostartError::Failed)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -451,11 +496,12 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             diag_errors.is_empty(),
             "Failed on set_launch_at_login must not emit log::error!, got {diagnostics:#?}"
         );
+        assert_no_path(&spans, &events, &diagnostics);
 
         // 8. Failed on launch_at_login: WARN inside autostart-status + one log::warn!, no ERROR.
         backend.fail_next(AutostartError::Failed);
         assert_eq!(
-            cx.read(|cx| notes.launch_at_login(cx)),
+            run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Err(AutostartError::Failed)
         );
         let (spans, events, diagnostics) = trace.take_step();
@@ -486,6 +532,55 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             diag_errors.is_empty(),
             "Failed on launch_at_login must not emit log::error!, got {diagnostics:#?}"
         );
+        assert_no_path(&spans, &events, &diagnostics);
+
+        // 9. PathMismatch on read: usual DEBUG "checked" with status, not a warning.
+        backend.set_status(AutostartStatus::PathMismatch);
+        assert_eq!(
+            run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
+            Ok(AutostartStatus::PathMismatch)
+        );
+        let (spans, events, diagnostics) = trace.take_step();
+        let span = assert_autostart_span(&spans, "autostart-status", "notes");
+        let in_span = events_in_span(&events, span.id);
+        assert!(
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::DEBUG
+                    && e.message == "checked"
+                    && e.fields
+                        .get("status")
+                        .is_some_and(|s| s.eq_ignore_ascii_case("pathmismatch"))
+            }),
+            "expected DEBUG `checked` with status=`PathMismatch` inside autostart-status, got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
+
+        // 10. Enable on PathMismatch: usual DEBUG "updated" with status=Enabled, not a warning.
+        assert_eq!(
+            run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
+            Ok(AutostartStatus::Enabled)
+        );
+        let (spans, events, diagnostics) = trace.take_step();
+        let span = assert_autostart_span(&spans, "autostart-set", "notes");
+        assert_eq!(
+            span.fields.get("enabled").map(String::as_str),
+            Some("true"),
+            "expected enabled=true on autostart-set span: {span:#?}"
+        );
+        let in_span = events_in_span(&events, span.id);
+        assert!(
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::DEBUG
+                    && e.message == "updated"
+                    && e.fields
+                        .get("status")
+                        .is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
+            }),
+            "expected DEBUG `updated` with status=`Enabled` inside autostart-set, got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+        assert_no_path(&spans, &events, &diagnostics);
     });
 
     let captured = trace.0.lock().unwrap_or_else(|e| e.into_inner());

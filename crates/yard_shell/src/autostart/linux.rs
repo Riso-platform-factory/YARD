@@ -1,8 +1,8 @@
 #[cfg(target_os = "linux")]
 use super::SystemBackend;
 use super::{
-    AutostartError, AutostartStatus, Operation, OperationError, desktop_entry,
-    desktop_entry_enabled,
+    AutostartError, AutostartStatus, DesktopEntry, Operation, OperationError, desktop_entry,
+    parse_desktop_entry,
 };
 #[cfg(target_os = "linux")]
 use std::{env, path::PathBuf};
@@ -25,15 +25,12 @@ impl SystemBackend {
             &self.identifier,
             &self.product_name,
             enabled,
-            || env::current_exe().map_err(OperationError::io),
+            self.exe(),
         )
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "test adapter for the shared Linux operation")
-)]
+#[cfg(test)]
 pub(super) fn linux_autostart(
     dir: &Path,
     identifier: &str,
@@ -41,57 +38,59 @@ pub(super) fn linux_autostart(
     exe: &Path,
     enabled: Option<bool>,
 ) -> Result<AutostartStatus, AutostartError> {
-    linux_autostart_with_exe(dir, identifier, product_name, enabled, || Ok(exe))
+    linux_autostart_with_exe(dir, identifier, product_name, enabled, Ok(exe))
         .map_err(|error| error.error)
 }
 
-fn linux_autostart_with_exe<P: AsRef<Path>>(
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the autostart queue runs on the background executor"
+)]
+fn linux_autostart_with_exe(
     dir: &Path,
     identifier: &str,
     product_name: &str,
     enabled: Option<bool>,
-    exe: impl FnOnce() -> Result<P, OperationError>,
+    exe: Result<&Path, OperationError>,
 ) -> Operation {
     if !yard_product::is_identifier(identifier) {
         return Err(AutostartError::Failed.into());
     }
     let path = dir.join(format!("{identifier}.desktop"));
-    // TODO(foreground-blocking): The Linux backend reads the desktop entry synchronously. Query it on a worker.
-    // https://github.com/Riso-platform-factory/YARD/issues/223
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "TODO(foreground-blocking): autostart read"
-    )]
-    let current = fs::read_to_string(&path).is_ok_and(|entry| desktop_entry_enabled(&entry));
+    let current = fs::read_to_string(&path)
+        .ok() // An unreadable file counts as absent.
+        .and_then(|text| parse_desktop_entry(&text));
 
-    match enabled {
-        Some(true) if !current => {
-            let exe = exe()?;
-            let exe = exe.as_ref();
-            if !exe.to_str().is_some_and(|path| !path.contains('=')) {
-                return Err(AutostartError::Failed.into());
-            }
-            let entry = desktop_entry(product_name, exe);
-            // TODO(foreground-blocking): Enabling autostart writes the desktop entry on the UI thread. Write it on a worker.
-            // https://github.com/Riso-platform-factory/YARD/issues/223
-            yard_paths::write_atomic(&path, entry.as_bytes()).map_err(OperationError::io)?;
-            Ok(AutostartStatus::Enabled)
-        }
-        Some(false) if current => {
-            // TODO(foreground-blocking): Disabling autostart deletes the entry on the UI thread. Remove it on a worker.
-            // https://github.com/Riso-platform-factory/YARD/issues/223
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "TODO(foreground-blocking): autostart removal"
-            )]
+    if enabled == Some(false) {
+        if matches!(current, Some(DesktopEntry::Program(_))) {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => return Err(OperationError::io(error)),
             }
-            Ok(AutostartStatus::Disabled)
         }
-        _ if current => Ok(AutostartStatus::Enabled),
-        _ => Ok(AutostartStatus::Disabled),
+        return Ok(AutostartStatus::Disabled);
     }
+
+    let status = match current {
+        None | Some(DesktopEntry::Off) => AutostartStatus::Disabled,
+        Some(DesktopEntry::Program(program)) => {
+            if program.starts_with('/') && exe?.to_str() == Some(&program) {
+                return Ok(AutostartStatus::Enabled);
+            }
+            AutostartStatus::PathMismatch
+        }
+    };
+    if enabled.is_none() {
+        return Ok(status);
+    }
+
+    let exe = exe?;
+    if !exe.to_str().is_some_and(|path| !path.contains('=')) {
+        return Err(AutostartError::Failed.into());
+    }
+    let entry = desktop_entry(product_name, exe);
+    yard_paths::write_atomic_without_logging_path(&path, entry.as_bytes())
+        .map_err(OperationError::io)?;
+    Ok(AutostartStatus::Enabled)
 }

@@ -12,6 +12,7 @@ Its card follows the tour card template (`docs/src/development/ui-design-rules.m
 | Change the setting in the system, then click **Refresh** | The status reflects the system's current setting. |
 | Click **Disable** twice | **Disabled** on both clicks. |
 | Enable from **Disabled**, then quit | The tour disables the entry. Relaunch and check that the status is **Disabled**. |
+| Change the program in the entry (below), then click **Refresh** | **PathMismatch**, and a line that says to click **Enable**. **Enable** writes this copy's path. It repaired your own entry, so the tour leaves it when you quit. |
 | Start with an existing enabled entry and quit without changing it | The entry stays enabled. |
 
 The lifecycle trace shows the `autostart-tour-init`, `autostart-status`, and `autostart-set` groups.
@@ -47,7 +48,7 @@ After enabling, query the `Run` value. Use the product identifier from your buil
 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v vn.risotech.yard
 ```
 
-The data is the quoted executable path. Disable the application in **Task Manager → Startup apps**, then click **Refresh** and **Enable**. Both show **NeedsApproval**, and Task Manager still shows the app as disabled. Restore approval there, then use the card's **Disable** and verify that `reg query` reports a missing value.
+The data is the quoted executable path. To see **PathMismatch**, set the value to `"C:\old\yard.exe"` with `reg add`, then click **Refresh**. Disable the application in **Task Manager → Startup apps**, then click **Refresh** and **Enable**. Both show **NeedsApproval**, and Task Manager still shows the app as disabled. Restore approval there, then use the card's **Disable** and verify that `reg query` reports a missing value.
 
 To check uninstall, build and install a review bundle with `cargo xtask bundle windows --dev --config <review-product.toml>`. Verify that installation alone leaves the value absent. From the PowerShell session with `AUTOSTART_TOUR` set, run the installed executable with the `dev` argument. Enable through the card, then end the process from Task Manager to preserve the entry for the uninstall check. Uninstall and verify that the review product's value is gone.
 
@@ -66,4 +67,4 @@ After enabling, inspect and validate the desktop entry. Use the product identifi
 desktop-file-validate "$XDG_CONFIG_HOME/autostart/vn.risotech.yard.desktop"
 ```
 
-The entry contains the product name, the quoted executable path, and `X-GNOME-Autostart-enabled=true`. Add `Hidden=true` in the `[Desktop Entry]` section and click **Refresh** to see **Disabled**. Remove that line, change `X-GNOME-Autostart-enabled` to `false`, and click **Refresh** again. Enable from the card to restore the entry, then disable and check that the file is gone. In a Linux review bundle, the entry points to the inner executable and starts it without the wrapper's `dev` argument.
+The entry contains the product name, the quoted executable path, and `X-GNOME-Autostart-enabled=true`. Change the path in `Exec` and click **Refresh** to see **PathMismatch**; **Enable** repairs it. Add `Hidden=true` in the `[Desktop Entry]` section and click **Refresh** to see **Disabled**. Remove that line, change `X-GNOME-Autostart-enabled` to `false`, and click **Refresh** again. Enable from the card to restore the entry, then disable and check that the file is gone. In a Linux review bundle, the entry points to the inner executable and starts it without the wrapper's `dev` argument.

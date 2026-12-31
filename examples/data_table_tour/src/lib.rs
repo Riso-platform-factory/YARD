@@ -13,6 +13,7 @@ use yard_ui::{
 };
 
 const VARIABLE: &str = "DATA_TABLE_TOUR";
+const COPY_TABLE: &str = "data-table-copy";
 const INSERT_TOP: &str = "data-table-tour-insert-top";
 const REPLACE_ROW: &str = "data-table-replace-row";
 
@@ -132,9 +133,28 @@ impl Group {
         mode: SelectionMode,
         cx: &mut Context<Tour>,
     ) -> Self {
+        let tour = cx.weak_entity();
         let table = cx.new(|cx| {
-            Table::new(id, heading, rows, |row| row.id, columns, mode, cx)
-                .expect("valid tour fixture")
+            let table = Table::new(id, heading, rows, |row| row.id, columns, mode, cx)
+                .expect("valid tour fixture");
+            if id != COPY_TABLE {
+                return table;
+            }
+            table.with_row_menu(move |menu, target, _, cx| {
+                let count = target.rows.len();
+                let tour = tour.clone();
+                menu.entry(
+                    yard_i18n::t(cx, "data_table_tour.count_selected"),
+                    move |_, cx| {
+                        if let Some(tour) = tour.upgrade() {
+                            tour.update(cx, |tour, cx| {
+                                tour.counted = Some(count);
+                                cx.notify();
+                            });
+                        }
+                    },
+                )
+            })
         });
         let table_changes = cx.observe(&table, |_, _, cx| cx.notify());
         Self {
@@ -150,6 +170,7 @@ impl Group {
 struct Tour {
     case: Case,
     groups: Vec<Group>,
+    counted: Option<usize>,
 }
 
 impl Tour {
@@ -236,7 +257,7 @@ impl Tour {
                     })
                     .collect();
                 vec![Group::new(
-                    "data-table-copy",
+                    COPY_TABLE,
                     "Copy as TSV",
                     rows,
                     columns(),
@@ -266,7 +287,11 @@ impl Tour {
                 ]
             }
         };
-        Self { case, groups }
+        Self {
+            case,
+            groups,
+            counted: None,
+        }
     }
 
     fn group(&self, index: usize, group: &Group, cx: &Context<Self>) -> impl IntoElement {
@@ -325,7 +350,20 @@ impl Tour {
                 }
             }
             (Case::Copy, _) => {
-                format!("{selected} selected. Copy with the shortcut or the context menu.")
+                let status = yard_i18n::t_with(
+                    cx,
+                    "data_table_tour.selection_status",
+                    &[("selected", &selected.to_string())],
+                );
+                let message = match self.counted {
+                    Some(count) => yard_i18n::t_with(
+                        cx,
+                        "data_table_tour.counted",
+                        &[("count", &count.to_string())],
+                    ),
+                    None => yard_i18n::t(cx, "data_table_tour.copy_hint"),
+                };
+                format!("{status} · {message}")
             }
             (Case::Empty, 0) => "The header stays when the snapshot is empty.".into(),
             (Case::Empty, _) => format!("Current row: {}", table.rows()[0].name),

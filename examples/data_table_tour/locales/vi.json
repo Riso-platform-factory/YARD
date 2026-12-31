@@ -1,5 +1,8 @@
 {
   "insert_top": "Chèn hàng vào đầu bảng",
+  "count_selected": "Đếm hàng đã chọn",
+  "counted": "Lần đếm gần nhất được {count} hàng",
+  "copy_hint": "Dùng phím tắt sao chép hoặc nhấp chuột phải để sao chép hay đếm hàng.",
   "header": "Tiêu đề",
   "selection_status": "Đã chọn {selected}",
   "active_row": "Hàng hiện tại: {row}",

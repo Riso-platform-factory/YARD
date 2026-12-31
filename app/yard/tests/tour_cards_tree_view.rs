@@ -456,6 +456,42 @@ fn multiple_selection_status_is_stable_and_bounded() {
 }
 
 #[test]
+fn edit_menu_acts_on_the_selected_projects() {
+    let _lock = lock_tests();
+    let mut tour = open(Some("edit"));
+    advance(&mut tour, Duration::from_secs(1));
+    click_control(&mut tour, "tree-view-tour-edit/label/2");
+    press_key(&mut tour.visual(), "shift-down");
+    press_key(&mut tour.visual(), "shift-f10");
+    tour.redraw();
+    let (_, _, items) = tour
+        .visual()
+        .update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx))
+        .expect("project row menu");
+    assert_eq!(
+        items
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .collect::<Vec<_>>(),
+        ["Rename", "Move up", "Remove"]
+    );
+    click_control(&mut tour, "menu-row-0");
+    for label in ["Renamed project 14", "Renamed project 15"] {
+        assert!(has_text(&mut tour, label));
+    }
+    press_key(&mut tour.visual(), "shift-f10");
+    tour.redraw();
+    click_control(&mut tour, "menu-row-1");
+    assert!(has_text(&mut tour, "Move up · Applied · 5 visible rows"));
+    press_key(&mut tour.visual(), "shift-f10");
+    tour.redraw();
+    click_control(&mut tour, "menu-row-2");
+    assert!(has_text(&mut tour, "Remove · Applied · 3 visible rows"));
+    assert!(has_text(&mut tour, "Design"));
+    assert!(has_text(&mut tour, "Shared"));
+}
+
+#[test]
 fn empty_tour_removes_the_only_row_and_returns_focus_to_the_tree() {
     let _lock = lock_tests();
     let mut tour = open(Some("empty"));

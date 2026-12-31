@@ -23,6 +23,51 @@ pub enum Reveal {
     Nearest,
 }
 
+/// A keyboard menu needs the revealed row's bounds before the next layout pass.
+pub(crate) fn reveal_row_bounds(
+    list: &UniformListScrollHandle,
+    row: usize,
+    count: usize,
+    height: Pixels,
+) -> Bounds<Pixels> {
+    let mut state = list.0.borrow_mut();
+    state.deferred_scroll_to_item = None;
+    let scroll = &state.base_handle;
+    let viewport = scroll.bounds();
+    let offset = scroll.offset();
+    let start = height * row;
+    let target = reveal_offset(
+        -offset.y,
+        viewport.size.height,
+        height * count,
+        start,
+        height,
+    );
+    scroll.set_offset(gpui::point(offset.x, -target));
+    Bounds::new(
+        gpui::point(viewport.left(), viewport.top() + start - target),
+        gpui::size(viewport.size.width, height),
+    )
+}
+
+pub(crate) fn reveal_offset(
+    current: Pixels,
+    viewport: Pixels,
+    total: Pixels,
+    start: Pixels,
+    width: Pixels,
+) -> Pixels {
+    let end = start + width;
+    let target = if width >= viewport || start < current {
+        start
+    } else if end > current + viewport {
+        end - viewport
+    } else {
+        current
+    };
+    target.clamp(Pixels::ZERO, (total - viewport).max(Pixels::ZERO))
+}
+
 pub(crate) struct UniformAnchor<Id> {
     id: Option<Id>,
     inset: Pixels,

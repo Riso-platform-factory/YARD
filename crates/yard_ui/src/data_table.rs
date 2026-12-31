@@ -21,10 +21,10 @@ use gpui::{
 use ui::{FluentBuilder, WithScrollbar};
 
 use crate::{
-    Icon, IconName, IconSize, Label, Menu, Reveal, ScrollAxes, Space, TextColor, color, h_flex,
-    menu::{AccessibleContextMenu, attach_context_menu},
-    scroll::{UniformAnchor, scroll_wheel_step, scrollbars},
-    theming::OpenContextMenu,
+    Icon, IconName, IconSize, Label, Menu, Reveal, RowMenu, ScrollAxes, Space, TextColor, color,
+    h_flex,
+    menu::{RowMenuBuilder, attach_context_menu, attach_context_menu_actions, control_click},
+    scroll::{UniformAnchor, reveal_offset, reveal_row_bounds, scroll_wheel_step, scrollbars},
     v_flex,
 };
 
@@ -382,6 +382,7 @@ pub struct DataTable<Row, RowId> {
     rendered_active_descendant: Cell<Option<(Option<usize>, usize)>>,
     reveal: Reveal,
     selected_rows: HashSet<RowId>,
+    row_menu: Option<RowMenuBuilder<RowId>>,
     widths: HashMap<SharedString, f32>,
     schema_revision: usize,
     resize: Option<ColumnResize>,
@@ -432,6 +433,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             rendered_active_descendant: Cell::new(None),
             reveal: Reveal::Keep,
             selected_rows: HashSet::new(),
+            row_menu: None,
             widths: HashMap::new(),
             schema_revision: 0,
             resize: None,
@@ -441,6 +443,15 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         };
         tracing::debug!("created table snapshot");
         Ok(table)
+    }
+
+    /// Extends or replaces Copy for body rows. Returning an empty menu suppresses it.
+    pub fn with_row_menu(
+        mut self,
+        build: impl Fn(Menu, &RowMenu<RowId>, &mut Window, &mut App) -> Menu + 'static,
+    ) -> Self {
+        self.row_menu = Some(Rc::new(build));
+        self
     }
 
     pub fn name(&self) -> &SharedString {
@@ -696,10 +707,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             SelectionMode::Multiple => gesture,
         };
         let changed = match gesture {
-            Replace => {
-                self.selection_anchor = Some(id.clone());
-                self.replace_selection(HashSet::from([id]))
-            }
+            Replace => return self.select_only(id, cx),
             Toggle => {
                 self.selection_anchor = Some(id.clone());
                 if !self.selected_rows.remove(&id) {
@@ -717,6 +725,13 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             }
         };
         if changed {
+            self.emit_selection(cx);
+        }
+    }
+
+    fn select_only(&mut self, id: RowId, cx: &mut Context<Self>) {
+        self.selection_anchor = Some(id.clone());
+        if self.replace_selection(HashSet::from([id])) {
             self.emit_selection(cx);
         }
     }
@@ -788,7 +803,47 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         )
     }
 
-    fn open_copy_menu(&self, via: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    // Release the table before calling application code, which may update it.
+    fn context_menu(
+        table: &gpui::WeakEntity<Self>,
+        cell: Option<(&RowId, &SharedString)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Menu, Option<Bounds<Pixels>>)> {
+        let table = table.upgrade()?;
+        let (menu, hook) = table.update(cx, |table, cx| {
+            let row = match cell {
+                Some((id, column)) => {
+                    let index = table.display_index(id)?;
+                    let column = table.column_index(column)?;
+                    table.set_active(Some(index), column, Reveal::Nearest, cx);
+                    Some(id.clone())
+                }
+                None if table.row_menu.is_some() => table.active_cell.0.clone(),
+                None => None,
+            };
+            let hook = row.and_then(|row| {
+                table.focus.focus(window, cx);
+                if !table.selected_rows.contains(&row) {
+                    table.select_only(row.clone(), cx);
+                }
+                let build = table.row_menu.clone()?;
+                let rows = table.selected_rows.clone();
+                Some((build, RowMenu { row, rows }))
+            });
+            Some((table.copy_menu(cx), hook))
+        })?;
+        let menu = match hook {
+            Some((build, target)) => target.build(menu, &build, window, cx)?,
+            None => menu,
+        };
+        let anchor = cell
+            .is_none()
+            .then(|| table.update(cx, |table, cx| table.reveal_menu_cell(window, cx)));
+        Some((menu, anchor))
+    }
+
+    fn reveal_menu_cell(&self, window: &Window, cx: &mut Context<Self>) -> Bounds<Pixels> {
         let row_height = Space::S24.px(window, cx);
         let widths = self.column_widths(window, cx);
         let index = self.active_row_index();
@@ -806,25 +861,10 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         );
         let x = viewport.left() + start + self.horizontal_scroll.offset().x;
         let y = index.map_or(viewport.top(), |row| {
-            let mut state = self.vertical_scroll.0.borrow_mut();
-            state.deferred_scroll_to_item = None;
-            let scroll = &state.base_handle;
-            let offset = scroll.offset();
-            let row_start = row_height * row;
-            let target = reveal_offset(
-                -offset.y,
-                scroll.bounds().size.height,
-                row_height * self.rows.len(),
-                row_start,
-                row_height,
-            );
-            scroll.set_offset(point(offset.x, -target));
-            scroll.bounds().top() + row_start - target
+            reveal_row_bounds(&self.vertical_scroll, row, self.rows.len(), row_height).top()
         });
-        let bounds = Bounds::new(point(x, y), size(width, row_height));
-        self.copy_menu(cx).open_at(window, cx, bounds, via, None);
         cx.notify();
-        cx.stop_propagation();
+        Bounds::new(point(x, y), size(width, row_height))
     }
 
     fn column_widths(&self, window: &Window, cx: &App) -> Vec<Pixels> {
@@ -1503,6 +1543,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                 )
                                 .on_click(cx.listener(
                                     move |table, event: &gpui::ClickEvent, window, cx| {
+                                        if table.row_menu.is_some() && control_click(event) {
+                                            return;
+                                        }
                                         table.focus.focus(window, cx);
                                         table.select_cell(
                                             &row_id,
@@ -1521,30 +1564,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                 ));
                             let element =
                                 attach_context_menu(element, false, move |_, window, cx| {
-                                    table
-                                        .update(cx, |table, cx| {
-                                            let row = table.display_index(&menu_row_id)?;
-                                            let column = table.column_index(&menu_column_id)?;
-                                            table.focus.focus(window, cx);
-                                            if table.selected_rows.contains(&menu_row_id) {
-                                                table.set_active(
-                                                    Some(row),
-                                                    column,
-                                                    Reveal::Nearest,
-                                                    cx,
-                                                );
-                                            } else {
-                                                table.select_at(
-                                                    row,
-                                                    column,
-                                                    TableSelectionGesture::Replace,
-                                                    cx,
-                                                );
-                                            }
-                                            Some((table.copy_menu(cx), None))
-                                        })
-                                        .ok()
-                                        .flatten()
+                                    Self::context_menu(
+                                        &table,
+                                        Some((&menu_row_id, &menu_column_id)),
+                                        window,
+                                        cx,
+                                    )
                                 });
                             self.cell_node(Some(index), column_index, label, cx)
                                 .attach(element)
@@ -1682,9 +1707,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
         let preview = cx.listener(Self::preview_resize);
         let finish = cx.listener(|table, event, _, cx| table.finish_resize(event, cx));
         let horizontal_scroll = self.horizontal_scroll.clone();
-        let show_accessible_menu = cx.listener(|table, _: &(), window, cx| {
-            table.open_copy_menu("accessibility", window, cx);
-        });
+        let table = cx.weak_entity();
         let grid = div()
             .id(self.id.clone())
             .track_focus(&self.focus)
@@ -1708,16 +1731,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
             .on_action(cx.listener(|table, action: &CopyTableRows, _, cx| {
                 table.copy_rows(if action.from_menu { "menu" } else { "key" }, cx);
             }))
-            .on_action(cx.listener(|table, _: &OpenContextMenu, window, cx| {
-                table.open_copy_menu("keyboard", window, cx);
-            }))
-            .on_action(cx.listener(|table, _: &AccessibleContextMenu, window, cx| {
-                table.open_copy_menu("accessibility", window, cx);
-            }))
-            .on_a11y_action(
-                gpui::accesskit::Action::ShowContextMenu,
-                move |_, window, cx| show_accessible_menu(&(), window, cx),
-            )
+            .map(|grid| {
+                attach_context_menu_actions(grid, move |window, cx| {
+                    let (menu, anchor) = Self::context_menu(&table, None, window, cx)?;
+                    Some((menu, anchor?))
+                })
+            })
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1795,24 +1814,6 @@ fn reveal_column(
     let offset = handle.offset();
     let target = reveal_offset(-offset.x, viewport, total, start, width);
     handle.set_offset(point(-target, offset.y));
-}
-
-fn reveal_offset(
-    current: Pixels,
-    viewport: Pixels,
-    total: Pixels,
-    start: Pixels,
-    width: Pixels,
-) -> Pixels {
-    let end = start + width;
-    let target = if width >= viewport || start < current {
-        start
-    } else if end > current + viewport {
-        end - viewport
-    } else {
-        current
-    };
-    target.clamp(Pixels::ZERO, (total - viewport).max(Pixels::ZERO))
 }
 
 fn active_ring(cx: &App) -> Div {

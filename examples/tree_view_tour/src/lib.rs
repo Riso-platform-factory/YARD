@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, Rems, Render, Styled, Subscription, Window, div,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Reveal, SectionHeader, Space,
@@ -312,22 +312,16 @@ impl EditAction {
     fn apply(
         self,
         tree: &mut Tree,
+        selected: Option<&HashSet<usize>>,
         next: &mut usize,
         cx: &mut Context<Tree>,
     ) -> Result<&'static str, TreeViewError> {
-        let row = match tree.active_id() {
-            Some(id) => (0..tree.visible_count())
-                .find(|&row| tree.visible_id_at(row) == Some(id))
-                .expect("the active project row is visible"),
-            None => tree.visible_count() - 1,
-        };
-        let target = tree.visible_id_at(row).copied().filter(|&id| id != 0);
-        let edit = match (self, target) {
-            (Self::Refresh, _) => {
+        match self {
+            Self::Refresh => {
                 tree.set_roots(projects(), cx)?;
                 return Ok("Roots refreshed");
             }
-            (Self::Add(count), _) => {
+            Self::Add(count) => {
                 let end = *next + count;
                 tree.edit(
                     (*next..end).map(|id| TreeEdit::Insert {
@@ -346,24 +340,43 @@ impl EditAction {
                     "Five projects added"
                 });
             }
-            (_, None) => return Ok("Open Projects and choose a project"),
-            (Self::Rename, Some(id)) => {
-                let label = format!("Renamed project {}", *next);
-                *next += 1;
-                TreeEdit::Rename {
-                    id,
-                    label: label.into(),
-                }
+            _ => {}
+        }
+        let active = tree
+            .active_id()
+            .or_else(|| tree.visible_id_at(tree.visible_count() - 1));
+        let mut edits = Vec::new();
+        // Work in display order so moving adjacent projects preserves their order.
+        for row in 1..tree.visible_count() {
+            let Some(&id) = tree.visible_id_at(row) else {
+                continue;
+            };
+            if !selected.map_or(active == Some(&id), |rows| rows.contains(&id)) {
+                continue;
             }
-            (Self::MoveUp, _) if row == 1 => return Ok("Already first"),
-            (Self::MoveUp, Some(id)) => TreeEdit::Move {
-                id,
-                parent: Some(0),
-                index: row - 2,
-            },
-            (Self::Remove, Some(id)) => TreeEdit::Remove { id },
-        };
-        tree.edit([edit], cx)?;
+            edits.push(match self {
+                Self::Rename => {
+                    let label = format!("Renamed project {}", *next);
+                    *next += 1;
+                    TreeEdit::Rename {
+                        id,
+                        label: label.into(),
+                    }
+                }
+                Self::MoveUp if row == 1 => return Ok("Already first"),
+                Self::MoveUp => TreeEdit::Move {
+                    id,
+                    parent: Some(0),
+                    index: row - 2,
+                },
+                Self::Remove => TreeEdit::Remove { id },
+                Self::Add(_) | Self::Refresh => unreachable!(),
+            });
+        }
+        if edits.is_empty() {
+            return Ok("Open Projects and choose a project");
+        }
+        tree.edit(edits, cx)?;
         Ok("Applied")
     }
 }
@@ -384,13 +397,35 @@ enum Tour {
 
 impl Tour {
     fn edit(cx: &mut Context<Self>) -> Self {
+        let tour = cx.weak_entity();
         let example = Example::new(
             "tree-view-tour-edit",
             "Editable projects",
             projects(),
             |tree| {
                 tree.with_loader(lazy_loader())
-                    .with_selection_mode(TreeSelectionMode::Single)
+                    .with_selection_mode(TreeSelectionMode::Multiple)
+                    .with_row_menu(move |mut menu, target, _, _| {
+                        if target.row == 0 {
+                            return menu;
+                        }
+                        for (label, action) in [
+                            ("Rename", EditAction::Rename),
+                            ("Move up", EditAction::MoveUp),
+                            ("Remove", EditAction::Remove),
+                        ] {
+                            let rows = target.rows.clone();
+                            let tour = tour.clone();
+                            menu = menu.entry(label, move |_, cx| {
+                                if let Some(tour) = tour.upgrade() {
+                                    tour.update(cx, |tour, cx| {
+                                        tour.run_edit(label, action, Some(&rows), cx)
+                                    });
+                                }
+                            });
+                        }
+                        menu
+                    })
             },
             cx,
         );
@@ -398,8 +433,28 @@ impl Tour {
         Self::Edit(EditExample {
             example,
             next: 10 + PROJECT_LABELS.len(),
-            status: "Choose a project or edit the last one".into(),
+            status: "Right-click a project or press Shift-F10 to edit the selection".into(),
         })
+    }
+
+    fn run_edit(
+        &mut self,
+        label: &str,
+        action: EditAction,
+        rows: Option<&HashSet<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Self::Edit(edit) = self {
+            let result = edit
+                .example
+                .tree
+                .update(cx, |tree, cx| action.apply(tree, rows, &mut edit.next, cx));
+            edit.status = match result {
+                Ok(message) => format!("{label} · {message}"),
+                Err(error) => format!("{label} · {error}"),
+            };
+            cx.notify();
+        }
     }
 
     fn edit_group(edit: &EditExample, cx: &mut Context<Self>) -> AnyElement {
@@ -413,17 +468,7 @@ impl Tour {
             ("tree-view-tour-refresh", "Refresh", EditAction::Refresh),
         ] {
             let click = cx.listener(move |tour, _: &(), _, cx| {
-                if let Self::Edit(edit) = tour {
-                    let result = edit
-                        .example
-                        .tree
-                        .update(cx, |tree, cx| action.apply(tree, &mut edit.next, cx));
-                    edit.status = match result {
-                        Ok(message) => format!("{label} · {message}"),
-                        Err(error) => format!("{label} · {error}"),
-                    };
-                    cx.notify();
-                }
+                tour.run_edit(label, action, None, cx);
             });
             actions = actions.child(button(id, label, move |window, cx| click(&(), window, cx)));
         }

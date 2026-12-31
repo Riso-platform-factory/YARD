@@ -1,5 +1,8 @@
 {
   "insert_top": "Insert row at top",
+  "count_selected": "Count selected",
+  "counted": "Last count {count}",
+  "copy_hint": "Use the copy shortcut or right-click to copy or count rows.",
   "header": "Header",
   "selection_status": "{selected} selected",
   "active_row": "Active row: {row}",

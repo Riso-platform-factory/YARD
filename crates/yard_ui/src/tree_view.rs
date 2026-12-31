@@ -32,6 +32,7 @@ use ui::{FluentBuilder, IndentGuideColors, RenderedIndentGuide, WithScrollbar, i
 
 use crate::{
     Icon, IconName, IconSize, Label, Reveal, ScrollAxes, Space, TextColor, color, h_flex,
+    menu::{RowMenuBuilder, attach_context_menu},
     scroll::{UniformAnchor, scroll_wheel_step, scrollbars},
 };
 
@@ -139,6 +140,7 @@ pub struct TreeView<Id, Data = ()> {
     completed_loads: Vec<CompletedLoad<Id, Data>>,
     load_frame: Option<(u64, Subscription)>,
     selection: Selection<Id>,
+    row_menu: Option<RowMenuBuilder<Id>>,
     focus: FocusHandle,
     focused: bool,
     focus_subscriptions: Option<[Subscription; 2]>,
@@ -172,6 +174,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             completed_loads: Vec::new(),
             load_frame: None,
             selection: Selection::default(),
+            row_menu: None,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focused: false,
             focus_subscriptions: None,
@@ -640,8 +643,11 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                             slot.id("disclosure")
                                 .debug_selector(move || format!("{id}/disclosure/{index}"))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |tree, _, _, cx| {
+                                .on_click(cx.listener(move |tree, event, window, cx| {
                                     cx.stop_propagation();
+                                    if tree.is_menu_click(event, window, cx) {
+                                        return;
+                                    }
                                     tree.toggle_expanded(&node_id, cx);
                                 }))
                                 .child(
@@ -658,6 +664,13 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                             slot.into_any_element()
                         };
                         let id = row.id.clone();
+                        let base = base.when(self.row_menu.is_some(), |base| {
+                            let tree = cx.weak_entity();
+                            let id = id.clone();
+                            attach_context_menu(base, false, move |_, window, cx| {
+                                Self::context_menu(&tree, Some(&id), window, cx)
+                            })
+                        });
                         base.on_click(cx.listener(move |tree, event, window, cx| {
                             tree.click_node(&id, event, window, cx);
                         }))
@@ -694,8 +707,11 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                                 .min_w_0()
                                 .gap(gap)
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |tree, _, window, cx| {
+                                .on_click(cx.listener(move |tree, event, window, cx| {
                                     cx.stop_propagation();
+                                    if tree.is_menu_click(event, window, cx) {
+                                        return;
+                                    }
                                     tree.focus.focus(window, cx);
                                     tree.reload_children(&id, cx);
                                 }))

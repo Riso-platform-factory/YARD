@@ -55,6 +55,9 @@ It follows `ui-design-rules.md`:
 - **Ranges stay in the body:** `shift` with `left` or `right` only moves the active cell, and `shift-up` stops at the first row instead of entering the header.
 - **New rows:** replacing the snapshot keeps the selection of the ids that remain; if the active row is gone, the nearest row becomes active. The view does not follow the active row: the first visible row stays where it was (or, when it is gone, the offset stays), and the horizontal offset does not change.
 - **Context menu:** a right-click on a selected row keeps the selection; on another row it selects that row first. `shift-f10` and the Menu key open it at the active cell. It holds Copy, and focus returns to the table after it closes.
+- **The application's own items:** `DataTable::with_row_menu(build)` receives that menu and a `RowMenu { row, rows }`: the row the menu was opened on, and the rows its items act on (the selection when it holds the row, else that row alone). The builder adds to Copy, or returns another menu; a menu without items opens nothing. It runs once each time the menu opens, after focus and selection are set, and may read and update the table.
+  - With a builder, opening by key or by a screen reader follows the pointer's rule: an active row outside the selection becomes the selection first, so Copy and the application's items always speak of the same rows. Without one, a menu opened that way selects nothing.
+  - With the header active there is no row: the menu holds Copy alone, and the builder does not run.
 
 ## Copy
 

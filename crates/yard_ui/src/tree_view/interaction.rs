@@ -1,18 +1,21 @@
 use super::{RowKind, TreeView, VisibleRow};
 use crate::{
-    Reveal, Space,
+    Menu, Reveal, RowMenu, Space,
+    menu::{attach_context_menu, control_click, has_open_menu},
+    scroll::reveal_row_bounds,
     theming::tree_view_keys::{
         ActivateTreeNode, KEY_CONTEXT, MoveTreeCursor, Movement, ResetTreeSearch,
         SelectAllTreeNodes, SelectTreeNode,
     },
 };
 use gpui::{
-    App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    KeyDownEvent, Stateful, Window,
+    App, Bounds, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, KeyDownEvent, Pixels, Stateful, WeakEntity, Window,
 };
 use std::{
     collections::HashSet,
     hash::Hash,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -126,6 +129,15 @@ impl<Id: 'static, Data: 'static> EventEmitter<TreeViewEvent<Id>> for TreeView<Id
 impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     pub fn with_selection_mode(mut self, mode: TreeSelectionMode) -> Self {
         self.selection.mode = mode;
+        self
+    }
+
+    /// Builds a menu for a node from an empty menu. Loading and retry rows have no menu.
+    pub fn with_row_menu(
+        mut self,
+        build: impl Fn(Menu, &RowMenu<Id>, &mut Window, &mut App) -> Menu + 'static,
+    ) -> Self {
+        self.row_menu = Some(Rc::new(build));
         self
     }
 
@@ -307,6 +319,48 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         cx.notify();
     }
 
+    pub(super) fn context_menu(
+        tree: &WeakEntity<Self>,
+        pointer_row: Option<&Id>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Menu, Option<Bounds<Pixels>>)> {
+        let tree = tree.upgrade()?;
+        let (build, target) = tree.update(cx, |tree, cx| {
+            let build = tree.row_menu.clone()?;
+            let index = match pointer_row {
+                Some(id) => *tree.visible_indices.get(id)?,
+                None => tree.active_index().unwrap_or(0),
+            };
+            let row = tree.visible_id_at(index)?.clone();
+            tree.focus.focus(window, cx);
+            tree.reset_search();
+            let rows = if tree.selected_ids().contains(&row) {
+                tree.set_active(&row, Reveal::Keep, cx);
+                tree.selected_ids().clone()
+            } else {
+                tree.select_node(row.clone(), Gesture::Replace, Reveal::Keep, cx);
+                HashSet::from([row.clone()])
+            };
+            Some((build, RowMenu { row, rows }))
+        })?;
+        let menu = target.build(Menu::new("tree-view-context-menu"), &build, window, cx)?;
+        if pointer_row.is_some() {
+            return Some((menu, None));
+        }
+        let view = tree.read(cx);
+        let index = *view.visible_indices.get(&target.row)?;
+        tracing::trace!(index, reveal = ?Reveal::Nearest, "tree reveal requested");
+        let height = Space::S24.px(window, cx);
+        let bounds = reveal_row_bounds(&view.scroll, index, view.visible_count(), height);
+        cx.notify(tree.entity_id());
+        Some((menu, Some(bounds)))
+    }
+
+    pub(super) fn is_menu_click(&self, event: &ClickEvent, window: &Window, cx: &App) -> bool {
+        control_click(event) && (self.row_menu.is_some() || has_open_menu(window, cx))
+    }
+
     pub(super) fn click_node(
         &mut self,
         id: &Id,
@@ -314,7 +368,10 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !event.standard_click() || !self.visible_indices.contains_key(id) {
+        if !event.standard_click()
+            || self.is_menu_click(event, window, cx)
+            || !self.visible_indices.contains_key(id)
+        {
             return;
         }
         self.focus.focus(window, cx);
@@ -536,6 +593,19 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                 }),
             ]);
         }
+        let root = if self.row_menu.is_some() {
+            let tree = cx.weak_entity();
+            attach_context_menu(root, true, move |position, window, cx| {
+                // Node rows handled their pointer events. Leave empty space and placeholders inert.
+                cx.stop_propagation();
+                if position.is_some() {
+                    return None;
+                }
+                Self::context_menu(&tree, None, window, cx)
+            })
+        } else {
+            root
+        };
         root.track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|tree, action: &MoveTreeCursor, window, cx| {

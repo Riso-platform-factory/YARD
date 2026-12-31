@@ -32,6 +32,47 @@ type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
 type RunItem = Box<dyn FnOnce(&mut Window, &mut App, &tracing::Span)>;
 type ContextMenuContent = (Menu, Option<Bounds<Pixels>>);
 
+/// The row that opened a menu and the rows its commands act on.
+#[derive(Clone, Debug)]
+pub struct RowMenu<Id> {
+    pub row: Id,
+    /// The selection when it holds the row, otherwise the row alone.
+    pub rows: HashSet<Id>,
+}
+
+pub(super) type RowMenuBuilder<Id> = Rc<dyn Fn(Menu, &RowMenu<Id>, &mut Window, &mut App) -> Menu>;
+
+impl<Id> RowMenu<Id> {
+    pub(super) fn build(
+        &self,
+        menu: Menu,
+        build: &RowMenuBuilder<Id>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Menu> {
+        // An empty row menu still handles the request, even inside another menu target.
+        cx.stop_propagation();
+        // Keep the component's diagnostic ID even if the builder replaces the menu.
+        let id = menu.id.clone();
+        let mut menu = build(menu, self, window, cx);
+        menu.id = id;
+        menu.items
+            .iter()
+            .any(|item| !matches!(item.kind, ItemKind::Header | ItemKind::Separator))
+            .then_some(menu)
+    }
+}
+
+// A raw macOS Control-left down can still produce a primary click on mouse-up.
+pub(super) fn control_click(event: &gpui::ClickEvent) -> bool {
+    cfg!(target_os = "macos")
+        && matches!(event, gpui::ClickEvent::Mouse(click) if click.down.modifiers.control)
+}
+
+pub(super) fn has_open_menu(window: &Window, cx: &App) -> bool {
+    active(window, cx).is_some()
+}
+
 /// A case-insensitive letter and its byte range within the displayed menu label.
 #[derive(Clone)]
 pub struct MenuAccessKey {
@@ -1995,16 +2036,25 @@ pub(super) fn attach_context_menu<T: StatefulInteractiveElement + ParentElement 
     }
     let bounds = Rc::new(Cell::new(Bounds::default()));
     let anchor = bounds.clone();
+    attach_context_menu_actions(element.child(bounds_probe(bounds)), move |w, cx| {
+        let (menu, caret) = builder(None, w, cx)?;
+        Some((menu, caret.unwrap_or_else(|| anchor.get())))
+    })
+}
+
+pub(super) fn attach_context_menu_actions<T: StatefulInteractiveElement>(
+    element: T,
+    build: impl Fn(&mut Window, &mut App) -> Option<(Menu, Bounds<Pixels>)> + Clone + 'static,
+) -> T {
     let open = move |via, w: &mut Window, cx: &mut App| {
-        if let Some((menu, caret)) = builder(None, w, cx) {
-            menu.open_at(w, cx, caret.unwrap_or_else(|| anchor.get()), via, None);
+        if let Some((menu, anchor)) = build(w, cx) {
+            menu.open_at(w, cx, anchor, via, None);
             cx.stop_propagation();
         }
     };
     let keyboard = open.clone();
     let accessible = open.clone();
     element
-        .child(bounds_probe(bounds))
         .on_action(move |_: &OpenContextMenu, w, cx| keyboard("keyboard", w, cx))
         .on_action(move |_: &AccessibleContextMenu, w, cx| accessible("accessibility", w, cx))
         .on_a11y_action(gpui::accesskit::Action::ShowContextMenu, move |_, w, cx| {

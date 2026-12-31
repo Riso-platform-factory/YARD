@@ -84,6 +84,23 @@ It follows `ui-design-rules.md`:
 - **Type-to-find:** typing letters moves to the next visible node whose label starts with them (case-insensitive), wrapping; the typed text resets after a short pause; typing one letter again cycles through the matches. Hidden descendants of closed branches, loading rows, and error rows are skipped. Each key costs at most one pass over the visible rows, comparing labels normalized once when they are set.
 - Keys bound for the tree do not reach the window around it.
 
+## Row menu
+
+`TreeView::with_row_menu(build)` gives every node a context menu. The builder receives an empty menu and a `RowMenu { row, rows }`: the node the menu was opened on, and the nodes its items act on.
+
+```rust
+TreeView::new("files", roots, cx)?.with_row_menu(|menu, target, _, _| {
+    let rows = target.rows.clone();
+    menu.entry("Remove", move |_, cx| remove(&rows, cx))
+})
+```
+
+- **By pointer:** a right-click (and `ctrl`-click on macOS) focuses the tree and makes the row active. A selection that holds the row stays; otherwise the row becomes the selection. With `TreeSelectionMode::None`, `rows` is that row alone. The view does not move, and no branch opens or closes.
+- **By key or a screen reader:** `shift-f10`, the Menu key (Windows and Linux), and the "show context menu" action open it under the active row, which is first shown with the least scroll. A tree without an active row takes its first one.
+- The builder runs once each time the menu opens, after focus and selection are set, and may read and update the tree. A menu without items opens nothing.
+- Loading and error rows, and the space below the rows, have no menu. A tree without a builder leaves these events to the elements around it.
+- Closing the menu gives focus back to the tree, unless the chosen item moved it.
+
 ## Accessibility
 
 - The tree is a `Tree` named by the application, multi-selectable in `Multiple`, with the active row as its active descendant. It carries no set size: the pinned UIA and AT-SPI adapters read an item's set size from its container, so a count on the tree would be reported for every item.

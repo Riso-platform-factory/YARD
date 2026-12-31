@@ -215,6 +215,8 @@ fn copy_tour_has_special_values_and_copies_the_same_tsv_through_both_routes() {
     focus_copy_table(&mut tour);
     let mut visual = tour.visual();
     seed_clipboard(&mut visual);
+    // On the header, opening Copy leaves the initial selection empty.
+    press_key(&mut visual, "up");
     press_key(&mut visual, "shift-f10");
     tour.redraw();
     let (_, _, items) = visual
@@ -257,6 +259,20 @@ fn copy_tour_has_special_values_and_copies_the_same_tsv_through_both_routes() {
     );
     click(&mut visual, "menu-row-0");
     assert_eq!(clipboard(&visual), text);
+
+    press_key(&mut visual, "shift-f10");
+    tour.redraw();
+    let (_, _, items) = visual
+        .update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx))
+        .expect("the copy table has a row menu");
+    assert_eq!(items[1].1.label(), Some("Count selected"));
+    click(&mut visual, "menu-row-1");
+    assert!(
+        tour.shaped_lines()
+            .iter()
+            .any(|line| line.contains("Last count 24"))
+    );
+    assert_eq!(clipboard(&visual), text);
 }
 
 #[test]
@@ -268,9 +284,14 @@ fn copy_tour_copies_a_selected_row_scrolled_out_of_view() {
     press_key(&mut visual, COPY);
     let expected = clipboard(&visual);
 
-    press_key(&mut visual, "ctrl-end");
-    tour.redraw();
+    // Scroll without moving the active cell, which is the target of Shift-F10.
     let body = bounds(&mut visual, "data-table-copy/body");
+    visual.simulate_event(gpui::ScrollEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), -body.size.height * 4.)),
+        ..Default::default()
+    });
+    tour.redraw();
     assert!(
         visual
             .debug_bounds("data-table-copy/row/0")

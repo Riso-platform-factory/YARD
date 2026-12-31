@@ -3126,6 +3126,7 @@ fn rows_align_labels_when_some_items_have_icons_and_others_do_not() {
             },
         );
         let field = field_slot.borrow().clone().expect("field created");
+        harness.settle();
         harness.update_window(|window, cx| {
             field.focus_handle(cx).focus(window, cx);
             field.commit("@", window, cx);

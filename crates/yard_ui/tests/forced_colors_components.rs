@@ -1939,6 +1939,9 @@ fn text_input_selection_ime_caret_focus_and_disabled_follow_forced_colors() {
         let gray_text = role_bytes(roles, RoleSlot::GrayText);
         let win_hsla = Hsla::from(role_rgba(roles, RoleSlot::Window));
 
+        // GPUI delivers the harness's window activation on the foreground executor.
+        harness.cx.run_until_parked();
+
         // 1. Select "world" (UTF-16 range 6..11) in `sel_input`.
         harness.update_window(|window, cx| {
             let entity = input_sel.borrow().as_ref().unwrap().clone();

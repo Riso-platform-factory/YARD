@@ -8,6 +8,7 @@ pub(crate) mod runs;
 
 use crate::text_input::completion;
 use crate::text_input::{
+    blink::{Blink, has_focus},
     editing::{Direction, Edit, Editing, HistoryLimit},
     history_actions::{Redo, Undo},
     track_text_history_target,
@@ -39,7 +40,6 @@ use crate::{
 };
 
 const KEY_CONTEXT: &str = "TextArea";
-const BLINK: Duration = Duration::from_millis(500);
 const DEFAULT_ROWS: usize = 3;
 /// At most 100 undo entries, holding at most 4 MiB of text together.
 const HISTORY: HistoryLimit = HistoryLimit {
@@ -323,10 +323,8 @@ pub struct TextArea {
     drag_position: Option<Point<Pixels>>,
     autoscroll: Option<Task<()>>,
     focused: bool,
-    blink_on: bool,
-    active: bool,
+    blink: Blink,
     failed: Failure,
-    _blink: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -357,32 +355,11 @@ impl TextArea {
                     this.completion.close("blur", cx);
                 }
                 this.focused = false;
+                this.blink.stop();
                 this.stop_drag();
                 cx.notify();
             }),
         ];
-        let blink = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(BLINK).await;
-                let alive = this.update(cx, |this, cx| {
-                    if !this.focused {
-                        return;
-                    }
-                    if crate::reduced_motion(cx) {
-                        this.blink_on = true;
-                        this.active = false;
-                        return;
-                    }
-                    this.blink_on = this.active || !this.blink_on;
-                    this.active = false;
-                    tracing::trace!(on = this.blink_on, "text area caret blink");
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
         Self {
             focus,
             menu: Default::default(),
@@ -414,10 +391,8 @@ impl TextArea {
             drag_position: None,
             autoscroll: None,
             focused: false,
-            blink_on: true,
-            active: false,
+            blink: Blink::default(),
             failed: Failure::default(),
-            _blink: blink,
             _subscriptions: subscriptions,
         }
     }
@@ -866,8 +841,9 @@ impl TextArea {
 
     fn show_cursor(&mut self, allow: bool, cx: &mut Context<Self>) {
         completion::State::sync(self, allow, cx);
-        self.blink_on = true;
-        self.active = true;
+        if self.focused && !self.disabled {
+            self.blink.restart(cx, |field| &mut field.blink);
+        }
         cx.notify();
     }
 
@@ -1276,8 +1252,8 @@ impl TextArea {
         };
         let caret = (!self.disabled
             && self.editing.selection().is_empty()
-            && self.focused
-            && (self.blink_on || crate::reduced_motion(cx)))
+            && has_focus(&self.focus, window)
+            && (self.blink.visible() || crate::reduced_motion(cx)))
         .then(|| fill(self.caret_bounds(&layout, caret_row, cursor), player.cursor));
         self.sync_a11y(layout.clone());
         Frame {
@@ -1800,7 +1776,7 @@ impl EntityInputHandler for TextArea {
         if self.read_only || self.disabled {
             return;
         }
-        self.focused = self.focus.is_focused(window);
+        self.focused = has_focus(&self.focus, window);
         let composing = self.editing.marked().is_some();
         let range = range_utf16.map(|range| self.range_from_utf16(&range));
         let text = normalize(new_text);

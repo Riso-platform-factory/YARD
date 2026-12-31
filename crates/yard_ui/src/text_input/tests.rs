@@ -1,8 +1,8 @@
 use super::{TextInput, TextInputEvent, bind_text_input_keys};
-use crate::v_flex;
+use crate::{text_input::blink::BLINK, v_flex};
 use gpui::{
-    AppContext, Entity, EntityInputHandler, Focusable, ParentElement, SharedString, Styled,
-    TestAppContext, VisualTestContext, div, px, size,
+    AppContext, Entity, EntityInputHandler, Focusable, InteractiveElement, ParentElement,
+    SharedString, Styled, TestAppContext, VisualTestContext, div, px, size,
 };
 use std::{
     cell::Cell,
@@ -446,14 +446,12 @@ fn select_all_wakes_the_caret_after_blink_off(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // First tick clears `active` set by `set_text`; second tick turns the caret off.
-    cx.executor().advance_clock(super::BLINK);
-    cx.run_until_parked();
-    cx.executor().advance_clock(super::BLINK);
+    // One interval after the last wake turns the caret off.
+    cx.executor().advance_clock(BLINK);
     cx.run_until_parked();
     assert!(
-        !input.input.read_with(&cx, |input, _| input.blink_on),
-        "caret blinked off after two blink intervals"
+        !input.input.read_with(&cx, |input, _| input.blink.visible()),
+        "caret blinked off after one blink interval"
     );
 
     let select_all = if cfg!(target_os = "macos") {
@@ -466,11 +464,264 @@ fn select_all_wakes_the_caret_after_blink_off(cx: &mut TestAppContext) {
 
     assert_eq!(input.selection(&mut cx), 0..5);
     assert!(
-        input.input.read_with(&cx, |input, _| input.blink_on),
+        input.input.read_with(&cx, |input, _| input.blink.visible()),
         "select all must wake the caret after it blinked off"
     );
     assert!(
-        input.input.read_with(&cx, |input, _| input.active),
+        input.input.read_with(&cx, |input, _| input.blink.running()),
         "select all must reset the caret blink pause"
     );
+}
+
+struct BlinkHost {
+    other: gpui::FocusHandle,
+    input: Option<Entity<TextInput>>,
+}
+
+impl gpui::Render for BlinkHost {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        let mut root = v_flex()
+            .size_full()
+            .child(div().id("other").track_focus(&self.other).h(px(20.)));
+        if let Some(input) = &self.input {
+            root = root.child(div().w(px(320.)).child(input.clone()));
+        }
+        root
+    }
+}
+
+fn open_unfocused_input(
+    cx: &mut TestAppContext,
+) -> (Entity<BlinkHost>, Entity<TextInput>, VisualTestContext) {
+    cx.update(|cx| {
+        crate::init(cx);
+        bind_text_input_keys(cx);
+    });
+    let window = cx.open_window(size(px(400.), px(200.)), |window, cx| BlinkHost {
+        other: cx.focus_handle().tab_stop(true),
+        input: Some(cx.new(|cx| TextInput::new(window, cx))),
+    });
+    let host = window.root(cx).expect("the window has a root view");
+    let input = host.read_with(cx, |host, _| host.input.clone().unwrap());
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    (host, input, cx)
+}
+
+#[gpui::test]
+fn blink_timer_runs_only_while_focused(cx: &mut TestAppContext) {
+    let (host, input, mut cx) = open_unfocused_input(cx);
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "blink timer must not run before the first focus"
+    );
+
+    cx.update(|window, cx| {
+        input.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.running()),
+        "blink timer must run after focus"
+    );
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.visible()),
+        "caret must start visible on focus"
+    );
+
+    cx.update(|window, cx| {
+        host.read(cx).other.clone().focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "blink timer must stop after blur"
+    );
+
+    cx.update(|window, cx| {
+        input.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(input.read_with(&cx, |input, _| input.blink.running()));
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.executor().advance_clock(BLINK);
+    cx.run_until_parked();
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.running()),
+        "blink timer must keep running with reduced motion while focused"
+    );
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.visible()),
+        "caret must stay visible with reduced motion"
+    );
+
+    cx.update(|window, cx| {
+        host.read(cx).other.clone().focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "blink timer must stop after blur with reduced motion"
+    );
+}
+
+#[gpui::test]
+fn dropping_text_input_while_blink_runs_does_not_panic(cx: &mut TestAppContext) {
+    let (host, input, mut cx) = open_unfocused_input(cx);
+    cx.update(|window, cx| {
+        input.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(input.read_with(&cx, |input, _| input.blink.running()));
+
+    host.update(&mut cx, |host, cx| {
+        host.input = None;
+        cx.notify();
+    });
+    drop(input);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.executor().advance_clock(BLINK * 2);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn blink_timer_stays_stopped_for_replace_in_range_and_deactivated_window(cx: &mut TestAppContext) {
+    let (_, input, mut cx) = open_unfocused_input(cx);
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "abc", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "replace_text_in_range without focus must not start blink timer"
+    );
+
+    cx.update(|window, cx| {
+        input.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(input.read_with(&cx, |input, _| input.blink.running()));
+
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "deactivating window must stop blink timer"
+    );
+
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "def", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "replace_text_in_range in deactivated window must not start blink timer"
+    );
+}
+
+#[gpui::test]
+fn blink_timer_runs_while_focused_with_reduced_motion_already_on(cx: &mut TestAppContext) {
+    let (host, input, mut cx) = open_unfocused_input(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+
+    input.update(&mut cx, |input, cx| input.set_text("hello", cx));
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "set_text without focus with reduced motion must not start blink timer"
+    );
+
+    cx.update(|window, cx| {
+        input.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.running()),
+        "focus with reduced motion already on must start blink timer"
+    );
+    assert!(input.read_with(&cx, |input, _| input.blink.visible()));
+
+    cx.executor().advance_clock(BLINK);
+    cx.run_until_parked();
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.running()),
+        "blink timer must keep running across ticks with reduced motion"
+    );
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.visible()),
+        "caret must stay visible across ticks with reduced motion"
+    );
+
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    assert!(
+        input.read_with(&cx, |input, _| input.blink.running()),
+        "wake with reduced motion already on must keep blink timer running"
+    );
+    assert!(input.read_with(&cx, |input, _| input.blink.visible()));
+
+    cx.update(|window, cx| {
+        host.read(cx).other.clone().focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !input.read_with(&cx, |input, _| input.blink.running()),
+        "blur with reduced motion must stop blink timer"
+    );
+}
+
+#[gpui::test]
+fn blink_timer_stops_when_disabled_and_restarts_when_reenabled(cx: &mut TestAppContext) {
+    for with_composition in [false, true] {
+        let (_, input, mut cx) = open_unfocused_input(cx);
+        cx.update(|window, cx| {
+            input.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(input.read_with(&cx, |input, _| input.blink.running()));
+
+        if with_composition {
+            cx.update(|window, cx| {
+                input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, "ab", Some(2..2), window, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+
+        input.update(&mut cx, |input, cx| input.set_disabled(true, cx));
+        cx.run_until_parked();
+        assert!(
+            !input.read_with(&cx, |input, _| input.blink.running()),
+            "set_disabled(true) (composition={with_composition}) must stop blink timer"
+        );
+
+        input.update(&mut cx, |input, cx| input.set_disabled(false, cx));
+        cx.run_until_parked();
+        assert!(
+            input.read_with(&cx, |input, _| input.blink.running()),
+            "set_disabled(false) while focused (composition={with_composition}) must restart blink timer"
+        );
+        assert!(
+            input.read_with(&cx, |input, _| input.blink.visible()),
+            "set_disabled(false) while focused (composition={with_composition}) must show caret"
+        );
+    }
 }

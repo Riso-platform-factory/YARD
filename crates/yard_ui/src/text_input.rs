@@ -4,6 +4,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed Apache-2.0. That example
 //! supplies the input handler and painting; editing and undo are ported from crew_ui.
 
+pub(crate) mod blink;
 pub(crate) mod completion;
 pub(crate) mod context_menu;
 pub(crate) mod editing;
@@ -19,6 +20,7 @@ pub(crate) use number_keys::{
 
 use crate::editor_spellcheck::EditorSpellcheck;
 use crate::text::{CARET_WIDTH, editor_text};
+use blink::{Blink, has_focus};
 use editing::{Direction, Edit, Editing};
 use failure::Failure;
 use gpui::{
@@ -26,20 +28,19 @@ use gpui::{
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString,
-    Style, Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakFocusHandle,
+    Style, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakFocusHandle,
     Window, WrappedLine,
     accesskit::{ActionData, Invalid, Node},
     div, fill, point,
     prelude::*,
     px, relative, size,
 };
-use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
 const KEY_CONTEXT: &str = "TextInput";
 const BULLET: &str = "•";
-const BLINK: Duration = Duration::from_millis(500);
 
 mod actions {
     use gpui::actions;
@@ -380,11 +381,9 @@ pub struct TextInput {
     scroll: Pixels,
     selecting: bool,
     focused: bool,
-    blink_on: bool,
+    blink: Blink,
     show_focus_ring: bool,
-    active: bool,
     failed: Failure,
-    _blink: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -497,31 +496,11 @@ impl TextInput {
                     this.completion.close("blur", cx);
                 }
                 this.focused = false;
+                this.blink.stop();
                 this.selecting = false;
                 cx.notify();
             }),
         ];
-        let blink = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(BLINK).await;
-                let alive = this.update(cx, |this, cx| {
-                    if !this.focused {
-                        return;
-                    }
-                    if crate::reduced_motion(cx) {
-                        this.blink_on = true;
-                        this.active = false;
-                        return;
-                    }
-                    this.blink_on = this.active || !this.blink_on;
-                    this.active = false;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
         Self {
             completion: completion::State::new(window.window_handle().window_id()),
             accessible_listbox: crate::ListBoxState::default(),
@@ -546,11 +525,9 @@ impl TextInput {
             scroll: Pixels::ZERO,
             selecting: false,
             focused: false,
-            blink_on: true,
+            blink: Blink::default(),
             show_focus_ring: true,
-            active: false,
             failed: Failure::default(),
-            _blink: blink,
             _subscriptions: subscriptions,
         }
     }
@@ -618,6 +595,7 @@ impl TextInput {
         self.focus = self.focus.clone().tab_stop(!disabled);
         if disabled {
             self.selecting = false;
+            self.blink.stop();
         }
     }
 
@@ -625,12 +603,12 @@ impl TextInput {
         if self.disabled == disabled {
             return;
         }
-        if disabled {
-            self.cancel_composition(cx);
-        }
         self.apply_disabled(disabled);
         if disabled {
+            self.cancel_composition(cx);
             self.completion.close("blur", cx);
+        } else if self.focused {
+            self.blink.restart(cx, |input| &mut input.blink);
         }
         self.spelling
             .refresh_eligibility(self.spelling_eligible(), cx);
@@ -867,8 +845,9 @@ impl TextInput {
 
     fn show_cursor(&mut self, allow: bool, cx: &mut Context<Self>) {
         completion::State::sync(self, allow, cx);
-        self.blink_on = true;
-        self.active = true;
+        if self.focused && !self.disabled {
+            self.blink.restart(cx, |field| &mut field.blink);
+        }
         cx.notify();
     }
 
@@ -1400,7 +1379,7 @@ impl EntityInputHandler for TextInput {
         if !self.editable() {
             return;
         }
-        self.focused = self.focus.is_focused(window);
+        self.focused = has_focus(&self.focus, window);
         let composing = self.editing.marked().is_some();
         let edit = self
             .editing
@@ -1787,8 +1766,8 @@ impl Element for TextElement {
         }
         let cursor_quad = (!input.disabled
             && selection.is_empty()
-            && input.focus.is_focused(window)
-            && (input.blink_on || crate::reduced_motion(cx)))
+            && has_focus(&input.focus, window)
+            && (input.blink.visible() || crate::reduced_motion(cx)))
         .then(|| {
             fill(
                 Bounds::new(

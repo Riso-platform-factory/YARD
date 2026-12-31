@@ -1,4 +1,4 @@
-# documents: recent documents, unsaved documents, file watching, and a data folder per extension
+# documents: recent documents, unsaved documents and their drafts, file watching, and a data folder per extension
 
 <p><img src="../images/tours/documents_tour.gif" alt="Documents: Open two notes with the same filename and inspect the recent-document entries." width="960" /></p>
 <p><sub><code>cargo run -p yard dev</code>, tab <b>Documents</b>: Open two notes with the same filename and inspect the recent-document entries.</sub></p>
@@ -35,6 +35,17 @@ The research behind this contract is kept by the lead. Its sources:
 - **The window's edited marker** shows when any document is dirty or any extension marked the window edited, as today.
 - **On close and quit,** close-guard runs one documents check per window, before the extensions' own guards: one prompt listing that window's unsaved titles, with **Save All**, **Discard All**, and **Cancel** (the cancel role). After saving, the window closes only if every save succeeded and nothing new is unsaved; a failed save keeps it open. Discarding applies only to the revisions shown; nothing is thrown away until the close happens, so a later guard that refuses leaves the documents as they were. The background jobs check keeps its place, last. When no window concerned has a dirty document, close and quit behave exactly as without the documents check, same-turn Close and Quit included; a document becoming dirty before the close commits is caught then. The check's outcome is `discarded` only when the close really happens; a later refusal makes it `kept-open`.
 
+## Drafts of unsaved documents
+
+An unsaved edit survives a crash, as Zed's hot exit keeps an editor's contents in its database (`crates/editor/src/items.rs`, the `editors` table). It is opt-in per document.
+
+- `tracked.keep_drafts(cx, key, snapshot)` keeps a draft of the document under a key that is stable across runs and unique within the extension (an untitled document's id, a file's own id). `snapshot` returns the document's bytes; it runs on the UI thread and must be quick. It returns an `Entity<bool>` that is true once the current edit is written, and false again at the next edit.
+- **When:** a draft is captured half a second after the last edit, and at most 5 seconds after the first edit of a burst (the save queue's rule), then written in the background to the application's data store, table `yard.unsaved_drafts` (one row per extension and key). The table is made by the first `keep_drafts`. An extension cannot reach it through its own data; only `on_recovered_drafts` gives its drafts back.
+- **Size:** a snapshot over 16 MiB is not written; the key's older draft is removed, and one `WARN` gives the byte count.
+- **Removed** when the document is saved (`set_clean` with the current revision, or its undo stack's saved state), when the close check's **Discard All** really closes the window or quits (a draft waiting to be written is dropped when Discard All is chosen, and written after all if a later guard refuses), when the document is removed, and when the extension calls `RecoveredDraft::discard`. A normal close or quit with Save All leaves none.
+- **Given back at the next start:** `ext.on_recovered_drafts(cx, handler)`, called during startup, receives the extension's drafts once, after the extensions are loaded and the files to open are handed over, newest first. Each `RecoveredDraft` has its `key()`, `title()`, and `bytes()`. A draft stays until it is discarded or its document is saved, so a draft the extension ignores is offered again at the next start. Only an enabled extension with a handler gets its drafts; a second handler, or one registered after startup, is refused with an `ERROR`. When there is no data file, startup does not touch the database, and a missing table means no drafts.
+- **Not kept:** a draft is the document's bytes and its title, not its path, its selection, or its undo history; the extension restores those from the key if it wants them. There is no setting to turn drafts off, and no total size limit.
+
 ## File watching
 
 - `ext.watch_file(cx, path, callback)` watches one file and returns a subscription; dropping it stops the watch. Events arrive on the UI thread in batches, 100 ms after the first change: **Changed**, **Removed**, **Renamed** (old and new path, when the system says so reliably), and **Rescan** (when events were lost).
@@ -65,6 +76,9 @@ The research behind this contract is kept by the lead. Its sources:
 | `recent-open` | an entry is chosen; it ends with a `debug` line carrying `result` (`opened`, `missing`, `unavailable`, `hidden`) |
 | `recent-clear` | the list is cleared |
 | `document-close-check{documents}` | the documents check runs for a window; it ends with a `debug` line carrying `answer` (`save-all`, `discard-all`, `cancel`) and `outcome` (`saved`, `discarded`, `cancelled`, `kept-open`) |
+| `document-draft-write{extension, bytes}` | a draft is captured and written; a write that fails, or a snapshot over the limit, is one `WARN` |
+| `document-draft-delete{extension}` | a draft is removed; a `debug` line carries the number of rows |
+| `document-drafts-recover{extension, count}` | an extension's drafts are read at startup; `count` is 0 when there is no data file or table |
 | `document-save` | a save asked for by the check runs; it ends with a `debug` line carrying `result` (`saved`, `failed`, `cancelled`); a failed save is one `WARN` with a fixed reason, in the diagnostic log and the trace |
 | `file-watch{extension, polling}` | a subscription starts and lives; its registration, checks, batches (at `trace` with counts by kind), and callbacks run inside it; a refusal is an `info` with a fixed reason; a failure that touches several subscriptions is one diagnostic `WARN` and a trace `WARN` in each group concerned |
 | `extension-data-dir{extension}` | the folder is resolved or created; a `debug` line says which (`created`, `existing`); a refusal or error is one diagnostic `WARN` with a fixed reason, forwarded into the group |
@@ -75,6 +89,7 @@ No path, file name, title, folder name, or system error text appears in any line
 
 - **Recent:** only explicit recording; order and the cap of 20; duplicates; a non-UTF-8 path on Unix; clear and restart; a disabled extension; missing, unmounted, and denied paths; a stale picker entry; reopening through the handler, with no window open; clear racing an open; and no call to any system recent list (a recording seam).
 - **Unsaved:** two documents and two extensions in one window; the marker; one prompt with the right titles; escape; saves that succeed, one that fails, an edit during a save; discard followed by a refusing guard; closing one window and the last; quit over several windows; the order with the jobs check.
+- **Drafts:** the debounce and the 5-second burst; the oversized snapshot; removal on save, Discard All, remove, and discard; an undo stack's saved state; recovery once per extension, for an enabled extension with a handler, kept until discarded; and a child process aborted (`SIGABRT`) or killed (`SIGKILL`) after a write, whose draft the next start gives back.
 - **Watching:** a fake backend and clock: batching, renames paired and not, delete and recreate, lost events, the folder going away, sharing and release, the limits, cancel races, polling; callbacks on the UI thread and file checks off it; one real check in a temporary folder with two atomic replaces.
 - **Data folder:** two extensions, absent and recreated, a reserved Windows name, a file in the way, a symlink refused, and an error retried.
 - **Logging,** in a file of its own, run 20 times, with planted paths, names, and titles that must not appear.
@@ -87,6 +102,7 @@ No path, file name, title, folder name, or system error text appears in any line
 |---|---|
 | `recent` | Two notes with the same name in different folders and one missing; open them, Open Recent, reopen, the missing one removed, clear, restart with the same home. On macOS, the Dock menu's Open Recent. |
 | `unsaved` | Edit two notes; close shows both names; cancel; a save that fails; save; discard on another run and the original bytes. |
+| `drafts` | Type in a note until "Draft saved"; "Abort the app"; run again with the same home and Restore or Discard; Save All and Discard All leave no draft. |
 | `watch` | Buttons change, replace twice, rename, delete, and recreate a note; the events in a status line; closing the card ends the watch; a polling case. |
 | `data` | The extension's folder created on first use, a marker written and read, kept after a restart, created again after removal, and a file in the way. |
 
@@ -106,4 +122,4 @@ Done. `yard_shell/documents` (recents, the picker, unsaved documents), `yard_she
 
 - Writing the system's recent lists and the Windows document jump list, a per-file menu, pinned items, and the Linux shared list.
 - Dialog file type filters (until GPUI has them).
-- Autosave and recovery, a document shared by several windows, watching whole folders recursively, and a setting to turn history off.
+- Autosave (a draft is kept, the file is not written), a document shared by several windows, watching whole folders recursively, and a setting to turn history off.

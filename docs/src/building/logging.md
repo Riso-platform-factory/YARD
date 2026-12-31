@@ -34,6 +34,17 @@ An application initializes `yard_log` before any other engine:
 
 **Help ▸ Copy System Information** (`yard::CopySystemInfo`, also in the command palette) copies, for a bug report, plain English text with one fact per line: the product's name and version, `OS: ` with the system's name and version (`unknown` when it cannot be read, with one `WARN`), `Architecture: `, and `GPU: ` when GPUI reports the window's GPU (Linux and Windows; macOS reports none). It holds no host name, user name, path or environment value. It works without a window; with one, a toast says the text was copied. The product comes from `yard_shell::set_product`, which `yard_app` startup calls. The work runs in one `copy-system-info` group with a `gpu` field.
 
+### Hangs and Frame Timing
+
+GPUI's profiler is on in every build (its `profiler` feature, as Zed ships it), with the per-task trace off. `yard_log::init_app` starts GPUI's hang monitor in a `hang-monitor` group: it watches the UI thread from its own thread and checks once a second. A release build reports work that blocks the UI thread for 100 ms or more, and a frame budget of 16.667 ms. A debug build, which is slower, uses 5 s and 100 ms.
+
+- **A hang** is one `WARN` in the diagnostic log: `hang trigger=threshold phase=startup|steady stall_ms=… contributors=[…]`. It names at most 3 contributors: a task's source location cut to `<crate>/src/<file>:<line>` (no build-machine path or user name), an action's name, an input's kind, or a view's draw phase. After 10 such warnings in a run the rest are only counted.
+- **Late frames and blocking work without a frame** are only counted. At quit one `INFO` gives the counts: `hang summary threshold=… late_frame=… blocking_work=… suppressed=…`.
+- **Nothing leaves the machine.** No title, file name, or text is logged, and there is no telemetry.
+- **Copy Frame Timing** (`yard::CopyFrameTiming`, in the command palette) copies a plain-text report for the window it runs in. The report gives draw time, dirty to present, and input latency (p50, p90, p99, max in ms; "no frames measured yet" before any), events per frame, input events dropped during a draw, and the frames on time, late, and unmeasured per refresh interval. A toast says it was copied. It runs in a `copy-frame-timing` group with a `gpu` field.
+
+A frame budget checked for heavy tours waits for real windows on the runner ([#236](https://github.com/Riso-platform-factory/YARD/issues/236)).
+
 ## Lifecycle Trace
 
 The lifecycle trace is enabled in debug builds or whenever `<PREFIX>_LIFECYCLE` (for example, `YARD_LIFECYCLE`) is set and non-empty.

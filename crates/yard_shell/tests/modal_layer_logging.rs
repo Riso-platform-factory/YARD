@@ -223,7 +223,7 @@ fn toggle<V: yard_ui::ModalView>(
     ext: &yard_shell::Extension,
     window: gpui::WindowHandle<yard_shell::Shell>,
     app: &mut TestAppContext,
-    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V + 'static,
 ) {
     gpui::AnyWindowHandle::from(window)
         .update(app, |_, window, cx| {
@@ -239,7 +239,9 @@ fn hide(
     app: &mut TestAppContext,
 ) {
     gpui::AnyWindowHandle::from(window)
-        .update(app, |_, window, cx| ext.hide_modal(window, cx))
+        .update(app, |_, window, cx| {
+            ext.hide_modal(window, cx);
+        })
         .unwrap();
 }
 

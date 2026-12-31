@@ -436,7 +436,9 @@ fn rendered_editor_owner_is_released_on_dismiss_replace_and_window_close() {
         assert!(owner.borrow().as_ref().unwrap().upgrade().is_some());
         assert_managed_row_semantics(&mut f.visual(), PROXY, "Managed by your organization");
         f.visual().update(|window, cx| match ending {
-            "dismiss" => f.ext.hide_modal(window, cx),
+            "dismiss" => {
+                f.ext.hide_modal(window, cx);
+            }
             "replace" => f
                 .ext
                 .toggle_modal(window, cx, |_, cx| OtherModal(cx.focus_handle())),

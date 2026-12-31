@@ -3,8 +3,8 @@ use gpui::StatefulInteractiveElement;
 use gpui::{
     AnyElement, AnyView, App, AvailableSpace, Bounds, Context, Display, Div, Element, ElementId,
     FlexWrap, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, ParentElement, Pixels, Render, RenderOnce, ScrollHandle, SharedString, Size, Style,
-    StyleRefinement, Styled, Window, rems, size,
+    LayoutId, ParentElement, Pixels, Render, RenderOnce, ScrollHandle, SharedString, Size,
+    Stateful, Style, StyleRefinement, Styled, Window, rems, size,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -59,11 +59,7 @@ type CardTitle = Rc<dyn Fn(&App) -> SharedString>;
 pub struct CardScroll {
     card: AnyView,
     title: Option<CardTitle>,
-    scroll: ScrollHandle,
-    previous_focus: Option<FocusHandle>,
-    previous_viewport: Size<Pixels>,
-    pending_reveal: Rc<RefCell<Option<PendingReveal>>>,
-    wheel_focus: Option<FocusHandle>,
+    reveal: ScrollReveal,
 }
 
 impl CardScroll {
@@ -71,11 +67,7 @@ impl CardScroll {
         Self {
             card: card.into(),
             title: None,
-            scroll: ScrollHandle::new(),
-            previous_focus: None,
-            previous_viewport: Size::default(),
-            pending_reveal: Rc::default(),
-            wheel_focus: None,
+            reveal: ScrollReveal::default(),
         }
     }
 
@@ -110,43 +102,123 @@ impl CardScroll {
 }
 
 impl Render for CardScroll {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus = window.focused(cx);
-        let viewport = window.viewport_size();
-        let retry = self
-            .pending_reveal
-            .borrow()
-            .as_ref()
-            .is_some_and(|pending| pending.keyboard_only);
-        if self.wheel_focus != focus {
-            self.wheel_focus = None;
-        }
-        // Wheel scrolling can move a focused control out of view until focus changes again.
-        let reveal = window.last_input_was_keyboard()
-            && (self.wheel_focus.is_none() || self.wheel_focus != focus)
-            && (retry || focus != self.previous_focus || viewport != self.previous_viewport);
-        self.previous_focus = focus;
-        self.previous_viewport = viewport;
-        let mut content = v_flex()
-            .id("card-scroll")
-            .size_full()
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.reveal.scroll_region(
+            v_flex()
+                .id("card-scroll")
+                .size_full()
+                .child(v_flex().w_full().flex_none().child(self.card.clone())),
+            RevealPolicy::Keyboard,
+            window,
+        )
+    }
+}
+
+pub(crate) enum RevealPolicy {
+    Keyboard,
+    Modal,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ScrollReveal {
+    scroll: ScrollHandle,
+    state: Rc<RefCell<RevealState>>,
+}
+
+impl ui::ScrollableHandle for ScrollReveal {
+    fn max_offset(&self) -> gpui::Point<Pixels> {
+        self.scroll.max_offset()
+    }
+
+    fn offset(&self) -> gpui::Point<Pixels> {
+        self.scroll.offset()
+    }
+
+    fn viewport(&self) -> Bounds<Pixels> {
+        self.scroll.bounds()
+    }
+
+    fn set_offset(&self, offset: gpui::Point<Pixels>) {
+        self.state.borrow_mut().manual_scroll();
+        self.scroll.set_offset(offset);
+    }
+
+    fn drag_started(&self) {
+        self.state.borrow_mut().manual_scroll();
+    }
+}
+
+impl ScrollReveal {
+    pub(crate) fn scroll_region(
+        &self,
+        content: Stateful<Div>,
+        policy: RevealPolicy,
+        window: &Window,
+    ) -> impl IntoElement + use<> {
+        let view = window.current_view();
+        let state = self.state.clone();
+        let mut content = content
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|card, _, window, cx| {
-                // Scroll input retains keyboard modality in GPUI. Cancel on
-                // input itself, including wheel events clamped at a limit.
-                card.pending_reveal.borrow_mut().take();
-                card.wheel_focus = window.focused(cx);
-                cx.notify();
-            }))
-            .child(v_flex().w_full().flex_none().child(self.card.clone()));
+            .on_scroll(move |_, window, cx| {
+                // GPUI retains keyboard modality even for a wheel at a limit.
+                let mut state = state.borrow_mut();
+                state.pending_reveal = None;
+                state.manual_focus = window.focused(cx);
+                cx.notify(view);
+            });
         content.style().restrict_scroll_to_axis = Some(true);
-        CardViewport {
+        RevealViewport {
             child: content.into_any_element(),
             scroll: self.scroll.clone(),
-            reveal,
-            pending_reveal: self.pending_reveal.clone(),
+            state: self.state.clone(),
+            policy,
         }
+    }
+}
+
+#[derive(Default)]
+struct RevealState {
+    previous_focus: Option<FocusHandle>,
+    previous_viewport: Size<Pixels>,
+    pending_reveal: Option<PendingReveal>,
+    manual_focus: Option<FocusHandle>,
+}
+
+impl RevealState {
+    fn manual_scroll(&mut self) {
+        self.pending_reveal = None;
+        self.manual_focus = self.previous_focus.clone();
+    }
+
+    fn should_reveal(
+        &mut self,
+        policy: &RevealPolicy,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let focus = window.focused(cx);
+        let viewport = match policy {
+            RevealPolicy::Keyboard => window.viewport_size(),
+            RevealPolicy::Modal => bounds.size,
+        };
+        let retry = self
+            .pending_reveal
+            .as_ref()
+            .is_some_and(|pending| pending.keyboard_only);
+        if self.manual_focus != focus {
+            self.manual_focus = None;
+        }
+        let resized = viewport != self.previous_viewport;
+        // A modal can open with a field already focused, even from a click.
+        let reveal = self.manual_focus.is_none()
+            && ((window.last_input_was_keyboard()
+                && (retry || focus != self.previous_focus || resized))
+                || (matches!(policy, RevealPolicy::Modal) && resized));
+        self.previous_focus = focus;
+        self.previous_viewport = viewport;
+        reveal
     }
 }
 
@@ -198,14 +270,14 @@ impl Drop for RevealScopeGuard {
     }
 }
 
-struct CardViewport {
+struct RevealViewport {
     child: AnyElement,
     scroll: ScrollHandle,
-    reveal: bool,
-    pending_reveal: Rc<RefCell<Option<PendingReveal>>>,
+    policy: RevealPolicy,
+    state: Rc<RefCell<RevealState>>,
 }
 
-impl Element for CardViewport {
+impl Element for RevealViewport {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -236,9 +308,13 @@ impl Element for CardViewport {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let reveal = self
+            .state
+            .borrow_mut()
+            .should_reveal(&self.policy, bounds, window, cx);
         // Apply only a request validated against the real focused descendant in
         // the previous frame, before any content emits accessibility nodes.
-        if let Some(pending) = self.pending_reveal.borrow_mut().take()
+        if let Some(pending) = self.state.borrow_mut().pending_reveal.take()
             && pending.focus.is_focused(window)
             && (!pending.keyboard_only || window.last_input_was_keyboard())
         {
@@ -259,7 +335,7 @@ impl Element for CardViewport {
         }
         // A descendant's caret request takes precedence even if its target is
         // already visible: revealing a taller focus wrapper would hide it.
-        if self.reveal && autoscroll.is_none() {
+        if reveal && autoscroll.is_none() {
             let targets = targets.borrow();
             let mut control = None;
             let mut group = None;
@@ -291,12 +367,12 @@ impl Element for CardViewport {
                 // Revalidate after the next single prepaint as layout may have
                 // changed again; never retry prepaint within this frame.
                 if offset != self.scroll.offset() {
-                    *self.pending_reveal.borrow_mut() = Some(PendingReveal {
-                        keyboard_only: true,
+                    self.state.borrow_mut().pending_reveal = Some(PendingReveal {
+                        keyboard_only: window.last_input_was_keyboard(),
                         focus: target.focus.clone(),
                         offset,
                     });
-                    tracing::trace!(?offset, "scheduled card focus reveal");
+                    tracing::trace!(?offset, "scheduled focus reveal");
                     window.on_next_frame(|window, _| window.refresh());
                 }
             }
@@ -313,12 +389,12 @@ impl Element for CardViewport {
             }
             offset.y = offset.y.clamp(-self.scroll.max_offset().y, Pixels::ZERO);
             if offset != self.scroll.offset() {
-                *self.pending_reveal.borrow_mut() = Some(PendingReveal {
+                self.state.borrow_mut().pending_reveal = Some(PendingReveal {
                     keyboard_only: false,
                     focus,
                     offset,
                 });
-                tracing::trace!(?offset, "scheduled card autoscroll");
+                tracing::trace!(?offset, "scheduled autoscroll");
                 window.on_next_frame(|window, _| window.refresh());
             }
         }

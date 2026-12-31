@@ -85,7 +85,24 @@ Extensions display transient UI above the window layout through their handle:
   ext.toggle_modal(window, cx, |window, cx| MyModal::new(window, cx));
   ext.hide_modal(window, cx);
   ```
-  `yard_shell::has_modal(window, cx)` reports whether a modal is open.
+  `yard_shell::has_modal(window, cx)` reports whether a modal is open. `toggle_modal` opens at once when no modal is open; otherwise it runs after the current update, so a modal may call it on itself, and the builder owns what it uses.
+
+  A modal with something to lose implements `on_before_dismiss`. It is asked for `Escape`, `ClickOutside`, `Toggle`, and `Replaced`; returning `false` keeps the modal open. `DismissEvent` and `hide_modal` are final and never ask, and `hide_modal` returns whether a modal closed:
+  ```rust
+  fn on_before_dismiss(&mut self, _: ModalHideReason, window: &mut Window, cx: &mut Context<Self>) -> bool {
+      if !self.changed {
+          return true;
+      }
+      let form = cx.weak_entity();
+      self.ext.prompt(discard_prompt(), window, cx, move |answer, cx| {
+          if answer == Some(0) {
+              form.update(cx, |_, cx| cx.emit(DismissEvent)).ok(); // the form may be gone by now
+          }
+      });
+      false
+  }
+  ```
+  Do not call `toggle_modal` or `hide_modal` inside the hook: the layer is waiting for its answer.
 - **Prompts:** Show a native OS dialog with `ext.prompt(prompt, window, cx, callback)`. `Prompt::new` takes button labels as `&[&str]`, and `callback` receives `Option<usize>` (zero-based answer index, or `None` if dismissed without an answer):
   ```rust
   let prompt = yard_shell::Prompt::new(

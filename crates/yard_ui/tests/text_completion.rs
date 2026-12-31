@@ -2019,7 +2019,7 @@ fn placement_above_dialog_clickable_and_escape_closes_list_before_dialog(cx: &mu
     let modal_layer = f.modal_layer.clone();
     f.visual.update(|window, cx| {
         modal_layer.update(cx, |layer, cx| {
-            layer.toggle_modal(window, cx, |window, cx| {
+            layer.toggle_modal(window, cx, move |window, cx| {
                 let input = cx.new(|cx| {
                     TextInput::new(window, cx)
                         .label("Dialog mention")

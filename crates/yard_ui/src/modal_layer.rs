@@ -2,7 +2,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::{h_flex, v_flex};
+use crate::{Space, h_flex, v_flex};
 use gpui::{
     AnyView, App, AppContext, Context, DismissEvent, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, ManagedView, MouseButton, ParentElement, Render, Role,
@@ -22,6 +22,13 @@ pub enum ModalHideReason {
 }
 
 impl ModalHideReason {
+    fn asks_for_consent(self) -> bool {
+        match self {
+            Self::Escape | Self::ClickOutside | Self::Toggle | Self::Replaced => true,
+            Self::DismissEvent | Self::HideModal => false,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::DismissEvent => "dismiss-event",
@@ -42,12 +49,26 @@ pub trait ModalView: ManagedView {
     /// not rely on it for window-close cleanup.
     fn on_hide(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
+    /// Return true to allow dismissal, or open a prompt, return false and emit
+    /// `DismissEvent` on confirmation. This hook runs during the layer's update,
+    /// so it must not call `hide_modal` or `toggle_modal`.
+    fn on_before_dismiss(
+        &mut self,
+        _reason: ModalHideReason,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        true
+    }
+
     fn dims_background(&self) -> bool {
         false
     }
 }
 
 trait ModalViewHandle {
+    fn on_before_dismiss(&self, reason: ModalHideReason, window: &mut Window, cx: &mut App)
+    -> bool;
     fn on_hide(&self, window: &mut Window, cx: &mut App);
     fn view(&self) -> AnyView;
     fn focus_handle(&self, cx: &App) -> FocusHandle;
@@ -56,6 +77,15 @@ trait ModalViewHandle {
 }
 
 impl<V: ModalView> ModalViewHandle for Entity<V> {
+    fn on_before_dismiss(
+        &self,
+        reason: ModalHideReason,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.update(cx, |modal, cx| modal.on_before_dismiss(reason, window, cx))
+    }
+
     fn on_hide(&self, window: &mut Window, cx: &mut App) {
         // A modal can hide itself from inside its own update. Keep the outgoing
         // entity alive until its lease is returned after the current update.
@@ -128,30 +158,46 @@ impl ModalLayer {
         self
     }
 
-    /// Toggles a modal of type `V`: closes it if the same type is open, replaces a
-    /// different open modal, or shows a new one when none is open.
+    /// Opens immediately if empty or waits until the current update ends to
+    /// ask the then-active modal to close or yield to a different type.
+    /// A modal may call this during its own update, but `build` runs during the
+    /// layer's update and must not call `hide_modal` or `toggle_modal`.
     pub fn toggle_modal<V, B>(&mut self, window: &mut Window, cx: &mut Context<Self>, build: B)
     where
         V: ModalView,
-        B: FnOnce(&mut Window, &mut Context<V>) -> V,
+        B: FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     {
-        if self.active_modal.is_none() {
-            close_window_overlay(window, cx, "modal");
+        if self.active_modal.is_some() {
+            cx.defer_in(window, move |layer, window, cx| {
+                layer.toggle_now(window, cx, build);
+            });
+        } else {
+            self.toggle_now(window, cx, build);
         }
-        let mut previous_focus_handle = window_overlay_origin(window, cx);
-        if let Some(active_modal) = &self.active_modal {
+    }
+
+    fn toggle_now<V: ModalView>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) {
+        let previous_focus_handle = if let Some(active_modal) = &self.active_modal {
             let should_close = active_modal.modal.view().downcast::<V>().is_ok();
-            previous_focus_handle = active_modal.previous_focus_handle.clone();
+            let previous = active_modal.previous_focus_handle.clone();
             let reason = if should_close {
                 ModalHideReason::Toggle
             } else {
                 ModalHideReason::Replaced
             };
-            self.hide_modal(reason, window, cx);
-            if should_close {
+            if !self.hide_modal(reason, window, cx) || should_close {
                 return;
             }
-        }
+            previous
+        } else {
+            close_window_overlay(window, cx, "modal");
+            window_overlay_origin(window, cx)
+        };
         let name = short_type_name::<V>();
         let _group = tracing::info_span!("modal-show", modal = name).entered();
         let new_modal = cx.new(|cx| build(window, cx));
@@ -174,24 +220,44 @@ impl ModalLayer {
             modal,
             _subscription: dismiss_subscription,
             previous_focus_handle,
-            focus_handle,
+            focus_handle: focus_handle.clone(),
             end_focus_handle: cx.focus_handle().tab_index(1),
         });
-        cx.defer_in(window, move |_, window, cx| {
-            window.focus(&modal_focus_handle, cx);
+        cx.defer_in(window, move |layer, window, cx| {
+            // A later toggle in the same update may already have closed it.
+            if layer
+                .active_modal
+                .as_ref()
+                .is_some_and(|active| active.focus_handle == focus_handle)
+            {
+                window.focus(&modal_focus_handle, cx);
+            }
         });
         cx.notify();
     }
 
-    /// Closes the currently active modal, if one is open, restoring prior focus.
+    /// Runs immediately and returns whether a modal closed, leaving any
+    /// deferred `toggle_modal` to run at the end of this update.
+    /// Inside the modal's own update, never use a reason that asks for consent.
     pub fn hide_modal(
         &mut self,
         reason: ModalHideReason,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if let Some(active) = &self.active_modal
+            && reason.asks_for_consent()
+            && !active.modal.on_before_dismiss(reason, window, cx)
+        {
+            tracing::info!(
+                modal = active.name,
+                reason = reason.as_str(),
+                "modal kept open"
+            );
+            return false;
+        }
         let Some(active_modal) = self.active_modal.take() else {
-            return;
+            return false;
         };
         let _group = tracing::info_span!(
             "modal-hide",
@@ -225,6 +291,7 @@ impl ModalLayer {
             }
         }
         cx.notify();
+        true
     }
 
     /// Traverses an open modal, returning whether it handled the request.
@@ -318,6 +385,9 @@ impl Render for ModalLayer {
             return div().into_any_element();
         };
         let dimmed = active_modal.modal.dims_background(cx);
+        let viewport = window.viewport_size();
+        let margin = Space::S16.px(window, cx);
+        let top = (window.rem_size() * 5.).min(viewport.height / 6.);
         tracing::trace!(modal = active_modal.name, dimmed, "rendering modal layer",);
 
         div()
@@ -340,7 +410,7 @@ impl Render for ModalLayer {
             .child(
                 v_flex()
                     .h(gpui::Pixels::ZERO)
-                    .top_20()
+                    .top(top)
                     .items_center()
                     .id(ElementId::View(cx.entity_id()))
                     .role(Role::Group)
@@ -353,6 +423,9 @@ impl Render for ModalLayer {
                     .track_focus(&active_modal.focus_handle)
                     .child(
                         h_flex()
+                            .items_stretch()
+                            .max_w((viewport.width - margin * 2.).max(gpui::Pixels::ZERO))
+                            .max_h((viewport.height - top - margin).max(gpui::Pixels::ZERO))
                             .tab_group()
                             .occlude()
                             .child(active_modal.modal.view())

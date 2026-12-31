@@ -7,10 +7,12 @@
 - **Header (`.header(ModalHeader)`):** `ModalHeader::new()` accepts `.headline(...)`, `.description(...)`, and `.on_dismiss(|window, cx| ...)` (renders a close `IconButton` wired to the callback).
 - **Sections (`.section(Section)`):** Repeatable content groups; `Section::new()` accepts an optional `.header(SectionHeader::new(label))` and children.
 - **Footer (`.footer(ModalFooter)`):** Bordered footer bar with `.start_slot(...)` and `.end_slot(...)`.
+- **Size:** the window gives a modal its own height less the space above it and 16 px below, and its width less 16 px on each side. A `Modal` that does not fit scrolls its sections between the header and the footer, with a scrollbar; nothing has to be set.
+- **Focus in a long body:** the child of a `Section` that holds the focused control is scrolled into view, by the least scroll. For a child taller than the body, mark its controls with `CardScroll::focus_target(..)`, as in a tour card.
 - **Unpadded surface:** `ModalSurface::new()` provides a vertical `elevation_3` container with no internal padding, used for custom overlays such as the command palette.
 - **Button elevation:** Pass `.layer(ElevationIndex::ModalSurface)` (or `Background`, `Surface`, `ElevatedSurface`) to buttons placed inside dialogs or elevated containers so their fills match their background.
 
-To present a modal in a window, implement `ModalView` and call `Extension::show_modal` (see [Extensions](../extensions.md#overlays-toasts-modals-and-prompts) and [Windows](../../windows.md#overlays-modals-toasts-and-prompts)).
+To present a modal in a window, implement `ModalView` and call `Extension::toggle_modal` (see [Extensions](../extensions.md#overlays-toasts-modals-prompts-and-file-dialogs) and [Windows](../../windows.md#overlays-modals-toasts-and-prompts)).
 
 ## Key Hints
 
@@ -35,7 +37,7 @@ Tooltips appear after GPUI's `500ms` hover delay on an elevated surface capped a
 
 ## Toasts
 
-`Toast` and `ToastKind` (`Info`, `Success`, `Warning`, `Error`) define timed window notifications presented via `Extension::show_toast`. See [Extensions](../extensions.md#overlays-toasts-modals-and-prompts) for the API and [Windows](../../windows.md#overlays-modals-toasts-and-prompts) for display and dismissal behavior.
+`Toast` and `ToastKind` (`Info`, `Success`, `Warning`, `Error`) define timed window notifications presented via `Extension::show_toast`. See [Extensions](../extensions.md#overlays-toasts-modals-prompts-and-file-dialogs) for the API and [Windows](../../windows.md#overlays-modals-toasts-and-prompts) for display and dismissal behavior.
 
 ## Reference
 

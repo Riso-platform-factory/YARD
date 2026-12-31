@@ -659,15 +659,13 @@ fn a_removed_control_in_a_modal_stays_in_the_modal(cx: &mut TestAppContext) {
         Default::default();
     let modal_focus = gpui::AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
-            let modal_cell = modal_cell.clone();
-            let mut out = None;
-            ext.toggle_modal::<RemovableModal>(window, cx, |_, cx| {
+            let slot = modal_cell.clone();
+            ext.toggle_modal::<RemovableModal>(window, cx, move |_, cx| {
                 let modal = RemovableModal::new(cx);
-                out = Some(modal.focus.clone());
-                *modal_cell.borrow_mut() = Some(cx.entity().clone());
+                *slot.borrow_mut() = Some(cx.entity());
                 modal
             });
-            out.unwrap()
+            modal_cell.borrow().as_ref().unwrap().read(cx).focus.clone()
         })
         .unwrap();
     draw(window, cx);

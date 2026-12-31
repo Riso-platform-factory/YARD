@@ -16,7 +16,7 @@ In `cargo run -p yard dev` it is the **Keyboard navigation** tab: open it from t
 | `Space` or `Enter` on each control | Button and the icon button show their toast once. The switch toggles once. The dropdown opens. `Enter` in the text input confirms it. |
 | `Tab` out of the text input | No tab character is inserted, and the focus moves on. |
 | On the open dropdown menu: `Down`, `End`, `Home`, `Space`, then `Tab` | The highlight moves. `Space` chooses and shows a toast. `Tab` closes the menu, with the ring on `Alpha` again. |
-| `KEYBOARD_NAV_TOUR=modal cargo run -p yard dev`, `Tab` to "Open modal with fields", `Enter` | A modal with two fields and Done. `Tab` and `Shift+Tab` stay inside it and wrap (`wrapped=true` in the trace). `Escape` closes it, and the ring is back on the button that opened it (`focus restored`). |
+| `KEYBOARD_NAV_TOUR=modal cargo run -p yard dev`, `Tab` to "Open modal with fields", `Enter` | A modal with 20 fields and Done. In a window lower than the form, the header and Done stay, and each field that takes the focus is scrolled into view, in both directions. `Tab` and `Shift+Tab` stay inside it and wrap (`wrapped=true` in the trace). `Escape` closes it, and the ring is back on the button that opened it (`focus restored`). |
 | "Open modal without controls" | `Tab` keeps the focus on the modal, with no loop. `Escape` closes it, and the focus returns to its button. |
 | `cmd-shift-p` (palette), then `Tab` and `Shift+Tab` | The focus stays in the palette's query. |
 | `cmd-,` (settings), then `Tab` | The focus goes through the sections, then each field and "Reset" of the open section, and scrolls a hidden field into view. |

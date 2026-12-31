@@ -8344,12 +8344,13 @@ impl Extension {
         }
     }
 
-    /// Toggles a modal of type `V` in the window's modal layer.
+    /// Opens immediately if no modal is active. Otherwise requests a toggle
+    /// after this update, subject to the active modal's consent.
     pub fn toggle_modal<V: yard_ui::ModalView>(
         &self,
         window: &mut Window,
         cx: &mut App,
-        build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+        build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) {
         let _window_scope = window_scope(window, cx);
         let Some(layer) = modal_layer(window, cx) else {
@@ -8362,15 +8363,16 @@ impl Extension {
         });
     }
 
-    /// Closes the active modal in the window's modal layer, if one is open.
-    pub fn hide_modal(&self, window: &mut Window, cx: &mut App) {
+    /// Closes immediately without asking for consent and returns whether a modal closed.
+    /// A deferred `toggle_modal` still runs at the end of this update.
+    pub fn hide_modal(&self, window: &mut Window, cx: &mut App) -> bool {
         let _window_scope = window_scope(window, cx);
         let Some(layer) = modal_layer(window, cx) else {
-            return;
+            return false;
         };
         layer.update(cx, |layer, cx| {
-            layer.hide_modal(yard_ui::ModalHideReason::HideModal, window, cx);
-        });
+            layer.hide_modal(yard_ui::ModalHideReason::HideModal, window, cx)
+        })
     }
 
     /// Registers the section `T`, whose key must be this extension's name.

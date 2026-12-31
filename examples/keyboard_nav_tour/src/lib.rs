@@ -7,8 +7,9 @@ use gpui::{
 use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Button, Card, CardScroll, Dropdown, Headline, HeadlineSize, IconButton, IconName,
-    Label, List, ListItem, Modal, ModalView, Section, SectionHeader, Space, Switch, Tab, TabBar,
-    TextField, TextInput, TextInputEvent, Toast, ToastKind, Toolbar, Tooltip, v_flex,
+    Label, List, ListItem, Modal, ModalFooter, ModalHeader, ModalView, Section, SectionHeader,
+    Space, Switch, Tab, TabBar, TextField, TextInputEvent, Toast, ToastKind, Toolbar, Tooltip,
+    v_flex,
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
@@ -318,19 +319,18 @@ impl Render for ModalLaunchers {
         .map(|(id, label, with_fields)| {
             let ext = self.0.clone();
             Button::new(id, label).on_click(move |window, cx| {
-                ext.toggle_modal(window, cx, |window, cx| {
-                    let input = |label, window: &mut Window, cx: &mut Context<TourModal>| {
-                        cx.new(|cx| TextInput::new(window, cx).label(label).placeholder(label))
-                    };
-                    TourModal {
-                        focus: cx.focus_handle(),
-                        fields: with_fields.then(|| {
-                            [
-                                input("First field", window, cx),
-                                input("Second field", window, cx),
-                            ]
-                        }),
-                    }
+                ext.toggle_modal(window, cx, move |window, cx| TourModal {
+                    focus: cx.focus_handle(),
+                    fields: with_fields.then(|| {
+                        std::array::from_fn(|i| {
+                            let label = match i {
+                                0 => "First field".to_owned(),
+                                1 => "Second field".to_owned(),
+                                _ => format!("Field {}", i + 1),
+                            };
+                            cx.new(|cx| TextField::new(window, cx).label(label))
+                        })
+                    }),
                 });
             })
         });
@@ -349,7 +349,7 @@ impl Render for ModalLaunchers {
 
 struct TourModal {
     focus: FocusHandle,
-    fields: Option<[Entity<TextInput>; 2]>,
+    fields: Option<[Entity<TextField>; 20]>,
 }
 
 impl EventEmitter<DismissEvent> for TourModal {}
@@ -363,26 +363,26 @@ impl Focusable for TourModal {
 impl Render for TourModal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering keyboard navigation modal");
-        let content = if let Some(fields) = &self.fields {
+        let modal = Modal::new("tour-modal").track_focus(&self.focus);
+        if let Some(fields) = &self.fields {
             let view = cx.weak_entity();
-            v_flex().gap_4().children(fields.iter().cloned()).child(
-                Button::new("tour-modal-done", "Done").on_click(move |_, cx| {
-                    let _ = view.update(cx, |_, cx| cx.emit(DismissEvent));
-                }),
-            )
+            modal
+                .header(ModalHeader::new().headline("Modal with fields"))
+                .section(Section::new().children(fields.iter().cloned()))
+                .footer(ModalFooter::new().end_slot(
+                    Button::new("tour-modal-done", "Done").on_click(move |_, cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |_, cx| cx.emit(DismissEvent));
+                        }
+                    }),
+                ))
         } else {
-            v_flex().child(Label::new(
-                "This modal has no controls. Press Escape to close.",
-            ))
-        };
-        Modal::new("tour-modal")
-            .aria_label(if self.fields.is_some() {
-                "Modal with fields"
-            } else {
-                "Modal without controls"
-            })
-            .track_focus(&self.focus)
-            .section(Section::new().child(content))
+            modal
+                .aria_label("Modal without controls")
+                .section(Section::new().child(Label::new(
+                    "This modal has no controls. Press Escape to close.",
+                )))
+        }
     }
 }
 

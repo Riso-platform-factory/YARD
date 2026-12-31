@@ -165,9 +165,10 @@ impl Render for Card {
             .debug_selector(|| "open-about".to_string())
             .child(
                 Button::new("open-about", "Open About").on_click(move |window, cx| {
-                    extension.toggle_modal(window, cx, |_, cx| About {
+                    let dump_path = dump_path.clone();
+                    extension.toggle_modal(window, cx, move |_, cx| About {
                         focus: cx.focus_handle(),
-                        dump_path: dump_path.clone(),
+                        dump_path,
                     });
                 }),
             )

@@ -2,13 +2,16 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
-use crate::{Divider, IconButton, IconName, IconSize, Label, Space, h_flex, v_flex};
+use crate::card::{RevealPolicy, ScrollReveal};
+use crate::{
+    CardScroll, Divider, IconButton, IconName, IconSize, Label, ScrollAxes, Space, h_flex, v_flex,
+};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Rems, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     prelude::FluentBuilder, rems,
 };
-use ui::{DynamicSpacing, LabelCommon, StyledExt};
+use ui::{DynamicSpacing, LabelCommon, StyledExt, WithScrollbar};
 
 type Dismiss = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -71,7 +74,7 @@ impl Modal {
 }
 
 impl RenderOnce for Modal {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let header = self.header.unwrap_or_default();
         tracing::trace!(
             id = %self.id,
@@ -86,6 +89,34 @@ impl RenderOnce for Modal {
             || header.description.is_some()
             || header.on_dismiss.is_some();
         let name = header.headline.clone().or(self.aria_label);
+        let state = window.use_keyed_state((self.id.clone(), "body"), cx, |_, _| {
+            ScrollReveal::default()
+        });
+        let reveal = state.read(cx);
+        let scrollbar =
+            crate::scroll::scrollbars(ScrollAxes::Vertical, (self.id.clone(), "scrollbar"), reveal);
+        let sections = self
+            .sections
+            .into_iter()
+            .enumerate()
+            .map(|(index, section)| {
+                v_flex()
+                    .id(("section", index))
+                    .w_full()
+                    .flex_none()
+                    .child(section)
+            });
+        let body = reveal.scroll_region(
+            v_flex()
+                .id("modal-body")
+                .debug_selector(|| "modal-body".into())
+                .w_full()
+                .min_h_0()
+                .gap(DynamicSpacing::Base08.rems(cx))
+                .children(sections),
+            RevealPolicy::Modal,
+            window,
+        );
         v_flex()
             .id(self.id.clone())
             .role(Role::Dialog)
@@ -105,20 +136,10 @@ impl RenderOnce for Modal {
             .child(
                 v_flex()
                     .w_full()
-                    .flex_1()
-                    .gap(DynamicSpacing::Base08.rems(cx))
-                    .children(
-                        self.sections
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, section)| {
-                                v_flex()
-                                    .id(("section", index))
-                                    .w_full()
-                                    .flex_1()
-                                    .child(section)
-                            }),
-                    ),
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(body)
+                    .custom_scrollbars(scrollbar, window, cx),
             )
             .children(self.footer)
     }
@@ -229,7 +250,11 @@ impl Section {
 
 impl ParentElement for Section {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.inner.extend(elements);
+        self.inner.extend(
+            elements
+                .into_iter()
+                .map(|child| CardScroll::reveal_group(child).into_any_element()),
+        );
     }
 }
 

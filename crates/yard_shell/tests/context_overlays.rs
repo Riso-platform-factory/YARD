@@ -1,5 +1,5 @@
 use gpui::{
-    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
     VisualTestContext, Window, div, point, prelude::FluentBuilder, px, size,
 };
@@ -298,10 +298,11 @@ fn hiding_modal_dismisses_its_menu_and_restores_focus(cx: &mut TestAppContext) {
 fn modal_dismiss_event_dismisses_its_popover_and_restores_focus(cx: &mut TestAppContext) {
     let (ext, mut visual, _) = setup(cx);
     let previous = focus_preview_trigger(&mut visual);
-    let mut modal: Option<Entity<Modal>> = None;
+    let modal = Rc::new(Cell::new(None));
+    let slot = modal.clone();
     visual.update(|window, cx| {
-        ext.toggle_modal::<Modal>(window, cx, |_, cx| {
-            modal = Some(cx.entity());
+        ext.toggle_modal::<Modal>(window, cx, move |_, cx| {
+            slot.set(Some(cx.entity()));
             Modal {
                 focus: cx.focus_handle().tab_stop(true),
                 ran: Rc::default(),
@@ -311,7 +312,12 @@ fn modal_dismiss_event_dismisses_its_popover_and_restores_focus(cx: &mut TestApp
     draw(&mut visual);
     click(&mut visual, "modal-popover-trigger");
     assert!(visual.debug_bounds("modal-popover-content").is_some());
-    visual.update(|_, cx| modal.unwrap().update(cx, |_, cx| cx.emit(DismissEvent)));
+    visual.update(|_, cx| {
+        modal
+            .take()
+            .unwrap()
+            .update(cx, |_, cx| cx.emit(DismissEvent))
+    });
     draw(&mut visual);
     assert!(visual.debug_bounds("modal-menu-target").is_none());
     assert!(
@@ -453,12 +459,13 @@ fn tab_navigates_popover_controls_inside_modal_and_leaving_returns_to_modal(
 ) {
     let (ext, mut visual, _) = setup(cx);
     let controls = Rc::new(std::cell::RefCell::new(None));
-    let mut modal_focus = None;
+    let modal_focus = Rc::new(Cell::new(None));
+    let focus_slot = modal_focus.clone();
     let slot = controls.clone();
     visual.update(|window, cx| {
-        ext.toggle_modal::<ModalWithPopoverControls>(window, cx, |_, cx| {
+        ext.toggle_modal::<ModalWithPopoverControls>(window, cx, move |_, cx| {
             let focus = cx.focus_handle().tab_stop(true);
-            modal_focus = Some(focus.clone());
+            focus_slot.set(Some(focus.clone()));
             ModalWithPopoverControls {
                 focus,
                 controls: slot,
@@ -466,7 +473,7 @@ fn tab_navigates_popover_controls_inside_modal_and_leaving_returns_to_modal(
         });
     });
     draw(&mut visual);
-    let modal_focus = modal_focus.expect("modal opened");
+    let modal_focus = modal_focus.take().expect("modal opened");
 
     click(&mut visual, "modal-controls-popover-trigger");
     assert!(visual.debug_bounds("modal-popover-controls").is_some());
@@ -1002,15 +1009,17 @@ fn removing_source_view_inside_modal_while_menu_is_open_immediately_falls_back_t
     let (ext, mut visual, _) = setup(cx);
     let shell_root = focused(&mut visual).expect("shell root initially focused");
     let show_target = Rc::new(Cell::new(true));
-    let mut modal_view_focus = None;
-    let mut removed_focus = None;
+    let modal_view_focus = Rc::new(Cell::new(None));
+    let removed_focus = Rc::new(Cell::new(None));
+    let focus_slot = modal_view_focus.clone();
+    let target_slot = removed_focus.clone();
     let show_in_modal = show_target.clone();
     visual.update(|window, cx| {
-        ext.toggle_modal::<ModalWithRemovableTarget>(window, cx, |_, cx| {
+        ext.toggle_modal::<ModalWithRemovableTarget>(window, cx, move |_, cx| {
             let focus = cx.focus_handle().tab_stop(true);
             let target = cx.focus_handle().tab_stop(true);
-            modal_view_focus = Some(focus.clone());
-            removed_focus = Some(target.clone());
+            focus_slot.set(Some(focus.clone()));
+            target_slot.set(Some(target.clone()));
             ModalWithRemovableTarget {
                 focus,
                 target,
@@ -1019,8 +1028,8 @@ fn removing_source_view_inside_modal_while_menu_is_open_immediately_falls_back_t
         });
     });
     draw(&mut visual);
-    let modal_view_focus = modal_view_focus.expect("modal built");
-    let removed_focus = removed_focus.expect("removable modal target built");
+    let modal_view_focus = modal_view_focus.take().expect("modal built");
+    let removed_focus = removed_focus.take().expect("removable modal target built");
     assert!(visual.debug_bounds("removable-modal-target").is_some());
 
     visual.update(|window, cx| removed_focus.focus(window, cx));

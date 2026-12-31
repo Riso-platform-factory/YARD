@@ -90,17 +90,22 @@ fn show<const KIND: usize>(
     hidden: &Rc<Cell<usize>>,
     cx: &mut VisualTestContext,
 ) -> Entity<CountingModal<KIND>> {
-    let mut modal = None;
+    let modal = Rc::new(RefCell::new(None));
+    let modal_slot = modal.clone();
+    let hidden = hidden.clone();
     cx.update(|window, cx| {
         layer.update(cx, |layer, cx| {
-            layer.toggle_modal(window, cx, |_, cx| {
-                modal = Some(cx.entity());
-                CountingModal::<KIND>::new(hidden.clone(), cx)
+            layer.toggle_modal(window, cx, move |_, cx| {
+                *modal_slot.borrow_mut() = Some(cx.entity());
+                CountingModal::<KIND>::new(hidden, cx)
             });
         })
     });
     draw(cx);
-    modal.expect("the opening toggle builds a modal")
+    modal
+        .borrow_mut()
+        .take()
+        .expect("the opening toggle builds a modal")
 }
 
 #[gpui::test]
@@ -155,6 +160,10 @@ fn same_type_toggle_closes_once_without_building_an_incoming_modal(cx: &mut Test
             layer.toggle_modal::<CountingModal<0>, _>(window, cx, |_, _| {
                 panic!("a closing toggle must not build an incoming modal")
             });
+        });
+    });
+    cx.update(|window, cx| {
+        layer.update(cx, |layer, cx| {
             assert!(!layer.has_active_modal());
             layer.hide_modal(ModalHideReason::HideModal, window, cx);
         })
@@ -221,13 +230,15 @@ fn replacement_from_own_update_calls_on_hide_once_before_draw(cx: &mut TestAppCo
     let outgoing = Rc::new(Cell::new(0));
     let incoming = Rc::new(Cell::new(0));
     let old_modal = show::<0>(&layer, &outgoing, cx);
-    let mut new_modal = None;
+    let new_modal = Rc::new(RefCell::new(None));
+    let new_modal_slot = new_modal.clone();
+    let incoming_for_build = incoming.clone();
     cx.update(|window, cx| {
         old_modal.update(cx, |_, cx| {
             layer.update(cx, |layer, cx| {
-                layer.toggle_modal(window, cx, |_, cx| {
-                    new_modal = Some(cx.entity());
-                    CountingModal::<1>::new(incoming.clone(), cx)
+                layer.toggle_modal(window, cx, move |_, cx| {
+                    *new_modal_slot.borrow_mut() = Some(cx.entity());
+                    CountingModal::<1>::new(incoming_for_build, cx)
                 });
                 assert!(layer.has_active_modal());
             });
@@ -235,7 +246,10 @@ fn replacement_from_own_update_calls_on_hide_once_before_draw(cx: &mut TestAppCo
     });
     assert_eq!(outgoing.get(), 1);
     assert_eq!(incoming.get(), 0);
-    let new_modal = new_modal.expect("replacement builds the incoming modal");
+    let new_modal = new_modal
+        .borrow_mut()
+        .take()
+        .expect("replacement builds the incoming modal");
     cx.update(|window, cx| {
         assert!(new_modal.read(cx).focus.is_focused(window));
         old_modal.update(cx, |_, cx| cx.emit(DismissEvent));
@@ -248,12 +262,14 @@ fn replacement_from_own_update_calls_on_hide_once_before_draw(cx: &mut TestAppCo
             layer.toggle_modal::<CountingModal<1>, _>(window, cx, |_, _| {
                 panic!("the incoming modal must still be active")
             });
-            assert!(!layer.has_active_modal());
         });
     });
     assert_eq!(outgoing.get(), 1);
     assert_eq!(incoming.get(), 1);
-    cx.update(|window, _| assert!(background.is_focused(window)));
+    cx.update(|window, cx| {
+        assert!(!layer.read(cx).has_active_modal());
+        assert!(background.is_focused(window));
+    });
     draw(cx);
     assert_eq!(outgoing.get(), 1);
     assert_eq!(incoming.get(), 1);

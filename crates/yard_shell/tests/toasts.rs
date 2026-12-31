@@ -252,7 +252,7 @@ fn show_modal<V: yard_ui::ModalView>(
     ext: &Extension,
     window: gpui::WindowHandle<yard_shell::Shell>,
     cx: &mut TestAppContext,
-    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V + 'static,
 ) {
     gpui::AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| ext.toggle_modal::<V>(window, cx, build))

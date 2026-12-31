@@ -278,7 +278,7 @@ fn show<V: yard_ui::ModalView>(
     ext: &Extension,
     window: gpui::WindowHandle<yard_shell::Shell>,
     cx: &mut TestAppContext,
-    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V + 'static,
 ) {
     gpui::AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| ext.toggle_modal::<V>(window, cx, build))
@@ -288,7 +288,9 @@ fn show<V: yard_ui::ModalView>(
 /// Closes the open modal through the extension.
 fn hide(ext: &Extension, window: gpui::WindowHandle<yard_shell::Shell>, cx: &mut TestAppContext) {
     gpui::AnyWindowHandle::from(window)
-        .update(cx, |_, window, cx| ext.hide_modal(window, cx))
+        .update(cx, |_, window, cx| {
+            ext.hide_modal(window, cx);
+        })
         .unwrap();
 }
 

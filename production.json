@@ -530,7 +530,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "ca4b4bbae6df3891",
+      "crates/yard_shell/src/shell.rs": "a3e97c259284661f",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
@@ -654,9 +654,9 @@
   },
   "yard_ui/card": {
     "files": {
-      "crates/yard_ui/src/card.rs": "d936cac49655d917"
+      "crates/yard_ui/src/card.rs": "31fa85d500ed89a4"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2026-12-31"
   },
   "yard_ui/checkbox": {
     "files": {
@@ -793,15 +793,15 @@
   },
   "yard_ui/modal": {
     "files": {
-      "crates/yard_ui/src/modal.rs": "1d994dfd3cdf778d"
+      "crates/yard_ui/src/modal.rs": "6d1acbe7bc90bfe2"
     },
-    "promoted": "2026-12-15"
+    "promoted": "2026-12-31"
   },
   "yard_ui/modal_layer": {
     "files": {
-      "crates/yard_ui/src/modal_layer.rs": "593dbeeaadc545c6"
+      "crates/yard_ui/src/modal_layer.rs": "719dc48463efcef5"
     },
-    "promoted": "2026-12-13"
+    "promoted": "2026-12-31"
   },
   "yard_ui/modal_surface": {
     "files": {

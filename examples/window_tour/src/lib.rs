@@ -4,7 +4,7 @@
 //! `WINDOW_TOUR=status-bar cargo run dev`: a root card with a visibility button and status bar items.
 //! `WINDOW_TOUR=status-items cargo run dev`: status bar items only, for use beside the layout tour.
 //! `WINDOW_TOUR=toasts cargo run dev`: a root card with information, warning, and error toast buttons.
-//! `WINDOW_TOUR=modal-layer cargo run dev`: a root card with buttons opening a modal and a dimmed modal.
+//! `WINDOW_TOUR=modal-layer cargo run dev`: standard and dimmed modals, and a form that asks before closing.
 //! `WINDOW_TOUR=prompts cargo run dev`: a root card with buttons asking one or two questions.
 
 use gpui::{
@@ -14,8 +14,8 @@ use gpui::{
 };
 use yard_shell::{Bar, Click, Item, Side};
 use yard_ui::{
-    Button, ButtonStyle, ElevationIndex, Label, Modal, ModalFooter, ModalHeader, ModalView,
-    Section, Space, v_flex,
+    Button, ButtonStyle, ElevationIndex, Label, Modal, ModalFooter, ModalHeader, ModalHideReason,
+    ModalView, Section, Space, TextField, v_flex,
 };
 
 use yard_ui::{
@@ -57,7 +57,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
 
                         let card = cx.new(|_| Card {
                             status,
-                            modals: false,
+                            modal_status: None,
                             toasts: false,
                             prompts: false,
                             ext: card_ext.clone(),
@@ -92,7 +92,8 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
 
                         let card = cx.new(|_| Card {
                             status: false,
-                            modals,
+                            modal_status: modals
+                                .then_some("Edit the form to try closing it with unsaved changes."),
                             toasts,
                             prompts: false,
                             ext: card_ext.clone(),
@@ -109,7 +110,7 @@ pub fn init(cx: &mut App, ext: &yard_shell::Extension) {
 
                         let card = cx.new(|_| Card {
                             status: false,
-                            modals: false,
+                            modal_status: None,
                             toasts: false,
                             prompts: true,
                             ext: card_ext.clone(),
@@ -276,6 +277,95 @@ impl Render for DimmedTourModal {
     }
 }
 
+struct FormModal {
+    ext: yard_shell::Extension,
+    card: WeakEntity<Card>,
+    field: Entity<TextField>,
+    status: &'static str,
+}
+
+impl EventEmitter<DismissEvent> for FormModal {}
+
+impl Focusable for FormModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.focus_handle(cx)
+    }
+}
+
+impl ModalView for FormModal {
+    fn on_before_dismiss(
+        &mut self,
+        reason: ModalHideReason,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.field.read(cx).text().is_empty() {
+            self.status = match reason {
+                ModalHideReason::Replaced => "The empty form closed to open the other modal.",
+                ModalHideReason::ClickOutside => "Clicking outside closed the empty form.",
+                ModalHideReason::Escape => "Escape closed the empty form.",
+                _ => "The empty form closed.",
+            };
+            return true;
+        }
+        let form = cx.weak_entity();
+        self.ext.prompt(
+            yard_shell::Prompt::with_buttons(
+                gpui::PromptLevel::Warning,
+                "Discard changes and close the form?",
+                vec![
+                    gpui::PromptButton::new("Discard"),
+                    gpui::PromptButton::cancel("Cancel"),
+                ],
+            ),
+            window,
+            cx,
+            move |answer, cx| {
+                if let Some(form) = form.upgrade() {
+                    form.update(cx, |form, cx| {
+                        if answer == Some(0) {
+                            form.status = "The form closed because you discarded the changes.";
+                            cx.emit(DismissEvent);
+                        } else {
+                            form.status = "The form stayed open to keep your changes.";
+                            cx.notify();
+                        }
+                    });
+                }
+            },
+        );
+        false
+    }
+
+    fn on_hide(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.card.upgrade() {
+            card.update(cx, |card, cx| {
+                card.modal_status = Some(self.status);
+                cx.notify();
+            });
+        }
+    }
+}
+
+impl Render for FormModal {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        tracing::trace!("rendering window tour form");
+        let ext = self.ext.clone();
+        Modal::new("window-tour-form")
+            .header(ModalHeader::new().headline("Edit a draft"))
+            .section(
+                Section::new()
+                    .child(self.field.clone())
+                    .child(StatusLine::new(self.status)),
+            )
+            .footer(ModalFooter::new().end_slot(
+                Button::new("replace-form", "Open another modal").on_click(move |window, cx| {
+                    ext.toggle_modal(window, cx, |_, cx| TourModal::new(cx));
+                }),
+            ))
+    }
+}
+
 fn log_answer(answer: Option<usize>) {
     match answer {
         Some(index) => tracing::info!(answer = index as u64, "answered"),
@@ -285,7 +375,7 @@ fn log_answer(answer: Option<usize>) {
 
 struct Card {
     status: bool,
-    modals: bool,
+    modal_status: Option<&'static str>,
     toasts: bool,
     prompts: bool,
     ext: yard_shell::Extension,
@@ -381,9 +471,11 @@ impl Render for Card {
                 );
             }
         }
-        if self.modals {
+        if self.modal_status.is_some() {
             let open_ext = self.ext.clone();
             let dimmed_ext = self.ext.clone();
+            let form_ext = self.ext.clone();
+            let owner = cx.weak_entity();
             actions.extend([
                 div()
                     .debug_selector(|| "OPEN-MODAL".into())
@@ -403,6 +495,21 @@ impl Render for Card {
                                     .toggle_modal(window, cx, |_, cx| DimmedTourModal::new(cx));
                             },
                         ),
+                    ),
+                div()
+                    .debug_selector(|| "OPEN-FORM".into())
+                    .self_start()
+                    .child(
+                        Button::new("open-form", "Open form").on_click(move |window, cx| {
+                            let card = owner.clone();
+                            let ext = form_ext.clone();
+                            form_ext.toggle_modal(window, cx, move |window, cx| FormModal {
+                                ext,
+                                card,
+                                field: cx.new(|cx| TextField::new(window, cx).label("Draft")),
+                                status: "Press Escape, click outside, or open another modal.",
+                            });
+                        }),
                     ),
             ]);
         }
@@ -472,7 +579,7 @@ impl Card {
     ) -> AnyElement {
         let heading = if self.toasts {
             "Toast actions"
-        } else if self.modals {
+        } else if self.modal_status.is_some() {
             "Modal launchers"
         } else if self.prompts {
             "Prompt actions"
@@ -500,7 +607,9 @@ impl Card {
                     .child(
                         div()
                             .debug_selector(|| "window-tour-group-0-status".into())
-                            .child(StatusLine::new(size)),
+                            .child(StatusLine::new(
+                                self.modal_status.map(str::to_owned).unwrap_or(size),
+                            )),
                     )
                     .children(focused.then(|| Label::new("focused"))),
             ))

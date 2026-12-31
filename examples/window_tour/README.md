@@ -41,7 +41,7 @@ The case is chosen with the environment variable `WINDOW_TOUR`. An unknown case 
 
 ### Feature 3: modal-layer
 
-`WINDOW_TOUR=modal-layer` places a card as the root with two buttons, `open modal` and `open dimmed modal`. Each opens a modal drawn with the UI kit's `Modal`: the headline `window_tour`, a line of text, a close button, and a footer button `Done`. Its close button and `Done` each log `modal closed`.
+`WINDOW_TOUR=modal-layer` places a card as the root with three buttons, `open modal`, `open dimmed modal`, and `Open form`. Each opens a modal drawn with the UI kit's `Modal`: the headline `window_tour`, a line of text, a close button, and a footer button `Done`. Its close button and `Done` each log `modal closed`.
 
 | Command and action | What to look for |
 |---|---|
@@ -50,6 +50,10 @@ The case is chosen with the environment variable `WINDOW_TOUR`. An unknown case 
 | Open it, click outside it | It closes, `reason=click-outside`, and the button under the click is not pressed. |
 | Open it, click `Done`, then open it and click its close button | It closes each time, `reason=dismiss-event`, with `modal closed` from the extension. |
 | Click `open dimmed modal` | The window behind is dimmed, as Zed's faded background. |
+| Click `Open form`, leave it empty, press escape | It closes, and the card says which way it closed. |
+| Open it, type a word, then press escape, or click outside | It stays, `modal kept open{…, reason=escape}` (or `click-outside`) in the log without a `modal-hide` group, and a prompt asks. `Cancel` keeps the form with its text; `Discard` closes it, `reason=dismiss-event`. |
+| Open it, type a word, click `Open another modal` | The same prompt, `reason=replaced`; the other modal does not open. With an empty form it does. |
+| Make the window lower than the modal | The header and the footer stay; the part between them scrolls. |
 | `{"theme": {"mode": "light"}}` | The modal and the dimmed background follow the theme. |
 
 ### Feature 4: toasts

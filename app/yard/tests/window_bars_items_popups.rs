@@ -1368,7 +1368,8 @@ fn a_deferred_item_update_does_not_steal_focus_from_a_modal(cx: &mut TestAppCont
         let ext = cx.global::<Probe>().0.clone();
         ext.update_item(cx, "title-left", |item| item.text("Changed"));
         let focus = cx.focus_handle();
-        ext.toggle_modal(window, cx, |_, _| OverlappingModal(focus.clone()));
+        let modal_focus = focus.clone();
+        ext.toggle_modal(window, cx, move |_, _| OverlappingModal(modal_focus));
         focus
     });
     app.draw(cx);

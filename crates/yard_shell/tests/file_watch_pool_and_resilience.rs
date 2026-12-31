@@ -276,20 +276,31 @@ async fn check_threads_are_reused_named_bounded_at_32_and_exit_when_watches_drop
         inner.set_probe(file, present(10 + i as u64, 1));
     }
 
-    let mut subs = Vec::with_capacity(60);
-    app.update(|cx| {
-        for file in &files {
-            subs.push(ext.watch_file_polling(cx, file.clone(), |_, _| {}).unwrap());
-        }
+    let (subs, batches): (Vec<_>, Vec<_>) = app.update(|cx| {
+        files
+            .iter()
+            .map(|file| watch_recording(&ext, cx, file.clone(), true))
+            .unzip()
     });
     wait_until_all_ready(&mut app, &subs, WAIT);
 
     // Run 5 full polling cycles across all 60 files (>= 360 probes total).
     for cycle in 2..=6_usize {
+        for (i, file) in files.iter().enumerate() {
+            inner.set_probe(file, present(10 + i as u64, cycle as u64));
+        }
         clock.wait_for_polled_sleep(WAIT);
         clock.advance(Duration::from_secs(1));
         for file in &files {
             inner.wait_for_probe_count(file, cycle, WAIT);
+        }
+        // One timer covers all files. Each Changed callback confirms the worker
+        // has consumed that probe and set the file's next deadline.
+        wait_until(&mut app, WAIT, || {
+            batches.iter().all(|log| log.borrow().len() == cycle - 1)
+        });
+        for log in &batches {
+            assert_eq!(log.borrow().last().unwrap().1, [FileWatchEvent::Changed]);
         }
     }
 

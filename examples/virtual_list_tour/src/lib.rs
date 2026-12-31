@@ -11,8 +11,9 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use tracing::Instrument;
 use yard_shell::Extension;
 use yard_ui::{
-    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Label, ScrollArea, ScrollAxes,
-    SectionHeader, Space, StatusLine, VirtualList, VirtualListRow, h_flex, palette, v_flex,
+    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Label, Reveal, ScrollArea,
+    ScrollAxes, SectionHeader, Space, StatusLine, VirtualList, VirtualListRow, h_flex, palette,
+    v_flex,
 };
 
 mod controls;
@@ -332,7 +333,9 @@ impl Tour {
         for (id, title, target) in jumps {
             let list = list.list.clone();
             actions = actions.child(button(id, title, move |_, _, cx| {
-                list.update(cx, |list, cx| list.set_active(Some(target), cx));
+                list.update(cx, |list, cx| {
+                    list.set_active(Some(target), Reveal::Nearest, cx)
+                });
             }));
         }
         let actions = actions

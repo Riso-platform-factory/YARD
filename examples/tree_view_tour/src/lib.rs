@@ -8,8 +8,9 @@ use gpui::{
 use std::{cell::Cell, rc::Rc, time::Duration};
 use yard_shell::Extension;
 use yard_ui::{
-    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, SectionHeader, Space, StatusLine,
-    TreeChildren, TreeLoader, TreeNode, TreeSelectionMode, TreeView, TreeViewEvent, v_flex,
+    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Reveal, SectionHeader, Space,
+    StatusLine, TreeChildren, TreeLoader, TreeNode, TreeSelectionMode, TreeView, TreeViewEvent,
+    v_flex,
 };
 
 const VARIABLE: &str = "TREE_VIEW_TOUR";
@@ -388,7 +389,7 @@ impl Tour {
                             tree.expand(&ancestor, cx);
                         }
                         tree.focus_handle(cx).focus(window, cx);
-                        tree.set_active(&DEEP_NODE, cx);
+                        tree.set_active(&DEEP_NODE, Reveal::Nearest, cx);
                     });
                 },
             ))

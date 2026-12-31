@@ -29,8 +29,8 @@ use gpui::{
 use ui::{FluentBuilder, IndentGuideColors, RenderedIndentGuide, WithScrollbar, indent_guides};
 
 use crate::{
-    Icon, IconName, IconSize, Label, ScrollAxes, Space, TextColor, color, h_flex,
-    scroll::{scroll_wheel_step, scrollbars},
+    Icon, IconName, IconSize, Label, Reveal, ScrollAxes, Space, TextColor, color, h_flex,
+    scroll::{UniformAnchor, scroll_wheel_step, scrollbars},
 };
 
 /// A node with an ID unique across the entire tree.
@@ -201,7 +201,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         self.roots = roots;
         self.locations = locations;
         self.retain_expanded_branches();
-        self.rebuild_visible(None, cx);
+        self.rebuild_visible(None, Reveal::Keep, cx);
         tracing::debug!("tree roots set");
         Ok(())
     }
@@ -224,7 +224,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         self.replace_children(parent, children)
             .map_err(duplicate_refused)?;
         if self.visible_indices.contains_key(parent) && self.is_expanded(parent) {
-            self.rebuild_visible(Some(parent), cx);
+            self.rebuild_visible(Some(parent), Reveal::Keep, cx);
         } else if self.visible_indices.contains_key(parent) {
             cx.notify();
         }
@@ -292,7 +292,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
 
     pub fn expand(&mut self, id: &Id, cx: &mut Context<Self>) {
         if self.expand_branch(id, cx) && self.visible_indices.contains_key(id) {
-            self.rebuild_visible(None, cx);
+            self.rebuild_visible(None, Reveal::Keep, cx);
         }
     }
 
@@ -337,7 +337,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             expanded: false,
         });
         if visible_index.is_some() {
-            self.rebuild_visible(Some(id), cx);
+            self.rebuild_visible(Some(id), Reveal::Nearest, cx);
         }
         self.pump_loads(cx);
         tracing::debug!("tree node collapsed");
@@ -363,7 +363,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             expanded += usize::from(self.expand_branch(&id, cx));
         }
         if expanded > 0 {
-            self.rebuild_visible(None, cx);
+            self.rebuild_visible(None, Reveal::Keep, cx);
         }
         tracing::debug!(expanded, "tree branches expanded");
     }
@@ -386,7 +386,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                     expanded: false,
                 });
             }
-            self.rebuild_visible(root.as_ref(), cx);
+            self.rebuild_visible(root.as_ref(), Reveal::Nearest, cx);
             tracing::debug!("tree branches collapsed");
         }
     }
@@ -473,7 +473,12 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         (siblings, target)
     }
 
-    fn rebuild_visible(&mut self, fallback: Option<&Id>, cx: &mut Context<Self>) {
+    fn rebuild_visible(&mut self, fallback: Option<&Id>, reveal: Reveal, cx: &mut Context<Self>) {
+        let anchor = UniformAnchor::capture(&self.scroll, |index| {
+            self.visible
+                .get(index)
+                .map(|row| (row.id.clone(), row.kind))
+        });
         let previous_active_index = self.active_index();
         self.visible.clear();
         self.visible_indices.clear();
@@ -521,17 +526,17 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         for id in start_loads {
             self.request_load(&id, cx);
         }
-        {
-            let mut scroll = self.scroll.0.borrow_mut();
-            if self.visible.is_empty() {
-                scroll.base_handle.set_offset(Point::default());
-                scroll.deferred_scroll_to_item = None;
-                *self.built.borrow_mut() = 0..0;
-            } else if let Some(request) = &mut scroll.deferred_scroll_to_item {
-                request.item_index = request.item_index.min(self.visible.len() - 1);
-            }
+        anchor.restore(&self.scroll, self.visible.len(), |(id, kind)| {
+            let index = *self.visible_indices.get(&id)? + usize::from(kind != RowKind::Node);
+            self.visible
+                .get(index)
+                .filter(|row| row.kind == kind)
+                .map(|_| index)
+        });
+        if self.visible.is_empty() {
+            *self.built.borrow_mut() = 0..0;
         }
-        self.reconcile_selection(fallback, previous_active_index, cx);
+        self.reconcile_selection(fallback, previous_active_index, reveal, cx);
         cx.notify();
     }
 

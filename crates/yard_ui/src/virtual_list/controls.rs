@@ -200,15 +200,16 @@ impl VirtualList {
         self.controls.borrow_mut().focused = Some((index, focus.clone()));
         focus.focus(window, cx);
         tracing::debug!("list control focused");
-        self.reveal_control(&focus);
+        self.reveal_control(index, &focus);
         cx.notify();
     }
 
-    fn reveal_control(&self, focus: &FocusHandle) {
+    fn reveal_control(&self, index: usize, focus: &FocusHandle) {
         let controls = self.controls.borrow();
         let Some(member) = controls
             .rows
-            .values()
+            .get(&index)
+            .into_iter()
             .flatten()
             .find(|m| m.focus.upgrade().as_ref() == Some(focus))
         else {
@@ -229,6 +230,7 @@ impl VirtualList {
         let mut top = self.state.logical_scroll_top();
         top.offset_in_item += delta;
         self.state.scroll_to(top);
+        tracing::trace!(index, reveal = ?Reveal::Nearest, "virtual list control revealed");
     }
 
     pub(super) fn leave_control(
@@ -420,7 +422,7 @@ impl VirtualList {
                 .is_none_or(|(_, previous)| *previous != focus);
             if changed {
                 self.controls.borrow_mut().focused = Some((index, focus.clone()));
-                self.reveal_control(&focus);
+                self.reveal_control(index, &focus);
                 cx.notify();
             }
         }

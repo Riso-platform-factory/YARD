@@ -13,6 +13,7 @@ use yard_ui::{
 };
 
 const VARIABLE: &str = "DATA_TABLE_TOUR";
+const INSERT_TOP: &str = "data-table-tour-insert-top";
 const REPLACE_ROW: &str = "data-table-replace-row";
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,14 @@ enum Case {
 }
 
 pub fn init(cx: &mut App, extension: &Extension) {
+    for (locale, catalog) in [
+        ("en", include_str!("../locales/en.json")),
+        ("vi", include_str!("../locales/vi.json")),
+    ] {
+        extension
+            .register_strings(cx, locale, catalog)
+            .expect("valid data table tour catalog");
+    }
     let owner = extension.clone();
     crate::tour_page::register(
         cx,
@@ -60,6 +69,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
     );
 }
 
+#[derive(Clone)]
 struct Row {
     id: u32,
     name: String,
@@ -163,7 +173,7 @@ impl Tour {
                 );
                 vec![Group::new(
                     "data-table-wide",
-                    "100,000 records",
+                    "Daily counts",
                     (0..100_000).map(|id| Row::sample(id, id)).collect(),
                     schema,
                     Multiple,
@@ -251,7 +261,22 @@ impl Tour {
         let table = group.table.read(cx);
         let selected = table.selected_rows().len();
         let status = match (self.case, index) {
-            (Case::Wide, _) => format!("{selected} selected. Scroll across for daily counts."),
+            (Case::Wide, _) => {
+                let active = table.active_cell().and_then(|(id, _)| *id).map_or_else(
+                    || yard_i18n::t(cx, "data_table_tour.header").to_string(),
+                    |id| format!("Record {id}"),
+                );
+                yard_i18n::t_with(
+                    cx,
+                    "data_table_tour.wide_status",
+                    &[
+                        ("rows", &table.rows().len().to_string()),
+                        ("selected", &selected.to_string()),
+                        ("active", &active),
+                    ],
+                )
+                .to_string()
+            }
             (Case::Selection, _) => {
                 let active = table
                     .active_cell()
@@ -273,22 +298,34 @@ impl Tour {
             Case::Selection | Case::Copy => Space::S48.rems(cx) * 4.,
             Case::Empty => Space::S48.rems(cx) * 2.,
         };
-        let replace = (matches!(self.case, Case::Empty) && index == 1).then(|| {
+        let action = match (self.case, index) {
+            (Case::Wide, _) => Some((INSERT_TOP, yard_i18n::t(cx, "data_table_tour.insert_top"))),
+            (Case::Empty, 1) => Some((REPLACE_ROW, "Replace row".into())),
+            _ => None,
+        }
+        .map(|(id, label)| {
             let table = group.table.clone();
-            let tour = cx.weak_entity();
-            ActionRow::new().child(div().debug_selector(|| REPLACE_ROW.into()).child(
-                CardScroll::focus_target(Button::new(REPLACE_ROW, "Replace row").on_click(
-                    move |_, cx| {
-                        table.update(cx, |table, cx| {
-                            let next = table.rows()[0].id + 1;
-                            table
-                                .set_rows(vec![Row::sample(next, next)], cx)
-                                .expect("valid one-row replacement");
-                        });
-                        let _ = tour.update(cx, |_, cx| cx.notify());
-                    },
-                )),
-            ))
+            let case = self.case;
+            let button = Button::new(id, label).on_click(move |_, cx| {
+                table.update(cx, |table, cx| {
+                    let rows = if matches!(case, Case::Wide) {
+                        let next = table.rows().len() as u32;
+                        let mut rows = Vec::with_capacity(table.rows().len() + 1);
+                        rows.push(Row::sample(next, next));
+                        rows.extend_from_slice(table.rows());
+                        rows
+                    } else {
+                        let next = table.rows()[0].id + 1;
+                        vec![Row::sample(next, next)]
+                    };
+                    table.set_rows(rows, cx).expect("valid tour snapshot");
+                });
+            });
+            ActionRow::new().child(
+                div()
+                    .debug_selector(move || id.into())
+                    .child(CardScroll::focus_target(button)),
+            )
         });
         CardScroll::reveal_group(
             v_flex()
@@ -298,7 +335,7 @@ impl Tour {
                 .child(CardScroll::focus_target(
                     div().w_full().h(height).child(group.table.clone()),
                 ))
-                .children(replace)
+                .children(action)
                 .child(
                     div()
                         .debug_selector(move || status_selector)

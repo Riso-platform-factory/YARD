@@ -6,7 +6,7 @@ pub(crate) mod controls;
 mod heights;
 
 use crate::{
-    Label, ScrollAxes, Space, TextColor,
+    Label, Reveal, ScrollAxes, Space, TextColor,
     button::focus_ring,
     color,
     scroll::scrollbars,
@@ -100,8 +100,7 @@ pub struct VirtualList {
     was_focused: bool,
     active: Option<usize>,
     active_moved: bool,
-    reveal: bool,
-    reveal_after_edit: bool,
+    reveal: Reveal,
     drawn: Rc<RefCell<DrawnRows>>,
     state: ListState,
     heights: Rc<RefCell<RowHeights>>,
@@ -150,8 +149,7 @@ impl VirtualList {
             was_focused: false,
             active: (count > 0).then_some(0),
             active_moved: false,
-            reveal: false,
-            reveal_after_edit: false,
+            reveal: Reveal::Keep,
             drawn: Rc::default(),
             state: ListState::new(count, ListAlignment::Top, overdraw),
             heights: Rc::new(RefCell::new(RowHeights::new(count, minimum))),
@@ -187,21 +185,24 @@ impl VirtualList {
         self.drawn.borrow().built_range()
     }
 
-    /// Changes the active row, clamping to the list and revealing it on layout.
-    pub fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+    /// Changes the active row, clamping to the list. A requested reveal runs on layout.
+    pub fn set_active(&mut self, index: Option<usize>, reveal: Reveal, cx: &mut Context<Self>) {
         self.active_moved = true;
         let index = self
             .count()
             .checked_sub(1)
             .and_then(|last| index.map(|index| index.min(last)));
-        if index
-            .zip(self.active)
-            .is_some_and(|(next, previous)| next < previous)
+        if reveal == Reveal::Nearest
+            && index
+                .zip(self.active)
+                .is_some_and(|(next, previous)| next < previous)
         {
             self.pause_following(cx);
         }
         self.change_active(index, cx);
-        self.reveal_active(cx);
+        if reveal == Reveal::Nearest {
+            self.reveal_active(cx);
+        }
     }
 
     fn default_active(&self) -> Option<usize> {
@@ -230,8 +231,8 @@ impl VirtualList {
     }
 
     fn reveal_active(&mut self, cx: &mut Context<Self>) {
-        self.reveal = self.active.is_some();
-        if self.reveal {
+        if self.active.is_some() {
+            self.reveal = Reveal::Nearest;
             cx.notify();
         }
     }
@@ -243,7 +244,7 @@ impl VirtualList {
             if self.active == Some(next) {
                 self.reveal_active(cx);
             } else {
-                self.set_active(Some(next), cx);
+                self.set_active(Some(next), Reveal::Nearest, cx);
             }
         }
     }
@@ -252,7 +253,9 @@ impl VirtualList {
         if let Some(last) = self.count().checked_sub(1) {
             self.active_moved = !self.keep_at_bottom.get();
             self.change_active(Some(last), cx);
-            self.scroll_to_end(cx);
+            if self.keep_at_bottom.get() {
+                self.scroll_to_end(cx);
+            }
             self.reveal_active(cx);
         }
     }
@@ -376,7 +379,6 @@ impl VirtualList {
             self.release_tall_row();
         }
         self.change_active(self.active_after_edit(shifted), cx);
-        self.reveal_after_edit |= active_removed;
         if count == 0 && added != 0 && !self.is_following_bottom() {
             self.state.scroll_to(ListOffset::default());
         }
@@ -390,10 +392,13 @@ impl VirtualList {
         if self.controls.borrow().focused.is_some() {
             self.controls.borrow_mut().removed = true;
         }
+        let top = self.state.logical_scroll_top();
         self.state.reset(count);
+        if !self.is_following_bottom() {
+            self.state.scroll_to(top);
+        }
         self.release_tall_row();
         self.change_active(self.active_after_edit(self.active), cx);
-        self.reveal_after_edit = true;
         self.heights.borrow_mut().reset(count);
         self.drag_max.set(None);
         self.check_end_after_wheel.set(false);
@@ -539,12 +544,8 @@ impl Render for VirtualList {
         let entering_with_keyboard = keyboard_focus && !self.was_focused;
         self.was_focused = is_focused;
         let active = self.active;
-        let reveal_after_edit = std::mem::take(&mut self.reveal_after_edit);
-        let reveal = (std::mem::take(&mut self.reveal)
-            || entering_with_keyboard
-            || (reveal_after_edit && is_focused))
-            .then_some(active)
-            .flatten();
+        let reveal = std::mem::replace(&mut self.reveal, Reveal::Keep);
+        let reveal = active.filter(|_| reveal == Reveal::Nearest || entering_with_keyboard);
         let count = self.count();
         {
             let mut controls = self.controls.borrow_mut();
@@ -598,7 +599,7 @@ impl Render for VirtualList {
                     let _ = entity.update(cx, |list, cx| {
                         if index < list.count() {
                             list.focus.focus(window, cx);
-                            list.set_active(Some(index), cx);
+                            list.set_active(Some(index), Reveal::Nearest, cx);
                             list.activate(index, "click", cx);
                         }
                     });
@@ -687,7 +688,7 @@ impl Render for VirtualList {
             .on_action(cx.listener(|list, _: &MoveFirst, _, cx| {
                 if list.count() > 0 {
                     list.pause_following(cx);
-                    list.set_active(Some(0), cx);
+                    list.set_active(Some(0), Reveal::Nearest, cx);
                 }
             }))
             .on_action(cx.listener(|list, _: &MoveLast, _, cx| list.move_last(cx)))
@@ -720,7 +721,6 @@ impl Render for VirtualList {
                 drawn: self.drawn.clone(),
                 reveal: reveal.map(|index| RevealRow {
                     index,
-                    was_visible: self.visible_range().contains(&index),
                     build_row: Box::new(build_row),
                 }),
             })
@@ -1020,7 +1020,6 @@ type BuildRow = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
 
 struct RevealRow {
     index: usize,
-    was_visible: bool,
     build_row: Box<BuildRow>,
 }
 
@@ -1036,42 +1035,51 @@ impl RevealRow {
         if bounds.size.height <= Pixels::ZERO {
             return;
         }
-        let previous = state.viewport_bounds();
-        let measured = (previous.size.width == bounds.size.width)
-            .then(|| state.bounds_for_item(self.index))
-            .flatten();
+        // TODO(list-pending-reveal): after scroll_to_end and before layout the top is past the last row. Treat it as the end of the list.
+        // https://github.com/Riso-platform-factory/YARD/issues/237
+        let top = state.logical_scroll_top();
+        let same_width = state.viewport_bounds().size.width == bounds.size.width;
+        let mut height = |index| {
+            if same_width && let Some(row) = state.bounds_for_item(index) {
+                return row.size.height;
+            }
+            (self.build_row)(index, window, cx)
+                .layout_as_root(
+                    size(bounds.size.width.into(), AvailableSpace::MinContent),
+                    window,
+                    cx,
+                )
+                .height
+        };
+        let mut target = ListOffset {
+            item_ix: self.index,
+            offset_in_item: Pixels::ZERO,
+        };
         if scroll.is_following() && Some(self.index) == state.item_count().checked_sub(1) {
-            let height = measured.map_or_else(
-                || {
-                    (self.build_row)(self.index, window, cx)
-                        .layout_as_root(
-                            size(bounds.size.width.into(), AvailableSpace::MinContent),
-                            window,
-                            cx,
-                        )
-                        .height
-                },
-                |row| row.size.height,
-            );
-            if height <= bounds.size.height {
+            if height(self.index) <= bounds.size.height {
                 return;
             }
             // An explicit reveal shows the start of a tall last row. Appending
             // or growing that row returns the following viewport to the tail.
             scroll.following_tall_row.set(true);
             set_follow_mode(state, false);
-        } else if self.was_visible
-            && measured.is_some_and(|row| {
-                let top = row.top() - previous.top();
-                top >= Pixels::ZERO && top + row.size.height <= bounds.size.height
-            })
-        {
-            return;
+        } else if self.index > top.item_ix {
+            let mut covered = height(self.index);
+            if covered < bounds.size.height {
+                while covered < bounds.size.height && target.item_ix > top.item_ix {
+                    target.item_ix -= 1;
+                    covered += height(target.item_ix);
+                }
+                target.offset_in_item = covered - bounds.size.height;
+                if target.item_ix == top.item_ix && target.offset_in_item <= top.offset_in_item {
+                    return;
+                }
+            }
         }
-        state.scroll_to(ListOffset {
-            item_ix: self.index,
-            offset_in_item: Pixels::ZERO,
-        });
+        if target != top {
+            state.scroll_to(target);
+            tracing::trace!(index = self.index, reveal = ?Reveal::Nearest, "virtual list row revealed");
+        }
     }
 }
 

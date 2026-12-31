@@ -30,7 +30,7 @@ use tracing::{
     span::{Attributes, Id, Record},
     subscriber::Interest,
 };
-use yard_ui::{Button, Label, Space, VirtualList, VirtualListRow, h_flex, v_flex};
+use yard_ui::{Button, Label, Reveal, Space, VirtualList, VirtualListRow, h_flex, v_flex};
 
 gpui::actions!(virtual_list_row_controls_log_test, [NextStop, PreviousStop]);
 
@@ -1306,7 +1306,7 @@ fn unique_last_row_control_measured_during_reveal_is_not_duplicate_and_tab_reach
                 );
                 list.set_keep_at_bottom(true, cx);
                 list.scroll_to_item(0, cx);
-                list.set_active(Some(0), cx);
+                list.set_active(Some(0), Reveal::Nearest, cx);
                 list
             })
         });

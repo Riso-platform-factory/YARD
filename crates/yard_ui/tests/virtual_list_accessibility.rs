@@ -11,7 +11,7 @@ use gpui::{
     div, px,
 };
 use interaction::{draw, focus_list, press_key};
-use yard_ui::{Label, VirtualList, VirtualListRow};
+use yard_ui::{Label, Reveal, VirtualList, VirtualListRow};
 
 fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
     &tree
@@ -201,7 +201,8 @@ fn active_row_description_is_localized_in_en_and_vi(cx: &mut TestAppContext) {
     let mut visual = open_list(cx, list.clone(), 320., 240.);
     draw(&mut visual);
     focus_list(&mut visual, &list);
-    visual.update(|_, cx| list.update(cx, |list, cx| list.set_active(Some(4), cx)));
+    visual
+        .update(|_, cx| list.update(cx, |list, cx| list.set_active(Some(4), Reveal::Nearest, cx)));
     draw(&mut visual);
 
     let expected_vi = vi_template
@@ -255,7 +256,11 @@ fn far_scroll_keeps_only_built_rows_with_exact_positions_and_total(cx: &mut Test
     focus_list(&mut visual, &list);
 
     // Jump to row 50,000 and verify only built rows appear, with exact positions and total.
-    visual.update(|_, cx| list.update(cx, |list, cx| list.set_active(Some(50_000), cx)));
+    visual.update(|_, cx| {
+        list.update(cx, |list, cx| {
+            list.set_active(Some(50_000), Reveal::Nearest, cx)
+        })
+    });
     draw(&mut visual);
 
     let mid = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));

@@ -1,4 +1,5 @@
 use super::{TreeChildren, TreeNode, TreeView, TreeViewEvent};
+use crate::Reveal;
 use gpui::{App, Context, SharedString, Subscription, Task};
 use std::{hash::Hash, rc::Rc};
 use tracing::{Instrument, Span};
@@ -45,7 +46,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         if self.is_expanded(id) {
             self.request_load(id, cx);
             if self.visible_indices.contains_key(id) {
-                self.rebuild_visible(Some(id), cx);
+                self.rebuild_visible(Some(id), Reveal::Keep, cx);
             }
         }
     }
@@ -213,7 +214,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             }
         }
         if rebuild {
-            self.rebuild_visible(fallback.as_ref(), cx);
+            self.rebuild_visible(fallback.as_ref(), Reveal::Keep, cx);
         }
         self.pump_loads(cx);
     }

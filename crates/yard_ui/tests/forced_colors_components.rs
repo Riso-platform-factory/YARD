@@ -38,8 +38,8 @@ use support::*;
 use yard_ui::{
     A11yPreferences, ActionRow, Avatar, Button, ButtonStyle, Card, CheckState, Checkbox, Dropdown,
     Headline, HeadlineSize, Icon, IconButton, IconName, Image, ImageSource, Label, List, ListItem,
-    Menu, Modal, ModalHeader, ModalSurface, Popover, RadioGroup, RichText, SectionHeader, Slider,
-    Space, Span, StatusLine, Switch, Tab, TabBar, TextField, TextInput, Toast, ToastKind,
+    Menu, Modal, ModalHeader, ModalSurface, Popover, RadioGroup, Reveal, RichText, SectionHeader,
+    Slider, Space, Span, StatusLine, Switch, Tab, TabBar, TextField, TextInput, Toast, ToastKind,
     ToastLayer, Tooltip, TreeChildren, TreeNode, TreeSelectionMode, TreeView, WindowButtons,
     WindowsWindowButtons, default_button_layout,
     feedback::{Badge, Callout, Severity},
@@ -1680,7 +1680,7 @@ fn list_items_and_tree_view_rows_keep_pairs_selection_shape_and_two_stroke_focus
                 .borrow()
                 .as_ref()
                 .unwrap()
-                .update(cx, |tv, cx| tv.set_active(&1, cx));
+                .update(cx, |tv, cx| tv.set_active(&1, Reveal::Nearest, cx));
         });
         let tree_focused_rest = harness.focus_via_keyboard(&tree_focus);
         assert_two_stroke_focus_ring(

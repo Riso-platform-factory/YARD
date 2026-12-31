@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
 #[path = "virtual_list_interaction.rs"]
-mod input;
+pub(super) mod input;
 #[path = "tree_view.rs"]
 mod model;
 #[path = "virtual_list.rs"]
-mod visual_support;
+pub(super) mod visual_support;
 
 use gpui::{
     App, AppContext, Focusable, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,

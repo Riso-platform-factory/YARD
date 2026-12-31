@@ -21,9 +21,9 @@ use gpui::{
 use ui::{FluentBuilder, WithScrollbar};
 
 use crate::{
-    Icon, IconName, IconSize, Label, Menu, ScrollAxes, Space, TextColor, color, h_flex,
+    Icon, IconName, IconSize, Label, Menu, Reveal, ScrollAxes, Space, TextColor, color, h_flex,
     menu::{AccessibleContextMenu, attach_context_menu},
-    scroll::{scroll_wheel_step, scrollbars},
+    scroll::{UniformAnchor, scroll_wheel_step, scrollbars},
     theming::OpenContextMenu,
     v_flex,
 };
@@ -367,7 +367,7 @@ pub struct DataTable<Row, RowId> {
     focus_subscription: Option<Subscription>,
     #[cfg(any(debug_assertions, feature = "test-support"))]
     rendered_active_descendant: Cell<Option<(Option<usize>, usize)>>,
-    reveal_column: bool,
+    reveal: Reveal,
     selected_rows: HashSet<RowId>,
     widths: HashMap<SharedString, f32>,
     schema_revision: usize,
@@ -417,7 +417,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             focus_subscription: None,
             #[cfg(any(debug_assertions, feature = "test-support"))]
             rendered_active_descendant: Cell::new(None),
-            reveal_column: false,
+            reveal: Reveal::Keep,
             selected_rows: HashSet::new(),
             widths: HashMap::new(),
             schema_revision: 0,
@@ -511,6 +511,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     fn replace_rows(&mut self, rows: Vec<Row>, row_ids: Vec<RowId>, cx: &mut Context<Self>) {
+        let anchor = UniformAnchor::capture(&self.vertical_scroll, |index| {
+            self.row_id_at(index).cloned()
+        });
         let old_position = self.active_row_index();
         let row_indices = index_ids(&row_ids);
         // Retain GPUI element identity for surviving rows, even if the snapshot reorders them.
@@ -529,15 +532,6 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                 })
             })
             .collect();
-        {
-            let mut scroll = self.vertical_scroll.0.borrow_mut();
-            if rows.is_empty() {
-                scroll.base_handle.set_offset(Default::default());
-                scroll.deferred_scroll_to_item = None;
-            } else if let Some(request) = &mut scroll.deferred_scroll_to_item {
-                request.item_index = request.item_index.min(rows.len() - 1);
-            }
-        }
         self.rows = rows;
         self.row_ids = row_ids;
         self.row_indices = row_indices;
@@ -555,6 +549,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             self.sort = None;
         }
         self.apply_sort();
+        anchor.restore(&self.vertical_scroll, self.rows.len(), |id| {
+            self.display_index(&id)
+        });
 
         let row = self.active_cell.0.as_ref().and_then(|id| {
             self.display_index(id).or_else(|| {
@@ -568,7 +565,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             || old_position != row
             || self.active_cell.0.as_ref() != row.and_then(|index| self.row_id_at(index))
         {
-            self.set_active(row, column.unwrap_or(0), cx);
+            self.set_active(row, column.unwrap_or(0), Reveal::Keep, cx);
         }
         if self
             .selection_anchor
@@ -615,24 +612,37 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             .then(|| (self.active_row_index(), self.active_column_index()))
     }
 
-    fn set_active(&mut self, row: Option<usize>, column: usize, cx: &mut Context<Self>) {
+    fn set_active(
+        &mut self,
+        row: Option<usize>,
+        column: usize,
+        reveal: Reveal,
+        cx: &mut Context<Self>,
+    ) {
         let next = (
             row.and_then(|index| self.row_id_at(index).cloned()),
             self.column_ids[column].clone(),
         );
-        if self.active_cell != next {
+        let changed = self.active_cell != next;
+        if changed {
             self.active_cell = next;
             tracing::trace!(row, column, "table active cell moved");
         }
-        self.reveal_active(cx);
+        if reveal == Reveal::Nearest {
+            self.reveal_active(cx);
+        } else if changed {
+            cx.notify();
+        }
     }
 
     fn reveal_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.active_row_index() {
+        self.reveal = Reveal::Nearest;
+        let index = self.active_row_index();
+        tracing::trace!(index, column = self.active_column_index(), reveal = ?Reveal::Nearest, "table reveal requested");
+        if let Some(index) = index {
             self.vertical_scroll
                 .scroll_to_item(index, ScrollStrategy::Nearest);
         }
-        self.reveal_column = true;
         cx.notify();
     }
 
@@ -666,7 +676,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             .and_then(|id| self.display_index(id))
             .or_else(|| self.active_row_index())
             .unwrap_or(row);
-        self.set_active(Some(row), column, cx);
+        self.set_active(Some(row), column, Reveal::Nearest, cx);
         let id = self.row_id_at(row).expect("valid table row").clone();
         let gesture = match self.selection_mode {
             SelectionMode::Single => Replace,
@@ -768,7 +778,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     fn open_copy_menu(&self, via: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let row_height = Space::S24.px(window, cx);
         let widths = self.column_widths(window, cx);
+        let index = self.active_row_index();
         let column = self.active_column_index();
+        tracing::trace!(index, column, reveal = ?Reveal::Nearest, "table reveal requested");
         let start: Pixels = widths[..column].iter().copied().sum();
         let width = widths[column];
         let viewport = self.horizontal_scroll.bounds();
@@ -780,8 +792,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             width,
         );
         let x = viewport.left() + start + self.horizontal_scroll.offset().x;
-        let y = self.active_row_index().map_or(viewport.top(), |row| {
-            let state = self.vertical_scroll.0.borrow();
+        let y = index.map_or(viewport.top(), |row| {
+            let mut state = self.vertical_scroll.0.borrow_mut();
+            state.deferred_scroll_to_item = None;
             let scroll = &state.base_handle;
             let offset = scroll.offset();
             let row_start = row_height * row;
@@ -849,7 +862,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         {
             self.select_at(row, column, TableSelectionGesture::Extend, cx);
         } else {
-            self.set_active(row, column, cx);
+            self.set_active(row, column, Reveal::Nearest, cx);
         }
     }
 
@@ -969,8 +982,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             && let Some(index) = self.column_index(id)
         {
             self.focus.focus(window, cx);
-            self.set_active(None, index, cx);
-            self.cycle_sort(id, cx);
+            if self.columns[index].comparator.is_some() {
+                self.set_active(None, index, Reveal::Keep, cx);
+                self.cycle_sort(id, cx);
+            } else {
+                self.set_active(None, index, Reveal::Nearest, cx);
+            }
         }
     }
 
@@ -1477,7 +1494,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                             let column = table.column_index(&menu_column_id)?;
                                             table.focus.focus(window, cx);
                                             if table.selected_rows.contains(&menu_row_id) {
-                                                table.set_active(Some(row), column, cx);
+                                                table.set_active(
+                                                    Some(row),
+                                                    column,
+                                                    Reveal::Nearest,
+                                                    cx,
+                                                );
                                             } else {
                                                 table.select_at(
                                                     row,
@@ -1536,7 +1558,8 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
         }
         let row_height = Space::S24.px(window, cx);
         let widths = self.column_widths(window, cx);
-        let column_to_reveal = std::mem::take(&mut self.reveal_column).then(|| {
+        let reveal = std::mem::replace(&mut self.reveal, Reveal::Keep);
+        let column_to_reveal = (reveal == Reveal::Nearest).then(|| {
             let column = self.active_column_index();
             let start: Pixels = widths[..column].iter().copied().sum();
             (start, widths[column])

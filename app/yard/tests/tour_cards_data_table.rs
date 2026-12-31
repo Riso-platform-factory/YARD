@@ -362,3 +362,12 @@ fn unknown_data_table_tour_case_warns_and_draws_nothing() {
         );
     });
 }
+
+#[test]
+fn wide_tour_has_insert_row_at_top_button_and_status_line() {
+    let _lock = lock_tests();
+    let tour = open(Some("wide"));
+    let mut visual = tour.visual();
+    bounds(&mut visual, "data-table-tour-insert-top");
+    bounds(&mut visual, TOUR.status_selector(0));
+}

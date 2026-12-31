@@ -18,7 +18,8 @@ use std::{
     rc::Rc,
 };
 use yard_ui::{
-    Button, Label, RadioGroup, Space, VirtualList, VirtualListEvent, VirtualListRow, h_flex, v_flex,
+    Button, Label, RadioGroup, Reveal, Space, VirtualList, VirtualListEvent, VirtualListRow,
+    h_flex, v_flex,
 };
 
 gpui::actions!(
@@ -879,7 +880,9 @@ fn row_button_removing_own_row_and_focusing_external_dialog_keeps_external_focus
 
         // 2. Enter key: focus row id=2's Open dialog button via Tab, then press Enter.
         focus_list(&mut visual, &list);
-        visual.update(|_, cx| list.update(cx, |list, cx| list.set_active(Some(1), cx)));
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| list.set_active(Some(1), Reveal::Nearest, cx))
+        });
         draw(&mut visual);
         press_key(&mut visual, "tab");
         assert!(
@@ -903,7 +906,9 @@ fn row_button_removing_own_row_and_focusing_external_dialog_keeps_external_focus
         // 3. Plain case: removing the row of a focused control without moving focus elsewhere
         //    still returns focus to the list.
         focus_list(&mut visual, &list);
-        visual.update(|_, cx| list.update(cx, |list, cx| list.set_active(Some(1), cx)));
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| list.set_active(Some(1), Reveal::Nearest, cx))
+        });
         draw(&mut visual);
         press_key(&mut visual, "tab");
         press_key(&mut visual, "tab");

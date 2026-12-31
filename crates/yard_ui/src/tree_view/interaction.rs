@@ -1,6 +1,6 @@
 use super::{RowKind, TreeView, VisibleRow};
 use crate::{
-    Space,
+    Reveal, Space,
     theming::tree_view_keys::{
         ActivateTreeNode, KEY_CONTEXT, MoveTreeCursor, Movement, ResetTreeSearch,
         SelectAllTreeNodes, SelectTreeNode,
@@ -137,10 +137,10 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         self.selection.active.as_ref().and_then(ActiveRow::node_id)
     }
 
-    /// Makes a visible node active and reveals it, keeping the current selection.
-    pub fn set_active(&mut self, id: &Id, cx: &mut Context<Self>) {
+    /// Makes a visible node active, keeping the current selection.
+    pub fn set_active(&mut self, id: &Id, reveal: Reveal, cx: &mut Context<Self>) {
         if let Some(&index) = self.visible_indices.get(id) {
-            self.move_to(index, false, cx);
+            self.move_to(index, false, reveal, cx);
         }
     }
 
@@ -165,20 +165,30 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         }
     }
 
-    fn set_active_row(&mut self, active: Option<ActiveRow<Id>>, cx: &mut Context<Self>) {
-        if self.selection.active == active {
-            return;
+    fn set_active_row(
+        &mut self,
+        active: Option<ActiveRow<Id>>,
+        reveal: Reveal,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.active != active {
+            let id = active.as_ref().and_then(ActiveRow::node_id);
+            if self.active_id() != id {
+                tracing::trace!("tree active changed");
+                cx.emit(TreeViewEvent::ActiveChanged { id: id.cloned() });
+            }
+            self.selection.active = active;
+            cx.notify();
         }
-        let id = active.as_ref().and_then(ActiveRow::node_id);
-        if self.active_id() != id {
-            tracing::trace!("tree active changed");
-            cx.emit(TreeViewEvent::ActiveChanged { id: id.cloned() });
+        if reveal == Reveal::Nearest
+            && let Some(index) = self.active_index()
+        {
+            tracing::trace!(index, ?reveal, "tree reveal requested");
+            self.scroll_to_row(index, cx);
         }
-        self.selection.active = active;
-        cx.notify();
     }
 
-    fn move_to(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
+    fn move_to(&mut self, index: usize, extend: bool, reveal: Reveal, cx: &mut Context<Self>) {
         let Some(active) = self.visible[index].active_row() else {
             return;
         };
@@ -186,10 +196,9 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             && self.selection.mode == TreeSelectionMode::Multiple
             && let ActiveRow::Node(id) = active
         {
-            self.select_node(id, Gesture::Extend, cx);
+            self.select_node(id, Gesture::Extend, reveal, cx);
         } else {
-            self.set_active_row(Some(active), cx);
-            self.scroll_to_row(index, cx);
+            self.set_active_row(Some(active), reveal, cx);
         }
     }
 
@@ -197,6 +206,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         &mut self,
         fallback: Option<&Id>,
         previous_index: Option<usize>,
+        reveal: Reveal,
         cx: &mut Context<Self>,
     ) {
         if self.selection.active.is_some() && self.active_index().is_none() {
@@ -210,17 +220,12 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                         .rev()
                         .find_map(VisibleRow::node_id)
                 });
-            self.set_active_row(nearest.cloned().map(ActiveRow::Node), cx);
+            self.set_active_row(nearest.cloned().map(ActiveRow::Node), reveal, cx);
         } else if self.selection.active.is_none()
             && self.focused
             && let Some(id) = self.visible_id_at(0).cloned()
         {
-            self.set_active_row(Some(ActiveRow::Node(id)), cx);
-        }
-        if let Some(index) = self.active_index()
-            && Some(index) != previous_index
-        {
-            self.scroll_to_row(index, cx);
+            self.set_active_row(Some(ActiveRow::Node(id)), Reveal::Keep, cx);
         }
         if self
             .selection
@@ -239,7 +244,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         }
     }
 
-    fn select_node(&mut self, id: Id, gesture: Gesture, cx: &mut Context<Self>) {
+    fn select_node(&mut self, id: Id, gesture: Gesture, reveal: Reveal, cx: &mut Context<Self>) {
         let index = self.visible_indices[&id];
         let anchor = self
             .selection
@@ -253,8 +258,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                     .map(|row| self.visible_indices[row.owner()])
             })
             .unwrap_or(index);
-        self.set_active_row(Some(ActiveRow::Node(id.clone())), cx);
-        self.scroll_to_row(index, cx);
+        self.set_active_row(Some(ActiveRow::Node(id.clone())), reveal, cx);
         let gesture = match self.selection.mode {
             TreeSelectionMode::None => return,
             TreeSelectionMode::Single => Gesture::Replace,
@@ -328,7 +332,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         } else {
             Gesture::Replace
         };
-        self.select_node(id.clone(), gesture, cx);
+        self.select_node(id.clone(), gesture, Reveal::Nearest, cx);
         if event.click_count() == 2 {
             if self.locations[id].is_branch {
                 self.toggle_expanded(id, cx);
@@ -345,20 +349,22 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         tracing::debug!("tree node activated");
     }
 
+    fn ensure_keyboard_active(&mut self, cx: &mut Context<Self>) {
+        // Programmatic focus can precede the first keyboard input.
+        if self.selection.active.is_none() && !self.visible.is_empty() {
+            self.move_to(0, false, Reveal::Nearest, cx);
+        }
+    }
+
     fn move_cursor(&mut self, action: &MoveTreeCursor, window: &Window, cx: &mut Context<Self>) {
         self.reset_search();
         let Some(last) = self.visible.len().checked_sub(1) else {
             return;
         };
-        let Some(index) = self.active_index() else {
-            let target = if action.movement == Movement::Last {
-                self.last_node_index()
-            } else {
-                0
-            };
-            self.move_to(target, action.extend, cx);
-            return;
-        };
+        self.ensure_keyboard_active(cx);
+        let index = self
+            .active_index()
+            .expect("a nonempty tree has an active row");
         let id = self.visible[index].id.clone();
         let can_move_to = |index: usize| match self.visible[index].kind {
             RowKind::Node => true,
@@ -409,7 +415,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             Movement::Right => None,
         };
         if let Some(target) = target {
-            self.move_to(target, action.extend, cx);
+            self.move_to(target, action.extend, Reveal::Nearest, cx);
         }
     }
 
@@ -442,7 +448,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             for id in closed {
                 self.expand_branch(&id, cx);
             }
-            self.rebuild_visible(None, cx);
+            self.rebuild_visible(None, Reveal::Keep, cx);
         }
         tracing::debug!("sibling nodes expanded");
     }
@@ -475,6 +481,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             return;
         };
         cx.stop_propagation();
+        self.ensure_keyboard_active(cx);
         if text == "*" {
             self.reset_search();
             self.expand_siblings(cx);
@@ -503,7 +510,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         });
         if let Some(index) = matching {
             tracing::trace!("tree type-to-find matched");
-            self.move_to(index, false, cx);
+            self.move_to(index, false, Reveal::Nearest, cx);
         }
     }
 
@@ -517,12 +524,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             self.focus_subscriptions = Some([
                 cx.on_focus(&self.focus, window, |tree, window, cx| {
                     tree.focused = true;
-                    if tree.selection.active.is_none() && !tree.visible.is_empty() {
-                        tree.move_to(0, false, cx);
-                    } else if window.last_input_was_keyboard()
-                        && let Some(index) = tree.active_index()
-                    {
-                        tree.scroll_to_row(index, cx);
+                    if window.last_input_was_keyboard() && !tree.visible.is_empty() {
+                        tree.move_to(tree.active_index().unwrap_or(0), false, Reveal::Nearest, cx);
                     }
                     cx.notify();
                 }),
@@ -541,6 +544,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             }))
             .on_action(cx.listener(|tree, _: &ActivateTreeNode, _, cx| {
                 cx.stop_propagation();
+                tree.ensure_keyboard_active(cx);
                 if let Some(active) = tree.selection.active.clone() {
                     match active {
                         ActiveRow::Node(id) => tree.activate_node(&id, "key", cx),
@@ -550,9 +554,12 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             }))
             .on_action(cx.listener(|tree, _: &SelectTreeNode, _, cx| {
                 cx.stop_propagation();
+                tree.ensure_keyboard_active(cx);
                 if let Some(active) = tree.selection.active.clone() {
                     match active {
-                        ActiveRow::Node(id) => tree.select_node(id, Gesture::Toggle, cx),
+                        ActiveRow::Node(id) => {
+                            tree.select_node(id, Gesture::Toggle, Reveal::Nearest, cx)
+                        }
                         ActiveRow::Retry(id) => tree.reload_children(&id, cx),
                     }
                 }

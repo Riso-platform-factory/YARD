@@ -14,6 +14,65 @@ use ui::{ScrollableHandle, Scrollbars, WithScrollbar};
 
 type Rows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
 
+/// How a change to the active row affects the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    /// Leave the viewport where it is.
+    Keep,
+    /// Scroll just enough to show the row, aligning oversized rows at the top.
+    Nearest,
+}
+
+pub(crate) struct UniformAnchor<Id> {
+    id: Option<Id>,
+    inset: Pixels,
+}
+
+impl<Id> UniformAnchor<Id> {
+    pub fn capture(
+        scroll: &UniformListScrollHandle,
+        id_at: impl FnOnce(usize) -> Option<Id>,
+    ) -> Self {
+        let (index, inset) = scroll.0.borrow().base_handle.logical_scroll_top();
+        Self {
+            id: id_at(index),
+            inset,
+        }
+    }
+
+    pub fn restore(
+        self,
+        scroll: &UniformListScrollHandle,
+        count: usize,
+        index_of: impl FnOnce(Id) -> Option<usize>,
+    ) {
+        let mut state = scroll.0.borrow_mut();
+        if count == 0 {
+            state.deferred_scroll_to_item = None;
+            state.base_handle.set_offset(Point::default());
+            return;
+        }
+        // TODO(list-pending-reveal): a reveal queued before a reordering snapshot keeps its raw index. Resolve it by the active row's id.
+        // https://github.com/Riso-platform-factory/YARD/issues/237
+        if let Some(request) = &mut state.deferred_scroll_to_item {
+            request.item_index = request.item_index.min(count - 1);
+        }
+        let handle = &state.base_handle;
+        let Some(row) = handle.bounds_for_item(0) else {
+            return;
+        };
+        let height = row.size.height;
+        let mut offset = handle.offset();
+        let y = self
+            .id
+            .and_then(index_of)
+            .map_or(offset.y, |index| self.inset - height * index);
+        let max = (height * count - handle.bounds().size.height).max(Pixels::ZERO);
+        offset.y = y.clamp(-max, Pixels::ZERO);
+        handle.set_offset(offset);
+    }
+}
+
 /// The axes enabled in a scroll area.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollAxes {

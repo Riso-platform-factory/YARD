@@ -17,7 +17,7 @@ use std::{
     rc::Rc,
 };
 use yard_ui::{
-    Label, VirtualList, VirtualListEvent, VirtualListItemContext, VirtualListRow, v_flex,
+    Label, Reveal, VirtualList, VirtualListEvent, VirtualListItemContext, VirtualListRow, v_flex,
 };
 
 gpui::actions!(virtual_list_test, [NextStop, PreviousStop]);
@@ -611,7 +611,9 @@ fn reveal_brings_far_unmeasured_and_oversized_rows_into_view_in_same_frame(
 
         // Jump to unmeasured row 50,000 via set_active and draw a SINGLE frame.
         visual.update(|_, cx| {
-            list.update(cx, |list, cx| list.set_active(Some(50_000), cx));
+            list.update(cx, |list, cx| {
+                list.set_active(Some(50_000), Reveal::Nearest, cx)
+            });
         });
         draw_once(&mut visual);
         let row_mid = bounds(&mut visual, "ROW/50000");
@@ -649,9 +651,9 @@ fn reveal_brings_far_unmeasured_and_oversized_rows_into_view_in_same_frame(
         let area = bounds(&mut visual, "LIST");
 
         visual.update(|_, cx| {
-            fixture
-                .list
-                .update(cx, |list, cx| list.set_active(Some(10), cx));
+            fixture.list.update(cx, |list, cx| {
+                list.set_active(Some(10), Reveal::Nearest, cx)
+            });
         });
         draw_once(&mut visual);
         let tall = bounds(&mut visual, "ROW/10");
@@ -682,7 +684,7 @@ fn reveal_brings_far_unmeasured_and_oversized_rows_into_view_in_same_frame(
         visual.update(|_, cx| {
             fixture
                 .list
-                .update(cx, |list, cx| list.set_active(Some(9), cx));
+                .update(cx, |list, cx| list.set_active(Some(9), Reveal::Nearest, cx));
         });
         draw(&mut visual);
         press_key_once(&mut visual, "down");
@@ -719,7 +721,7 @@ fn active_row_survives_removals_shifts_reset_and_empty_keeping_focus(cx: &mut Te
     host.visual.update(|_, cx| {
         fixture
             .list
-            .update(cx, |list, cx| list.set_active(Some(5), cx));
+            .update(cx, |list, cx| list.set_active(Some(5), Reveal::Nearest, cx));
     });
     draw(&mut host.visual);
     assert_eq!(
@@ -776,9 +778,9 @@ fn active_row_survives_removals_shifts_reset_and_empty_keeping_focus(cx: &mut Te
     // Removing the last row while it is active activates the new last row.
     let last = fixture.heights.borrow().len() - 1;
     host.visual.update(|_, cx| {
-        fixture
-            .list
-            .update(cx, |list, cx| list.set_active(Some(last), cx));
+        fixture.list.update(cx, |list, cx| {
+            list.set_active(Some(last), Reveal::Nearest, cx)
+        });
     });
     draw(&mut host.visual);
     assert_eq!(
@@ -813,9 +815,9 @@ fn active_row_survives_removals_shifts_reset_and_empty_keeping_focus(cx: &mut Te
 
     // set_active beyond end clamps to last row.
     host.visual.update(|_, cx| {
-        fixture
-            .list
-            .update(cx, |list, cx| list.set_active(Some(99), cx));
+        fixture.list.update(cx, |list, cx| {
+            list.set_active(Some(99), Reveal::Nearest, cx)
+        });
     });
     draw(&mut host.visual);
     assert_eq!(
@@ -1143,7 +1145,7 @@ fn first_after_prepends(cx: &mut TestAppContext, prepends: usize, keep_bottom: b
     visual.update(|_, cx| {
         fixture.list.update(cx, |list, cx| {
             list.set_keep_at_bottom(keep_bottom, cx);
-            list.set_active(Some(usize::MAX), cx);
+            list.set_active(Some(usize::MAX), Reveal::Nearest, cx);
         });
     });
     draw(&mut visual);
@@ -1181,7 +1183,7 @@ fn first_after_prepends(cx: &mut TestAppContext, prepends: usize, keep_bottom: b
     visual.update(|_, cx| {
         fixture
             .list
-            .update(cx, |list, cx| list.set_active(Some(0), cx));
+            .update(cx, |list, cx| list.set_active(Some(0), Reveal::Nearest, cx));
     });
     draw(&mut visual);
     assert_eq!(

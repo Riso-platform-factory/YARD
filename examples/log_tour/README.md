@@ -14,6 +14,7 @@ The case is chosen with the environment variable `LOG_TOUR`. An unknown case log
 | `LOG_TOUR=panic cargo run dev` | A panic on the main thread: every open group and the phase fail (✗), and `run-end` is written before the process aborts. |
 | `LOG_TOUR=panic-thread cargo run dev` | A panic on a background thread: its group fails (✗), and the app keeps running. |
 | `LOG_TOUR=interrupt cargo run dev` | The process exits while groups are open: they end as interrupted (⊘), then `run-end`. |
+| `LOG_TOUR=hangs cargo run dev` | A card with **Block the UI for 6 seconds** and **Copy Frame Timing**. Blocking freezes the window for 6 seconds (the debug build's hang threshold is 5 seconds), then the status says the UI has resumed, and `yard.log` has one `WARN` `hang trigger=threshold … stall_ms=6…` whose contributors include a `log_tour/src/…` location. **Copy Frame Timing** puts the report on the clipboard and shows a toast. At quit `yard.log` has the `hang summary` line. No absolute path appears. |
 
 The log filter is a parameter of the app, not of the extension:
 

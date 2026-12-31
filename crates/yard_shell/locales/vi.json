@@ -1,6 +1,8 @@
 {
   "system_info.copy": "Sao chép thông tin hệ thống",
   "system_info.copied": "Đã sao chép thông tin hệ thống",
+  "frame_timing.copy": "Sao chép thời gian khung hình",
+  "frame_timing.copied": "Đã sao chép thời gian khung hình",
   "recent.open": "Mở gần đây…",
   "recent.title": "Tài liệu gần đây",
   "recent.clear": "Xóa danh sách tài liệu gần đây",

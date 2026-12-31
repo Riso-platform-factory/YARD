@@ -5,11 +5,18 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+default = ["dev"]
+dev = ["yard_i18n/dev", "yard_shell/dev", "yard_ui/dev"]
+
 [dependencies]
 gpui.workspace = true
 log.workspace = true
 tracing.workspace = true
 tempfile.workspace = true
+yard_i18n = { workspace = true, default-features = false }
+yard_shell = { workspace = true, default-features = false }
+yard_ui = { workspace = true, default-features = false }
 
 [lints]
 workspace = true

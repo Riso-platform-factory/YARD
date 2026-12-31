@@ -484,7 +484,7 @@ static TOURS: &[Tour] = &[
         group: "system",
         variable: "LOG_TOUR",
         kind: TourKind::OwnWindow,
-        cases: &["levels", "panic", "panic-thread", "interrupt"],
+        cases: &["levels", "panic", "panic-thread", "interrupt", "hangs"],
         init: init_log_tour,
     },
     Tour {
@@ -843,7 +843,7 @@ fn init_lifecycle_tour(cx: &mut App, ext: &Extension) {
 fn init_log_tour(cx: &mut App, ext: &Extension) {
     remember(cx, "log_tour", ext);
     if std::env::var_os("LOG_TOUR").is_some() {
-        log_tour::init(cx);
+        log_tour::init(cx, ext);
     } else {
         crate::dev::tour_list::register_run_page(cx, ext, "log_tour");
     }

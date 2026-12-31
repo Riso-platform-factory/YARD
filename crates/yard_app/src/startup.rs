@@ -365,6 +365,7 @@ fn run_application(
             &open_urls,
             Backends::default(),
         );
+        yard_log::start_hang_monitor(cx);
         #[cfg(target_os = "macos")]
         // GPUI's default callback dispatches through the active handle even
         // if that handle has already closed.

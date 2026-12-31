@@ -28,7 +28,7 @@ dev = [
 
 [dependencies]
 yard_migrate.workspace = true
-gpui.workspace = true
+gpui = { workspace = true, features = ["profiler"] }
 yard_data = { workspace = true, default-features = false }
 yard_http = { workspace = true, default-features = false }
 yard_i18n = { workspace = true, default-features = false }

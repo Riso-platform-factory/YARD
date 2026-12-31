@@ -130,6 +130,7 @@
   "case.log_tour.panic": "A main-thread panic fails all open groups and the phase; run-end is written before the process aborts.",
   "case.log_tour.panic-thread": "A background-thread panic fails its group while the application keeps running.",
   "case.log_tour.interrupt": "The process exits with groups open; they end as interrupted, followed by run-end.",
+  "case.log_tour.hangs": "Block the UI for six seconds, check the local log for a hang warning and copy the window’s frame timing.",
   "case.managed_config_tour.locked": "Theme and proxy are locked by policy; Settings shows Managed by your organization with no edit/reset control. Changing settings.json cannot override them.",
   "case.managed_config_tour.invalid": "Invalid ThemeMode and an unknown policy are refused; proxy and updates apply. A WARN logs counts without policy values or unknown names.",
   "case.managed_config_tour.updates": "Policy disables automatic updates: Settings marks the row managed and no update-check group starts.",

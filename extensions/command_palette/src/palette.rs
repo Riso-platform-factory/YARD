@@ -147,6 +147,7 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::NewWindow" => t(cx, "command_palette.action.new_window"),
         "yard::OpenRecent" => t(cx, "yard_shell.recent.open"),
         "yard::CopySystemInfo" => t(cx, "yard_shell.system_info.copy"),
+        "yard::CopyFrameTiming" => t(cx, "yard_shell.frame_timing.copy"),
         "yard::CloseWindow" => t(cx, "command_palette.action.close_window"),
         "yard::Minimize" => t(cx, "command_palette.action.minimize"),
         "yard::Zoom" => t(cx, "command_palette.action.zoom"),

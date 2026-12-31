@@ -1,10 +1,10 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "214d25306be60cd0",
+      "extensions/command_palette/src/palette.rs": "96ac2c45cbf8eda7",
       "extensions/command_palette/src/palette/matching.rs": "8ac258c89d72a0c0"
     },
-    "promoted": "2026-12-30"
+    "promoted": "2026-12-31"
   },
   "settings_editor/editor": {
     "files": {
@@ -30,7 +30,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "fe70d599d5d45e54",
+      "crates/yard_app/src/startup.rs": "6d7d05520c7ac2fa",
       "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
       "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
@@ -38,7 +38,7 @@
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
     },
-    "promoted": "2026-12-30"
+    "promoted": "2026-12-31"
   },
   "yard_app/window_creation": {
     "files": {
@@ -147,9 +147,10 @@
   },
   "yard_log/diagnostic_log": {
     "files": {
-      "crates/yard_log/src/diagnostic_log.rs": "dba22d1a1721bdc3"
+      "crates/yard_log/src/diagnostic_log.rs": "66f0c0565705a520",
+      "crates/yard_log/src/diagnostic_log/hangs.rs": "b75e114183ec9a17"
     },
-    "promoted": "2026-12-30"
+    "promoted": "2026-12-31"
   },
   "yard_log/lifecycle_trace": {
     "files": {
@@ -529,8 +530,9 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "d21fc3294df52294",
+      "crates/yard_shell/src/shell.rs": "6f86b26f09f1de5d",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
+      "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "75d33fb8c0fa1102",
       "crates/yard_shell/src/shell/pages.rs": "78f7f914b48526d3",
       "crates/yard_shell/src/shell/side_bars.rs": "ffb1994667b7047c",

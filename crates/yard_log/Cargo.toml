@@ -14,7 +14,7 @@ default = ["dev"]
 dev = ["yard_product/dev"]
 
 [dependencies]
-gpui.workspace = true
+gpui = { workspace = true, features = ["profiler"] }
 yard_product.workspace = true
 zlog.workspace = true
 log.workspace = true

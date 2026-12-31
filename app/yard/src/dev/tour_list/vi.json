@@ -130,6 +130,7 @@
   "case.log_tour.panic": "Panic luồng chính làm mọi nhóm đang mở và giai đoạn thất bại; run-end được ghi trước khi tiến trình hủy.",
   "case.log_tour.panic-thread": "Panic luồng nền làm nhóm của nó thất bại nhưng ứng dụng vẫn chạy.",
   "case.log_tour.interrupt": "Tiến trình thoát khi nhóm còn mở; chúng kết thúc ở trạng thái bị ngắt, sau đó là run-end.",
+  "case.log_tour.hangs": "Chặn giao diện trong sáu giây, kiểm tra cảnh báo treo trong nhật ký cục bộ và sao chép thời gian khung hình của cửa sổ.",
   "case.managed_config_tour.locked": "Giao diện và proxy bị khóa bởi chính sách; Cài đặt hiện Do tổ chức của bạn quản lý, không có sửa hay đặt lại. Sửa settings.json không ghi đè được.",
   "case.managed_config_tour.invalid": "ThemeMode sai và chính sách lạ bị từ chối; proxy và cập nhật được áp dụng. WARN ghi số lượng mà không lộ giá trị hay tên lạ.",
   "case.managed_config_tour.updates": "Chính sách tắt cập nhật tự động: Cài đặt đánh dấu hàng được quản lý và không có nhóm update-check bắt đầu.",

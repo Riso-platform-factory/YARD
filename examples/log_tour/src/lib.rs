@@ -11,8 +11,11 @@
 
 use gpui::AppContext;
 use tracing::Instrument;
+use yard_shell::Extension;
 
-pub fn init(cx: &mut gpui::App) {
+mod hangs;
+
+pub fn init(cx: &mut gpui::App, ext: &Extension) {
     let case = std::env::var("LOG_TOUR").unwrap_or_default();
     if case.is_empty() {
         return;
@@ -20,6 +23,9 @@ pub fn init(cx: &mut gpui::App) {
     let _group = tracing::info_span!("log-tour").entered();
     match case.as_str() {
         "levels" => {}
+        // TODO(tour-frame-budget): Checking a frame budget for heavy tours needs real windows on the runner.
+        // https://github.com/Riso-platform-factory/YARD/issues/236
+        "hangs" => return hangs::register(cx, ext),
         "panic" => {
             let _group = tracing::info_span!("panic-work").entered();
             panic!("tour panic: deliberate failure inside an open group");
@@ -38,7 +44,7 @@ pub fn init(cx: &mut gpui::App) {
         }
         _ => {
             log::warn!(
-                "unknown LOG_TOUR case {case:?}; known cases: levels, panic, panic-thread, interrupt"
+                "unknown LOG_TOUR case {case:?}; known cases: levels, panic, panic-thread, interrupt, hangs"
             );
             return;
         }

@@ -1,6 +1,8 @@
 {
   "system_info.copy": "Copy System Information",
   "system_info.copied": "System information copied",
+  "frame_timing.copy": "Copy Frame Timing",
+  "frame_timing.copied": "Frame timing copied",
   "recent.open": "Open Recent…",
   "recent.title": "Recent Documents",
   "recent.clear": "Clear Recent Documents",

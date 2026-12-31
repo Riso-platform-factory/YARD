@@ -21,6 +21,9 @@ use tracing_subscriber::{EnvFilter, prelude::*};
 use yard_product::Product;
 use zlog::filter::{EnabledStatus, ScopeMap};
 
+mod hangs;
+pub use hangs::{HANG_THRESHOLDS, HangKind, HangLog, short_source_location, start_hang_monitor};
+
 static RUN: OnceLock<(Product, SystemTime)> = OnceLock::new();
 static RUNNING_MARKER: Mutex<Option<PathBuf>> = Mutex::new(None);
 static DIAGNOSTIC_PATH: OnceLock<PathBuf> = OnceLock::new();

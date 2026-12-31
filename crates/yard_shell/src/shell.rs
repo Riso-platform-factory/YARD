@@ -14,6 +14,7 @@ mod debug;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 pub use debug::{debug_drop_target_searches, debug_main_landmark_label};
 
+mod frame_timing;
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
@@ -41,7 +42,8 @@ gpui::actions!(
         FocusPrevious,
         FocusToast,
         NewWindow,
-        CopySystemInfo
+        CopySystemInfo,
+        CopyFrameTiming
     ]
 );
 
@@ -9644,6 +9646,7 @@ impl Render for Shell {
             .on_action(|_: &CopySystemInfo, window, cx| {
                 system_info::copy(Some(window), cx);
             })
+            .on_action(|_: &CopyFrameTiming, window, cx| frame_timing::copy(window, cx))
             .when(side_bar_state(cx, SideBar::Left).is_some(), |root| {
                 root.on_action(|_: &ToggleLeftSideBar, window, cx| {
                     side_bars::toggle(cx, window, SideBar::Left)

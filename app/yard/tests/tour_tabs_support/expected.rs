@@ -271,7 +271,7 @@ pub const EXPECTED: &[Expected] = &[
         "system",
         true,
         "LOG_TOUR",
-        ["levels", "panic", "panic-thread", "interrupt"]
+        ["levels", "panic", "panic-thread", "interrupt", "hangs"]
     ),
     entry!(
         "managed_config_tour",

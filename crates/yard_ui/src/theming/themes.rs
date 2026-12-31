@@ -24,17 +24,32 @@ fn color(value: &Value) -> Option<Hsla> {
     Rgba::try_from(value.as_str()?).ok().map(Into::into)
 }
 
+pub(crate) fn prepare_colors(colors: &mut ThemeColorsRefinement, player: &PlayerColors) {
+    // These surfaces have no backing color to composite against.
+    for background in [
+        &mut colors.background,
+        &mut colors.surface_background,
+        &mut colors.elevated_surface_background,
+        &mut colors.panel_background,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        background.a = 1.;
+    }
+    derive_colors(colors, player);
+}
+
 /// Derive from named colors before filling in the appearance or base theme.
-pub(crate) fn derive_colors(colors: &mut ThemeColorsRefinement, player: &PlayerColors) {
+fn derive_colors(colors: &mut ThemeColorsRefinement, player: &PlayerColors) {
     theme::apply_theme_color_defaults(colors, player);
     colors.pane_group_border = colors.pane_group_border.or(colors.border);
     if let Some(panel) = colors.panel_background {
-        let opaque = Hsla { a: 1., ..panel };
-        colors.panel_overlay_background.get_or_insert(opaque);
+        colors.panel_overlay_background.get_or_insert(panel);
         if let Some(hover) = colors.element_hover {
             colors
                 .panel_overlay_hover
-                .get_or_insert_with(|| opaque.blend(hover));
+                .get_or_insert_with(|| panel.blend(hover));
         }
     }
 }
@@ -90,7 +105,7 @@ fn theme(content: &Value, file: &Path, warnings: &mut Warnings) -> Option<Theme>
 
     let mut colors_refinement: ThemeColorsRefinement =
         serde_json::from_value(Value::Object(colors)).ok()?;
-    derive_colors(&mut colors_refinement, &player);
+    prepare_colors(&mut colors_refinement, &player);
     let mut theme_colors = if light {
         ThemeColors::light()
     } else {

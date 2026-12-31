@@ -132,13 +132,13 @@ impl WorkbenchTheme {
                 (mapping.set)(&mut colors, color);
             }
         }
-        crate::theming::themes::derive_colors(&mut colors, &theme.styles.player);
+        crate::theming::themes::prepare_colors(&mut colors, &theme.styles.player);
         theme.styles.colors.refine(&colors);
         // Panel overlays use list hover. Tint controls only after that derivation
         // and after missing surface and text colors have come from the base.
         if let Some(fill) = colors.element_background {
             let palette = &mut theme.styles.colors;
-            let fill = palette.surface_background.alpha(1.).blend(fill);
+            let fill = palette.surface_background.blend(fill);
             palette.element_background = fill;
             palette.element_hover = fill.blend(palette.text.alpha(0.04));
             palette.element_active = fill.blend(palette.text.alpha(0.08));

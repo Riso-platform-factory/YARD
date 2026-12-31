@@ -173,8 +173,8 @@ fn a_zed_theme_derives_the_colors_it_does_not_name(cx: &mut TestAppContext) {
         );
         assert_color(
             translucent.styles.colors.panel_background,
-            0x30405080,
-            "the panel keeps its alpha",
+            0x304050ff,
+            "the panel is opaque",
         );
     });
 }

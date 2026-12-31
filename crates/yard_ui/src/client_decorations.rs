@@ -25,13 +25,11 @@ impl Global for ShownResizeEdge {}
 /// window show what is behind it: GPUI does the same for every
 /// client-decorated window on Wayland, and Zed asks it for its own
 /// client-decorated windows. Elsewhere it stays opaque.
-pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
-    match cx.theme().window_background_appearance() {
-        WindowBackgroundAppearance::Opaque if Platform::CURRENT == Platform::Linux => {
-            WindowBackgroundAppearance::Transparent
-        }
-        appearance if Platform::CURRENT == Platform::Linux => appearance,
-        _ => WindowBackgroundAppearance::Opaque,
+pub fn window_background(_: &App) -> WindowBackgroundAppearance {
+    if Platform::CURRENT == Platform::Linux {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
     }
 }
 

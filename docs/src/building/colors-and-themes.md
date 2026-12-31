@@ -42,8 +42,10 @@ fn init(cx: &mut App, ext: &Extension) {
 - Users can also drop theme files in their themes folder; they reload live. For the same name, a user file wins over an extension's theme, which wins over a built-in one.
 - `yard_ui::theme_list(cx)` lists the themes, `choose_theme(cx, name)` selects one (and switches light or dark mode if needed), and `active_theme(cx)` names the one in use. Users pick themes in the theme picker and the settings editor.
 
+- Controls are drawn in `element_background` under the normal `text` color, so give that key a neutral fill, not an accent. A VS Code theme sets it with `checkbox.background` or `input.background`; its `button.*` colors are not used.
+- `background`, `surface_background`, `elevated_surface_background` and `panel_background` of a theme are always opaque: an alpha is dropped, not blended. Give the color you want to see.
 - Text with no color of its own is drawn in the theme's `text` color; set a color only for a reason.
-- A theme need not name every color. A missing one is derived from the theme's own colors where YARD draws it: `pane_group_border` from `border`, `panel_overlay_background` from `panel_background` made opaque, `panel_overlay_hover` from `panel_background` made opaque with `element_hover` over it (only when the theme names both; otherwise the default), and `element_selection_background` from the first player's selection. Any other missing color takes the light or dark default. The theme's `accents` array sets its accent colors; an invalid accent is skipped with a `WARN`, and a theme without `accents` keeps the default ones.
+- A theme need not name every color. A missing one is derived from the theme's own colors where YARD draws it: `pane_group_border` from `border`, `panel_overlay_background` from `panel_background`, `panel_overlay_hover` from `panel_background` with `element_hover` over it (only when the theme names both; otherwise the default), and `element_selection_background` from the first player's selection. Any other missing color takes the light or dark default. The theme's `accents` array sets its accent colors; an invalid accent is skipped with a `WARN`, and a theme without `accents` keeps the default ones.
 
 ## Logging
 

@@ -139,6 +139,8 @@ name.update(cx, |field, cx| field.set_error(Some("Required".into()), cx));
     - An IME preedit may exceed the limit while composing; the commit is cut to fit.
     - `set_text` is not cut: the caller's value is kept as given.
     - Fitting a long paste costs time in proportion to the paste, not to the paste times the value.
+  - **One rule for every text that enters,** the one of [`TextArea`](./text-area.md#the-component): a line break of any kind (`CRLF`, `CR`, `LF`, `NEL`, `LS`, `PS`, `VT`, `FF`) and a tab each become one space, and other control characters and `U+FEFF` are removed. `max_length` counts what is left.
+  - **The pointer, the composition's range, and the selection without focus** work as in [`TextArea`](./text-area.md): a drag ends when the button is no longer held, and an unfocused selection has half its opacity.
   - **Changing a mode while composing:** turning on `disabled`, `read_only`, or `masked` during a composition cancels it and restores the text from before it.
 - **Password fields:**
   - the node's role is `Role::PasswordInput`;

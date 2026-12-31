@@ -13,9 +13,10 @@ use crate::text_input::{
         Deletion,
         Direction::{Backward, Forward},
         Edit, Editing, HistoryLimit,
+        LineMode::MultiLine,
     },
     history_actions::{Redo, Undo},
-    track_text_history_target,
+    selection_color, selection_has_focus, track_text_history_target,
 };
 use element::{Frame, TextAreaElement};
 use gpui::{
@@ -201,49 +202,6 @@ pub fn bind_text_area_keys(cx: &mut App) {
         count = bound.iter().filter(|bound| **bound).count(),
         "text area keys bound"
     );
-}
-
-/// One rule for every way text enters: `CRLF`, `CR`, `NEL`, `LS`, and `PS`
-/// become `LF`, and a tab becomes four spaces.
-fn normalize(text: &str) -> String {
-    normalize_mapped(text, None).0
-}
-
-/// [`normalize`], also mapping a UTF-16 range of `text` to a byte range of
-/// the result. A position inside a `CRLF` pair lands after its `LF`.
-fn normalize_mapped(text: &str, range_utf16: Option<Range<usize>>) -> (String, Range<usize>) {
-    let mut normalized = String::with_capacity(text.len());
-    let mut utf16 = 0;
-    let (mut start, mut end) = (None, None);
-    let mut chars = text.chars().peekable();
-    loop {
-        if let Some(range) = &range_utf16 {
-            if start.is_none() && utf16 >= range.start {
-                start = Some(normalized.len());
-            }
-            if end.is_none() && utf16 >= range.end {
-                end = Some(normalized.len());
-            }
-        }
-        let Some(c) = chars.next() else {
-            break;
-        };
-        utf16 += c.len_utf16();
-        match c {
-            '\r' => {
-                if chars.next_if_eq(&'\n').is_some() {
-                    utf16 += 1;
-                }
-                normalized.push('\n');
-            }
-            '\u{85}' | '\u{2028}' | '\u{2029}' => normalized.push('\n'),
-            '\t' => normalized.push_str("    "),
-            c => normalized.push(c),
-        }
-    }
-    let len = normalized.len();
-    let start = start.unwrap_or(len);
-    (normalized, start..end.unwrap_or(len).max(start))
 }
 
 /// The text style and geometry of the last frame.
@@ -526,7 +484,7 @@ impl TextArea {
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.completion.reset(cx);
         let _group = tracing::info_span!("text-area-set").entered();
-        let text = normalize(&text.into());
+        let text = MultiLine.normalize(&text.into(), None).text;
         let changed = self.text() != text;
         tracing::debug!(text_len = text.len(), changed, "set");
         self.editing.set_text(text);
@@ -1258,9 +1216,10 @@ impl TextArea {
         } else {
             let fragments = self.fragments(&layout, selection, visible_rows.clone(), usize::MAX);
             self.fragments_computed = fragments.len();
+            let color = selection_color(selection_has_focus(&self.focus, window, cx), cx);
             fragments
                 .into_iter()
-                .map(|fragment| fill(fragment, player.selection))
+                .map(|fragment| fill(fragment, color))
                 .collect()
         };
         let caret = (!self.disabled
@@ -1405,8 +1364,9 @@ impl TextArea {
         if self.read_only || self.disabled {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = normalize(&text);
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            && let Some(text) = MultiLine.normalize(&text, None).into_edit()
+        {
             self.edit("paste", None, &text, Edit::Other, window, cx);
         }
     }
@@ -1452,7 +1412,7 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = normalize(&value);
+        let value = MultiLine.normalize(&value, None).text;
         if !self.editable() || value == self.text() {
             return;
         }
@@ -1529,15 +1489,10 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editable() {
-            self.edit(
-                "spelling",
-                Some(range),
-                &normalize(suggestion),
-                Edit::Other,
-                window,
-                cx,
-            );
+        if self.editable()
+            && let Some(text) = MultiLine.normalize(suggestion, None).into_edit()
+        {
+            self.edit("spelling", Some(range), &text, Edit::Other, window, cx);
         }
     }
 
@@ -1572,6 +1527,10 @@ impl TextArea {
     /// bottom it scrolls, and keeps scrolling while the pointer is held there.
     fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.stop_drag();
             return;
         }
         self.drag_position = Some(event.position);
@@ -1768,9 +1727,13 @@ impl EntityInputHandler for TextArea {
         }
         self.focused = has_focus(&self.focus, window);
         let composing = self.editing.marked().is_some();
+        let Some((text, edit)) = self
+            .editing
+            .input_edit(new_text, range_utf16.as_ref(), MultiLine)
+        else {
+            return;
+        };
         let range = range_utf16.map(|range| self.range_from_utf16(&range));
-        let text = normalize(new_text);
-        let edit = self.editing.input_edit(&text, range.as_ref(), true);
         let kind = if composing { "ime" } else { "type" };
         let trigger_start = range
             .as_ref()
@@ -1805,27 +1768,27 @@ impl EntityInputHandler for TextArea {
             return;
         }
         let _group = tracing::trace_span!("text-area-edit", kind = "ime").entered();
-        let range = range_utf16.map(|range| self.range_from_utf16(&range));
-        let replaced = self.editing.replacement_range(range.clone());
+        let replaced = self
+            .editing
+            .composition_range(range_utf16, |range| self.range_from_utf16(range));
         self.completion.composition_replaces(&replaced);
-        // The selection inside the new text is mapped through normalization.
-        let (text, selected) = normalize_mapped(new_text, new_selected_range_utf16.clone());
-        let selected = new_selected_range_utf16.map(|_| selected);
-        let changed = self.text()[replaced.clone()] != text;
+        let input = MultiLine.normalize(new_text, new_selected_range_utf16);
+        let changed = self.text()[replaced.clone()] != input.text;
+        let selection_only = !changed && self.editing.marked().as_ref() == Some(&replaced);
         let compose = |editing: &mut Editing| {
-            editing.compose_bytes(range, &text, selected);
-            if !text.is_empty() {
+            editing.compose_bytes(Some(replaced), &input.text, input.selected);
+            if !input.text.is_empty() {
                 editing.set_upstream(true);
             }
         };
-        if !changed && self.editing.marked().as_ref() == Some(&replaced) {
+        if selection_only {
             self.change_selection(Reveal::Nearest, window, cx, compose);
         } else {
             compose(&mut self.editing);
             self.edited(changed, false, window, cx);
         }
         tracing::trace!(
-            marked_len = text.len(),
+            marked_len = input.text.len(),
             text_len = self.text().len(),
             changed,
             "composing"
@@ -2209,14 +2172,10 @@ impl completion::Host for TextArea {
         if self.read_only || self.disabled {
             return false;
         }
-        self.edit(
-            "completion",
-            Some(range),
-            &normalize(text),
-            Edit::Other,
-            window,
-            cx,
-        );
+        let Some(text) = MultiLine.normalize(text, None).into_edit() else {
+            return false;
+        };
+        self.edit("completion", Some(range), &text, Edit::Other, window, cx);
         true
     }
 }

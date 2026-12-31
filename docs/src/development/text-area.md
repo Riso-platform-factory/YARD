@@ -38,10 +38,12 @@ cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
 - `Changed` is emitted when the value really changes: typing, paste, cut, undo, redo, IME preedit and commit, an accessibility write, and `set_text` with a new value.
 - `Confirmed` is emitted by the confirm key (`cmd-enter` on macOS, `ctrl-enter` elsewhere). It is not emitted while composing.
 
-**Text normalization:** one rule applies to `set_text`, typing, paste, IME commits, and accessibility writes.
-- `CRLF` and `CR` become `LF`.
-- `NEL`, `LS`, and `PS` become `LF`.
+**Text normalization:** one rule applies to every text that enters: `set_text`, typing, paste, the input method, accessibility writes, completion, and spelling suggestions. `TextInput` uses the same rule with its own line breaks and tab ([form-controls](./form-controls.md#textfield)).
+- `CRLF`, `CR`, `NEL`, `LS`, `PS`, `VT`, and `FF` become `LF`.
 - A tab becomes four spaces.
+- Every other control character (`U+0000` to `U+001F`, `U+007F` to `U+009F`) and `U+FEFF` is removed, since it would stay in the value unseen. Zed's editor keeps and draws them, which fits code; a field gives its value to an application.
+- Everything else stays, also the zero-width space, the joiners, and the direction marks: Khmer and Thai break lines at `U+200B`, and emoji and several scripts need the joiners.
+- Typing, a paste, a completion, or a suggestion that has only removed characters is no edit: the value, the selection, and the undo history stay, and no event is sent. `set_text` and an accessibility write replace the whole value with what is left, and a commit always ends its composition.
 - The value keeps its `LF`s.
 
 **Always wrapped:** the text wraps at the viewport's width. There is no horizontal scroll in this slice.
@@ -67,7 +69,8 @@ cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
   - Double-click selects a word; it stops at a hard break. A double-click at the edge between a word and a space or punctuation takes the word: words before punctuation, punctuation before spaces, on either side of the pointer.
   - Triple-click selects a line.
   - A drag selects, and scrolls past the edges, also while the pointer is held still outside. A drag that follows a double or triple click goes on by words or lines and keeps the first word or line selected, also when it goes back past where it started.
-- **Selection** is painted as one fragment per visual row. A selected hard break shows a small filled space at the row's end.
+  - A drag ends when the button is no longer held, also when the release was lost (a system dialog, another window): the next plain move over the field selects nothing.
+- **Selection** is painted as one fragment per visual row. A selected hard break shows a small filled space at the row's end. Without focus, or in an inactive window, it has half its opacity, as in Zed. Its own open context menu counts as focus, and forced colours keep the full colour. `TextInput`, `SelectableRichText`, and `Markdown` follow the same rule.
 - **The placeholder** shows while the value is empty, also when focused. It is muted, wraps, and is clipped. It is not part of the value.
 
 ## Keys
@@ -131,6 +134,7 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 - **`bounds_for_range`:** it returns the caret, or the first visual fragment of the range. The rectangle is in window coordinates, with the scroll applied.
 - **`selection_bounds_for_range`:** it returns one rectangle per visual row of the range.
 - **`character_index_for_point`:** it is row-aware. A point outside the viewport gives `None`.
+- **The range of a composition update** counts from the start of the marked text, in UTF-16, while text is marked, as macOS sends it and Zed reads it; without marked text it is a position in the value. So an input method that converts part of a phrase replaces that part.
 - **Committing a composition** never inserts an extra new line or confirms.
 - **One path for every selection change.** Keys, select all, the pointer, a drag that scrolls, an accessibility selection, the input method, spelling, and the context menu all change the selection through one function, in `TextArea` and in `TextInput`. Only when the selection really changed (its range, direction, or row affinity) does it tell the input method (`notify_text_selection_changed` and new character coordinates, so a candidate window follows the caret), show the caret, sync the completion menu, reset the preferred x, and reveal the caret where that path reveals it. A key that does not move the caret, a click on the caret, or a drag that stays on one offset reports nothing. An edit runs the same follow-up once, after the value changed.
 

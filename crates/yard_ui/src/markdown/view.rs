@@ -1076,7 +1076,6 @@ impl Element for TextElement {
             Alignment::Right => TextAlign::Right,
             _ => TextAlign::Left,
         };
-        let color = cx.theme().players().local().selection;
         for (line, row) in layout.lines_in(0..layout.row_count()) {
             let origin = layout.row_origin(bounds.origin, row);
             let _ = line.paint_background(
@@ -1089,6 +1088,9 @@ impl Element for TextElement {
             );
         }
         if start < end {
+            let focused =
+                crate::text_input::selection_has_focus(&self.entity.read(cx).focus, window, cx);
+            let color = crate::text_input::selection_color(focused, cx);
             for fragment in self.leaf.fragments(start..end, true, false) {
                 window.paint_quad(fill(fragment, color));
             }

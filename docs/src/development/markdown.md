@@ -94,6 +94,7 @@ Everything follows `ui-design-rules.md`: the type scale, the spacing steps, and 
   - no list markers;
   - the code exactly as written, without the line break that ends its last line (the one before the closing fence); a blank last line stays. Copy Code gives the same text.
 - **Context menu:** Copy, Copy Link (on a link), and Select All, as in `SelectableRichText`. When the pointer is on a code block, or a code block's copy button has focus, it also has Copy Code, disabled when the code is empty. Focus goes back to where it was when the menu closes.
+- Without focus, the selection has half its opacity, as in `SelectableRichText`. Focus on a link or a copy button inside the view counts as focus.
 - `escape` clears the selection. With no selection, it is not handled, so a dialog or popover around the view gets it.
 
 ### 5. Links

@@ -58,6 +58,7 @@ RichText::new()
 - **Keys:** `cmd-a`/`ctrl-a` selects all; `cmd-c`/`ctrl-c` copies the selected plain text (nothing when empty); `escape` clears; `shift` with arrows, word and line movement, and `home`/`end` extend the selection, with `TextArea`'s keys on each system; `tab` moves through the links.
 - **Context menu:** Copy (when something is selected), Copy Link (on a link: its URL), and Select All, localized; right-click inside the selection keeps it; `shift-f10` opens it; focus returns after it closes. The application can turn it off or add items, as with `TextArea`.
 - It shares `TextArea`'s layout, selection, and word boundary code, so both behave alike.
+- The selection has half its opacity without focus, as in `TextArea`. Focus on a link inside the text counts as focus, since the text's keys and Copy still act on the selection.
 - Its accessible text follows the same rule as static rich text: only rows wholly inside its own height are exposed, while selection and copy by keyboard still cover the whole text. Replacing the content clears the selection and refuses actions aimed at the old content.
 
 ## Accessibility

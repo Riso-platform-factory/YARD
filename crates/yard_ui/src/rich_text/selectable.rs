@@ -32,7 +32,6 @@ use std::{
     ops::Range,
     rc::Rc,
 };
-use theme::ActiveTheme;
 
 type ExtendMenu = Box<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
 pub(crate) type OnCopy = Rc<dyn Fn(&str, &mut App)>;
@@ -1004,7 +1003,6 @@ impl Element for SelectableElement {
     ) {
         tracing::trace!("painting selectable rich text");
         let selection = self.entity.read(cx).selection();
-        let color = cx.theme().players().local().selection;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let rows = 0..frame.layout.row_count();
             let height = frame.layout.line_height();
@@ -1013,6 +1011,9 @@ impl Element for SelectableElement {
                 let _ = line.paint_background(origin, height, TextAlign::Left, None, window, cx);
             }
             if !selection.is_empty() {
+                let focused =
+                    crate::text_input::selection_has_focus(&self.entity.read(cx).focus, window, cx);
+                let color = crate::text_input::selection_color(focused, cx);
                 for fragment in frame.fragments(selection) {
                     window.paint_quad(fill(fragment, color));
                 }

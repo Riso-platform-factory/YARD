@@ -25,6 +25,7 @@ use editing::{
     Deletion,
     Direction::{Backward, Forward},
     Edit, Editing,
+    LineMode::SingleLine,
 };
 use failure::Failure;
 use gpui::{
@@ -45,6 +46,28 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const KEY_CONTEXT: &str = "TextInput";
 const BULLET: &str = "•";
+
+pub(crate) fn selection_has_focus(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+    if !window.is_window_active() {
+        return false;
+    }
+    if focus.contains_focused(window, cx) {
+        return true;
+    }
+    // Keyboard menus in rich text can originate at a link inside the document.
+    let origin =
+        crate::window_overlay_origin(window, cx).filter(|origin| focus.contains(origin, window));
+    context_menu::focused_menu(origin.as_ref().unwrap_or(focus), window, cx).is_some()
+}
+
+pub(crate) fn selection_color(has_focus: bool, cx: &App) -> Hsla {
+    let color = cx.theme().players().local().selection;
+    if has_focus || crate::forced_colors_active(cx) {
+        color
+    } else {
+        color.opacity(0.5)
+    }
+}
 
 mod actions {
     use gpui::actions;
@@ -439,7 +462,9 @@ impl TextInput {
                 self.set_value_from_assistive_technology(value.to_string(), window, cx);
             }
             (AccessibleAction::ReplaceSelectedText, Some(ActionData::Value(value))) => {
-                let value = single_line(&value);
+                let Some(value) = SingleLine.normalize(&value, None).into_edit() else {
+                    return true;
+                };
                 let range = self.editing.replacement_range(None);
                 if let Some(text) = self.limit_input(&range, &value, true, cx) {
                     self.edit(range, text, Edit::Other, window, cx);
@@ -799,7 +824,7 @@ impl TextInput {
     /// Replaces the text and forgets the undo history.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.completion.reset(cx);
-        let text = single_line(&text.into());
+        let text = SingleLine.normalize(&text.into(), None).text;
         let changed = self.text() != text;
         self.editing.set_text(text);
         self.spelling.changed(cx);
@@ -822,7 +847,7 @@ impl TextInput {
             return;
         }
         let _group = tracing::info_span!("text-input-set-value", length = value.len()).entered();
-        let value = single_line(&value);
+        let value = SingleLine.normalize(&value, None).text;
         let range = 0..self.text().len();
         let value = self
             .limit_input(&range, &value, true, cx)
@@ -1230,7 +1255,7 @@ impl TextInput {
 
     fn spelling_suggestion_fits(&self, range: &Range<usize>, suggestion: &str) -> bool {
         self.max_length.is_none_or(|limit| {
-            let text = single_line(suggestion);
+            let text = SingleLine.normalize(suggestion, None).text;
             self.measure_limited_input(range, &text, false, limit).0 == text.len()
         })
     }
@@ -1245,7 +1270,9 @@ impl TextInput {
         if !self.spelling_eligible() || self.editing.marked().is_some() {
             return;
         }
-        let text = single_line(suggestion);
+        let Some(text) = SingleLine.normalize(suggestion, None).into_edit() else {
+            return;
+        };
         if let Some(text) = self.limit_input(&range, &text, false, cx) {
             self.edit(range, text, Edit::Other, window, cx);
         }
@@ -1281,6 +1308,10 @@ impl TextInput {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+            return;
+        }
         if !self.disabled && self.selecting {
             let offset = self.offset_at(event.position);
             let masked = self.masked;
@@ -1379,13 +1410,15 @@ impl EntityInputHandler for TextInput {
         }
         self.focused = has_focus(&self.focus, window);
         let composing = self.editing.marked().is_some();
-        let edit = self
-            .editing
-            .input_edit(new_text, range_utf16.as_ref(), false);
+        let Some((text, edit)) =
+            self.editing
+                .input_edit(new_text, range_utf16.as_ref(), SingleLine)
+        else {
+            return;
+        };
         let range = self
             .editing
             .replacement_range(range_utf16.map(|range| self.editing.range_from_utf16(&range)));
-        let text = single_line(new_text);
         let Some(text) = self.limit_input(&range, &text, composing, cx) else {
             return;
         };
@@ -1418,14 +1451,17 @@ impl EntityInputHandler for TextInput {
         if !self.editable() || self.masked {
             return;
         }
-        let range = range_utf16.map(|range| self.editing.range_from_utf16(&range));
-        let replaced = self.editing.replacement_range(range.clone());
+        let replaced = self
+            .editing
+            .composition_range(range_utf16, |range| self.editing.range_from_utf16(range));
         self.completion.composition_replaces(&replaced);
-        let text = single_line(new_text);
-        let changed = self.text()[replaced.clone()] != text;
-        let compose =
-            |editing: &mut Editing| editing.compose(range, &text, new_selected_range_utf16);
-        if !changed && self.editing.marked().as_ref() == Some(&replaced) {
+        let input = SingleLine.normalize(new_text, new_selected_range_utf16);
+        let changed = self.text()[replaced.clone()] != input.text;
+        let selection_only = !changed && self.editing.marked().as_ref() == Some(&replaced);
+        let compose = |editing: &mut Editing| {
+            editing.compose_bytes(Some(replaced), &input.text, input.selected)
+        };
+        if selection_only {
             self.change_selection(window, cx, compose);
         } else {
             compose(&mut self.editing);
@@ -1759,7 +1795,7 @@ impl Element for TextElement {
                     point(origin.x + start.x, origin.y),
                     size(end.x - start.x, layout.line_height),
                 ),
-                player.selection,
+                selection_color(selection_has_focus(&input.focus, window, cx), cx),
             ));
         }
         let cursor_quad = (!input.disabled
@@ -2035,7 +2071,9 @@ impl Render for TextInput {
             Paste => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if !this.editable() { return; }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let text = single_line(&text);
+                    let Some(text) = SingleLine.normalize(&text, None).into_edit() else {
+                        return;
+                    };
                     let range = this.editing.replacement_range(None);
                     let limited = this.limit_input(&range, &text, true, cx).unwrap_or_default();
                     if limited.is_empty() && !text.is_empty() {
@@ -2072,11 +2110,6 @@ impl Render for TextInput {
         };
         completion::field_context(input, KEY_CONTEXT, self.completion.provider.is_some())
     }
-}
-
-fn single_line(text: &str) -> String {
-    text.replace("\r\n", " ")
-        .replace(['\r', '\n', '\t', '\u{0085}', '\u{2028}', '\u{2029}'], " ")
 }
 
 // Delegates the input element and records the same nodes passed to GPUI.
@@ -2337,7 +2370,9 @@ impl completion::Host for TextInput {
         if !self.editable() {
             return false;
         }
-        let text = single_line(text);
+        let Some(text) = SingleLine.normalize(text, None).into_edit() else {
+            return false;
+        };
         if self.limit_input(&range, &text, false, cx).is_none() {
             return false;
         }

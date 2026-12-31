@@ -11,6 +11,77 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 /// A pause in typing or deleting starts a new undo entry.
 const EDIT_PAUSE: Duration = Duration::from_secs(1);
 
+pub(crate) enum LineMode {
+    SingleLine,
+    MultiLine,
+}
+
+pub(crate) struct Normalized {
+    pub text: String,
+    pub selected: Option<Range<usize>>,
+    removed: usize,
+}
+
+impl Normalized {
+    /// An empty replacement deletes the selection. A filtered-out insertion leaves it alone.
+    pub fn into_edit(self) -> Option<String> {
+        (self.removed == 0 || !self.text.is_empty()).then_some(self.text)
+    }
+}
+
+impl LineMode {
+    /// Map the IME's UTF-16 selection to bytes as text enters the field.
+    /// A position inside CRLF lands after the line break.
+    pub fn normalize(&self, text: &str, selected: Option<Range<usize>>) -> Normalized {
+        let (newline, tab) = match self {
+            Self::SingleLine => (' ', " "),
+            Self::MultiLine => ('\n', "    "),
+        };
+        let mut output = String::with_capacity(text.len());
+        let mut removed = 0;
+        let mut utf16 = 0;
+        let (mut start, mut end) = (None, None);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if let Some(range) = &selected {
+                if start.is_none() && utf16 >= range.start {
+                    start = Some(output.len());
+                }
+                if end.is_none() && utf16 >= range.end {
+                    end = Some(output.len());
+                }
+            }
+            utf16 += c.len_utf16();
+            match c {
+                '\r' => {
+                    if chars.next_if_eq(&'\n').is_some() {
+                        utf16 += 1;
+                    }
+                    output.push(newline);
+                }
+                '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                    output.push(newline)
+                }
+                '\t' => output.push_str(tab),
+                c if c.is_control() || c == '\u{feff}' => removed += 1,
+                c => output.push(c),
+            }
+        }
+        if removed != 0 {
+            tracing::trace!(removed, "removed control characters");
+        }
+        let selected = selected.map(|_| {
+            let start = start.unwrap_or(output.len());
+            start..end.unwrap_or(output.len()).max(start)
+        });
+        Normalized {
+            text: output,
+            selected,
+            removed,
+        }
+    }
+}
+
 /// Where an edit came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
@@ -529,30 +600,43 @@ impl Editing {
         self.marked.clone()
     }
 
-    /// Classifies input. A space starts a new undo entry only in `TextArea` pending #193.
+    /// A commit must end the composition even if filtering removes all of it.
     pub(crate) fn input_edit(
         &self,
-        text: &str,
+        raw: &str,
         range: Option<&Range<usize>>,
-        space_starts_word: bool,
-    ) -> Edit {
-        if self.marked.is_some() || (range.is_none() && text.is_empty()) {
-            return Edit::Input;
+        mode: LineMode,
+    ) -> Option<(String, Edit)> {
+        let normalized = mode.normalize(raw, None);
+        if self.marked.is_some() {
+            return Some((normalized.text, Edit::Input));
         }
-        let mut graphemes = text.graphemes(true);
+        let text = normalized.into_edit()?;
+        if range.is_none() && text.is_empty() {
+            return Some((text, Edit::Input));
+        }
+        // Preserve single-line undo grouping for line breaks. A space starts
+        // a new undo entry only in TextArea pending #193.
+        let typed = match mode {
+            LineMode::SingleLine => raw,
+            LineMode::MultiLine => &text,
+        };
+        let mut graphemes = typed.graphemes(true);
         let Some(single) = graphemes
             .next()
             .filter(|g| *g != "\n" && graphemes.next().is_none())
         else {
-            return Edit::Other;
+            return Some((text, Edit::Other));
         };
-        let starts_word = space_starts_word && single.chars().all(char::is_whitespace);
-        match (range, starts_word) {
+        let starts_word =
+            matches!(mode, LineMode::MultiLine) && single.chars().all(char::is_whitespace);
+        let edit = match (range, starts_word) {
             (None, false) => Edit::Typing,
             (None, true) => Edit::TypingStart,
             (Some(_), false) => Edit::RangedTyping,
             (Some(_), true) => Edit::RangedTypingStart,
-        }
+        };
+        Some((text, edit))
     }
 
     pub(crate) fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
@@ -560,6 +644,24 @@ impl Editing {
             .or_else(|| self.marked())
             .unwrap_or_else(|| self.selection())
     }
+
+    /// Only marked-text updates use offsets relative to the mark. The range
+    /// may extend through the rest of the value, beyond the marked text.
+    pub(crate) fn composition_range(
+        &self,
+        range_utf16: Option<Range<usize>>,
+        from_utf16: impl FnOnce(&Range<usize>) -> Range<usize>,
+    ) -> Range<usize> {
+        let Some(range) = range_utf16 else {
+            return self.replacement_range(None);
+        };
+        let Some(marked) = &self.marked else {
+            return from_utf16(&range);
+        };
+        let offset = |n| marked.start + utf16_to_byte(&self.text[marked.start..], n);
+        offset(range.start)..offset(range.end)
+    }
+
     pub(crate) fn is_empty_edit(&self, range: &Range<usize>, text: &str) -> bool {
         self.marked.is_none() && range.is_empty() && text.is_empty()
     }
@@ -678,16 +780,7 @@ impl Editing {
     // UTF-16, which the platform's input methods count in
 
     pub(crate) fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8 = 0;
-        let mut utf16 = 0;
-        for c in self.text.chars() {
-            if utf16 >= offset {
-                break;
-            }
-            utf16 += c.len_utf16();
-            utf8 += c.len_utf8();
-        }
-        utf8
+        utf16_to_byte(&self.text, offset)
     }
     pub(crate) fn offset_to_utf16(&self, offset: usize) -> usize {
         self.text[..offset.min(self.text.len())]
@@ -835,9 +928,7 @@ impl Editing {
         changed
     }
 
-    /// Replaces `range`, or else the composing text, or else the selection,
-    /// with text the IME is still composing. `selected` is the selection inside
-    /// the new text, in UTF-16 units.
+    #[cfg(test)]
     pub(crate) fn compose(
         &mut self,
         range: Option<Range<usize>>,
@@ -850,7 +941,7 @@ impl Editing {
         self.compose_bytes(range, new_text, selected);
     }
 
-    /// [`Self::compose`] with the selection inside the new text in bytes.
+    /// The replacement and the selection inside the normalized text are byte ranges.
     pub(crate) fn compose_bytes(
         &mut self,
         range: Option<Range<usize>>,

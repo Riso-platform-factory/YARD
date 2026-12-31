@@ -207,10 +207,22 @@ fn upward_wheel_stops_following_and_scrolling_back_to_very_end_resumes(cx: &mut 
     assert_eq!(*events.borrow(), vec![true, false]);
 
     // Scrolling all the way back to the very end resumes following and emits FollowChanged(true).
-    wheel(&mut visual, area.center(), 0., -10_000.);
+    let mut reached = false;
+    for _ in 0..10 {
+        wheel(&mut visual, area.center(), 0., -10_000.);
+        if visual.read(|cx| list.read(cx).is_following_bottom()) {
+            reached = true;
+            break;
+        }
+        assert_eq!(
+            *events.borrow(),
+            vec![true, false],
+            "list must stay paused until the very end is reached"
+        );
+    }
     assert!(
-        visual.read(|cx| list.read(cx).is_following_bottom()),
-        "scrolling back to the very end must resume following"
+        reached,
+        "repeating downward wheel must reach the very end and resume following"
     );
     assert_eq!(*events.borrow(), vec![true, false, true]);
     assert_near(

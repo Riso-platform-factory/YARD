@@ -66,6 +66,20 @@ impl RowHeights {
         cursor.start().height(hint) + f64::from(f32::from(top.offset_in_item))
     }
 
+    pub fn measured_range(&self, index: usize, hint: f64) -> Option<Range<f64>> {
+        let (start, end, row) =
+            self.rows
+                .find::<HeightSummary, _>((), &RowIndex(index), Bias::Right);
+        row?.0.map(|_| start.height(hint)..end.height(hint))
+    }
+
+    pub fn measured_from(&self, index: usize) -> bool {
+        let (before, ..) = self
+            .rows
+            .find::<HeightSummary, _>((), &RowIndex(index), Bias::Right);
+        before.unknown == self.rows.summary().unknown
+    }
+
     pub fn anchor(&self, target: f64, hint: f64) -> ListOffset {
         if target <= 0. {
             return ListOffset::default();

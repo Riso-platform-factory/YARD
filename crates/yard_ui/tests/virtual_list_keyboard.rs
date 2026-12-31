@@ -447,12 +447,13 @@ fn arrows_page_home_end_and_corner_keys_move_without_wrapping_or_leaking(cx: &mu
 }
 
 #[gpui::test]
-fn page_keys_advance_by_at_least_one_on_row_taller_than_viewport(cx: &mut TestAppContext) {
-    // Every row is taller than the 180px viewport (400px each).
+fn page_keys_read_row_taller_than_viewport_before_advancing(cx: &mut TestAppContext) {
+    // Every row is taller than the 180px viewport (400px each); page step is 0.9 * 180 = 162px.
     let fixture = make_list(cx, vec![400.; 5]);
     let mut visual = open_list(cx, fixture.list.clone(), 320., 180.);
     draw(&mut visual);
     focus_list(&mut visual, &fixture.list);
+    let area = bounds(&mut visual, "LIST");
 
     assert_eq!(
         visual.read(|cx| fixture.list.read(cx).active_index()),
@@ -461,19 +462,50 @@ fn page_keys_advance_by_at_least_one_on_row_taller_than_viewport(cx: &mut TestAp
     press_key(&mut visual, "pagedown");
     assert_eq!(
         visual.read(|cx| fixture.list.read(cx).active_index()),
-        Some(1),
-        "pagedown on a row taller than the viewport must move by at least one row"
+        Some(0),
+        "pagedown inside a tall row scrolls the row before changing active row"
+    );
+    assert_near(
+        bounds(&mut visual, "ROW/0").top(),
+        area.top() - px(162.),
+        1.0,
+        "pagedown scrolls down by 0.9 of the viewport height",
     );
     press_key(&mut visual, "pagedown");
     assert_eq!(
         visual.read(|cx| fixture.list.read(cx).active_index()),
-        Some(2)
+        Some(0),
+        "pagedown cut short at the tall row's bottom stays on the same row"
+    );
+    assert_near(
+        bounds(&mut visual, "ROW/0").bottom(),
+        area.bottom(),
+        1.0,
+        "second pagedown stops flush with the tall row's bottom edge",
+    );
+    press_key(&mut visual, "pagedown");
+    assert_eq!(
+        visual.read(|cx| fixture.list.read(cx).active_index()),
+        Some(1),
+        "pagedown at the tall row's bottom edge advances to the next row"
+    );
+    assert_near(
+        bounds(&mut visual, "ROW/1").top(),
+        area.top(),
+        1.0,
+        "arriving at the next tall row shows its top",
     );
     press_key(&mut visual, "pageup");
     assert_eq!(
         visual.read(|cx| fixture.list.read(cx).active_index()),
-        Some(1),
-        "pageup on a row taller than the viewport must move by at least one row"
+        Some(0),
+        "pageup at the tall row's top edge retreats to the previous row"
+    );
+    assert_near(
+        bounds(&mut visual, "ROW/0").top(),
+        area.top(),
+        1.0,
+        "arriving at the previous tall row shows its top",
     );
 }
 

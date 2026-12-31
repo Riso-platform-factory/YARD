@@ -34,6 +34,9 @@ use ui::{FluentBuilder, ScrollableHandle, ScrollbarRevealPolicy, WithScrollbar};
 type ItemId = dyn Fn(usize, &App) -> ElementId;
 type RenderItem = dyn Fn(usize, VirtualListItemContext, &mut Window, &mut App) -> VirtualListRow;
 
+// GPUI rounds the offset within a row to f32. A subpixel remainder is already at the edge.
+const EDGE_TOLERANCE: f64 = 1.;
+
 /// The content of a row. Its height is measured from its layout.
 pub struct VirtualListRow {
     content: AnyElement,
@@ -243,7 +246,75 @@ impl VirtualList {
         }
     }
 
-    fn move_active(&mut self, step: isize, cx: &mut Context<Self>) {
+    fn read_active(&mut self, down: bool, distance: Pixels, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        let heights = self.heights.borrow();
+        let hint = heights.hint();
+        let Some(row) = heights.measured_range(index, hint) else {
+            return false;
+        };
+        let view = f64::from(self.state.viewport_bounds().size.height);
+        if view <= 0. || row.end - row.start <= view {
+            return false;
+        }
+        // GPUI anchors past the last row until the next layout at the end.
+        let max = (heights.total(hint) - view).max(0.);
+        let top = heights
+            .offset(self.state.logical_scroll_top(), hint)
+            .clamp(0., max);
+        if row.end <= top || row.start >= top + view {
+            return false;
+        }
+
+        let bottom = row.end - view;
+        let last = index + 1 == self.count();
+        let distance = f64::from(distance);
+        let target = if down {
+            if bottom - top < EDGE_TOLERANCE {
+                if last && matches!(self.follow.get(), FollowState::Paused { .. }) {
+                    drop(heights);
+                    transition(&self.follow, &self.state, FollowEvent::ReachedEnd);
+                    self.report_following(cx);
+                }
+                // A reveal here would take a following list back to the row's top.
+                return last;
+            }
+            (top + distance).min(bottom)
+        } else {
+            if top - row.start < EDGE_TOLERANCE {
+                return false;
+            }
+            (top - distance).max(row.start)
+        };
+        self.state.scroll_to(heights.anchor(target, hint));
+        drop(heights);
+        if target < top {
+            self.pause_following(cx);
+        } else if last && bottom - target < EDGE_TOLERANCE {
+            transition(&self.follow, &self.state, FollowEvent::ReachedEnd);
+            self.report_following(cx);
+        }
+        tracing::trace!(
+            index,
+            delta = target - top,
+            "virtual list row scrolled by key"
+        );
+        cx.notify();
+        true
+    }
+
+    fn move_page(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let rows = self.visible_range().len().max(1) as isize;
+        let distance = self.state.viewport_bounds().size.height * 0.9;
+        self.move_active(direction * rows, distance, cx);
+    }
+
+    fn move_active(&mut self, step: isize, distance: Pixels, cx: &mut Context<Self>) {
+        if self.read_active(step > 0, distance, cx) {
+            return;
+        }
         if let Some(last) = self.count().checked_sub(1) {
             let index = self.active.or_else(|| self.default_active()).unwrap_or(0);
             let next = index.saturating_add_signed(step).min(last);
@@ -261,8 +332,10 @@ impl VirtualList {
             self.change_active(Some(last), cx);
             if self.follow.get().enabled() {
                 self.scroll_to_end(cx);
+                self.reveal_active(cx);
+            } else {
+                self.scroll_to_item(last, cx);
             }
-            self.reveal_active(cx);
         }
     }
 
@@ -643,7 +716,12 @@ impl Render for VirtualList {
                     let _ = entity.update(cx, |list, cx| {
                         if index < list.count() {
                             list.focus.focus(window, cx);
-                            list.set_active(Some(index), Reveal::Nearest, cx);
+                            let reveal = if list.visible_range() == (index..index + 1) {
+                                Reveal::Keep
+                            } else {
+                                Reveal::Nearest
+                            };
+                            list.set_active(Some(index), reveal, cx);
                             list.activate(index, "click", cx);
                         }
                     });
@@ -698,13 +776,13 @@ impl Render for VirtualList {
                 if !list.focus.is_focused(window) {
                     list.leave_control("arrow", window, cx);
                 }
-                list.move_active(-1, cx);
+                list.move_active(-1, window.line_height() * 3., cx);
             }))
             .on_action(cx.listener(|list, _: &MoveDown, window, cx| {
                 if !list.focus.is_focused(window) {
                     list.leave_control("arrow", window, cx);
                 }
-                list.move_active(1, cx);
+                list.move_active(1, window.line_height() * 3., cx);
             }))
             .on_action(
                 cx.listener(|list, _: &ControlNext, window, cx| {
@@ -721,16 +799,13 @@ impl Render for VirtualList {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|list, _: &PageUp, _, cx| {
-                list.move_active(-(list.visible_range().len().max(1) as isize), cx);
-            }))
-            .on_action(cx.listener(|list, _: &PageDown, _, cx| {
-                list.move_active(list.visible_range().len().max(1) as isize, cx);
-            }))
+            .on_action(cx.listener(|list, _: &PageUp, _, cx| list.move_page(-1, cx)))
+            .on_action(cx.listener(|list, _: &PageDown, _, cx| list.move_page(1, cx)))
             .on_action(cx.listener(|list, _: &MoveFirst, _, cx| {
                 if list.count() > 0 {
                     list.pause_following(cx);
-                    list.set_active(Some(0), Reveal::Nearest, cx);
+                    list.set_active(Some(0), Reveal::Keep, cx);
+                    list.scroll_to_item(0, cx);
                 }
             }))
             .on_action(cx.listener(|list, _: &MoveLast, _, cx| list.move_last(cx)))
@@ -807,13 +882,12 @@ impl ListScroll {
         let heights = self.heights.borrow();
         let hint = heights.hint();
         let max = self.max_scroll(heights.total(hint));
-        let current = heights
-            .offset(self.state.logical_scroll_top(), hint)
-            .clamp(0., max);
+        let top = self.state.logical_scroll_top();
+        let current = heights.offset(top, hint).clamp(0., max);
         let target = (current - f64::from(f32::from(delta))).clamp(0., max);
         let moved = target != current;
         if moved {
-            if target == max && delta < Pixels::ZERO {
+            if target == max && delta < Pixels::ZERO && heights.measured_from(top.item_ix) {
                 self.state.scroll_to_end();
             } else {
                 let was_following = self.follow.get().is_following();
@@ -1098,6 +1172,13 @@ impl RevealRow {
             // An explicit reveal shows the start of a tall last row. Appending
             // or growing that row returns the following viewport to the tail.
             transition(&scroll.follow, state, FollowEvent::RevealTallLast);
+        } else if self.index == top.item_ix && top.offset_in_item > Pixels::ZERO {
+            let row = f64::from(height(self.index));
+            let view = f64::from(bounds.size.height);
+            let remaining = row - f64::from(top.offset_in_item);
+            if row > view && view - remaining < EDGE_TOLERANCE {
+                return;
+            }
         } else if self.index > top.item_ix {
             let mut covered = height(self.index);
             if covered < bounds.size.height {
@@ -1186,7 +1267,7 @@ impl Element for ListViewport {
                 .item_count()
                 .checked_sub(1)
                 .and_then(|last| state.bounds_for_item(last))
-                .is_some_and(|last| last.bottom() <= bounds.bottom());
+                .is_some_and(|last| f64::from(last.bottom() - bounds.bottom()) < EDGE_TOLERANCE);
             transition(
                 &self.scroll.follow,
                 state,

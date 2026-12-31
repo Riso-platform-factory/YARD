@@ -1024,10 +1024,10 @@
   },
   "yard_ui/virtual_list": {
     "files": {
-      "crates/yard_ui/src/virtual_list.rs": "31d82ba8c5c9e43e",
+      "crates/yard_ui/src/virtual_list.rs": "3bd014895c3f3cb8",
       "crates/yard_ui/src/virtual_list/accessibility.rs": "7ea625cd6a52f8db",
       "crates/yard_ui/src/virtual_list/controls.rs": "0c686e84296e648b",
-      "crates/yard_ui/src/virtual_list/heights.rs": "62542f1dc1a73645"
+      "crates/yard_ui/src/virtual_list/heights.rs": "9782f5e12cf8f0b6"
     },
     "promoted": "2026-12-31"
   },

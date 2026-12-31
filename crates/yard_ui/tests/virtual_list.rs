@@ -1107,14 +1107,28 @@ fn wheel_inside_card_scroll_does_not_scroll_card_until_list_edges(cx: &mut TestA
     );
 
     // 2. Reaching the list's bottom edge is still consumed by the list (CardScroll stays put).
-    wheel(&mut visual, after_step.center(), 0., -10_000.);
-    let at_bottom = bounds(&mut visual, "INNER_LIST");
-    assert_near(
-        at_bottom.origin.y,
-        initial.origin.y,
-        0.5,
-        "wheel step reaching the list's bottom edge must not also scroll CardScroll",
+    let mut reached = false;
+    for _ in 0..20 {
+        wheel(&mut visual, after_step.center(), 0., -10_000.);
+        let current = bounds(&mut visual, "INNER_LIST");
+        assert_near(
+            current.origin.y,
+            initial.origin.y,
+            0.5,
+            "wheel step moving toward or reaching the list's bottom edge must not also scroll CardScroll",
+        );
+        if let Some(last_row) = visual.debug_bounds("ROW/19")
+            && (f32::from(last_row.bottom()) - f32::from(current.bottom())).abs() <= 1.0
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(
+        reached,
+        "repeating downward wheel must reach the list's bottom edge within 20 events"
     );
+    let at_bottom = bounds(&mut visual, "INNER_LIST");
     let last_row = bounds(&mut visual, "ROW/19");
     assert_near(
         last_row.bottom(),

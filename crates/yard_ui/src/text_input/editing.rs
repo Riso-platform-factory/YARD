@@ -11,7 +11,7 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 /// A pause in typing or deleting starts a new undo entry.
 const EDIT_PAUSE: Duration = Duration::from_secs(1);
 
-/// How an edit enters the undo history.
+/// Where an edit came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     /// One typed character. Characters typed one after another without a
@@ -20,10 +20,39 @@ pub(crate) enum Edit {
     /// Typed text that starts a new undo entry, which the typing after it
     /// joins: a space after a word, so that undo removes a word at a time.
     TypingStart,
+    /// One character typed by the input method over an explicit range keeps
+    /// typing's undo grouping without opening completion.
+    RangedTyping,
+    /// A space typed over an explicit range in `TextArea` starts the next
+    /// word's undo entry without opening completion.
+    RangedTypingStart,
     /// One Backspace or Delete at a collapsed caret.
     Deleting(Direction),
-    /// Anything else: a paste, a cut, or a word or selection deletion.
+    /// A word, line or selection deleted by key.
+    DeleteRange,
+    /// An IME commit or an empty input at the selection.
+    Input,
+    /// Paste, cut, spelling, completion insertion, screen-reader edits, limit trimming,
+    /// newlines and multi-character input outside composition never open completion.
     Other,
+}
+
+impl Edit {
+    pub(crate) fn opens_completion(self) -> bool {
+        matches!(
+            self,
+            Self::Typing | Self::TypingStart | Self::Deleting(_) | Self::DeleteRange | Self::Input
+        )
+    }
+
+    fn undo_group(self) -> Self {
+        match self {
+            Self::RangedTyping => Self::Typing,
+            Self::RangedTypingStart => Self::TypingStart,
+            Self::DeleteRange | Self::Input => Self::Other,
+            edit => edit,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,6 +492,33 @@ impl Editing {
     pub(crate) fn marked(&self) -> Option<Range<usize>> {
         self.marked.clone()
     }
+
+    /// Classifies input. A space starts a new undo entry only in `TextArea` pending #193.
+    pub(crate) fn input_edit(
+        &self,
+        text: &str,
+        range: Option<&Range<usize>>,
+        space_starts_word: bool,
+    ) -> Edit {
+        if self.marked.is_some() || (range.is_none() && text.is_empty()) {
+            return Edit::Input;
+        }
+        let mut graphemes = text.graphemes(true);
+        let Some(single) = graphemes
+            .next()
+            .filter(|g| *g != "\n" && graphemes.next().is_none())
+        else {
+            return Edit::Other;
+        };
+        let starts_word = space_starts_word && single.chars().all(char::is_whitespace);
+        match (range, starts_word) {
+            (None, false) => Edit::Typing,
+            (None, true) => Edit::TypingStart,
+            (Some(_), false) => Edit::RangedTyping,
+            (Some(_), true) => Edit::RangedTypingStart,
+        }
+    }
+
     pub(crate) fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
         range
             .or_else(|| self.marked())
@@ -660,6 +716,7 @@ impl Editing {
             return false;
         }
         let changed = self.text[range.clone()] != *new_text;
+        let edit = edit.undo_group();
         let now = Instant::now();
         let joins = !composing
             && self.last_edit.is_some_and(|(previous, cursor, at)| {
@@ -674,7 +731,7 @@ impl Editing {
                     Edit::Deleting(Direction::Forward) => {
                         new_text.is_empty() && range.start == cursor
                     }
-                    Edit::TypingStart | Edit::Other => false,
+                    _ => false,
                 }
             });
         // Joining the previous edit needs no copy of the value.
@@ -695,7 +752,7 @@ impl Editing {
             Edit::Typing if new_text.chars().any(char::is_whitespace) => None,
             Edit::Typing | Edit::TypingStart => Some((Edit::Typing, cursor, now)),
             Edit::Deleting(_) if new_text.is_empty() => Some((edit, cursor, now)),
-            Edit::Deleting(_) | Edit::Other => None,
+            _ => None,
         };
         changed
     }

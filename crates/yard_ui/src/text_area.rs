@@ -30,7 +30,6 @@ use std::{
     time::Duration,
 };
 use theme::ActiveTheme;
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Space, TextInputEvent,
@@ -285,7 +284,6 @@ const AUTOSCROLL: Duration = Duration::from_millis(30);
 /// clipboard, undo, and IME composition.
 pub struct TextArea {
     completion: completion::State,
-    completion_input: Option<bool>,
     pub(crate) spelling: EditorSpellcheck,
     focus: FocusHandle,
     pub(crate) menu: crate::text_input::context_menu::Options,
@@ -389,7 +387,6 @@ impl TextArea {
             focus,
             menu: Default::default(),
             completion: completion::State::new(window.window_handle().window_id()),
-            completion_input: None,
             editing: Editing::with_history_limit(HISTORY),
             label: None,
             placeholder: SharedString::default(),
@@ -922,10 +919,6 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let allow = self
-            .completion_input
-            .take()
-            .unwrap_or(matches!(edit, Edit::Typing | Edit::TypingStart));
         let before = self.text().len();
         let changed = if self.editing.is_empty_edit(&range, text) {
             false
@@ -935,7 +928,7 @@ impl TextArea {
             }
             let changed = self.editing.replace(Some(range), text, edit);
             self.editing.set_upstream(affinity == Affinity::Upstream);
-            self.edited(changed, allow, window, cx);
+            self.edited(changed, edit.opens_completion(), window, cx);
             changed
         };
         let after = self.text().len();
@@ -1378,11 +1371,11 @@ impl TextArea {
             let edit = match motion {
                 Motion::Left => Edit::Deleting(Direction::Backward),
                 Motion::Right => Edit::Deleting(Direction::Forward),
-                _ => Edit::Other,
+                _ => Edit::DeleteRange,
             };
             (cursor.min(target)..cursor.max(target), edit)
         } else {
-            (selection, Edit::Other)
+            (selection, Edit::DeleteRange)
         };
         let start = self.editing.grapheme_boundary(range.start);
         let end = if self.editing.grapheme_boundary(range.end) == range.end {
@@ -1398,7 +1391,6 @@ impl TextArea {
         } else {
             self.affinity()
         };
-        self.completion_input = Some(true);
         self.replace(start..end, "", edit, affinity, window, cx);
     }
 
@@ -1810,28 +1802,14 @@ impl EntityInputHandler for TextArea {
         }
         self.focused = self.focus.is_focused(window);
         let composing = self.editing.marked().is_some();
-        let range = range_utf16
-            .clone()
-            .map(|range| self.range_from_utf16(&range));
+        let range = range_utf16.map(|range| self.range_from_utf16(&range));
         let text = normalize(new_text);
-        // One typed character joins the typing before it in the undo history;
-        // a space starts the next word's entry.
-        let mut graphemes = text.as_str().graphemes(true);
-        let single = graphemes
-            .next()
-            .filter(|g| *g != "\n" && graphemes.next().is_none());
-        let edit = match single {
-            Some(g) if g.chars().all(char::is_whitespace) => Edit::TypingStart,
-            Some(_) => Edit::Typing,
-            None => Edit::Other,
-        };
+        let edit = self.editing.input_edit(&text, range.as_ref(), true);
         let kind = if composing { "ime" } else { "type" };
-        self.completion_input =
-            Some((range_utf16.is_none() && (single.is_some() || text.is_empty())) || composing);
         let trigger_start = range
             .as_ref()
             .map_or(self.editing.selection().start, |r| r.start);
-        if self.completion_input == Some(true)
+        if edit.opens_completion()
             && (trigger_start == 0
                 || self.text()[..trigger_start]
                     .chars()

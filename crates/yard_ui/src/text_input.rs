@@ -358,7 +358,6 @@ impl NumericAccessibility {
 /// A borderless single-line input with selection, clipboard, undo and IME composition.
 pub struct TextInput {
     completion: completion::State,
-    completion_input: Option<bool>,
     accessible_listbox: crate::ListBoxState,
     accessible_status: Option<SharedString>,
     accessible_snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
@@ -525,7 +524,6 @@ impl TextInput {
         });
         Self {
             completion: completion::State::new(window.window_handle().window_id()),
-            completion_input: None,
             accessible_listbox: crate::ListBoxState::default(),
             accessible_status: None,
             accessible_snapshot: Rc::default(),
@@ -897,10 +895,6 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let allow = self
-            .completion_input
-            .take()
-            .unwrap_or(matches!(edit, Edit::Typing | Edit::TypingStart) || text.is_empty());
         if self.editing.is_empty_edit(&range, text) {
             return;
         }
@@ -908,7 +902,7 @@ impl TextInput {
             self.completion.whitespace_input = text.chars().any(char::is_whitespace);
         }
         let changed = self.editing.replace(Some(range), text, edit);
-        self.edited(changed, allow, window, cx);
+        self.edited(changed, edit.opens_completion(), window, cx);
     }
 
     /// Cumulative character visits made by the completion scan.
@@ -1053,11 +1047,11 @@ impl TextInput {
             let edit = match motion {
                 Motion::Left => Edit::Deleting(Direction::Backward),
                 Motion::Right => Edit::Deleting(Direction::Forward),
-                _ => Edit::Other,
+                _ => Edit::DeleteRange,
             };
             (cursor.min(target)..cursor.max(target), edit)
         } else {
-            (selection, Edit::Other)
+            (selection, Edit::DeleteRange)
         };
         let start = self.editing.grapheme_boundary(range.start);
         let end = if self.editing.grapheme_boundary(range.end) == range.end {
@@ -1101,12 +1095,11 @@ impl TextInput {
         if needs_limit {
             // Keep the oversized preedit out of the undo history.
             self.editing.delete_from_composition(selection);
-            if !self.commit_composition(false, window, cx) {
+            if !self.commit_composition(Edit::Other, window, cx) {
                 self.edited(true, false, window, cx);
             }
         } else {
             self.editing.unmark();
-            self.completion_input = Some(false);
             self.edit(selection, "", Edit::Other, window, cx);
         }
     }
@@ -1114,7 +1107,7 @@ impl TextInput {
     /// Settles the preedit and reports whether truncation emitted a change.
     fn commit_composition(
         &mut self,
-        open_completion: bool,
+        edit: Edit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1124,8 +1117,7 @@ impl TextInput {
                 .limit_input(&marked, &text, true, cx)
                 .unwrap_or_default();
             if text.len() != limited.len() {
-                self.completion_input = Some(open_completion);
-                self.edit(marked, limited, Edit::Other, window, cx);
+                self.edit(marked, limited, edit, window, cx);
                 return true;
             }
         }
@@ -1278,7 +1270,6 @@ impl TextInput {
         }
         let text = single_line(suggestion);
         if let Some(text) = self.limit_input(&range, &text, false, cx) {
-            self.completion_input = Some(false);
             self.edit(range, text, Edit::Other, window, cx);
         }
     }
@@ -1394,7 +1385,7 @@ impl EntityInputHandler for TextInput {
         if !self.editable() {
             return;
         }
-        if self.editing.marked().is_some() && !self.commit_composition(true, window, cx) {
+        if self.editing.marked().is_some() && !self.commit_composition(Edit::Input, window, cx) {
             self.edited(false, true, window, cx);
         }
     }
@@ -1411,22 +1402,17 @@ impl EntityInputHandler for TextInput {
         }
         self.focused = self.focus.is_focused(window);
         let composing = self.editing.marked().is_some();
-        let range = self.editing.replacement_range(
-            range_utf16
-                .clone()
-                .map(|range| self.editing.range_from_utf16(&range)),
-        );
-        // One typed character joins the typing before it in the undo history.
-        let mut graphemes = new_text.graphemes(true);
-        let typing = graphemes.next().is_some_and(|g| g != "\n") && graphemes.next().is_none();
-        let edit = if typing { Edit::Typing } else { Edit::Other };
+        let edit = self
+            .editing
+            .input_edit(new_text, range_utf16.as_ref(), false);
+        let range = self
+            .editing
+            .replacement_range(range_utf16.map(|range| self.editing.range_from_utf16(&range)));
         let text = single_line(new_text);
         let Some(text) = self.limit_input(&range, &text, composing, cx) else {
             return;
         };
-        self.completion_input =
-            Some((range_utf16.is_none() && (typing || text.is_empty())) || composing);
-        if self.completion_input == Some(true)
+        if edit.opens_completion()
             && (range.start == 0
                 || self.text()[..range.start]
                     .chars()
@@ -2081,7 +2067,6 @@ impl Render for TextInput {
                         return;
                     }
                     tracing::debug!(length = limited.len(), "pasted");
-                    this.completion_input = Some(false);
                     this.edit(range, limited, Edit::Other, window, cx);
                 }
             },

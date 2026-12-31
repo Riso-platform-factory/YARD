@@ -98,9 +98,22 @@ impl LocalHttpOrigin {
             while !stop_thread.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Accepted sockets inherit non-blocking mode on Windows and macOS; drain headers before closing to avoid resets.
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut request = Vec::new();
                         let mut buf = [0u8; 512];
-                        let _ = stream.read(&mut buf);
+                        loop {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(read) => {
+                                    request.extend_from_slice(&buf[..read]);
+                                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         let _ = stream.write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
                         );

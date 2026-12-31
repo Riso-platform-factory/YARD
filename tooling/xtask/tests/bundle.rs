@@ -923,8 +923,7 @@ fn contains_dsym(root: &Path) -> bool {
         if name.ends_with(".dSYM") {
             return true;
         }
-        let path = entry.path();
-        if path.is_dir() && contains_dsym(&path) {
+        if entry.file_type().unwrap().is_dir() && contains_dsym(&entry.path()) {
             return true;
         }
     }

@@ -9,10 +9,10 @@ pub mod test_support;
 
 use crate::{Icon, IconName, IconSize, Label, LabelSize, Space};
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Corners, Edges, Element, ElementId,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ObjectFit, ParentElement, Pixels,
-    RenderImage, RenderOnce, Role, SharedString, Style, Styled, Window, accesskit::Node, div, fill,
-    px, quad, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Corners, DevicePixels, Edges, Element,
+    ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, ObjectFit,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, Size, Style, Styled, Window,
+    accesskit::Node, div, fill, px, quad, size,
 };
 use loader::Load;
 use std::{panic::Location, path::PathBuf, sync::Arc, time::Duration};
@@ -33,12 +33,43 @@ pub enum ImageSource {
 
 type Factory = Box<dyn FnOnce() -> AnyElement>;
 
+// GPUI's ObjectFit is neither Copy nor hashable. Keep its choice in the cache
+// key and let GPUI compute the same bounds for decoding and painting.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Fit {
+    Contain,
+    Cover,
+    Fill,
+    ScaleDown,
+    None,
+}
+
+impl Fit {
+    fn get_bounds(self, bounds: Bounds<Pixels>, layout: Size<DevicePixels>) -> Bounds<Pixels> {
+        match self {
+            Self::Contain => ObjectFit::Contain,
+            Self::Cover => ObjectFit::Cover,
+            Self::Fill => ObjectFit::Fill,
+            Self::ScaleDown => ObjectFit::ScaleDown,
+            Self::None => ObjectFit::None,
+        }
+        .get_bounds(bounds, layout)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SvgTarget {
+    size: Size<Pixels>,
+    fit: Fit,
+    scale_bits: u32,
+}
+
 /// An image in a fixed box, with optional loading and fallback content.
 pub struct Image<Accessibility = Option<SharedString>> {
     id: ElementId,
     source: ImageSource,
     size: (Space, Space),
-    fit: ObjectFit,
+    fit: Fit,
     accessibility: Accessibility,
     loading: Option<Factory>,
     fallback: Option<Factory>,
@@ -58,7 +89,7 @@ impl Image {
             id: Location::caller().into(),
             source,
             size: (Space::S32, Space::S32),
-            fit: ObjectFit::Contain,
+            fit: Fit::Contain,
             accessibility: (),
             loading: None,
             fallback: None,
@@ -81,7 +112,13 @@ impl<Accessibility> Image<Accessibility> {
     }
 
     pub fn fit(mut self, fit: ObjectFit) -> Self {
-        self.fit = fit;
+        self.fit = match fit {
+            ObjectFit::Contain => Fit::Contain,
+            ObjectFit::Cover => Fit::Cover,
+            ObjectFit::Fill => Fit::Fill,
+            ObjectFit::ScaleDown => Fit::ScaleDown,
+            ObjectFit::None => Fit::None,
+        };
         self
     }
 
@@ -273,7 +310,7 @@ impl RenderOnce for Avatar {
             id: self.id,
             source: self.source,
             size: (self.size.space(), self.size.space()),
-            fit: ObjectFit::Cover,
+            fit: Fit::Cover,
             name: (!self.decorative && !self.name.trim().is_empty()).then_some(self.name),
             blank_alt: false,
             transport: None,
@@ -303,7 +340,7 @@ struct ImageElement {
     id: ElementId,
     source: Option<ImageSource>,
     size: (Space, Space),
-    fit: ObjectFit,
+    fit: Fit,
     name: Option<SharedString>,
     blank_alt: bool,
     transport: Option<remote::RemoteTransport>,
@@ -319,7 +356,7 @@ enum Visible {
     CustomFallback,
     Initials(SharedString),
     Person,
-    Raster(Arc<RenderImage>),
+    Raster(decode::Decoded),
 }
 
 struct Prepared {
@@ -375,9 +412,24 @@ impl Element for ImageElement {
             }
             ((), BlankAlt(self.blank_alt))
         });
+        let target = match &self.source {
+            Some(ImageSource::Asset(name))
+                if name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg")) =>
+            {
+                Some(SvgTarget {
+                    size: bounds.size,
+                    fit: self.fit,
+                    scale_bits: window.scale_factor().to_bits(),
+                })
+            }
+            _ => None,
+        };
         let display = Load::display(
             id,
             self.source.as_ref(),
+            target,
             self.transport.as_ref(),
             self.retry,
             window,
@@ -417,8 +469,9 @@ impl Element for ImageElement {
         };
         let clip = bounds.intersect(&window.content_mask().bounds);
         let paint = match &state.visible {
-            Visible::Raster(image) => {
-                let image_bounds = self.fit.get_bounds(bounds, image.size(0));
+            Visible::Raster(decoded) => {
+                let image_bounds = self.fit.get_bounds(bounds, decoded.layout_size);
+                let image = &decoded.pixels;
                 if window
                     .paint_image(
                         bounds,
@@ -440,6 +493,7 @@ impl Element for ImageElement {
                 Paint::Raster {
                     bounds: image_bounds,
                     clip,
+                    pixels: image.size(0),
                     rgba_at_origin,
                     frame_count: image.frame_count(),
                 }

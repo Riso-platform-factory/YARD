@@ -1,11 +1,11 @@
 use super::test_support::{DecodeRefusal, ImageProbe};
 use super::{
-    ImageSource,
+    ImageSource, SvgTarget,
     loader::{Loaded, Slots, Validity},
 };
 use gpui::{
-    AssetSource, BackgroundExecutor, DevicePixels, ImageFrame, RenderImage, SvgRenderer, SvgSize,
-    size,
+    AssetSource, BackgroundExecutor, Bounds, DevicePixels, ImageFrame, RenderImage, Size,
+    SvgRenderer, SvgSize, size,
 };
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, Limits, Rgba,
@@ -26,7 +26,36 @@ const MAX_DECODE_PIXELS: u64 = 64_000_000;
 const MAX_RESULT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
 
+#[derive(Clone)]
+pub(super) struct Decoded {
+    pub pixels: Arc<RenderImage>,
+    pub layout_size: Size<DevicePixels>,
+}
+
+impl Decoded {
+    fn raster(pixels: Arc<RenderImage>) -> Self {
+        Self {
+            layout_size: pixels.size(0),
+            pixels,
+        }
+    }
+}
+
+impl SvgTarget {
+    fn raster_size(self, layout: Size<DevicePixels>) -> (u32, u32) {
+        let bounds = Bounds::new(Default::default(), self.size);
+        let fitted = self.fit.get_bounds(bounds, layout);
+        let scale = f32::from_bits(self.scale_bits);
+        // Fit arithmetic can land one representable float above an integer.
+        let pixels = fitted
+            .size
+            .map(|side| (f32::from(side) * scale).next_down().ceil() as u32);
+        (pixels.width, pixels.height)
+    }
+}
+
 pub(super) struct Job {
+    pub target: Option<SvgTarget>,
     pub slots: Arc<Slots>,
     pub ticket: u64,
     pub probe: Option<ImageProbe>,
@@ -62,7 +91,7 @@ impl Job {
         };
         let result = match input {
             Ok(Input::Cached(image, validity)) => Ok(Loaded {
-                image,
+                image: Decoded::raster(image),
                 validity,
                 result: "cached",
             }),
@@ -98,7 +127,7 @@ impl Job {
         bytes: &[u8],
         trusted: bool,
         svg: SvgRenderer,
-    ) -> Result<Arc<RenderImage>, Failure> {
+    ) -> Result<Decoded, Failure> {
         match image::guess_format(bytes) {
             Ok(format) => self.decode_raster(bytes, format).await,
             Err(_) => {
@@ -123,15 +152,25 @@ impl Job {
                     .map_err(|_| Failure::Failed("svg parse"))?;
                 self.before_decode().await;
                 let _span = tracing::info_span!("image-decode", width, height).entered();
-                let (width, height) = result_size(width, height);
-                svg.render_parsed(
-                    &parsed,
-                    SvgSize::ExactSize(size(
-                        DevicePixels(width as i32),
-                        DevicePixels(height as i32),
-                    )),
-                )
-                .map_err(|_| Failure::Failed("svg raster"))
+                let layout_size = size(DevicePixels(width as i32), DevicePixels(height as i32));
+                let (width, height) = self
+                    .target
+                    .map_or((width, height), |target| target.raster_size(layout_size));
+                let (raster_width, raster_height) = result_size(width, height);
+                tracing::debug!(raster_width, raster_height, "rasterizing SVG");
+                let pixels = svg
+                    .render_parsed(
+                        &parsed,
+                        SvgSize::ExactSize(size(
+                            DevicePixels(raster_width as i32),
+                            DevicePixels(raster_height as i32),
+                        )),
+                    )
+                    .map_err(|_| Failure::Failed("svg raster"))?;
+                Ok(Decoded {
+                    pixels,
+                    layout_size,
+                })
             }
         }
     }
@@ -140,7 +179,7 @@ impl Job {
         &self,
         bytes: &[u8],
         format: ImageFormat,
-    ) -> Result<Arc<RenderImage>, Failure> {
+    ) -> Result<Decoded, Failure> {
         let cursor = Cursor::new(bytes);
         match format {
             ImageFormat::Png => {
@@ -178,7 +217,7 @@ impl Job {
         &self,
         mut decoder: impl ImageDecoder,
         frame_pixels: u64,
-    ) -> Result<Arc<RenderImage>, Failure> {
+    ) -> Result<Decoded, Failure> {
         let (width, height) = decoder.dimensions();
         let pixels = check_size(width, height)?.max(frame_pixels);
         decoder.set_limits(limits())?;
@@ -208,7 +247,7 @@ impl Job {
         let (width, height) = pixels.dimensions();
         let frame = ImageFrame::from_bgra(width, height, pixels.into_raw(), Duration::ZERO)
             .map_err(|_| Failure::Refused(DecodeRefusal::Dimensions))?;
-        Ok(Arc::new(RenderImage::from_frames([frame])))
+        Ok(Decoded::raster(Arc::new(RenderImage::from_frames([frame]))))
     }
 
     async fn before_decode(&self) {

@@ -584,6 +584,40 @@ fn svg_decode_reports_the_unscaled_viewport() {
         (field(span, "width"), field(span, "height")),
         ("8192", "16")
     );
+    // Default Image box is 32x32 logical px with Contain at test window scale 2.
+    // Fitted: 32 x (16 * 32 / 8192 = 0.0625). Times 2: 64 x 0.125, rounded up: 64 x 1.
+    let raster_lines: Vec<_> = captured
+        .events
+        .iter()
+        .filter(|event| {
+            event.stack.contains(&span.id)
+                && (event.fields.0.contains_key("raster_width")
+                    || event.fields.0.contains_key("raster_height"))
+        })
+        .collect();
+    assert_eq!(
+        raster_lines.len(),
+        1,
+        "expected one raster size line in image-decode, got {raster_lines:?}"
+    );
+    let raster_line = raster_lines[0];
+    assert_eq!(raster_line.level, Level::DEBUG);
+    assert_eq!(
+        (
+            raster_line.fields.0.get("raster_width").map(String::as_str),
+            raster_line
+                .fields
+                .0
+                .get("raster_height")
+                .map(String::as_str),
+        ),
+        (Some("64"), Some("1")),
+    );
+    let output = format!("{captured:?}");
+    assert!(
+        !output.contains("references.svg"),
+        "asset name leaked into image logs"
+    );
 }
 
 #[test]

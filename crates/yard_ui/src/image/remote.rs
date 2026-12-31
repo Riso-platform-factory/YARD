@@ -1,10 +1,10 @@
 mod disk;
 
 use super::{
-    decode::{Failure as DecodeFailure, Job},
+    decode::{Decoded, Failure as DecodeFailure, Job},
     loader::{Loaded, Validity},
 };
-use gpui::{App, BackgroundExecutor, Global, RenderImage};
+use gpui::{App, BackgroundExecutor, Global};
 use image::ImageFormat;
 use sha2::{Digest, Sha256};
 use std::{
@@ -241,7 +241,7 @@ impl RemoteImages {
     }
 }
 
-async fn decode_entry(job: &Job, entry: &disk::Entry) -> Option<Arc<RenderImage>> {
+async fn decode_entry(job: &Job, entry: &disk::Entry) -> Option<Decoded> {
     let result = match image::guess_format(&entry.bytes) {
         Ok(format) => job.decode_raster(&entry.bytes, format).await,
         Err(_) => Err(DecodeFailure::Failed("image format")),

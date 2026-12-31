@@ -1,13 +1,13 @@
 use super::{
-    ImageSource, PLACEHOLDER_DELAY,
-    decode::Job,
+    ImageSource, PLACEHOLDER_DELAY, SvgTarget,
+    decode::{Decoded, Job},
     remote::{self, RemoteImageLimits, RemoteImages, RemoteTransport},
     test_support::ImageProbe,
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Entity, EntityId, Global, GlobalElementId, ImageId,
-    RenderImage, Task, WeakEntity, Window, WindowId,
+    AnyWindowHandle, App, AppContext, Entity, EntityId, Global, GlobalElementId, ImageId, Task,
+    WeakEntity, Window, WindowId,
 };
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
@@ -143,11 +143,12 @@ pub(super) enum Display {
     Empty,
     Delayed,
     Failed,
-    Loaded(Arc<RenderImage>),
+    Loaded(Decoded),
 }
 
 pub(super) struct Load {
     source: ImageSource,
+    target: Option<SvgTarget>,
     transport: Option<RemoteTransport>,
     display: Display,
     window: AnyWindowHandle,
@@ -157,6 +158,7 @@ impl Load {
     pub fn display(
         id: &GlobalElementId,
         source: Option<&ImageSource>,
+        target: Option<SvgTarget>,
         transport: Option<&RemoteTransport>,
         retry: usize,
         window: &mut Window,
@@ -167,6 +169,7 @@ impl Load {
             let Some(source) = source else {
                 return (Display::Empty, None);
             };
+            let mut shown = None;
             if let Some((load, previous)) = active.flatten() {
                 let state = load.read(cx);
                 let same_transport = match (&state.transport, transport) {
@@ -174,46 +177,43 @@ impl Load {
                     (None, None) => true,
                     _ => false,
                 };
-                if state.source == *source
-                    && same_transport
-                    && (previous == retry || !matches!(state.display, Display::Failed))
-                {
-                    return (state.display.clone(), Some((load, retry)));
+                if state.source == *source && same_transport {
+                    if state.target == target
+                        && (previous == retry || !matches!(state.display, Display::Failed))
+                    {
+                        return (state.display.clone(), Some((load, retry)));
+                    }
+                    if let Display::Loaded(image) = &state.display {
+                        shown = Some(image.clone());
+                    }
                 }
             }
-            let load = Self::begin(source.clone(), transport.cloned(), window, cx);
+            let load = Self::begin(
+                source.clone(),
+                target,
+                transport.cloned(),
+                shown,
+                window,
+                cx,
+            );
             (load.read(cx).display.clone(), Some((load, retry)))
         })
     }
 
     fn begin(
         source: ImageSource,
+        target: Option<SvgTarget>,
         transport: Option<RemoteTransport>,
+        shown: Option<Decoded>,
         window: &Window,
         cx: &mut App,
     ) -> Entity<Self> {
         let view = window.current_view();
         let load = cx.new(|cx| {
-            cx.on_release(|load: &mut Self, cx| {
-                if let Display::Loaded(image) = &load.display {
-                    let users = &mut cx.global_mut::<Queue>().atlas_users;
-                    if let Entry::Occupied(mut entry) =
-                        users.entry((load.window.window_id(), image.id))
-                    {
-                        *entry.get_mut() -= 1;
-                        if *entry.get() == 0 {
-                            entry.remove();
-                            // The window may already be closed.
-                            load.window
-                                .update(cx, |_, window, _| window.drop_image(image.clone()))
-                                .ok();
-                        }
-                    }
-                }
-            })
-            .detach();
+            cx.on_release(Self::release_image).detach();
             Self {
                 source,
+                target,
                 transport,
                 display: Display::Empty,
                 window: window.window_handle(),
@@ -222,6 +222,10 @@ impl Load {
 
         Queue::enqueue(&load, view, cx);
         if matches!(load.read(cx).display, Display::Loaded(_)) {
+            return load;
+        }
+        if let Some(image) = shown {
+            load.update(cx, |load, cx| load.finish(Some(image), cx));
             return load;
         }
         let state = load.downgrade();
@@ -280,6 +284,7 @@ impl Hash for SourceKey {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     source: SourceKey,
+    target: Option<SvgTarget>,
     transport: Option<u64>,
 }
 
@@ -298,13 +303,13 @@ pub(super) enum Validity {
 }
 
 pub(super) struct Loaded {
-    pub image: Arc<RenderImage>,
+    pub image: Decoded,
     pub validity: Validity,
     pub result: &'static str,
 }
 
 struct Cached {
-    image: Arc<RenderImage>,
+    image: Decoded,
     validity: Validity,
     bytes: usize,
     last_use: u64,
@@ -342,14 +347,33 @@ pub(super) fn set_limits(cx: &mut App, limits: RemoteImageLimits) {
 }
 
 impl Load {
-    fn finish(&mut self, image: Option<&Arc<RenderImage>>, cx: &mut App) {
+    fn release_image(&mut self, cx: &mut App) {
+        let Display::Loaded(image) = &self.display else {
+            return;
+        };
+        let users = &mut cx.global_mut::<Queue>().atlas_users;
+        if let Entry::Occupied(mut entry) = users.entry((self.window.window_id(), image.pixels.id))
+        {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+                // The window may already be closed.
+                self.window
+                    .update(cx, |_, window, _| window.drop_image(image.pixels.clone()))
+                    .ok();
+            }
+        }
+    }
+
+    fn finish(&mut self, image: Option<Decoded>, cx: &mut App) {
+        self.release_image(cx);
         self.display = match image {
             Some(image) => {
                 *cx.global_mut::<Queue>()
                     .atlas_users
-                    .entry((self.window.window_id(), image.id))
+                    .entry((self.window.window_id(), image.pixels.id))
                     .or_default() += 1;
-                Display::Loaded(image.clone())
+                Display::Loaded(image)
             }
             None => Display::Failed,
         };
@@ -384,7 +408,7 @@ impl Queue {
 
     fn remember(&mut self, key: Key, loaded: &Loaded) {
         let limit = self.limits.memory_bytes;
-        let bytes = loaded.image.as_bytes(0).map_or(0, <[u8]>::len)
+        let bytes = loaded.image.pixels.as_bytes(0).map_or(0, <[u8]>::len)
             + match &key.source.0 {
                 ImageSource::Bytes(bytes) => bytes.len(),
                 _ => 0,
@@ -417,6 +441,7 @@ impl Queue {
 
     fn enqueue(load: &Entity<Load>, view: EntityId, cx: &mut App) {
         let source = load.read(cx).source.clone();
+        let target = load.read(cx).target;
         let transport = load.read(cx).transport.clone();
         let url = match &source {
             ImageSource::Url(text) => remote::parse_url(text),
@@ -427,6 +452,7 @@ impl Queue {
         let queue = cx.default_global::<Self>();
         let transport_id = transport.as_ref().map(|t| queue.transport_id(t));
         let key = Key {
+            target,
             source: SourceKey(match &url {
                 Some(url) => ImageSource::Url(url.as_str().to_owned().into()),
                 None => source.clone(),
@@ -444,7 +470,7 @@ impl Queue {
             match cached.validity {
                 Validity::File { .. } => {
                     // Revalidation must not pin an evicted picture in the background queue.
-                    file = Some((cached.validity, Arc::downgrade(&cached.image)));
+                    file = Some((cached.validity, Arc::downgrade(&cached.image.pixels)));
                 }
                 Validity::Until {
                     stored,
@@ -462,7 +488,7 @@ impl Queue {
                     if let (Some(url), Some(remote)) = (&url, &remote) {
                         remote.touch(url, transport_id, &executor);
                     }
-                    load.update(cx, |load, cx| load.finish(Some(&image), cx));
+                    load.update(cx, |load, cx| load.finish(Some(image), cx));
                     tracing::debug!(result = "cached", "image load finished");
                     return;
                 }
@@ -470,10 +496,8 @@ impl Queue {
         }
 
         let released_key = key.clone();
-        cx.observe_release(load, move |load, cx| {
-            if matches!(load.display, Display::Empty | Display::Delayed)
-                && let Entry::Occupied(mut entry) =
-                    cx.global_mut::<Self>().pictures.entry(released_key)
+        cx.observe_release(load, move |_, cx| {
+            if let Entry::Occupied(mut entry) = cx.global_mut::<Self>().pictures.entry(released_key)
                 && let Some(running) = &mut entry.get_mut().running
             {
                 running
@@ -508,6 +532,7 @@ impl Queue {
         let completed_key = key.clone();
         let task = cx.spawn(async move |cx| {
             let job = Job {
+                target,
                 slots,
                 ticket,
                 probe: probe.clone(),
@@ -553,7 +578,7 @@ impl Queue {
                     if waiter
                         .state
                         .update(cx, |load, cx| {
-                            load.finish(result.as_ref().map(|r| &r.image), cx);
+                            load.finish(result.as_ref().map(|r| r.image.clone()), cx);
                         })
                         .is_ok()
                     {

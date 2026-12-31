@@ -20,6 +20,10 @@ GPUI's own URL loader reads a whole body with no limit and can put the URL and b
 - **States:** while loading, a quiet placeholder of the same size after a short delay; on failure, a fallback (a muted image icon on a quiet surface). The application can give its own loading and error elements. The size never changes between states.
 - **Formats:** PNG (its default image, also for an animated PNG), JPEG, GIF, and WebP (the first frame of an animation); SVG only from the application's own assets (code it ships), never from a URL or a file chosen at run time, and only an SVG with no `<image>` element and no reference outside itself.
 - **Limits:** at most 32 MiB of encoded input from bytes, a file, or an asset (a file is read only that far). An image of up to 64 megapixels is decoded, with `image::Limits` set from that bound so a header that claims more is refused before any large allocation. The result is at most 4096 pixels on its long side and 32 MiB, scaled down in the background with its aspect ratio kept (an extreme aspect clamps the short side to 1 pixel). Animated GIF and WebP frames and SVGs keep their own checks.
+- **Sharp drawings:** an asset whose name ends in `.svg` is drawn at the size the fit gives it in its box, times the window's scale, each side rounded up, within the result limits.
+  - The fit itself uses the size the file names, so a display's scale changes the sharpness and never the bounds.
+  - When the box, the fit, the UI font size, the density, or the display changes, it is drawn again. The old picture stays, at the new bounds, until the new one is ready.
+  - Each size is its own entry in the cache. An SVG under another name is drawn at the file's own size.
 - **Work at once:** one queue.
   - At most 8 network requests run at a time, and at most 4 for one host (the host of the image's own URL), each in the order asked, so a slow host leaves room for the others. A request keeps its place until its bytes are decoded or dropped.
   - At most 8 images from a file, an asset, or the disk cache hold their encoded bytes at a time. An expired disk entry gives its bytes back before the request, and is read again only when the network fails. An image keeps its place from the read to the end of the decode, so eight large photos that arrive together hold back a small file behind them for as long as one of them decodes.
@@ -59,14 +63,14 @@ An application adds its own asset source at startup, beside `yard_ui::Assets`. N
 | Group | When |
 |---|---|
 | `image-load{source}` | an image is loaded (`source` is `bytes`, `file`, `asset`, or `url`), spawned inside the group; it ends with a `debug` line carrying `result` (`loaded`, `cached`, `stale`, `refused`, or `failed`), since the lifecycle trace keeps a group's fields as they were when it opened |
-| `image-decode{width, height}` | an image is decoded; a limit refusal is an `info` |
+| `image-decode{width, height}` | an image is decoded; a limit refusal is an `info`. For an SVG, `width` and `height` are the file's own, and one `debug` line has the size drawn: `raster_width`, `raster_height` |
 | `image-cache{operation}` | the disk cache is read, written, or swept (`evicted` count) |
 
 `refused` means one of YARD's own rules said no (a URL check, a size or dimension limit, a content type, a redirect to plain HTTP), an `info` with a fixed reason; `failed` means the network, the server, or the decoder failed. No URL, host, path, cache key, asset name, alt text, person's name, body, or decoder message appears in these groups; failures are fixed reasons. The shared `http-request` group of `yard_http` logs the host as it does today; changing that is not part of this slice.
 
 ## Tests
 
-- **Image:** each source, fit, sizes from the scale, the delayed placeholder, the fallback, a source change while loading (the old result is dropped), limits (large dimensions, oversized bytes, a decompression bomb), first frame of an animation, SVG refused outside assets, alt text and decorative.
+- **Image:** each source, fit, sizes from the scale, the delayed placeholder, the fallback, a source change while loading (the old result is dropped), limits (large dimensions, oversized bytes, a decompression bomb), first frame of an animation, SVG refused outside assets, an SVG drawn at the fitted size at scales 1 to 3 and again after a change of size, alt text and decorative.
 - **Avatar:** initials from Unicode names, the `Person` icon, sizes, density and font size, a failing image, its accessible name.
 - **Remote:** a fake transport for every rule (schemes, credentials, redirects and their limit, status, content type mismatch, size cap, timeouts), the disk cache (hit, stale on failure, `no-store`, eviction, a broken entry, a missing cache folder, two loads of one URL at once), the memory cache, and a loopback server for one real HTTP round trip.
 - **Assets:** routing by namespace, a missing application asset, test injection.
@@ -78,7 +82,7 @@ An application adds its own asset source at startup, beside `yard_ui::Assets`. N
 
 | Case | What it shows |
 |---|---|
-| `sources` | One image from bytes, a file, and an asset; `Contain` and `Cover` side by side; a broken image and a missing one with their fallback; "Try again" writes the missing file and shows it with `.retry`. |
+| `sources` | One image from bytes, a file, and an asset; `Contain` and `Cover` side by side; a broken image and a missing one with their fallback; "Try again" writes the missing file and shows it with `.retry`; one small SVG at 16 and 48 px. |
 | `avatars` | Avatars with a photo, with initials (Vietnamese, CJK, emoji names), with the `Person` icon, in three sizes, and one whose image fails. |
 | `remote` | Images from a local server that lives while the card is shown, reached through a transport that serves only the tour's own images: a slow one (placeholder), a good one, a refused one (wrong type, too large), a redirect; "Reload" shows the cache hit; "Go offline" stops the server and the cached image still shows. |
 

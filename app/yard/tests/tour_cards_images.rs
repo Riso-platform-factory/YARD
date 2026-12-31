@@ -25,7 +25,7 @@ use yard_shell::{
 };
 use yard_test::{TestApp, Trace, capture_logs, capture_logs_on_all_threads};
 use yard_ui::{
-    IconName, Image, ImageSource,
+    IconName, Image, ImageSource, Space,
     image::test_support::{ImageProbe, ImageSnapshot, PLACEHOLDER_DELAY, Paint},
 };
 
@@ -37,6 +37,7 @@ const ASSET: &str = "images-tour/landscape.png";
 const SOURCES: [&str; 7] = [
     "bytes", "file", "asset", "contain", "cover", "broken", "missing",
 ];
+const DRAWINGS: [&str; 2] = ["svg-small", "svg-large"];
 const AVATARS: [&str; 6] = [
     "photo",
     "vietnamese",
@@ -92,6 +93,12 @@ fn each_case_uses_one_template_card_and_the_tour_is_inert_when_unset() {
         let mut booted = BootedTour::open_with_env(case_spec, Some(case), 16., 1400., 900.);
         booted.redraw_capturing(&draw);
         assert_eq!(draw.snapshot().cards, 1, "{case}");
+        if case == "sources" {
+            assert!(
+                booted.shaped_lines().iter().any(|line| line == "Drawings"),
+                "missing Drawings group in sources tour case"
+            );
+        }
     }
 }
 
@@ -127,20 +134,36 @@ struct TourAssets;
 
 impl AssetSource for TourAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        if path != ASSET {
+        let Some(name) = path.strip_prefix("images-tour/") else {
+            return Ok(None);
+        };
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
             return Ok(None);
         }
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/images_tour/fixtures");
-        Ok(Some(Cow::Owned(fs::read(fixtures.join("landscape.png"))?)))
+        let file = fixtures.join(name);
+        if !file.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(Cow::Owned(fs::read(file)?)))
     }
 
     fn list(&self, prefix: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(if ASSET.starts_with(prefix) {
-            vec![ASSET.into()]
-        } else {
-            vec![]
-        })
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/images_tour/fixtures");
+        let Ok(entries) = fs::read_dir(fixtures) else {
+            return Ok(Vec::new());
+        };
+        Ok(entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let asset = format!("images-tour/{name}");
+                asset.starts_with(prefix).then(|| asset.into())
+            })
+            .collect())
     }
 }
 
@@ -231,8 +254,34 @@ fn verify_sources(mode: &str, font_size: f32) {
     capture_logs(|trace| {
         let (app, mut cx, probe) = open_local("sources", mode, font_size);
         let before = snapshots(&probe, SOURCES);
+        let before_drawings = snapshots(&probe, DRAWINGS);
         settle_local(&app, &mut cx, &probe);
         let after = snapshots(&probe, SOURCES);
+        let after_drawings = snapshots(&probe, DRAWINGS);
+        let (scale, expected_small, expected_large) = cx
+            .update_window(app.window().into(), |_, window, cx| {
+                (
+                    window.scale_factor(),
+                    gpui::size(Space::S16.px(window, cx), Space::S16.px(window, cx)),
+                    gpui::size(Space::S48.px(window, cx), Space::S48.px(window, cx)),
+                )
+            })
+            .unwrap();
+        for (before, after, expected_box) in [
+            (&before_drawings[0], &after_drawings[0], expected_small),
+            (&before_drawings[1], &after_drawings[1], expected_large),
+        ] {
+            assert_same_size(before, after);
+            assert_eq!(after.bounds.size, expected_box);
+            let Paint::Raster { pixels, .. } = after.paint else {
+                panic!("expected drawing raster paint, got {:?}", after.paint);
+            };
+            let expected_pixels = gpui::size(
+                gpui::DevicePixels((f32::from(expected_box.width) * scale).ceil() as i32),
+                gpui::DevicePixels((f32::from(expected_box.height) * scale).ceil() as i32),
+            );
+            assert_eq!(pixels, expected_pixels);
+        }
         let size = after[0].bounds.size;
         for (before, after) in before.iter().zip(&after) {
             assert_same_size(before, after);

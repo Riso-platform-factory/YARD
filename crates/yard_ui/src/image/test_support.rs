@@ -2,7 +2,8 @@
 
 use super::{Image, ImageElement, remote::RemoteImages};
 use gpui::{
-    App, BackgroundExecutor, Bounds, ElementId, Global, GlobalElementId, Pixels,
+    App, BackgroundExecutor, Bounds, DevicePixels, ElementId, Global, GlobalElementId, Pixels,
+    Size,
     accesskit::{Node, NodeId},
 };
 use std::{
@@ -76,6 +77,7 @@ pub enum Paint {
     Raster {
         bounds: Bounds<Pixels>,
         clip: Bounds<Pixels>,
+        pixels: Size<DevicePixels>,
         rgba_at_origin: [u8; 4],
         frame_count: usize,
     },
@@ -272,11 +274,28 @@ impl ImageProbe {
     }
 
     async fn wait(&self, ticket: Ticket, gate: fn(&mut State) -> &mut Gate) {
+        // A cancelled load drops this future without polling it again.
+        struct Waiting<'a> {
+            state: &'a Mutex<State>,
+            gate: fn(&mut State) -> &mut Gate,
+            ticket: Ticket,
+        }
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                (self.gate)(&mut self.state.lock().unwrap())
+                    .waiting
+                    .remove(&self.ticket);
+            }
+        }
+        let _waiting = Waiting {
+            state: &self.0,
+            gate,
+            ticket,
+        };
         poll_fn(|cx| {
             let mut state = self.0.lock().unwrap();
             let gate = gate(&mut state);
             if !gate.paused || matches!(gate.waiting.get(&ticket), Some(None)) {
-                gate.waiting.remove(&ticket);
                 Poll::Ready(())
             } else {
                 gate.waiting.insert(ticket, Some(cx.waker().clone()));

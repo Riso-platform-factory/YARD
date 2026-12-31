@@ -21,7 +21,9 @@ use yard_ui::{
 const VARIABLE: &str = "IMAGES_TOUR";
 pub const ASSET_NAMESPACE: &str = "images-tour/";
 const LANDSCAPE_ASSET: &str = "images-tour/landscape.png";
+const LAKE_ASSET: &str = "images-tour/lake.svg";
 const LANDSCAPE: &[u8] = include_bytes!("../fixtures/landscape.png");
+const LAKE: &[u8] = include_bytes!("../fixtures/lake.svg");
 const PORTRAIT: &[u8] = include_bytes!("../fixtures/portrait.png");
 const BROKEN: &[u8] = include_bytes!("../fixtures/broken.png");
 const RETRY: &str = "images-tour-retry";
@@ -32,15 +34,19 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok((path == LANDSCAPE_ASSET).then_some(Cow::Borrowed(LANDSCAPE)))
+        Ok(match path {
+            LANDSCAPE_ASSET => Some(Cow::Borrowed(LANDSCAPE)),
+            LAKE_ASSET => Some(Cow::Borrowed(LAKE)),
+            _ => None,
+        })
     }
 
     fn list(&self, prefix: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(if LANDSCAPE_ASSET.starts_with(prefix) {
-            vec![LANDSCAPE_ASSET.into()]
-        } else {
-            Vec::new()
-        })
+        Ok([LANDSCAPE_ASSET, LAKE_ASSET]
+            .into_iter()
+            .filter(|name| name.starts_with(prefix))
+            .map(SharedString::from)
+            .collect())
     }
 }
 
@@ -172,6 +178,7 @@ fn group(index: usize, title: &'static str, content: impl IntoElement, cx: &App)
         "images-tour-group-0-heading",
         "images-tour-group-1-heading",
         "images-tour-group-2-heading",
+        "images-tour-group-3-heading",
     ][index];
     CardScroll::reveal_group(
         v_flex()
@@ -198,6 +205,11 @@ fn sources(tour: &Tour, dir: &std::path::Path, cx: &Context<Tour>) -> Vec<AnyEle
             tour.write_missing(folder.clone(), cx);
         }));
     let bytes = ImageSource::Bytes(LANDSCAPE.into());
+    let drawing = |id, side| {
+        image(id, ImageSource::Asset(LAKE_ASSET.into()))
+            .size(side, side)
+            .alt("Mountain lake at sunset")
+    };
     vec![
         group(
             0,
@@ -257,6 +269,14 @@ fn sources(tour: &Tour, dir: &std::path::Path, cx: &Context<Tour>) -> Vec<AnyEle
                     cx,
                 ))
                 .child(control(RETRY, retry)),
+            cx,
+        ),
+        group(
+            3,
+            "Drawings",
+            ActionRow::new()
+                .child(sample("Small", drawing("svg-small", Space::S16), cx))
+                .child(sample("Large", drawing("svg-large", Space::S48), cx)),
             cx,
         ),
     ]

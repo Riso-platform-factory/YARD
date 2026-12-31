@@ -23,6 +23,8 @@ fn badge(cx: &App) -> Hsla {
 ```
 
 - Names are `<extension>.<name>`, lower case. Light and dark are required; high-contrast light and dark are optional. A value is a color or a reference to another color (`Color::Token`).
+- **Status colors** need no color of your own: `yard_ui::color("warning_background", cx)` and the other keys of `error`, `warning`, `success`, and `info` (each alone, with `_background`, and with `_border`) read the theme, and a registered color can refer to them.
+- **To tell things apart** (the series of a chart, the levels of a tree), use `yard_ui::accent_color(index, cx)`: the theme's accents, starting again after the last. Never give an accent a meaning.
 - **Order:** the user's override for the theme, the user's global override (`theme.color_customizations` in settings, hex), the theme's own value, then the registered default.
 - A duplicate, a broken reference, or a cycle makes the color unavailable (`None`) with a `WARN`.
 

@@ -253,20 +253,8 @@ fn resolve(token: &str, palette: [Rgba; 8]) -> Option<gpui::Hsla> {
 
 fn overlay(theme: &mut theme::Theme, palette: [Rgba; 8]) {
     let foreground = resolve("text", palette).unwrap();
-    let background = resolve("background", palette).unwrap();
-    let status = &mut theme.styles.status;
-    status.info = foreground;
-    status.info_border = foreground;
-    status.info_background = background;
-    status.success = foreground;
-    status.success_border = foreground;
-    status.success_background = background;
-    status.warning = foreground;
-    status.warning_border = foreground;
-    status.warning_background = background;
-    status.error = foreground;
-    status.error_border = foreground;
-    status.error_background = background;
+    let hotlight = resolve("text_accent", palette).unwrap();
+    theme.styles.accents = theme::AccentColors(std::sync::Arc::from([hotlight]));
     if let Some(local) = theme.styles.player.0.first_mut() {
         local.cursor = foreground;
         local.selection = resolve("element_selection_background", palette).unwrap();

@@ -7,7 +7,7 @@ use gpui::{
 use yard_shell::Extension;
 use yard_ui::{
     Card as TourCard, CardScroll, Color, ColorDefinition, FormRow, Headline, HeadlineSize,
-    SectionHeader, Space, color, v_flex,
+    SectionHeader, Space, accent_color, color, v_flex,
 };
 
 pub fn init(cx: &mut App, ext: &Extension) {
@@ -46,10 +46,38 @@ pub fn init(cx: &mut App, ext: &Extension) {
 
 struct ColorsPage;
 
+const STATUS_KEYS: [&str; 12] = [
+    "error",
+    "error_background",
+    "error_border",
+    "warning",
+    "warning_background",
+    "warning_border",
+    "success",
+    "success_background",
+    "success_border",
+    "info",
+    "info_background",
+    "info_border",
+];
+const ACCENT_COUNT: usize = 6;
+
 impl Render for ColorsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering color swatches");
         let border = yard_ui::palette(cx).border;
+        let swatch = |fill| {
+            let swatch = div()
+                .w(Space::S32.rems(cx))
+                .h(Space::S24.rems(cx))
+                .rounded_md()
+                .border_1()
+                .border_color(border);
+            match fill {
+                Some(color) => swatch.bg(color),
+                None => swatch,
+            }
+        };
         TourCard::new()
             .debug_selector(|| "colors-tour-card".into())
             .child(
@@ -66,20 +94,25 @@ impl Render for ColorsPage {
                             .debug_selector("colors-tour-group-0-heading"),
                     )
                     .children(
-                        ["colors_tour.accent", "colors_tour.badge", "border_focused"].map(|id| {
-                            let swatch = div()
-                                .w(Space::S32.rems(cx))
-                                .h(Space::S24.rems(cx))
-                                .rounded_md()
-                                .border_1()
-                                .border_color(border);
-                            let swatch = match color(id, cx) {
-                                Some(color) => swatch.bg(color),
-                                None => swatch,
-                            };
-                            FormRow::new(id, swatch)
-                        }),
+                        ["colors_tour.accent", "colors_tour.badge", "border_focused"]
+                            .map(|id| FormRow::new(id, swatch(color(id, cx)))),
                     ),
+            ))
+            .child(CardScroll::reveal_group(
+                v_flex()
+                    .debug_selector(|| "colors-tour-group-1".into())
+                    .gap(Space::S8.rems(cx))
+                    .child(
+                        SectionHeader::new("Status and accent colors")
+                            .debug_selector("colors-tour-group-1-heading"),
+                    )
+                    .children(STATUS_KEYS.map(|id| FormRow::new(id, swatch(color(id, cx)))))
+                    .children((0..ACCENT_COUNT).map(|index| {
+                        FormRow::new(
+                            format!("accent {index}"),
+                            swatch(Some(accent_color(index, cx))),
+                        )
+                    })),
             ))
     }
 }

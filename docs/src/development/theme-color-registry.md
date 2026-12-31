@@ -53,7 +53,7 @@ let badge = yard_ui::color("my_extension.badge", cx).unwrap_or(fallback);
 ```
 
 - **Keys:**
-  - **Built-in keys** are the field names of Zed's `ThemeColors` at the pinned revision, in snake_case, with two renamed for YARD, listed under "Built-in keys" below. A changed built-in color changes every component that uses it, including `Palette`.
+  - **Built-in keys** are the field names of Zed's `ThemeColors` at the pinned revision, in snake_case, with two renamed for YARD, and twelve status colors, listed under "Built-in keys" below. A changed built-in color changes every component that uses it, including `Palette`.
   - **Registered ids** (`<extension>.<name>`).
   - **`"[Theme Name]"`** holds the same keys for that exact theme name.
 - **Values:** `#rgb`, `#rrggbb`, or `#rrggbbaa`.
@@ -71,6 +71,8 @@ The 144 field names of Zed's `ThemeColors` at the pinned revision (`crates/yard_
 
 `editor_code_lens_foreground` is optional in Zed's theme; when a theme leaves it unset, YARD reads it as `text_muted`. If a later Zed revision renames a field, the old key becomes unknown and is warned about, so this list moves with the pinned revision.
 
+Twelve more keys are the status colors, which Zed keeps apart from `ThemeColors`: `error`, `error_background`, `error_border`, and the same three for `warning`, `success`, and `info`. They are entries of the same table, so everything on this page holds for them: an override changes `TextColor::Error`, a callout, and a toast alike.
+
 ## Resolving a color
 
 `yard_ui::color(id, cx) -> Option<Hsla>` returns, in order:
@@ -81,6 +83,8 @@ The 144 field names of Zed's `ThemeColors` at the pinned revision (`crates/yard_
 4. the registered default for the effective appearance.
 
 References resolve through the same order, so an override of a built-in color also changes the registered colors that refer to it.
+
+`yard_ui::accent_color(index, cx) -> Hsla` returns the active theme's accent at that index and starts again after the last one. Accents are a list, not keys: they cannot be customized one by one, and they tell things apart, never carry a meaning. Under forced colours every index is Hotlight.
 
 - **Unknown or unresolved ids** return `None`.
 - **The effective appearance** is light or dark from the theme, plus high contrast from an application-wide state, `yard_ui::set_high_contrast(cx, bool)`, off by default. #34 decides when to turn it on.

@@ -413,3 +413,74 @@ fn unknown_key_keeps_existing_warning_alongside_alias(cx: &mut TestAppContext) {
         assert_no_secret_values(&["112233", "998877"]);
     });
 }
+
+#[gpui::test]
+fn status_keys_log_no_warnings(cx: &mut TestAppContext) {
+    run_isolated(|| {
+        let settings = TempSettings::new(&json!({
+            "theme": {
+                "mode": "dark",
+                "color_customizations": {
+                    "error": "#111111",
+                    "error_background": "#111122",
+                    "error_border": "#111133",
+                    "warning": "#222211",
+                    "warning_background": "#222222",
+                    "warning_border": "#222233",
+                    "success": "#333311",
+                    "success_background": "#333322",
+                    "success_border": "#333333",
+                    "info": "#444411",
+                    "info_background": "#444422",
+                    "info_border": "#444433"
+                }
+            }
+        }));
+        cx.update(|cx| boot(cx, &settings));
+        let warns = warnings();
+        assert!(
+            warns.is_empty(),
+            "status keys must not log WARN, got {warns:?}"
+        );
+        assert_no_secret_values(&[
+            "111111", "111122", "111133", "222211", "222222", "222233", "333311", "333322",
+            "333333", "444411", "444422", "444433",
+        ]);
+    });
+}
+
+#[gpui::test]
+fn invalid_status_key_value_is_ignored_with_usual_warning(cx: &mut TestAppContext) {
+    run_isolated(|| {
+        let settings = TempSettings::new(&json!({ "theme": { "mode": "dark" } }));
+        cx.update(|cx| boot(cx, &settings));
+        let baseline = cx.read(|cx| cx.theme().status().warning_background);
+
+        write_setting(
+            cx,
+            "color_customizations",
+            json!({ "warning_background": "private-invalid-value" }),
+        );
+        cx.read(|cx| {
+            assert_eq!(cx.theme().status().warning_background, baseline);
+        });
+
+        let warns = warnings();
+        let invalid: Vec<_> = warns
+            .iter()
+            .filter(|(msg, _)| msg == "invalid color customization for \"warning_background\"")
+            .collect();
+        assert_eq!(
+            invalid.len(),
+            1,
+            "expected invalid-value WARN for warning_background, got {warns:?}"
+        );
+        assert!(
+            !warns
+                .iter()
+                .any(|(msg, _)| msg.starts_with("unknown color customization key ")),
+            "invalid status key value must not emit unknown-key WARN, got {warns:?}"
+        );
+        assert_no_secret_values(&["private-invalid-value"]);
+    });
+}

@@ -324,6 +324,15 @@ fn register_definitions(
     accepted
 }
 
+/// Returns an accent color from the active theme by index, wrapping past the end.
+///
+/// Accent colors are for telling items apart (such as series or levels),
+/// never for conveying meaning.
+pub fn accent_color(index: usize, cx: &App) -> Hsla {
+    let accents = &GlobalTheme::theme(cx).styles.accents.0;
+    accents[index % accents.len()]
+}
+
 /// Looks up a built-in or registered color in the active snapshot.
 pub fn color(id: &str, cx: &App) -> Option<Hsla> {
     let registry = cx.try_global::<Registry>()?;
@@ -490,7 +499,7 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
             .or_else(|| overrides(builtin.name))
         {
             let theme = modified.get_or_insert_with(|| base.theme.as_ref().clone());
-            (builtin.set)(&mut theme.styles.colors, value);
+            (builtin.set)(&mut theme.styles, value);
             overridden_builtins += 1;
         }
     }
@@ -503,7 +512,7 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
     colors.extend(
         BUILTIN_COLORS
             .iter()
-            .map(|builtin| (builtin.name.to_owned(), (builtin.get)(theme.colors()))),
+            .map(|builtin| (builtin.name.to_owned(), (builtin.get)(&theme.styles))),
     );
     let builtin_count = colors.len();
     if registry.registration_finished {

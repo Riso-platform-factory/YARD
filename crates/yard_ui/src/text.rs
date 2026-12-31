@@ -101,6 +101,7 @@ pub enum TextColor {
     Error,
     Warning,
     Success,
+    Info,
 }
 
 impl TextColor {
@@ -114,6 +115,7 @@ impl TextColor {
             Self::Error => cx.theme().status().error,
             Self::Warning => cx.theme().status().warning,
             Self::Success => cx.theme().status().success,
+            Self::Info => cx.theme().status().info,
         }
     }
 
@@ -127,6 +129,7 @@ impl TextColor {
             Self::Error => ui::Color::Error,
             Self::Warning => ui::Color::Warning,
             Self::Success => ui::Color::Success,
+            Self::Info => ui::Color::Info,
         }
     }
 }

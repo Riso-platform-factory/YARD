@@ -24,7 +24,7 @@ The research behind this contract is kept by the lead. Its sources:
 | ButtonFace / ButtonText | filled controls and their labels, glyphs, and outlines |
 | Highlight / HighlightText | hover, pressed, selected, the selection in text, the active search match, and drop targets, always as a pair: what is drawn on Highlight uses HighlightText |
 | GrayText | disabled text, icons, and borders (no transparency fades) |
-| Hotlight | links (with their underline) and accents on a window surface |
+| Hotlight | links (with their underline) and accents on a window surface, `accent_color` at every index included |
 
 - **Focus** is two strokes, WindowText outside and Window inside (as WinUI does), visible on resting and selected rows alike.
 - **States that would share a color** keep a shape: a hover outline, a pressed edge, a check or rail for selected, a marker for the active tab; raised surfaces get an outline instead of a shadow.

@@ -81,7 +81,7 @@ pub use card::*;
 pub use checkbox::*;
 pub use client_decorations::*;
 pub use colors::{
-    Color, ColorDefinition, ColorNamespaceStatus, ColorOwner, claim_color_namespace,
+    Color, ColorDefinition, ColorNamespaceStatus, ColorOwner, accent_color, claim_color_namespace,
     close_color_namespace_claims, color, color_namespace_status, forced_colors_active,
     high_contrast, register_colors, register_window_bar_colors, set_high_contrast,
 };

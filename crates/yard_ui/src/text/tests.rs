@@ -17,7 +17,7 @@ const HEADLINE_SIZES: [HeadlineSize; 5] = [
     HeadlineSize::Large,
     HeadlineSize::XLarge,
 ];
-const TEXT_COLORS: [TextColor; 8] = [
+const TEXT_COLORS: [TextColor; 9] = [
     TextColor::Default,
     TextColor::Muted,
     TextColor::Accent,
@@ -26,6 +26,7 @@ const TEXT_COLORS: [TextColor; 8] = [
     TextColor::Error,
     TextColor::Warning,
     TextColor::Success,
+    TextColor::Info,
 ];
 
 #[test]
@@ -53,7 +54,7 @@ fn the_defaults_are_label_default_headline_medium_and_color_default() {
 }
 
 // A TextColor's color, mapped as the contract says: five of the theme's text
-// colors and three of its status colors.
+// colors and four of its status colors.
 fn themed(cx: &gpui::App, color: TextColor) -> gpui::Hsla {
     match color {
         TextColor::Default => cx.theme().colors().text,
@@ -64,6 +65,7 @@ fn themed(cx: &gpui::App, color: TextColor) -> gpui::Hsla {
         TextColor::Error => cx.theme().status().error,
         TextColor::Warning => cx.theme().status().warning,
         TextColor::Success => cx.theme().status().success,
+        TextColor::Info => cx.theme().status().info,
     }
 }
 

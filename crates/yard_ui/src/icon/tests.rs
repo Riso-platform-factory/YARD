@@ -114,7 +114,7 @@ const SIZES: [(IconSize, f32); 5] = [
     (IconSize::XLarge, 3.),
 ];
 
-const ALL_COLORS: [TextColor; 8] = [
+const ALL_COLORS: [TextColor; 9] = [
     TextColor::Default,
     TextColor::Muted,
     TextColor::Accent,
@@ -123,6 +123,7 @@ const ALL_COLORS: [TextColor; 8] = [
     TextColor::Error,
     TextColor::Warning,
     TextColor::Success,
+    TextColor::Info,
 ];
 
 /// Representative Zed + Lucide icon ids covering every SVG shape element used

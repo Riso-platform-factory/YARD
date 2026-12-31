@@ -423,4 +423,158 @@ mod overlay {
             assert_eq!(cx.theme().players().local().selection, baseline_selection);
         });
     }
+
+    fn status_field(cx: &App, token: &str) -> Hsla {
+        let status = cx.theme().status();
+        match token {
+            "info" => status.info,
+            "info_border" => status.info_border,
+            "info_background" => status.info_background,
+            "success" => status.success,
+            "success_border" => status.success_border,
+            "success_background" => status.success_background,
+            "warning" => status.warning,
+            "warning_border" => status.warning_border,
+            "warning_background" => status.warning_background,
+            "error" => status.error,
+            "error_border" => status.error_border,
+            "error_background" => status.error_background,
+            other => panic!("unexpected status token {other}"),
+        }
+    }
+
+    #[gpui::test]
+    fn forced_colors_override_customized_status_keys_and_aliases_and_restore_them(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = TempSettings::new(
+            r##"{"theme":{"mode":"dark","color_customizations":{"error":"#aa1122","warning_background":"#bb3344"}}}"##,
+        );
+        cx.update(|cx| {
+            yard_settings::init(cx);
+            yard_settings::load(cx, settings.file.clone());
+            yard_ui::init(cx);
+            yard_ui::register_theme_setting(cx);
+            yard_ui::register_accessibility_setting(cx);
+            let owner = yard_ui::claim_color_namespace(cx, "sample").expect("claim sample");
+            yard_ui::register_colors(
+                cx,
+                &owner,
+                &[
+                    yard_ui::ColorDefinition::new("error_alias", "Alias for error")
+                        .light(yard_ui::Color::Token("error"))
+                        .dark(yard_ui::Color::Token("error")),
+                    yard_ui::ColorDefinition::new(
+                        "warning_bg_alias",
+                        "Alias for warning_background",
+                    )
+                    .light(yard_ui::Color::Token("warning_background"))
+                    .dark(yard_ui::Color::Token("warning_background")),
+                ],
+            );
+            yard_ui::set_system_a11y_preferences_for_test(
+                cx,
+                yard_ui::A11yPreferences {
+                    high_contrast: Some(false),
+                    ..Default::default()
+                },
+            );
+            yard_ui::set_system_forced_colors_for_test(cx, SentinelSource(SENTINELS));
+            yard_ui::finish_theme_startup(cx);
+        });
+
+        let custom_error = [0xaa, 0x11, 0x22, 0xff];
+        let custom_warning_bg = [0xbb, 0x33, 0x44, 0xff];
+        cx.read(|cx| {
+            assert_eq!(
+                hsla_bytes(yard_ui::color("error", cx).expect("error token")),
+                custom_error
+            );
+            assert_eq!(hsla_bytes(cx.theme().status().error), custom_error);
+            assert_eq!(
+                hsla_bytes(yard_ui::color("sample.error_alias", cx).expect("error alias")),
+                custom_error
+            );
+            assert_eq!(
+                hsla_bytes(
+                    yard_ui::color("warning_background", cx).expect("warning_background token")
+                ),
+                custom_warning_bg
+            );
+            assert_eq!(
+                hsla_bytes(cx.theme().status().warning_background),
+                custom_warning_bg
+            );
+            assert_eq!(
+                hsla_bytes(
+                    yard_ui::color("sample.warning_bg_alias", cx).expect("warning_bg alias")
+                ),
+                custom_warning_bg
+            );
+        });
+
+        cx.update(|cx| {
+            yard_ui::set_system_a11y_preferences_for_test(
+                cx,
+                yard_ui::A11yPreferences {
+                    high_contrast: Some(true),
+                    ..Default::default()
+                },
+            );
+        });
+        cx.read(|cx| {
+            for &(token, role) in MAPPED_STATUS_TOKENS {
+                let expected = expected_bytes(SENTINELS, role);
+                let actual = yard_ui::color(token, cx)
+                    .unwrap_or_else(|| panic!("missing status token {token}"));
+                assert_eq!(hsla_bytes(actual), expected, "color({token})");
+                assert_eq!(
+                    hsla_bytes(status_field(cx, token)),
+                    expected,
+                    "status.{token}"
+                );
+            }
+            assert_eq!(
+                hsla_bytes(yard_ui::color("sample.error_alias", cx).unwrap()),
+                expected_bytes(SENTINELS, SystemColorRole::WindowText)
+            );
+            assert_eq!(
+                hsla_bytes(yard_ui::color("sample.warning_bg_alias", cx).unwrap()),
+                expected_bytes(SENTINELS, SystemColorRole::Window)
+            );
+        });
+
+        cx.update(|cx| {
+            yard_ui::set_system_a11y_preferences_for_test(
+                cx,
+                yard_ui::A11yPreferences {
+                    high_contrast: Some(false),
+                    ..Default::default()
+                },
+            );
+        });
+        cx.read(|cx| {
+            assert_eq!(
+                hsla_bytes(yard_ui::color("error", cx).unwrap()),
+                custom_error
+            );
+            assert_eq!(hsla_bytes(cx.theme().status().error), custom_error);
+            assert_eq!(
+                hsla_bytes(yard_ui::color("sample.error_alias", cx).unwrap()),
+                custom_error
+            );
+            assert_eq!(
+                hsla_bytes(yard_ui::color("warning_background", cx).unwrap()),
+                custom_warning_bg
+            );
+            assert_eq!(
+                hsla_bytes(cx.theme().status().warning_background),
+                custom_warning_bg
+            );
+            assert_eq!(
+                hsla_bytes(yard_ui::color("sample.warning_bg_alias", cx).unwrap()),
+                custom_warning_bg
+            );
+        });
+    }
 }

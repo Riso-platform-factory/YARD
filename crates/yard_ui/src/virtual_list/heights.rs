@@ -2,8 +2,9 @@ use gpui::{ListOffset, Pixels};
 use std::{cmp::Ordering, ops::Range};
 use sum_tree::{Bias, ContextLessSummary, Item, SeekTarget, SumTree};
 
-/// GPUI owns the layout cache. This index supplies the height of unmeasured
-/// rows for input and scrollbars, since ListState can't set a hint on a splice.
+// TODO(list-heights-upstream): GPUI's ListState takes no size hint in splice and hides item heights. A size hint or a height reader in GPUI unblocks deleting this tree.
+// https://github.com/Riso-platform-factory/YARD/issues/238
+/// Like GPUI, keep the previous height as a hint until remeasurement replaces it.
 pub(super) struct RowHeights {
     rows: SumTree<RowHeight>,
     pub estimate: Option<Pixels>,

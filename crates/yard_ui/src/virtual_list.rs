@@ -108,9 +108,7 @@ pub struct VirtualList {
     item_id: Rc<ItemId>,
     render_item: Rc<RenderItem>,
     empty_text: Option<SharedString>,
-    keep_at_bottom: Rc<Cell<bool>>,
-    following_tall_row: Rc<Cell<bool>>,
-    check_end_after_wheel: Rc<Cell<bool>>,
+    follow: Rc<Cell<FollowState>>,
     reported_following: bool,
     scale: Option<(Pixels, Pixels, theme::UiDensity)>,
     estimate: Option<(Space, f32)>,
@@ -157,9 +155,7 @@ impl VirtualList {
             item_id: Rc::new(item_id),
             render_item: Rc::new(render_item),
             empty_text: None,
-            keep_at_bottom: Rc::new(Cell::new(false)),
-            following_tall_row: Rc::default(),
-            check_end_after_wheel: Rc::new(Cell::new(false)),
+            follow: Rc::new(Cell::new(FollowState::Off)),
             reported_following: false,
             scale: None,
             estimate: None,
@@ -169,6 +165,16 @@ impl VirtualList {
 
     pub fn count(&self) -> usize {
         self.state.item_count()
+    }
+
+    /// Compare totals on an overflowing list outside a drag. GPUI clamps the
+    /// scrollbar range at zero and freezes it while the thumb is being dragged.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn debug_height_totals(&self) -> (Pixels, Pixels) {
+        (
+            pixels(self.heights.borrow().total(0.)),
+            self.state.max_offset_for_scrollbar().y + self.state.viewport_bounds().size.height,
+        )
     }
 
     pub fn active_index(&self) -> Option<usize> {
@@ -208,7 +214,7 @@ impl VirtualList {
     fn default_active(&self) -> Option<usize> {
         self.count()
             .checked_sub(1)
-            .map(|last| if self.keep_at_bottom.get() { last } else { 0 })
+            .map(|last| if self.follow.get().enabled() { last } else { 0 })
     }
 
     fn active_after_edit(&self, index: Option<usize>) -> Option<usize> {
@@ -251,9 +257,9 @@ impl VirtualList {
 
     fn move_last(&mut self, cx: &mut Context<Self>) {
         if let Some(last) = self.count().checked_sub(1) {
-            self.active_moved = !self.keep_at_bottom.get();
+            self.active_moved = !self.follow.get().enabled();
             self.change_active(Some(last), cx);
-            if self.keep_at_bottom.get() {
+            if self.follow.get().enabled() {
                 self.scroll_to_end(cx);
             }
             self.reveal_active(cx);
@@ -376,7 +382,7 @@ impl VirtualList {
         let edited_tail = range.end == count && (added > 0 || removed > 0);
         self.state.splice(range, added);
         if edited_tail {
-            self.release_tall_row();
+            transition(&self.follow, &self.state, FollowEvent::LastRowReleased);
         }
         self.change_active(self.active_after_edit(shifted), cx);
         if count == 0 && added != 0 && !self.is_following_bottom() {
@@ -397,11 +403,10 @@ impl VirtualList {
         if !self.is_following_bottom() {
             self.state.scroll_to(top);
         }
-        self.release_tall_row();
+        transition(&self.follow, &self.state, FollowEvent::Reset);
         self.change_active(self.active_after_edit(self.active), cx);
         self.heights.borrow_mut().reset(count);
         self.drag_max.set(None);
-        self.check_end_after_wheel.set(false);
         tracing::debug!("list reset");
         cx.notify();
     }
@@ -415,36 +420,29 @@ impl VirtualList {
     pub fn remeasure_items(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if range.start < range.end && range.end <= self.count() {
             if range.end == self.count() {
-                self.release_tall_row();
+                transition(&self.follow, &self.state, FollowEvent::LastRowReleased);
             }
-            self.heights.borrow_mut().splice(range.clone(), range.len());
             self.state.remeasure_items(range);
             cx.notify();
         }
     }
 
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
-        self.release_tall_row();
-        self.heights.borrow_mut().reset(self.count());
+        transition(&self.follow, &self.state, FollowEvent::LastRowReleased);
         self.state.remeasure();
         cx.notify();
     }
 
     pub fn is_following_bottom(&self) -> bool {
-        self.state.is_following_tail() || self.following_tall_row.get()
-    }
-
-    fn release_tall_row(&self) {
-        if self.following_tall_row.replace(false) {
-            set_follow_mode(&self.state, true);
-        }
+        self.follow.get().is_following()
     }
 
     pub fn set_keep_at_bottom(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.keep_at_bottom.replace(enabled) == enabled {
+        if self.follow.get().enabled() == enabled {
             return;
         }
-        self.set_following(enabled, cx);
+        transition(&self.follow, &self.state, FollowEvent::Keep(enabled));
+        self.report_following(cx);
         if !self.active_moved {
             self.change_active(self.default_active(), cx);
         }
@@ -452,16 +450,16 @@ impl VirtualList {
     }
 
     pub fn pause_following(&mut self, cx: &mut Context<Self>) {
-        self.set_following(false, cx);
+        transition(&self.follow, &self.state, FollowEvent::Pause);
+        self.report_following(cx);
     }
 
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
         let _span =
             tracing::info_span!("virtual-list-scroll-to-end", total = self.count()).entered();
         self.state.scroll_to_end();
-        if self.keep_at_bottom.get() {
-            self.set_following(true, cx);
-        }
+        transition(&self.follow, &self.state, FollowEvent::ScrollToEnd);
+        self.report_following(cx);
         tracing::debug!("scrolled to list end");
         cx.notify();
     }
@@ -475,15 +473,9 @@ impl VirtualList {
             item_ix: index,
             offset_in_item: Pixels::ZERO,
         });
-        self.set_following(false, cx);
-        cx.notify();
-    }
-
-    fn set_following(&mut self, following: bool, cx: &mut Context<Self>) {
-        self.check_end_after_wheel.set(false);
-        self.following_tall_row.set(false);
-        set_follow_mode(&self.state, following);
+        transition(&self.follow, &self.state, FollowEvent::Pause);
         self.report_following(cx);
+        cx.notify();
     }
 
     fn report_following(&mut self, cx: &mut Context<Self>) {
@@ -498,14 +490,67 @@ impl VirtualList {
     }
 }
 
-// GPUI can resume Tail during any layout at the end. In Normal the list can stay
-// explicitly paused there until another input reaches the end.
-fn set_follow_mode(state: &ListState, following: bool) {
-    state.set_follow_mode(if following {
-        FollowMode::Tail
-    } else {
-        FollowMode::Normal
-    });
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FollowState {
+    Off,
+    Following,
+    ReadingTallRow { check_end: bool },
+    Paused { check_end: bool },
+}
+
+impl FollowState {
+    fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    fn is_following(self) -> bool {
+        matches!(self, Self::Following | Self::ReadingTallRow { .. })
+    }
+
+    fn needs_end_check(self) -> bool {
+        matches!(
+            self,
+            Self::Paused { check_end: true } | Self::ReadingTallRow { check_end: true }
+        )
+    }
+}
+
+enum FollowEvent {
+    Keep(bool),
+    CheckEnd(bool),
+    ReachedEnd,
+    ScrollToEnd,
+    Pause,
+    RevealTallLast,
+    LastRowReleased,
+    Reset,
+}
+
+fn transition(follow: &Cell<FollowState>, state: &ListState, event: FollowEvent) {
+    use FollowEvent::*;
+    use FollowState::*;
+
+    let current = follow.get();
+    let next = match (current, event) {
+        (Off, Keep(true)) => Following,
+        (Off, _) | (_, Keep(false)) => Off,
+        (_, ScrollToEnd | ReachedEnd) => Following,
+        (_, Pause) | (Paused { .. }, Reset) => Paused { check_end: false },
+        (Following | ReadingTallRow { .. }, RevealTallLast) => ReadingTallRow { check_end: false },
+        (ReadingTallRow { .. }, LastRowReleased | Reset) => Following,
+        (ReadingTallRow { .. }, CheckEnd(check_end)) => ReadingTallRow { check_end },
+        (Paused { .. }, CheckEnd(check_end)) => Paused { check_end },
+        _ => return,
+    };
+    follow.set(next);
+    if (current == Following) != (next == Following) {
+        // GPUI can resume Tail during any layout at the end, even after a pause.
+        state.set_follow_mode(if next == Following {
+            FollowMode::Tail
+        } else {
+            FollowMode::Normal
+        });
+    }
 }
 
 fn defer_follow_update(list: WeakEntity<VirtualList>, cx: &mut App) {
@@ -532,7 +577,6 @@ impl Render for VirtualList {
             .filter(|height| f32::from(*height).is_finite())
             .map(|height| height.max(minimum));
         if self.scale.is_some_and(|previous| previous != scale) {
-            heights.reset(self.count());
             self.state.remeasure();
         }
         self.scale = Some(scale);
@@ -625,9 +669,7 @@ impl Render for VirtualList {
             heights: self.heights.clone(),
             drag_max: self.drag_max.clone(),
             entity: cx.weak_entity(),
-            keep_at_bottom: self.keep_at_bottom.clone(),
-            following_tall_row: self.following_tall_row.clone(),
-            check_end_after_wheel: self.check_end_after_wheel.clone(),
+            follow: self.follow.clone(),
             reported_following: self.reported_following,
         };
         let mut scrollbar = scrollbars(
@@ -635,7 +677,7 @@ impl Render for VirtualList {
             (self.id.clone(), "scrollbar"),
             &scroll,
         );
-        if self.keep_at_bottom.get() {
+        if self.follow.get().enabled() {
             scrollbar = scrollbar.reveal_policy(ScrollbarRevealPolicy::ScrollOnly);
         }
 
@@ -743,17 +785,11 @@ struct ListScroll {
     heights: Rc<RefCell<RowHeights>>,
     drag_max: Rc<Cell<Option<f64>>>,
     entity: WeakEntity<VirtualList>,
-    keep_at_bottom: Rc<Cell<bool>>,
-    following_tall_row: Rc<Cell<bool>>,
-    check_end_after_wheel: Rc<Cell<bool>>,
+    follow: Rc<Cell<FollowState>>,
     reported_following: bool,
 }
 
 impl ListScroll {
-    fn is_following(&self) -> bool {
-        self.state.is_following_tail() || self.following_tall_row.get()
-    }
-
     fn max_scroll(&self, extent: f64) -> f64 {
         (extent - f64::from(f32::from(self.viewport().size.height))).max(0.)
     }
@@ -780,21 +816,20 @@ impl ListScroll {
             if target == max && delta < Pixels::ZERO {
                 self.state.scroll_to_end();
             } else {
-                let was_following = self.is_following();
+                let was_following = self.follow.get().is_following();
                 self.state.scroll_to(heights.anchor(target, hint));
+                transition(&self.follow, &self.state, FollowEvent::Pause);
                 if was_following {
-                    self.following_tall_row.set(false);
-                    set_follow_mode(&self.state, false);
                     defer_follow_update(self.entity.clone(), cx);
                 }
             }
         }
-        let check_end = delta < Pixels::ZERO
-            && (moved || target == max)
-            && self.keep_at_bottom.get()
-            && !self.state.is_following_tail();
-        self.check_end_after_wheel.set(check_end);
-        if moved || check_end {
+        transition(
+            &self.follow,
+            &self.state,
+            FollowEvent::CheckEnd(delta < Pixels::ZERO && (moved || target == max)),
+        );
+        if moved || self.follow.get().needs_end_check() {
             cx.notify(view);
         }
         moved
@@ -810,10 +845,9 @@ impl ScrollableHandle for ListScroll {
     fn set_offset(&self, point: Point<Pixels>) {
         let heights = self.heights.borrow();
         let max = self.scrollbar_max(&heights);
-        self.following_tall_row.set(false);
         if max > 0. && -point.y >= pixels(max) {
             self.state.scroll_to_end();
-            set_follow_mode(&self.state, self.keep_at_bottom.get());
+            transition(&self.follow, &self.state, FollowEvent::ScrollToEnd);
         } else {
             // Map the thumb's position along the track to the full estimated
             // scroll range, including rows that haven't been measured yet.
@@ -825,15 +859,14 @@ impl ScrollableHandle for ListScroll {
             let hint = heights.hint();
             let target = progress * self.max_scroll(heights.total(hint));
             self.state.scroll_to(heights.anchor(target, hint));
-            set_follow_mode(&self.state, false);
+            transition(&self.follow, &self.state, FollowEvent::Pause);
         }
-        self.check_end_after_wheel.set(false);
     }
 
     fn offset(&self) -> Point<Pixels> {
         let heights = self.heights.borrow();
         let max = self.scrollbar_max(&heights);
-        let offset = if self.state.is_following_tail() {
+        let offset = if self.follow.get() == FollowState::Following {
             max
         } else {
             let hint = heights.hint();
@@ -979,6 +1012,7 @@ impl Element for ListRow {
             if request.top() < frame.viewport.top() || request.bottom() > frame.viewport.bottom() {
                 // GPUI will discard this prepaint and lay out a new set of visible rows.
                 frame.retrying = true;
+                frame.measurements.clear();
                 frame.elements.clear();
                 frame.drawn = DrawnRows::default();
                 return;
@@ -1055,14 +1089,15 @@ impl RevealRow {
             item_ix: self.index,
             offset_in_item: Pixels::ZERO,
         };
-        if scroll.is_following() && Some(self.index) == state.item_count().checked_sub(1) {
+        if scroll.follow.get().is_following()
+            && Some(self.index) == state.item_count().checked_sub(1)
+        {
             if height(self.index) <= bounds.size.height {
                 return;
             }
             // An explicit reveal shows the start of a tall last row. Appending
             // or growing that row returns the following viewport to the tail.
-            scroll.following_tall_row.set(true);
-            set_follow_mode(state, false);
+            transition(&scroll.follow, state, FollowEvent::RevealTallLast);
         } else if self.index > top.item_ix {
             let mut covered = height(self.index);
             if covered < bounds.size.height {
@@ -1127,6 +1162,8 @@ impl Element for ListViewport {
         }
         if let Some(reveal) = &self.reveal {
             reveal.apply(&self.scroll, bounds, window, cx);
+            // Reveal probes don't populate GPUI's layout cache.
+            self.frame.borrow_mut().measurements.clear();
         }
         self.rows
             .prepaint(id, inspector, bounds, layout, window, cx);
@@ -1140,18 +1177,27 @@ impl Element for ListViewport {
                 heights.measure(index, window.layout_bounds(layout).size.height);
             }
         }
-        if self.scroll.check_end_after_wheel.replace(false)
-            && self.scroll.keep_at_bottom.get()
-            && state
+        // A reveal or a child's autoscroll can move GPUI away from the tail during layout.
+        if self.scroll.follow.get() == FollowState::Following && !state.is_following_tail() {
+            transition(&self.scroll.follow, state, FollowEvent::Pause);
+        }
+        if self.scroll.follow.get().needs_end_check() {
+            let reached_end = state
                 .item_count()
                 .checked_sub(1)
                 .and_then(|last| state.bounds_for_item(last))
-                .is_some_and(|last| last.bottom() <= bounds.bottom())
-        {
-            self.scroll.following_tall_row.set(false);
-            set_follow_mode(state, true);
+                .is_some_and(|last| last.bottom() <= bounds.bottom());
+            transition(
+                &self.scroll.follow,
+                state,
+                if reached_end {
+                    FollowEvent::ReachedEnd
+                } else {
+                    FollowEvent::CheckEnd(false)
+                },
+            );
         }
-        if self.scroll.is_following() != self.scroll.reported_following {
+        if self.scroll.follow.get().is_following() != self.scroll.reported_following {
             defer_follow_update(self.scroll.entity.clone(), cx);
         }
         let entity = self.scroll.entity.clone();

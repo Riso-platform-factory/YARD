@@ -1,5 +1,9 @@
 {
   "insert_top": "Insert row at top",
   "header": "Header",
+  "selection_status": "{selected} selected",
+  "active_row": "Active row: {row}",
+  "opened_key": "Opened {row} with Enter",
+  "opened_double_click": "Opened {row} with a double click",
   "wide_status": "{rows} rows · {selected} selected · Active row: {active}"
 }

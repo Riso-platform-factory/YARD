@@ -30,7 +30,7 @@ use crate::{
 
 gpui::actions!(
     yard_data_table,
-    [SelectTableRow, SelectAllTableRows, ActivateTableHeader]
+    [SelectTableRow, SelectAllTableRows, ActivateTableCell]
 );
 
 #[derive(Clone, Debug, Default, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
@@ -109,7 +109,7 @@ pub(crate) fn bind_control_keys(cx: &mut App) {
         .collect();
     keys.extend([
         binding("space", Box::new(SelectTableRow)),
-        binding("enter", Box::new(ActivateTableHeader)),
+        binding("enter", Box::new(ActivateTableCell)),
         binding(select_all, Box::new(SelectAllTableRows)),
         binding(
             if cfg!(target_os = "macos") {
@@ -292,6 +292,19 @@ pub enum TableSelectionGesture {
 pub struct TableSelectionChanged<RowId: Eq + Hash> {
     pub selected_ids: HashSet<RowId>,
     pub active_id: Option<RowId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableRowActivation {
+    Key,
+    DoubleClick,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableRowActivated<RowId> {
+    pub row_id: RowId,
+    pub column_id: SharedString,
+    pub via: TableRowActivation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -991,10 +1004,23 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         }
     }
 
-    fn activate_header(&mut self, cx: &mut Context<Self>) {
-        if self.active_cell.0.is_none() {
+    fn activate_cell(&mut self, via: TableRowActivation, cx: &mut Context<Self>) {
+        let Some(row_id) = &self.active_cell.0 else {
             self.cycle_sort(&self.active_cell.1.clone(), cx);
-        }
+            return;
+        };
+        let column = self.active_column_index();
+        let source = match via {
+            TableRowActivation::Key => "key",
+            TableRowActivation::DoubleClick => "click",
+        };
+        let _span = tracing::info_span!("table-activate", column, via = source).entered();
+        cx.emit(TableRowActivated {
+            row_id: row_id.clone(),
+            column_id: self.active_cell.1.clone(),
+            via,
+        });
+        tracing::debug!("table row activated");
     }
 
     pub fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1484,6 +1510,13 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                             selection_gesture(event.modifiers()),
                                             cx,
                                         );
+                                        if event.click_count() == 2
+                                            && table.active_cell.0.as_ref() == Some(&row_id)
+                                            && table.active_cell.1 == id
+                                        {
+                                            table
+                                                .activate_cell(TableRowActivation::DoubleClick, cx);
+                                        }
                                     },
                                 ));
                             let element =
@@ -1542,6 +1575,10 @@ impl<Row: 'static, RowId: 'static> Focusable for DataTable<Row, RowId> {
 }
 
 impl<Row: 'static, RowId: 'static> EventEmitter<TableSortChanged> for DataTable<Row, RowId> {}
+impl<Row: 'static, RowId: 'static> EventEmitter<TableRowActivated<RowId>>
+    for DataTable<Row, RowId>
+{
+}
 impl<Row: 'static, RowId: 'static> EventEmitter<TableColumnWidthChanged> for DataTable<Row, RowId> {}
 
 impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row, RowId> {
@@ -1659,12 +1696,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
                 if table.active_cell.0.is_some() {
                     table.select_active_row(cx);
                 } else {
-                    table.activate_header(cx);
+                    table.cycle_sort(&table.active_cell.1.clone(), cx);
                 }
             }))
-            .on_action(
-                cx.listener(|table, _: &ActivateTableHeader, _, cx| table.activate_header(cx)),
-            )
+            .on_action(cx.listener(|table, _: &ActivateTableCell, _, cx| {
+                table.activate_cell(TableRowActivation::Key, cx)
+            }))
             .on_action(
                 cx.listener(|table, _: &SelectAllTableRows, _, cx| table.select_all_rows(cx)),
             )

@@ -1,5 +1,9 @@
 {
   "insert_top": "Chèn hàng vào đầu bảng",
   "header": "Tiêu đề",
+  "selection_status": "Đã chọn {selected}",
+  "active_row": "Hàng hiện tại: {row}",
+  "opened_key": "Đã mở {row} bằng phím Enter",
+  "opened_double_click": "Đã mở {row} bằng cách nhấp đúp",
   "wide_status": "{rows} hàng · Đã chọn {selected} · Hàng hiện tại: {active}"
 }

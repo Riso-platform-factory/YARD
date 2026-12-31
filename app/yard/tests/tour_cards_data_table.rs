@@ -159,6 +159,22 @@ fn selection_tour_distinguishes_equal_records_and_exercises_both_modes() {
     }
 }
 
+#[test]
+fn selection_tour_opens_the_active_row_with_enter_and_reports_it_in_status() {
+    let _lock = lock_tests();
+    let mut tour = open(Some("selection"));
+    let mut visual = tour.visual();
+    click(&mut visual, "data-table-single/cell/0/name");
+    press_key(&mut visual, "enter");
+    let lines = tour.shaped_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Opened") && line.contains("Record 1")),
+        "expected group status to contain Opened and the opened row name: {lines:?}"
+    );
+}
+
 fn focus_copy_table(tour: &mut BootedTour) {
     let mut visual = tour.visual();
     let table_focused = |visual: &mut VisualTestContext| {

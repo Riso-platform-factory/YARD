@@ -9,7 +9,7 @@ use gpui::{
 use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Button, Card, CardScroll, Column, DataTable, Headline, HeadlineSize, SectionHeader,
-    SelectionMode, Space, StatusLine, TableColumn, v_flex,
+    SelectionMode, Space, StatusLine, TableColumn, TableRowActivated, TableRowActivation, v_flex,
 };
 
 const VARIABLE: &str = "DATA_TABLE_TOUR";
@@ -118,6 +118,8 @@ fn columns() -> Vec<TableColumn<Row>> {
 struct Group {
     heading: &'static str,
     table: Entity<Table>,
+    opened: Option<TableRowActivated<u32>>,
+    _activation: Option<Subscription>,
     _table_changes: Subscription,
 }
 
@@ -138,6 +140,8 @@ impl Group {
         Self {
             heading,
             table,
+            opened: None,
+            _activation: None,
             _table_changes: table_changes,
         }
     }
@@ -182,7 +186,7 @@ impl Tour {
             }
             Case::Selection => {
                 let rows = || (0..6).map(|id| Row::sample(id, id.max(1))).collect();
-                vec![
+                let mut groups = vec![
                     Group::new(
                         "data-table-single",
                         "Single selection",
@@ -199,7 +203,21 @@ impl Tour {
                         Multiple,
                         cx,
                     ),
-                ]
+                ];
+                for group in &mut groups {
+                    group._activation = Some(cx.subscribe(
+                        &group.table,
+                        |tour, table, event: &TableRowActivated<u32>, cx| {
+                            if let Some(group) =
+                                tour.groups.iter_mut().find(|group| group.table == table)
+                            {
+                                group.opened = Some(event.clone());
+                                cx.notify();
+                            }
+                        },
+                    ));
+                }
+                groups
             }
             Case::Copy => {
                 let special_names = [
@@ -278,13 +296,32 @@ impl Tour {
                 .to_string()
             }
             (Case::Selection, _) => {
+                let find_row = |id| table.rows().iter().find(|row| row.id == id);
                 let active = table
                     .active_cell()
-                    .and_then(|(id, _)| id.as_ref())
-                    .and_then(|id| table.rows().iter().find(|row| row.id == *id));
-                match active {
-                    Some(row) => format!("{selected} selected · Active row: {}", row.name),
-                    None => format!("{selected} selected"),
+                    .and_then(|(id, _)| id.and_then(find_row));
+                let mut status = yard_i18n::t_with(
+                    cx,
+                    "data_table_tour.selection_status",
+                    &[("selected", &selected.to_string())],
+                )
+                .to_string();
+                if let Some(row) = active {
+                    let active =
+                        yard_i18n::t_with(cx, "data_table_tour.active_row", &[("row", &row.name)]);
+                    status = format!("{status} · {active}");
+                }
+                if let Some(event) = &group.opened
+                    && let Some(row) = find_row(event.row_id)
+                {
+                    let key = match event.via {
+                        TableRowActivation::Key => "data_table_tour.opened_key",
+                        TableRowActivation::DoubleClick => "data_table_tour.opened_double_click",
+                    };
+                    let opened = yard_i18n::t_with(cx, key, &[("row", &row.name)]);
+                    format!("{opened} · {status}")
+                } else {
+                    status
                 }
             }
             (Case::Copy, _) => {

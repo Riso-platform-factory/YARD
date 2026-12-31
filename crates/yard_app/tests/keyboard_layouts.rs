@@ -441,7 +441,7 @@ fn expected_specs() -> Vec<Spec> {
     ]);
     table_keys.extend([
         ("space", "SelectTableRow"),
-        ("enter", "ActivateTableHeader"),
+        ("enter", "ActivateTableCell"),
         (
             if cfg!(target_os = "macos") {
                 "cmd-a"

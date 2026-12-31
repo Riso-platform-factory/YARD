@@ -73,6 +73,9 @@ ext.set_window_edited(window, true, cx);
   - Restarting after an update and the last-window quit go through the same save.
 - **The last window.** Closing it runs the guards once with `CloseWindow`. When they allow, the window closes without asking again, and the application quits only when its last-window policy and keep-alive allow it.
 - **One at a time.** A second close request for a window whose guards are still running is ignored with an `info`, and so is a second quit. A quit while a window's close guards run is ignored with an `info` `a close is in progress`. Nothing stacks two prompts.
+  - When a question is open, the repeated request brings the window that asks it to the front, so a user who closed or quit from another window sees what is waited for. A close request does it for that window's own question; a quit does it for whichever window is asking. While a guard's `Wait` or the save drain runs there is no question to show, and the request is only logged.
+  - An answer that is given but not yet read is not lost: a second close request made then runs the guards again if the first attempt ends without closing the window.
+- **One state per closing window.** `CloseGuards` keeps one attempt for each window being closed: its phase (checking, asking, answered) and whether to run again. One function ends an attempt, before the window is removed, so nothing of it can stay behind and block a later close (#96).
 - **An extension turned off** in the settings (extension-toggle) registers no guard.
 
 ## What cannot be guarded (GPUI limits)

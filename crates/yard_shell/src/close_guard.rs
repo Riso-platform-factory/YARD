@@ -126,16 +126,49 @@ struct CloseGuards {
     guards: BTreeMap<usize, (Extension, Guard)>,
     attempts: BTreeMap<WindowId, CloseAttempt>,
     quitting: bool,
+    quit_prompt: Option<(WindowId, crate::prompt::PromptReadiness)>,
 }
 
 impl Global for CloseGuards {}
 
 impl CloseGuards {
+    fn end_quit(&mut self) {
+        self.quitting = false;
+        self.quit_prompt = None;
+    }
+
     fn end_attempt(&mut self, id: WindowId) -> bool {
         self.attempts
             .remove(&id)
             .is_some_and(|attempt| attempt.replay)
     }
+
+    fn waiting_for_answer(&self, id: WindowId) -> bool {
+        if let Some((host, prompt)) = &self.quit_prompt
+            && *host == id
+        {
+            return !prompt.is_ready();
+        }
+        matches!(
+            self.attempts.get(&id).map(|attempt| &attempt.phase),
+            Some(ClosePhase::Prompting(prompt)) if !prompt.is_ready()
+        )
+    }
+}
+
+fn activate_prompt(requested: Option<AnyWindowHandle>, cx: &mut App) {
+    // Close and Quit may still hold the window that dispatched the request.
+    cx.defer(move |cx| {
+        let guards = cx.global::<CloseGuards>();
+        if let Some(handle) = cx.windows().into_iter().find(|window| {
+            requested.is_none_or(|target| target == *window)
+                && guards.waiting_for_answer(window.window_id())
+        }) {
+            handle
+                .update(cx, |_, window, cx| crate::activate_window(window, cx))
+                .ok(); // The host may have closed before dispatch finished.
+        }
+    });
 }
 
 #[derive(Default)]
@@ -516,7 +549,7 @@ pub fn finish_last_window_close(
         }
         if let Some(commit) = commit {
             (commit.finish)(allowed);
-            cx.global_mut::<CloseGuards>().quitting = false;
+            cx.global_mut::<CloseGuards>().end_quit();
         }
         allowed
     } else {
@@ -669,6 +702,7 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
     let guards = cx.global_mut::<CloseGuards>();
     if guards.quitting {
         group.in_scope(|| tracing::info!("already in progress"));
+        activate_prompt(Some(window), cx);
         return;
     }
     if guarded {
@@ -684,6 +718,7 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     ClosePhase::Answered => true,
                 };
                 group.in_scope(|| tracing::info!("already in progress"));
+                activate_prompt(Some(window), cx);
                 return;
             }
         }
@@ -783,7 +818,7 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                                 Either::Right((true, _))
                             );
                             if check_finished.is_none() {
-                                cx.update(|cx| cx.global_mut::<CloseGuards>().quitting = false);
+                                cx.update(|cx| cx.global_mut::<CloseGuards>().end_quit());
                             }
                             if !saved {
                                 break QuitStep::Cancelled;
@@ -808,7 +843,7 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                             remove_last_window(window, ready.take(), Some(commit), cx);
                         } else {
                             (commit.finish)(false);
-                            cx.global_mut::<CloseGuards>().quitting = false;
+                            cx.global_mut::<CloseGuards>().end_quit();
                         }
                     } else if drained && is_last_window_quit(window, cx) {
                         remove_last_window(window, ready.take(), None, cx);
@@ -828,7 +863,7 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                 let replay = cx.global_mut::<CloseGuards>().end_attempt(id);
                 if let Some(commit) = check_finished {
                     (commit.finish)(false);
-                    cx.global_mut::<CloseGuards>().quitting = false;
+                    cx.global_mut::<CloseGuards>().end_quit();
                 }
                 if replay && !cx.global::<CloseGuards>().quitting && cx.windows().contains(&window)
                 {
@@ -897,10 +932,12 @@ fn quit(cx: &mut App) {
     let group = tracing::info_span!("app-quit", windows = windows.len());
     if guards.quitting {
         group.in_scope(|| tracing::info!("already in progress"));
+        activate_prompt(None, cx);
         return;
     }
     if !guards.attempts.is_empty() {
         group.in_scope(|| tracing::info!("a close is in progress"));
+        activate_prompt(None, cx);
         return;
     }
     let guards: Vec<_> = guards.guards.values().cloned().collect();
@@ -979,7 +1016,7 @@ fn quit(cx: &mut App) {
                     if let Some(commit) = check_finished.take() {
                         (commit.finish)(true);
                     }
-                    cx.global_mut::<CloseGuards>().quitting = false;
+                    cx.global_mut::<CloseGuards>().end_quit();
                     QuitStep::Committed
                 });
                 match next {
@@ -1029,7 +1066,7 @@ fn quit(cx: &mut App) {
                 if let Some(QuitCommit { finish, .. }) = check_finished {
                     finish(false);
                 }
-                cx.global_mut::<CloseGuards>().quitting = false;
+                cx.global_mut::<CloseGuards>().end_quit();
                 tracing::info!("cancelled");
             });
         }
@@ -1194,18 +1231,28 @@ pub(crate) async fn prompt_answer(
             let readiness = owner.prompt_with_readiness(prompt, window, cx, move |answer, cx| {
                 let _ = sender.send(answer.map(|index| (index, cx.background_executor().now())));
             });
-            if let Some(readiness) = readiness
-                && let Some(attempt) = cx.global_mut::<CloseGuards>().attempts.get_mut(&id)
-            {
-                attempt.phase = ClosePhase::Prompting(readiness);
+            if let Some(readiness) = readiness {
+                let guards = cx.global_mut::<CloseGuards>();
+                if let Some(attempt) = guards.attempts.get_mut(&id) {
+                    attempt.phase = ClosePhase::Prompting(readiness);
+                } else if guards.quitting {
+                    guards.quit_prompt = Some((id, readiness));
+                }
             }
             subscription
         })
         .ok()?;
     let answer = select(closed_signal, receiver).await;
     cx.update(|cx| {
-        if let Some(attempt) = cx.global_mut::<CloseGuards>().attempts.get_mut(&id) {
+        let guards = cx.global_mut::<CloseGuards>();
+        if let Some(attempt) = guards.attempts.get_mut(&id) {
             attempt.phase = ClosePhase::Answered;
+        } else if guards
+            .quit_prompt
+            .as_ref()
+            .is_some_and(|(host, _)| *host == id)
+        {
+            guards.quit_prompt = None;
         }
     });
     match answer {

@@ -124,7 +124,6 @@ fn all_workbench_mappings_prefer_primary_ids(cx: &mut TestAppContext) {
             ("surface_background", 0x11220b),
             ("elevated_surface_background", 0x11220c),
             ("element_background", 0x11220d),
-            ("element_hover", 0x11220e),
             ("ghost_element_hover", 0x11220f),
             ("element_selected", 0x112210),
             ("ghost_element_selected", 0x112210),
@@ -147,6 +146,27 @@ fn all_workbench_mappings_prefer_primary_ids(cx: &mut TestAppContext) {
             ("scrollbar_thumb_active_background", 0x112221),
         ] {
             expect_rgb(cx, id, rgb);
+        }
+        // element_hover and element_active are 4% and 8% tints of text over element_background.
+        for (id, alpha) in [("element_hover", 0.04_f32), ("element_active", 0.08_f32)] {
+            let actual = Rgba::from(color(id, cx).unwrap());
+            let actual_bytes =
+                [actual.r, actual.g, actual.b, actual.a].map(|v| (v * 255.).round() as u8);
+            let base = 0x11220dff_u32.to_be_bytes();
+            let text = 0x112201ff_u32.to_be_bytes();
+            let expected = [
+                (f32::from(base[0]) * (1. - alpha) + f32::from(text[0]) * alpha).round() as u8,
+                (f32::from(base[1]) * (1. - alpha) + f32::from(text[1]) * alpha).round() as u8,
+                (f32::from(base[2]) * (1. - alpha) + f32::from(text[2]) * alpha).round() as u8,
+                0xff,
+            ];
+            assert!(
+                actual_bytes
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, e)| a.abs_diff(e) <= 1),
+                "{id}: got {actual_bytes:02x?}, expected {expected:02x?}"
+            );
         }
     });
 }

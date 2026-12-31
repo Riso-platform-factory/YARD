@@ -955,9 +955,9 @@
     "files": {
       "crates/yard_ui/src/theme_catalog.rs": "73b94101141dfc7b",
       "crates/yard_ui/src/theme_catalog/asset.rs": "2c10cde55396d989",
-      "crates/yard_ui/src/theme_catalog/vscode.rs": "bcd138d65c6e96c4"
+      "crates/yard_ui/src/theme_catalog/vscode.rs": "43604c7c57f5ad42"
     },
-    "promoted": "2026-12-23"
+    "promoted": "2026-12-31"
   },
   "yard_ui/theme_description": {
     "files": {

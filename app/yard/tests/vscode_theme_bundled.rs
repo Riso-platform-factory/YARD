@@ -1,9 +1,146 @@
-use gpui::{App, TestAppContext, rgb};
+mod contrast_support;
+
+use contrast_support::{contrast_ratio, rgba};
+use gpui::{App, Hsla, Rgba, TestAppContext, rgb};
 use serde_json::json;
 use std::{fs, path::Path};
 use yard_shell::Extension;
 use yard_test::TestApp;
 use yard_ui::{ColorDefinition, ThemeAppearance, active_theme, color, theme_list};
+
+const ALL_BUNDLED_THEMES: [(&str, &str); 8] = [
+    ("One Dark", "dark"),
+    ("One Light", "light"),
+    ("Dark+", "dark"),
+    ("Light+", "light"),
+    ("Dark Modern", "dark"),
+    ("Light Modern", "light"),
+    ("Dark High Contrast", "dark"),
+    ("Light High Contrast", "light"),
+];
+
+fn hex(color: Rgba) -> String {
+    let [r, g, b, a] = [color.r, color.g, color.b, color.a].map(|c| (c * 255.).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+fn check_pair(
+    failures: &mut Vec<String>,
+    theme: &str,
+    pair: &str,
+    fg: Rgba,
+    bg: Rgba,
+    root: Rgba,
+    minimum: f64,
+) {
+    let ratio = contrast_ratio(fg, bg, root);
+    if ratio < minimum {
+        failures.push(format!(
+            "{theme} / {pair}: {ratio:.3}:1 < {minimum:.1}:1 (fg={}, bg={}, root={})",
+            hex(fg),
+            hex(bg),
+            hex(root),
+        ));
+    }
+}
+
+#[gpui::test]
+fn all_eight_bundled_themes_meet_control_contrast(cx: &mut TestAppContext) {
+    let app = TestApp::builder()
+        .settings(json!({
+            "theme": {"mode": "dark"},
+            "accessibility": {"high_contrast": "off"},
+        }))
+        .boot(cx);
+    let mut failures = Vec::new();
+    for (name, mode) in ALL_BUNDLED_THEMES {
+        let key = if mode == "dark" { "dark" } else { "light" };
+        app.write_settings(cx, json!({"theme": {"mode": mode, key: name}}));
+        cx.read(|cx| {
+            assert_eq!(active_theme(cx), name);
+            let root = rgba(cx, "background");
+            let text = rgba(cx, "text");
+            let icon = rgba(cx, "icon");
+            let accent = rgba(cx, "text_accent");
+            let element_bg = rgba(cx, "element_background");
+            let element_hover = rgba(cx, "element_hover");
+            let element_active = rgba(cx, "element_active");
+            let element_selected = rgba(cx, "element_selected");
+            let mut hovered_filled = Hsla::from(element_bg);
+            hovered_filled.fade_out(0.5);
+            let hovered_filled = Rgba::from(hovered_filled);
+
+            check_pair(
+                &mut failures,
+                name,
+                "text on element_background (filled control)",
+                text,
+                element_bg,
+                root,
+                4.5,
+            );
+            check_pair(
+                &mut failures,
+                name,
+                "text on element_hover (hovered control token)",
+                text,
+                element_hover,
+                root,
+                4.5,
+            );
+            check_pair(
+                &mut failures,
+                name,
+                "text on element_background.fade_out(0.5) (hovered filled button)",
+                text,
+                hovered_filled,
+                root,
+                4.5,
+            );
+            check_pair(
+                &mut failures,
+                name,
+                "text on element_active (pressed control)",
+                text,
+                element_active,
+                root,
+                4.5,
+            );
+            check_pair(
+                &mut failures,
+                name,
+                "text_accent on element_background (radio dot)",
+                accent,
+                element_bg,
+                root,
+                3.0,
+            );
+            check_pair(
+                &mut failures,
+                name,
+                "icon on element_selected (checkbox check mark)",
+                icon,
+                element_selected,
+                root,
+                3.0,
+            );
+            check_pair(
+                &mut failures,
+                name,
+                "text_accent on element_background (progress fill)",
+                accent,
+                element_bg,
+                root,
+                3.0,
+            );
+        });
+    }
+    assert!(
+        failures.is_empty(),
+        "bundled control contrast failures:\n{}",
+        failures.join("\n")
+    );
+}
 
 fn contrast_probe(cx: &mut App, ext: &Extension) {
     ext.register_colors(

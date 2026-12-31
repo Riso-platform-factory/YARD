@@ -51,8 +51,8 @@ Each VS Code id sets the YARD built-in key (#41) on the right. Where a line give
 | `sideBar.background` (else `panel.background`) | `panel_background` |
 | `panel.background` | `surface_background` |
 | `dropdown.background` (else `quickInput.background`) | `elevated_surface_background` |
-| `button.background` | `element_background` |
-| `button.hoverBackground` (else `list.hoverBackground`) | `element_hover` |
+| `checkbox.background` (else `input.background`) | `element_background`, made opaque over `surface_background`; `element_hover` and `element_active` are that color with 4 % and 8 % of `text` over it |
+| `list.hoverBackground` | `element_hover` of a theme that names neither of the two above |
 | `list.hoverBackground` | `ghost_element_hover` |
 | `list.activeSelectionBackground` | `element_selected`, `ghost_element_selected` |
 | `list.inactiveSelectionBackground` | `element_selection_background` |
@@ -71,7 +71,10 @@ Each VS Code id sets the YARD built-in key (#41) on the right. Where a line give
 | `editorGroup.border` | `pane_group_border` |
 | `scrollbarSlider.background`, `.hoverBackground`, `.activeBackground` | `scrollbar_thumb_background`, `…_hover_background`, `…_active_background` |
 
-Keys a theme does not set keep the values of One Dark or One Light, by the theme's appearance. Other VS Code ids (`activityBar.*`, `minimap.*`, `terminal.*`, …) are ignored, and are logged once at `debug!` with a count, not each id.
+Keys a theme does not set keep the values of One Dark or One Light, by the theme's appearance. Other VS Code ids (`button.*`, `minimap.*`, `terminal.*`, …) are ignored, and are logged once at `debug!` with a count, not each id.
+
+- **Why not `button.background`:** in VS Code it is a strong accent, made for the white text of `button.foreground`. YARD draws the normal text on `element_background`, as Zed does, so that key needs a neutral fill. The fill, its hover and its pressed state keep the text at 4.5:1 or more in every bundled theme, and the radio dot, the check mark and the progress fill at 3:1 or more. A theme of the user's own is drawn as it is written.
+- **Opaque backgrounds:** `background`, `surface_background`, `elevated_surface_background` and `panel_background` lose their alpha when a theme is loaded, in both formats, before any color is derived from them. The window is opaque, so there is nothing to show behind them. Every other color keeps its alpha, and so do the user's own color customizations. `background.appearance` of a Zed theme (`transparent`, `blurred`) is not supported.
 
 ### Themes setting registered colors
 

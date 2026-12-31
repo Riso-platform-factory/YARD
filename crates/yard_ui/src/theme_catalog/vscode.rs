@@ -42,8 +42,8 @@ workbench_colors!(
     panel_background => "sideBar.background" or "panel.background",
     surface_background => "panel.background",
     elevated_surface_background => "dropdown.background" or "quickInput.background",
-    element_background => "button.background",
-    element_hover => "button.hoverBackground" or "list.hoverBackground",
+    element_background => "checkbox.background" or "input.background",
+    element_hover => "list.hoverBackground",
     ghost_element_hover => "list.hoverBackground",
     element_selected => "list.activeSelectionBackground",
     ghost_element_selected => "list.activeSelectionBackground",
@@ -134,6 +134,15 @@ impl WorkbenchTheme {
         }
         crate::theming::themes::derive_colors(&mut colors, &theme.styles.player);
         theme.styles.colors.refine(&colors);
+        // Panel overlays use list hover. Tint controls only after that derivation
+        // and after missing surface and text colors have come from the base.
+        if let Some(fill) = colors.element_background {
+            let palette = &mut theme.styles.colors;
+            let fill = palette.surface_background.alpha(1.).blend(fill);
+            palette.element_background = fill;
+            palette.element_hover = fill.blend(palette.text.alpha(0.04));
+            palette.element_active = fill.blend(palette.text.alpha(0.08));
+        }
         for &(source, token) in PART_COLORS {
             if let Some(&color) = self.colors.get(source) {
                 self.yard_colors.entry(token.to_owned()).or_insert(color);

@@ -39,6 +39,7 @@ mod popover;
 pub mod print_layout;
 mod radio_group;
 mod rich_text;
+mod row_selection;
 mod scroll;
 mod slider;
 mod spellcheck;

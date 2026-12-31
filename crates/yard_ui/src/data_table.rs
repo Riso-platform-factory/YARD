@@ -1,3 +1,5 @@
+mod rows;
+
 use std::{
     cell::Cell,
     cmp::Ordering,
@@ -11,19 +13,20 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, ElementId,
     EventEmitter, FocusHandle, Focusable, HoverListenerMode, InteractiveElement, IntoElement,
-    ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Overflow, ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, Window,
+    ListSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow,
+    ParentElement, Pixels, Render, Role, ScrollEvent, ScrollHandle, ScrollStrategy, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
     accesskit::{Node, NodeId, SortDirection},
     canvas, div, point, size, uniform_list,
 };
+use rows::{CheckedRows, RowModel, RowRef};
 use ui::{FluentBuilder, WithScrollbar};
 
 use crate::{
     Icon, IconName, IconSize, Label, Menu, Reveal, RowMenu, ScrollAxes, Space, TextColor, color,
     h_flex,
     menu::{RowMenuBuilder, attach_context_menu, attach_context_menu_actions, control_click},
+    row_selection::{Gesture, Mode, RowOrder, RowSelection},
     scroll::{UniformAnchor, reveal_offset, reveal_row_bounds, scroll_wheel_step, scrollbars},
     v_flex,
 };
@@ -361,19 +364,11 @@ struct ColumnResize {
 pub struct DataTable<Row, RowId> {
     id: SharedString,
     name: SharedString,
-    rows: Vec<Row>,
-    row_id: Box<dyn Fn(&Row) -> RowId>,
-    row_ids: Vec<RowId>,
-    row_indices: HashMap<RowId, usize>,
-    row_element_ids: Vec<usize>,
-    next_row_element_id: usize,
-    display_order: Vec<usize>,
-    display_indices: Vec<usize>,
+    rows: RowModel<Row, RowId>,
     columns: Vec<TableColumn<Row>>,
     column_ids: Vec<SharedString>,
-    selection_mode: SelectionMode,
+    selection: RowSelection<RowId>,
     active_cell: (Option<RowId>, SharedString),
-    selection_anchor: Option<RowId>,
     hovered_row: Option<usize>,
     sort: Option<(SharedString, TableSortDirection)>,
     focus: FocusHandle,
@@ -381,7 +376,6 @@ pub struct DataTable<Row, RowId> {
     #[cfg(any(debug_assertions, feature = "test-support"))]
     rendered_active_descendant: Cell<Option<(Option<usize>, usize)>>,
     reveal: Reveal,
-    selected_rows: HashSet<RowId>,
     row_menu: Option<RowMenuBuilder<RowId>>,
     widths: HashMap<SharedString, f32>,
     schema_revision: usize,
@@ -405,26 +399,19 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             tracing::info_span!("table-set-rows", rows = rows.len(), columns = columns.len())
                 .entered();
         let column_ids = validate_columns(&columns).map_err(snapshot_refused)?;
-        let row_ids = validate_rows(&rows, &row_id).map_err(snapshot_refused)?;
-        let display_order: Vec<_> = (0..rows.len()).collect();
-        let row_indices = index_ids(&row_ids);
-        let active_cell = (row_ids.first().cloned(), column_ids[0].clone());
+        let rows = RowModel::new(rows, row_id).map_err(snapshot_refused)?;
+        let active_cell = (rows.id_at(0).cloned(), column_ids[0].clone());
         let table = Self {
             id: id.into(),
             name: name.into(),
             rows,
-            row_id: Box::new(row_id),
-            row_ids,
-            row_indices,
-            row_element_ids: display_order.clone(),
-            next_row_element_id: display_order.len(),
-            display_indices: display_order.clone(),
-            display_order,
             columns,
             column_ids,
-            selection_mode,
+            selection: RowSelection::new(match selection_mode {
+                SelectionMode::Single => Mode::Single,
+                SelectionMode::Multiple => Mode::Multiple,
+            }),
             active_cell,
-            selection_anchor: None,
             hovered_row: None,
             sort: None,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -432,7 +419,6 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             #[cfg(any(debug_assertions, feature = "test-support"))]
             rendered_active_descendant: Cell::new(None),
             reveal: Reveal::Keep,
-            selected_rows: HashSet::new(),
             row_menu: None,
             widths: HashMap::new(),
             schema_revision: 0,
@@ -459,13 +445,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     pub fn rows(&self) -> &[Row] {
-        &self.rows
+        self.rows.rows()
     }
 
     pub fn row_id_at(&self, display_index: usize) -> Option<&RowId> {
-        self.display_order
-            .get(display_index)
-            .map(|&index| &self.row_ids[index])
+        self.rows.id_at(display_index)
     }
 
     pub fn column_ids(&self) -> &[SharedString] {
@@ -481,7 +465,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     pub fn selection_mode(&self) -> SelectionMode {
-        self.selection_mode
+        match self.selection.mode() {
+            Mode::Single => SelectionMode::Single,
+            Mode::Multiple => SelectionMode::Multiple,
+            Mode::None => unreachable!("tables always support selection"),
+        }
     }
 
     pub fn active_cell(&self) -> Option<&(Option<RowId>, SharedString)> {
@@ -489,7 +477,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     pub fn selected_rows(&self) -> &HashSet<RowId> {
-        &self.selected_rows
+        self.selection.selected()
     }
 
     /// Returns the sorted column and direction, or `None` in snapshot order.
@@ -508,8 +496,8 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             columns = self.columns.len()
         )
         .entered();
-        let row_ids = validate_rows(&rows, &*self.row_id).map_err(snapshot_refused)?;
-        self.replace_rows(rows, row_ids, cx);
+        let rows = self.rows.check(rows).map_err(snapshot_refused)?;
+        self.replace_rows(rows, cx);
         Ok(())
     }
 
@@ -523,42 +511,23 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             tracing::info_span!("table-set-rows", rows = rows.len(), columns = columns.len())
                 .entered();
         let column_ids = validate_columns(&columns).map_err(snapshot_refused)?;
-        let row_ids = validate_rows(&rows, &*self.row_id).map_err(snapshot_refused)?;
+        let rows = self.rows.check(rows).map_err(snapshot_refused)?;
 
         self.widths.retain(|id, _| column_ids.contains(id));
         self.schema_revision = self.schema_revision.wrapping_add(1);
         self.resize = None;
         self.columns = columns;
         self.column_ids = column_ids;
-        self.replace_rows(rows, row_ids, cx);
+        self.replace_rows(rows, cx);
         Ok(())
     }
 
-    fn replace_rows(&mut self, rows: Vec<Row>, row_ids: Vec<RowId>, cx: &mut Context<Self>) {
+    fn replace_rows(&mut self, rows: CheckedRows<Row, RowId>, cx: &mut Context<Self>) {
         let anchor = UniformAnchor::capture(&self.vertical_scroll, |index| {
             self.row_id_at(index).cloned()
         });
         let old_position = self.active_row_index();
-        let row_indices = index_ids(&row_ids);
-        // Retain GPUI element identity for surviving rows, even if the snapshot reorders them.
-        let previous_ids: HashMap<_, _> = self
-            .row_ids
-            .iter()
-            .zip(self.row_element_ids.iter().copied())
-            .collect();
-        self.row_element_ids = row_ids
-            .iter()
-            .map(|id| {
-                previous_ids.get(id).copied().unwrap_or_else(|| {
-                    let id = self.next_row_element_id;
-                    self.next_row_element_id += 1;
-                    id
-                })
-            })
-            .collect();
-        self.rows = rows;
-        self.row_ids = row_ids;
-        self.row_indices = row_indices;
+        self.rows.replace(rows);
 
         if let Some((id, _)) = &self.sort
             && !self
@@ -572,15 +541,17 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             });
             self.sort = None;
         }
-        self.apply_sort();
+        if self.sort.is_some() {
+            self.apply_sort();
+        }
         anchor.restore(&self.vertical_scroll, self.rows.len(), |id| {
-            self.display_index(&id)
+            self.rows.display_index(&id)
         });
 
         let row = self.active_cell.0.as_ref().and_then(|id| {
-            self.display_index(id).or_else(|| {
+            self.rows.display_index(id).or_else(|| {
                 old_position
-                    .filter(|_| !self.rows.is_empty())
+                    .filter(|_| !self.rows().is_empty())
                     .map(|index| index.min(self.rows.len() - 1))
             })
         });
@@ -591,17 +562,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         {
             self.set_active(row, column.unwrap_or(0), Reveal::Keep, cx);
         }
-        if self
-            .selection_anchor
-            .as_ref()
-            .is_some_and(|id| !self.row_indices.contains_key(id))
-        {
-            self.selection_anchor = None;
-        }
-        let previous_count = self.selected_rows.len();
-        self.selected_rows
-            .retain(|id| self.row_indices.contains_key(id));
-        if self.selected_rows.len() != previous_count {
+        if self.selection.retain(|id| self.rows.contains(id)) {
             self.emit_selection(cx);
         }
         tracing::debug!("applied table snapshot");
@@ -612,17 +573,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         self.column_ids.iter().position(|column_id| column_id == id)
     }
 
-    fn display_index(&self, id: &RowId) -> Option<usize> {
-        self.row_indices
-            .get(id)
-            .map(|&index| self.display_indices[index])
-    }
-
     fn active_row_index(&self) -> Option<usize> {
         self.active_cell
             .0
             .as_ref()
-            .and_then(|id| self.display_index(id))
+            .and_then(|id| self.rows.display_index(id))
     }
 
     fn active_column_index(&self) -> usize {
@@ -678,99 +633,66 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         gesture: TableSelectionGesture,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(row), Some(column)) =
-            (self.display_index(row_id), self.column_index(column_id))
-        {
+        let gesture = match gesture {
+            TableSelectionGesture::Replace => Gesture::Replace,
+            TableSelectionGesture::Toggle => Gesture::Toggle,
+            TableSelectionGesture::Extend => Gesture::Extend,
+        };
+        self.select_by_id(row_id, column_id, gesture, cx);
+    }
+
+    fn select_by_id(
+        &mut self,
+        row_id: &RowId,
+        column_id: &SharedString,
+        gesture: Gesture,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(row), Some(column)) = (
+            self.rows.display_index(row_id),
+            self.column_index(column_id),
+        ) {
             self.select_at(row, column, gesture, cx);
         }
     }
 
-    fn select_at(
-        &mut self,
-        row: usize,
-        column: usize,
-        gesture: TableSelectionGesture,
-        cx: &mut Context<Self>,
-    ) {
-        use TableSelectionGesture::*;
-
-        let anchor = self
-            .selection_anchor
-            .as_ref()
-            .and_then(|id| self.display_index(id))
-            .or_else(|| self.active_row_index())
-            .unwrap_or(row);
+    fn select_at(&mut self, row: usize, column: usize, gesture: Gesture, cx: &mut Context<Self>) {
+        let active = self.active_row_index();
         self.set_active(Some(row), column, Reveal::Nearest, cx);
-        let id = self.row_id_at(row).expect("valid table row").clone();
-        let gesture = match self.selection_mode {
-            SelectionMode::Single => Replace,
-            SelectionMode::Multiple => gesture,
-        };
-        let changed = match gesture {
-            Replace => return self.select_only(id, cx),
-            Toggle => {
-                self.selection_anchor = Some(id.clone());
-                if !self.selected_rows.remove(&id) {
-                    self.selected_rows.insert(id);
-                }
-                true
-            }
-            Extend => {
-                self.selection_anchor = self.row_id_at(anchor).cloned();
-                let selected = self.display_order[row.min(anchor)..=row.max(anchor)]
-                    .iter()
-                    .map(|&index| self.row_ids[index].clone())
-                    .collect();
-                self.replace_selection(selected)
-            }
-        };
-        if changed {
+        if self.selection.apply(gesture, row, active, &self.rows) {
             self.emit_selection(cx);
         }
-    }
-
-    fn select_only(&mut self, id: RowId, cx: &mut Context<Self>) {
-        self.selection_anchor = Some(id.clone());
-        if self.replace_selection(HashSet::from([id])) {
-            self.emit_selection(cx);
-        }
-    }
-
-    fn replace_selection(&mut self, selected: HashSet<RowId>) -> bool {
-        if self.selected_rows == selected {
-            return false;
-        }
-        self.selected_rows = selected;
-        true
     }
 
     fn emit_selection(&self, cx: &mut Context<Self>) {
-        tracing::trace!(count = self.selected_rows.len(), "table selection changed");
+        tracing::trace!(
+            count = self.selected_rows().len(),
+            "table selection changed"
+        );
         cx.emit(TableSelectionChanged {
-            selected_ids: self.selected_rows.clone(),
+            selected_ids: self.selected_rows().clone(),
             active_id: self.active_cell.0.clone(),
         });
         cx.notify();
     }
 
     fn copy_rows(&self, via: &'static str, cx: &mut App) {
-        if self.selected_rows.is_empty() {
+        if self.selected_rows().is_empty() {
             return;
         }
         let _group = tracing::info_span!(
             "table-copy",
-            rows = self.selected_rows.len(),
+            rows = self.selected_rows().len(),
             columns = self.columns.len(),
             via
         )
         .entered();
         let rows = self
-            .display_order
+            .rows
             .iter()
-            .copied()
-            .filter(|&index| self.selected_rows.contains(&self.row_ids[index]));
+            .filter(|row| self.selected_rows().contains(row.id));
         let mut text = String::new();
-        for (line, index) in rows.enumerate() {
+        for (line, row) in rows.enumerate() {
             if line > 0 {
                 text.push('\n');
             }
@@ -778,9 +700,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                 if field > 0 {
                     text.push('\t');
                 }
-                let value = column
-                    .format(&self.rows[index])
-                    .expect("validated table formatter");
+                let value = column.format(row.row).expect("validated table formatter");
                 if value.contains(['\t', '\r', '\n', '"']) {
                     text.push('"');
                     text.push_str(&value.replace('"', "\"\""));
@@ -799,7 +719,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             yard_i18n::t(cx, "yard_ui.copy"),
             Box::new(CopyTableRows { from_menu: true }),
             Some(self.focus.clone()),
-            self.selected_rows.is_empty(),
+            self.selected_rows().is_empty(),
         )
     }
 
@@ -814,7 +734,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         let (menu, hook) = table.update(cx, |table, cx| {
             let row = match cell {
                 Some((id, column)) => {
-                    let index = table.display_index(id)?;
+                    let index = table.rows.display_index(id)?;
                     let column = table.column_index(column)?;
                     table.set_active(Some(index), column, Reveal::Nearest, cx);
                     Some(id.clone())
@@ -824,11 +744,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             };
             let hook = row.and_then(|row| {
                 table.focus.focus(window, cx);
-                if !table.selected_rows.contains(&row) {
-                    table.select_only(row.clone(), cx);
+                if table.selection.select_for_menu(&row) {
+                    table.emit_selection(cx);
                 }
                 let build = table.row_menu.clone()?;
-                let rows = table.selected_rows.clone();
+                let rows = table.selected_rows().clone();
                 Some((build, RowMenu { row, rows }))
             });
             Some((table.copy_menu(cx), hook))
@@ -876,20 +796,16 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
 
     pub fn select_active_row(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.active_row_index() {
-            self.select_at(
-                row,
-                self.active_column_index(),
-                TableSelectionGesture::Toggle,
-                cx,
-            );
+            self.select_at(row, self.active_column_index(), Gesture::Toggle, cx);
         }
     }
 
     pub fn select_all_rows(&mut self, cx: &mut Context<Self>) {
-        if self.selection_mode == SelectionMode::Multiple
-            && self.selected_rows.len() != self.rows.len()
+        if self.selected_rows().len() != self.rows.len()
+            && self
+                .selection
+                .select_all(self.rows.iter().map(|row| row.id.clone()))
         {
-            self.selected_rows = self.row_ids.iter().cloned().collect();
             self.emit_selection(cx);
         }
     }
@@ -911,9 +827,9 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     fn move_to(&mut self, row: Option<usize>, column: usize, extend: bool, cx: &mut Context<Self>) {
         if let Some(row) = row
             && extend
-            && self.selection_mode == SelectionMode::Multiple
+            && self.selection.mode() == Mode::Multiple
         {
-            self.select_at(row, column, TableSelectionGesture::Extend, cx);
+            self.select_at(row, column, Gesture::Extend, cx);
         } else {
             self.set_active(row, column, Reveal::Nearest, cx);
         }
@@ -956,7 +872,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             RowStart => 0,
             RowEnd => last_column,
             FirstCell => {
-                row = (!self.rows.is_empty()).then_some(0);
+                row = (!self.rows().is_empty()).then_some(0);
                 0
             }
             LastCell => {
@@ -1007,21 +923,11 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
     }
 
     fn apply_sort(&mut self) {
-        self.display_order.clear();
-        self.display_order.extend(0..self.rows.len());
-        if let Some((id, direction)) = &self.sort
-            && let Some(column) = self.column_index(id)
-            && let Some(compare) = &self.columns[column].comparator
-        {
-            self.display_order.sort_by(|&left, &right| match direction {
-                TableSortDirection::Ascending => compare(&self.rows[left], &self.rows[right]),
-                TableSortDirection::Descending => compare(&self.rows[right], &self.rows[left]),
-            });
-        }
-        self.display_indices.resize(self.rows.len(), 0);
-        for (display, &input) in self.display_order.iter().enumerate() {
-            self.display_indices[input] = display;
-        }
+        let sort = self.sort.as_ref().and_then(|(id, direction)| {
+            let column = self.columns.iter().find(|column| column.id == *id)?;
+            Some((column.comparator.as_deref()?, *direction))
+        });
+        self.rows.sort(sort);
     }
 
     fn click_header(
@@ -1182,7 +1088,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
 
     fn scroll_wheel(&self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let vertical_scroll = self.vertical_scroll.0.borrow();
-        let vertical = (!self.rows.is_empty()).then_some(&vertical_scroll.base_handle);
+        let vertical = (!self.rows().is_empty()).then_some(&vertical_scroll.base_handle);
         if scroll_wheel_step(event, window, Some(&self.horizontal_scroll), vertical).is_some() {
             cx.notify();
             cx.stop_propagation();
@@ -1194,17 +1100,20 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             name: self.name.clone(),
             rows: self.rows.len() + 1,
             columns: self.columns.len(),
-            multiple: self.selection_mode == SelectionMode::Multiple,
+            multiple: self.selection.mode() == Mode::Multiple,
         }
+    }
+
+    fn row_selected(&self, index: Option<usize>) -> Option<bool> {
+        index
+            .and_then(|index| self.row_id_at(index))
+            .map(|id| self.selected_rows().contains(id))
     }
 
     fn row_node(&self, index: Option<usize>) -> TableNode {
         TableNode::Row {
             index: index.map_or(0, |index| index + 1),
-            selected: index.map(|index| {
-                self.selected_rows
-                    .contains(&self.row_ids[self.display_order[index]])
-            }),
+            selected: self.row_selected(index),
         }
     }
 
@@ -1215,10 +1124,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         label: SharedString,
         cx: &App,
     ) -> TableNode {
-        let selected = row.map(|index| {
-            self.selected_rows
-                .contains(&self.row_ids[self.display_order[index]])
-        });
+        let selected = self.row_selected(row);
         let sort = if row.is_none() {
             self.sort_direction(&self.column_ids[column])
         } else {
@@ -1286,9 +1192,8 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         let first = (top / height).floor() as usize;
         let end = ((bottom / height).ceil() as usize).min(self.rows.len());
         for row in std::iter::once(None).chain((first..end).map(Some)) {
-            let element_row = row.map_or(0, |index| {
-                self.row_element_ids[self.display_order[index]] + 1
-            });
+            let body = row.and_then(|index| self.rows.row_at(index));
+            let element_row = body.as_ref().map_or(0, |row| row.element_id + 1);
             let row_id = node_id(Some(element_row), None);
             row_children.push(row_id);
             let mut children = Vec::with_capacity(self.columns.len());
@@ -1298,10 +1203,8 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                 if claimed == Some((row, index)) {
                     descendant = Some(id);
                 }
-                let label = match row {
-                    Some(index) => column
-                        .format(&self.rows[self.display_order[index]])
-                        .expect("validated table formatter"),
+                let label = match &body {
+                    Some(row) => column.format(row.row).expect("validated table formatter"),
                     None => column.title.clone(),
                 };
                 nodes.push((id, self.cell_node(row, index, label, cx).build()));
@@ -1479,12 +1382,14 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         let keyboard_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
         range
             .map(|index| {
-                let input_index = self.display_order[index];
-                let row_id = &self.row_ids[input_index];
-                let row = &self.rows[input_index];
-                let selected = self.selected_rows.contains(row_id);
+                let RowRef {
+                    id: row_id,
+                    element_id,
+                    row,
+                    ..
+                } = self.rows.row_at(index).expect("valid table row");
+                let selected = self.selected_rows().contains(row_id);
                 let active = active_row == Some(index);
-                let element_id = self.row_element_ids[input_index];
                 let background = if selected {
                     selected_color
                 } else {
@@ -1547,10 +1452,10 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                             return;
                                         }
                                         table.focus.focus(window, cx);
-                                        table.select_cell(
+                                        table.select_by_id(
                                             &row_id,
                                             &id,
-                                            selection_gesture(event.modifiers()),
+                                            Gesture::from_modifiers(event.modifiers()),
                                             cx,
                                         );
                                         if event.click_count() == 2
@@ -1631,7 +1536,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
         let descendant = ActiveDescendant::default();
         let header = self.render_header(&widths, row_height, descendant.clone(), window, cx);
 
-        let body = if self.rows.is_empty() {
+        let body = if self.rows().is_empty() {
             div().flex_1().min_h_0().into_any_element()
         } else {
             let table = cx.weak_entity();
@@ -1676,7 +1581,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
             .left_0()
             .right_0()
             .debug_selector(move || format!("{id}/body"));
-        let body_overlay = if self.rows.is_empty() {
+        let body_overlay = if self.rows().is_empty() {
             let id = self.id.clone();
             body_overlay
                 .child(
@@ -1786,21 +1691,6 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row,
             );
         self.grid_node()
             .attach_with(grid, move |node| descendant.write(node))
-    }
-}
-
-fn selection_gesture(modifiers: Modifiers) -> TableSelectionGesture {
-    let toggle = if cfg!(target_os = "macos") {
-        modifiers.platform
-    } else {
-        modifiers.control
-    };
-    if modifiers.shift {
-        TableSelectionGesture::Extend
-    } else if toggle {
-        TableSelectionGesture::Toggle
-    } else {
-        TableSelectionGesture::Replace
     }
 }
 
@@ -1941,14 +1831,6 @@ impl ActiveDescendant {
     }
 }
 
-fn index_ids<RowId: Clone + Eq + Hash>(ids: &[RowId]) -> HashMap<RowId, usize> {
-    ids.iter()
-        .cloned()
-        .enumerate()
-        .map(|(index, id)| (id, index))
-        .collect()
-}
-
 fn sort_label(direction: Option<TableSortDirection>) -> &'static str {
     match direction {
         Some(TableSortDirection::Ascending) => "ascending",
@@ -1976,18 +1858,6 @@ fn validate_columns<Row>(
         }
     }
     Ok(columns.iter().map(|column| column.id.clone()).collect())
-}
-
-fn validate_rows<Row, RowId: Eq + Hash>(
-    rows: &[Row],
-    row_id: &dyn Fn(&Row) -> RowId,
-) -> Result<Vec<RowId>, DataTableError> {
-    let ids: Vec<_> = rows.iter().map(row_id).collect();
-    let unique: HashSet<_> = ids.iter().collect();
-    if unique.len() != ids.len() {
-        return Err(DataTableError::DuplicateRowId);
-    }
-    Ok(ids)
 }
 
 fn snapshot_refused(error: DataTableError) -> DataTableError {

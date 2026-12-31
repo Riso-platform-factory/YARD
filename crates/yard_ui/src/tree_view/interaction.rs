@@ -2,6 +2,7 @@ use super::{RowKind, TreeView, VisibleRow};
 use crate::{
     Menu, Reveal, RowMenu, Space,
     menu::{attach_context_menu, control_click, has_open_menu},
+    row_selection::{Gesture, Mode, RowOrder, RowSelection},
     scroll::reveal_row_bounds,
     theming::tree_view_keys::{
         ActivateTreeNode, KEY_CONTEXT, MoveTreeCursor, Movement, ResetTreeSearch,
@@ -13,7 +14,7 @@ use gpui::{
     InteractiveElement, KeyDownEvent, Pixels, Stateful, WeakEntity, Window,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hash::Hash,
     rc::Rc,
     time::{Duration, Instant},
@@ -90,32 +91,36 @@ impl<Id: Clone> VisibleRow<Id> {
 }
 
 pub(super) struct Selection<Id> {
-    mode: TreeSelectionMode,
+    rows: RowSelection<Id>,
     pub(super) active: Option<ActiveRow<Id>>,
-    anchor: Option<Id>,
-    pub(super) selected: HashSet<Id>,
     search: String,
     last_typed: Option<Instant>,
 }
 
-impl<Id> Default for Selection<Id> {
+impl<Id: Clone + Eq + Hash> Default for Selection<Id> {
     fn default() -> Self {
         Self {
-            mode: TreeSelectionMode::None,
+            rows: RowSelection::new(Mode::None),
             active: None,
-            anchor: None,
-            selected: HashSet::new(),
             search: String::new(),
             last_typed: None,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Gesture {
-    Replace,
-    Toggle,
-    Extend,
+struct VisibleOrder<'a, Id> {
+    rows: &'a [VisibleRow<Id>],
+    indices: &'a HashMap<Id, usize>,
+}
+
+impl<Id: Clone + Eq + Hash> RowOrder<Id> for VisibleOrder<'_, Id> {
+    fn index_of(&self, id: &Id) -> Option<usize> {
+        self.indices.get(id).copied()
+    }
+
+    fn id_at(&self, index: usize) -> Option<&Id> {
+        self.rows.get(index).and_then(VisibleRow::node_id)
+    }
 }
 
 impl<Id: 'static, Data: 'static> Focusable for TreeView<Id, Data> {
@@ -128,7 +133,11 @@ impl<Id: 'static, Data: 'static> EventEmitter<TreeViewEvent<Id>> for TreeView<Id
 
 impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     pub fn with_selection_mode(mut self, mode: TreeSelectionMode) -> Self {
-        self.selection.mode = mode;
+        self.selection.rows = RowSelection::new(match mode {
+            TreeSelectionMode::None => Mode::None,
+            TreeSelectionMode::Single => Mode::Single,
+            TreeSelectionMode::Multiple => Mode::Multiple,
+        });
         self
     }
 
@@ -142,7 +151,11 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 
     pub(super) fn selection_mode(&self) -> TreeSelectionMode {
-        self.selection.mode
+        match self.selection.rows.mode() {
+            Mode::None => TreeSelectionMode::None,
+            Mode::Single => TreeSelectionMode::Single,
+            Mode::Multiple => TreeSelectionMode::Multiple,
+        }
     }
 
     pub fn active_id(&self) -> Option<&Id> {
@@ -161,7 +174,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 
     pub fn selected_ids(&self) -> &HashSet<Id> {
-        &self.selection.selected
+        self.selection.rows.selected()
     }
 
     pub(super) fn active_index(&self) -> Option<usize> {
@@ -205,7 +218,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             return;
         };
         if extend
-            && self.selection.mode == TreeSelectionMode::Multiple
+            && self.selection.rows.mode() == Mode::Multiple
             && let ActiveRow::Node(id) = active
         {
             self.select_node(id, Gesture::Extend, reveal, cx);
@@ -241,79 +254,35 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         }
         if self
             .selection
-            .anchor
-            .as_ref()
-            .is_some_and(|id| !self.visible_indices.contains_key(id))
+            .rows
+            .retain(|id| self.visible_indices.contains_key(id))
         {
-            self.selection.anchor = None;
-        }
-        let old_count = self.selection.selected.len();
-        self.selection
-            .selected
-            .retain(|id| self.visible_indices.contains_key(id));
-        if self.selection.selected.len() != old_count {
             self.emit_selection(cx);
         }
     }
 
     fn select_node(&mut self, id: Id, gesture: Gesture, reveal: Reveal, cx: &mut Context<Self>) {
         let index = self.visible_indices[&id];
-        let anchor = self
+        // A retry row extends from its owning node.
+        let active = self
             .selection
-            .anchor
+            .active
             .as_ref()
-            .and_then(|id| self.visible_indices.get(id).copied())
-            .or_else(|| {
-                self.selection
-                    .active
-                    .as_ref()
-                    .map(|row| self.visible_indices[row.owner()])
-            })
-            .unwrap_or(index);
-        self.set_active_row(Some(ActiveRow::Node(id.clone())), reveal, cx);
-        let gesture = match self.selection.mode {
-            TreeSelectionMode::None => return,
-            TreeSelectionMode::Single => Gesture::Replace,
-            TreeSelectionMode::Multiple => gesture,
+            .map(|row| self.visible_indices[row.owner()]);
+        self.set_active_row(Some(ActiveRow::Node(id)), reveal, cx);
+        let order = VisibleOrder {
+            rows: &self.visible,
+            indices: &self.visible_indices,
         };
-        match gesture {
-            Gesture::Replace => {
-                self.selection.anchor = Some(id.clone());
-                self.replace_selection(HashSet::from([id]), cx);
-            }
-            Gesture::Toggle => {
-                self.selection.anchor = Some(id.clone());
-                if !self.selection.selected.remove(&id) {
-                    self.selection.selected.insert(id);
-                }
-                self.emit_selection(cx);
-            }
-            Gesture::Extend => {
-                self.selection.anchor = self.visible_id_at(anchor).cloned();
-                let selected = self.visible[index.min(anchor)..=index.max(anchor)]
-                    .iter()
-                    .filter_map(VisibleRow::node_id)
-                    .cloned()
-                    .collect();
-                self.replace_selection(selected, cx);
-            }
-        }
-    }
-
-    fn replace_selection(&mut self, selected: HashSet<Id>, cx: &mut Context<Self>) {
-        if self.selection.selected != selected {
-            self.selection.selected = selected;
+        if self.selection.rows.apply(gesture, index, active, &order) {
             self.emit_selection(cx);
         }
     }
 
     fn emit_selection(&self, cx: &mut Context<Self>) {
-        tracing::trace!(
-            count = self.selection.selected.len(),
-            "tree selection changed"
-        );
+        tracing::trace!(count = self.selected_ids().len(), "tree selection changed");
         cx.emit(TreeViewEvent::SelectionChanged {
-            selected_ids: self.selection.selected.clone(),
+            selected_ids: self.selected_ids().clone(),
             active_id: self.active_id().cloned(),
         });
         cx.notify();
@@ -335,12 +304,14 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             let row = tree.visible_id_at(index)?.clone();
             tree.focus.focus(window, cx);
             tree.reset_search();
-            let rows = if tree.selected_ids().contains(&row) {
-                tree.set_active(&row, Reveal::Keep, cx);
-                tree.selected_ids().clone()
-            } else {
-                tree.select_node(row.clone(), Gesture::Replace, Reveal::Keep, cx);
+            tree.set_active(&row, Reveal::Keep, cx);
+            if tree.selection.rows.select_for_menu(&row) {
+                tree.emit_selection(cx);
+            }
+            let rows = if tree.selection.rows.mode() == Mode::None {
                 HashSet::from([row.clone()])
+            } else {
+                tree.selected_ids().clone()
             };
             Some((build, RowMenu { row, rows }))
         })?;
@@ -376,19 +347,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         }
         self.focus.focus(window, cx);
         self.reset_search();
-        let modifiers = event.modifiers();
-        let toggle = if cfg!(target_os = "macos") {
-            modifiers.platform
-        } else {
-            modifiers.control
-        };
-        let gesture = if modifiers.shift {
-            Gesture::Extend
-        } else if toggle {
-            Gesture::Toggle
-        } else {
-            Gesture::Replace
-        };
+        let gesture = Gesture::from_modifiers(event.modifiers());
         self.select_node(id.clone(), gesture, Reveal::Nearest, cx);
         if event.click_count() == 2 {
             if self.locations[id].is_branch {
@@ -640,14 +599,9 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             }))
             .on_action(cx.listener(|tree, _: &SelectAllTreeNodes, _, cx| {
                 cx.stop_propagation();
-                if tree.selection.mode == TreeSelectionMode::Multiple {
-                    let selected = tree
-                        .visible
-                        .iter()
-                        .filter_map(VisibleRow::node_id)
-                        .cloned()
-                        .collect();
-                    tree.replace_selection(selected, cx);
+                let ids = tree.visible.iter().filter_map(VisibleRow::node_id).cloned();
+                if tree.selection.rows.select_all(ids) {
+                    tree.emit_selection(cx);
                 }
             }))
             .on_key_down(cx.listener(|tree, event, _, cx| tree.key_down(event, cx)))

@@ -8,6 +8,7 @@ mod debug;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 pub use debug::{debug_a11y_snapshot, debug_visible_text};
 
+pub(crate) use messages::copy_message_button;
 pub use messages::{Badge, Callout, EmptyState, Severity};
 pub use progress::{Progress, ProgressBar, Spinner};
 

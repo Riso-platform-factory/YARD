@@ -21,26 +21,30 @@ The research behind this contract is kept by the lead. Its sources:
 
 ## Callout, badge, and empty state
 
-- `Callout::new(id, severity, title)`: `Info`, `Success`, `Warning`, or `Error`; an optional body, one action, and an optional dismiss button. An inline, quiet surface with the severity's icon and colors from the theme. It stays until the application removes it. Accessibility: a group with its title and body; not announced by default, or announced politely (`.announce_politely()`) or urgently (`.announce_urgently()`) when the application asks. An announced callout's live node carries the whole text (title and body) as its name, so a change of the body alone is announced on every system.
+- `Callout::new(id, severity, title)`: `Info`, `Success`, `Warning`, or `Error`; an optional body, one action, and an optional dismiss button. An inline, quiet surface with the severity's icon and colors from the theme. It stays until the application removes it. `.body_max_lines(n)` limits the body to `n` lines and scrolls the rest, for a text of unknown length; `.copyable()` adds a button that copies the title and the body. Accessibility: a group with its title and body; not announced by default, or announced politely (`.announce_politely()`) or urgently (`.announce_urgently()`) when the application asks. An announced callout's live node carries the whole text (title and body) as its name, so a change of the body alone is announced on every system.
 - `Badge::count(id, count, label)`: a small pill with the count, `99+` above 99, and zero shown as zero; its accessible name is the full count with the label ("120 unread messages"), localized.
 - `EmptyState::new(id, title)`: an optional icon, body, and one button, centered in the space it gets, with a readable width. Accessibility: a group with its title and body; the button is its own control.
 
 ## The toast queue
 
-- Each window has a queue: one toast is visible, the others wait in order. `show_toast` adds to the queue; a toast that is shown gets its full time (10 seconds) from its first frame on screen, so work that blocks the window before it is drawn takes nothing from it.
+- Each window has a queue: one toast is visible, the others wait in order. `show_toast` adds to the queue; a toast that is shown gets its full time (30 seconds for an error, 10 for the others) from its first frame on screen, so work that blocks the window before it is drawn takes nothing from it.
 - **Pausing:** the time stops while the pointer is over the toast (also while a button is held down over it), while focus is inside it, and while the window is not active; it resumes when none of these holds, with at least 800 ms left.
-- **Leaving:** a timeout, the close button, a middle-click, its action, `escape` while it has focus, or the application hiding it each remove the visible toast and show the next one at once. Each removal happens once, whatever arrives late.
-- **Capacity:** at most 20 toasts wait; when another comes, the oldest waiting one is dropped with an `info`. A toast with a key replaces the visible or waiting toast with the same key; toasts without one are never merged.
-- **Keys:** `Toast::key(id)` gives a toast a key. A keyed toast takes the place of a visible or waiting toast with the same key: a waiting one keeps its place in the queue, and a visible one is replaced at once with its full time. `ToastLayer::hide_key(id)` removes only that toast, visible or waiting, and does nothing when there is none. Toasts without a key behave as before.
-- **Keyboard:** a **Focus Toast** command in the command palette (no default shortcut) moves focus to the toast's action, or its close button, and does nothing while a modal is open; `tab` moves between them; when the toast leaves while it has focus, focus returns to where it was.
+- **Order:** when the visible toast leaves, the oldest waiting error is next; without one, the oldest waiting toast. A visible toast is never interrupted.
+- **Leaving:** a timeout, the close button, a middle-click, its action, `escape` while it has focus, or its owner hiding it each remove the visible toast and show the next one at once. Each removal happens once, whatever arrives late.
+- **Capacity:** at most 20 toasts wait. When another comes, the oldest waiting toast that is not an error is dropped. When all 20 are errors, a new error drops the oldest one, and any other toast is refused. Each is an `info` with the kind.
+- **Owner:** `Extension::show_toast` marks a toast as its extension's. `Extension::hide_toast` removes the visible toast only when it is the caller's own. In `yard_ui`, `Toast::owner(name)` and `ToastLayer::hide_owned(owner, key, cx)` do this.
+- **Keys:** `Toast::key(id)` gives a toast a key. A keyed toast takes the place of the visible or waiting toast with the same owner and key: a waiting one keeps its place in the queue and counts with its new kind, and a visible one is replaced at once with its full time. Equal keys of two extensions, or of an extension and YARD's own notices, are two toasts. `Extension::hide_toast_key(key, window, cx)` removes the caller's toast with that key, visible or waiting, and does nothing when there is none; `ToastLayer::hide_key(id)` does it for a toast without an owner. Toasts without a key are never merged.
+- **Long messages:** a toast is at most 30 rem wide and keeps 16 px from the window's sides. Its message wraps, also inside a long word, and scrolls when it is higher than 40% of the window. Its buttons are always visible, under the message when they do not fit beside it.
+- **Copy:** an error has a Copy button between its action and its close button. It copies the whole message in the language shown, leaves the toast open, and shows a check for two seconds.
+- **Keyboard:** a **Focus Toast** command in the command palette (no default shortcut) moves focus to the toast's action, or its close button, and does nothing while a modal is open; `tab` goes through the action, Copy, and the close button; when the toast leaves while it has focus, focus returns to where it was.
 - **Accessibility:** each toast is announced once, when it is shown (information politely, warnings and errors urgently, as today); showing a toast never moves focus.
-- **Compatibility:** the toast API keeps its signatures; `Replaced` is no longer emitted for ordinary toasts.
+- **Compatibility:** the toast API keeps its signatures; `Replaced` is no longer emitted for ordinary toasts. `Extension::hide_toast` no longer closes the toast of another extension.
 
 ## Logging
 
 | Group | When |
 |---|---|
-| `toast-enqueue{kind, waiting}` | a toast waits behind the visible one; dropping the oldest is an `info` |
+| `toast-enqueue{kind, waiting}` | a toast waits behind the visible one; dropping a waiting one, or refusing this one, is an `info` with the kind |
 | `toast-show`, `toast-hide{reason}`, `toast-action` | as today, for the visible toast |
 
 Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. No message text or action label appears in any line. The components add no logging of their own; while an indicator moves, the labels and icons it draws log at `trace` as they always do, and GPUI's animation does its usual work per frame, as in Zed. A moving indicator stops scheduling frames when it leaves the screen and when reduced motion is on.
@@ -60,7 +64,7 @@ Timer pauses and resumes log at `debug` with the reason; rendering at `trace`. N
 |---|---|
 | `progress` | Progress at 0, partway, and complete, with a button that advances it; indeterminate progress; two spinners; reduced motion on and off. |
 | `messages` | A callout of each severity, one with an action and one with dismiss, one announced politely and one urgently; badges at 0, 1, 99, and 100; an empty state for a first use (with a button) and for no results. |
-| `queue` | A button that sends three toasts at once, one that sends a toast whose action sends another, and one that sends 25; the waiting count in a status line. |
+| `queue` | A button that sends three toasts at once, one that sends a toast whose action sends another, one that sends 25, one that sends 25 and an error, and one that sends a long error; the waiting count in a status line. |
 
 ## Stages
 

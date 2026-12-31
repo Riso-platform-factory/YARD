@@ -1,17 +1,75 @@
 use super::{Semantics, part};
 use crate::{
-    Button, ButtonStyle, CardScroll, Headline, HeadlineSize, Icon, IconButton, IconId, IconName,
-    IconSize, Label, LabelSize, Space, Tooltip,
+    Button, ButtonStyle, CardScroll, Headline, HeadlineSize, Icon, IconButton, IconButtonShape,
+    IconId, IconName, IconSize, Label, LabelSize, Space, TextColor, Tooltip,
 };
 use gpui::{
-    App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window,
+    App, ClipboardItem, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Task, Window,
     accesskit::{Live, Role},
     div,
     prelude::FluentBuilder,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use theme::ActiveTheme;
+
+pub(crate) fn copy_message_button(
+    id: ElementId,
+    text: SharedString,
+    focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let reset = window.use_keyed_state((id.clone(), "copied"), cx, |_, _| None::<Task<()>>);
+    let icon = if reset.read(cx).is_some() {
+        IconName::Check
+    } else {
+        IconName::Copy
+    };
+    let label = yard_i18n::t(cx, "yard_ui.copy_message");
+    let copy = move |_: &mut Window, cx: &mut App| {
+        cx.stop_propagation();
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        reset.update(cx, |reset, cx| {
+            let deadline = cx.background_executor().timer(Duration::from_secs(2));
+            *reset = Some(cx.spawn(async move |state, cx| {
+                deadline.await;
+                // The message may have left the window.
+                state
+                    .update(cx, |reset, cx| {
+                        *reset = None;
+                        cx.notify();
+                    })
+                    .ok();
+            }));
+            cx.notify();
+        });
+    };
+    let button = IconButton::new(id, icon)
+        .aria_label(label.clone())
+        .tooltip(Tooltip::text(label))
+        .with_focus_handle(focus.clone())
+        .shape(IconButtonShape::Square)
+        .icon_size(IconSize::Small)
+        .icon_color(TextColor::Muted)
+        .on_click(copy.clone());
+    // Capture before GPUI arms a key-up click and the toast handles activation.
+    div()
+        .capture_key_down(move |event, window, cx| {
+            if focus.is_focused(window)
+                && !event.keystroke.modifiers.modified()
+                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !event.is_held {
+                    copy(window, cx);
+                }
+            }
+        })
+        .child(button)
+}
 
 /// The status conveyed by a callout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +121,8 @@ pub struct Callout {
     severity: Severity,
     title: SharedString,
     body: Option<SharedString>,
+    body_max_lines: Option<usize>,
+    copyable: bool,
     action: Option<Button>,
     action_selector: Option<&'static str>,
     dismiss: Option<Dismiss>,
@@ -80,6 +140,8 @@ impl Callout {
             severity,
             title: title.into(),
             body: None,
+            body_max_lines: None,
+            copyable: false,
             action: None,
             action_selector: None,
             dismiss: None,
@@ -89,6 +151,19 @@ impl Callout {
 
     pub fn body(mut self, body: impl Into<SharedString>) -> Self {
         self.body = Some(body.into());
+        self
+    }
+
+    /// Limits the body viewport to this many lines, scrolling any excess.
+    /// A limit of zero behaves like one line.
+    pub fn body_max_lines(mut self, lines: usize) -> Self {
+        self.body_max_lines = Some(lines.max(1));
+        self
+    }
+
+    /// Adds a button to copy the title and full body.
+    pub fn copyable(mut self) -> Self {
+        self.copyable = true;
         self
     }
 
@@ -130,7 +205,7 @@ impl Callout {
 }
 
 impl RenderOnce for Callout {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (icon, icon_color, background, border) = self.severity.appearance(cx);
         let icon_id = IconId::from(icon);
         let spacing = Space::S8.rems(cx);
@@ -146,6 +221,17 @@ impl RenderOnce for Callout {
         let (action, action_control) = self.action.map(super::debug::button).unzip();
         #[cfg(not(any(debug_assertions, feature = "test-support")))]
         let action = self.action;
+        let copy = self.copyable.then(|| {
+            let text = match &self.body {
+                Some(body) => format!("{}\n{body}", self.title).into(),
+                None => self.title.clone(),
+            };
+            let id = ElementId::from((self.id.clone(), "copy"));
+            let focus = crate::button::control_focus(&id, window, cx);
+            part(&self.id, "copy").child(CardScroll::focus_target(copy_message_button(
+                id, text, focus, window, cx,
+            )))
+        });
         let content = div()
             .flex_1()
             .min_w_0()
@@ -153,10 +239,38 @@ impl RenderOnce for Callout {
             .flex_col()
             .gap(Space::S4.rems(cx))
             .child(Label::new(self.title))
-            .children(
-                self.body
-                    .map(|body| part(&self.id, "body").child(Label::caption(body))),
-            );
+            .children(self.body.map(|body| {
+                let body = part(&self.id, "body").child(Label::caption(body));
+                let Some(lines) = self.body_max_lines else {
+                    return body.into_any_element();
+                };
+                let line_height = window.pixel_snap(
+                    window
+                        .text_style()
+                        .line_height
+                        .to_pixels(LabelSize::Small.rems().into(), window.rem_size()),
+                );
+                let scroll = window
+                    .use_keyed_state((self.id.clone(), "body-scroll"), cx, |_, _| {
+                        ScrollHandle::new()
+                    })
+                    .read(cx)
+                    .clone();
+                let view = window.current_view();
+                body.id("callout-body")
+                    .max_h(line_height * lines)
+                    .overflow_hidden()
+                    .track_scroll(&scroll)
+                    .on_scroll(move |event, window, cx| {
+                        if crate::scroll::scroll_wheel_step(event, window, None, Some(&scroll))
+                            .is_some()
+                        {
+                            cx.notify(view);
+                            cx.stop_propagation();
+                        }
+                    })
+                    .into_any_element()
+            }));
         let header = div()
             .w_full()
             .flex()
@@ -205,7 +319,7 @@ impl RenderOnce for Callout {
                 surface.text_color(crate::palette(cx).text)
             })
             .child(header);
-        if action.is_some() || dismiss.is_some() {
+        if action.is_some() || copy.is_some() || dismiss.is_some() {
             surface = surface.child(
                 div()
                     .flex()
@@ -213,6 +327,7 @@ impl RenderOnce for Callout {
                     .items_center()
                     .gap(spacing)
                     .children(action)
+                    .children(copy)
                     .children(dismiss),
             );
         }

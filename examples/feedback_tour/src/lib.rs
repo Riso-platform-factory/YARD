@@ -19,6 +19,14 @@ const SEND_THREE: &str = "feedback-tour-send-three";
 const SEND_FOLLOW_UP: &str = "feedback-tour-send-follow-up";
 const SEND_25: &str = "feedback-tour-send-25";
 const SEND_PRIORITY: &str = "feedback-tour-send-priority";
+const SEND_LONG: &str = "feedback-tour-send-long";
+const SUMMARY: &str = "One of the selected files could not be read.";
+const DETAILS: &str = "The import stopped while reading the selected archive.\n\
+    The archive ends before the last file is complete.\n\
+    No files were imported. Your existing files are unchanged.\n\
+    Check that the download finished and that you have enough free space.\n\
+    If you received the archive from someone else, ask them to send a new copy.\n\
+    Select the complete archive and start the import again.";
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -59,6 +67,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
                     owner: owner.clone(),
                     completed: 0,
                     callout_action_ran: false,
+                    show_details: false,
                     warning_dismissed: false,
                     first_use_started: false,
                 });
@@ -77,6 +86,7 @@ struct Tour {
     owner: Extension,
     completed: u32,
     callout_action_ran: bool,
+    show_details: bool,
     warning_dismissed: bool,
     first_use_started: bool,
 }
@@ -193,6 +203,20 @@ impl Tour {
         } else {
             "Waiting for the callout action"
         };
+        let tour = cx.weak_entity();
+        let label = if self.show_details {
+            "Hide details"
+        } else {
+            "Show details"
+        };
+        let details = Button::new("feedback-tour-details", label).on_click(move |_, cx| {
+            if let Some(tour) = tour.upgrade() {
+                tour.update(cx, |tour, cx| {
+                    tour.show_details = !tour.show_details;
+                    cx.notify();
+                });
+            }
+        });
         let badges = [
             ("feedback-tour-badge-zero", 0),
             ("feedback-tour-badge-one", 1),
@@ -216,7 +240,10 @@ impl Tour {
                     .children((!self.warning_dismissed).then_some(warning))
                     .child(
                         Callout::new("feedback-tour-error", Severity::Error, "Import failed")
-                            .body("One of the selected files could not be read.")
+                            .body(if self.show_details { DETAILS } else { SUMMARY })
+                            .body_max_lines(3)
+                            .copyable()
+                            .action(details)
                             .announce_urgently(),
                     ),
                 cx,
@@ -296,6 +323,18 @@ impl Tour {
                     cx,
                 );
             });
+        let owner = self.owner.clone();
+        let long = Button::new(SEND_LONG, "Send long error").on_click(move |window, cx| {
+            let _span = tracing::info_span!("feedback-tour-send-long-error").entered();
+            let sender = owner.clone();
+            owner.show_toast(
+                Toast::new(ToastKind::Error, DETAILS).action("Show summary", move |window, cx| {
+                    sender.show_toast(Toast::new(ToastKind::Info, SUMMARY), window, cx);
+                }),
+                window,
+                cx,
+            );
+        });
         let waiting = yard_shell::toast_waiting_count(window, cx);
         group(
             0,
@@ -312,7 +351,8 @@ impl Tour {
                             "Send 25 infos and an error",
                             25,
                             Some("Import failed"),
-                        )),
+                        ))
+                        .child(control(SEND_LONG, long)),
                 )
                 .child(status(0, format!("Waiting: {waiting}"))),
             cx,

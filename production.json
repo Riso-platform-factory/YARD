@@ -725,12 +725,12 @@
   },
   "yard_ui/feedback": {
     "files": {
-      "crates/yard_ui/src/feedback.rs": "e1dfb0e527bc7d64",
+      "crates/yard_ui/src/feedback.rs": "476ce81ceb902b2f",
       "crates/yard_ui/src/feedback/debug.rs": "698fbc53cc932eaf",
-      "crates/yard_ui/src/feedback/messages.rs": "788be69e22f96381",
+      "crates/yard_ui/src/feedback/messages.rs": "b8387993a1ae1b0c",
       "crates/yard_ui/src/feedback/progress.rs": "dc9811f1d09482a2"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-31"
   },
   "yard_ui/file_dialog": {
     "files": {
@@ -995,7 +995,7 @@
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "861459df5dced4e7"
+      "crates/yard_ui/src/toast_layer.rs": "712523e9b0008858"
     },
     "promoted": "2026-12-31"
   },

@@ -37,7 +37,7 @@ Tooltips appear after GPUI's `500ms` hover delay on an elevated surface capped a
 
 ## Toasts
 
-`Toast` and `ToastKind` (`Info`, `Success`, `Warning`, `Error`) define timed window notifications presented via `Extension::show_toast`. See [Extensions](../extensions.md#overlays-toasts-modals-prompts-and-file-dialogs) for the API and [Windows](../../windows.md#overlays-modals-toasts-and-prompts) for display and dismissal behavior.
+`Toast` and `ToastKind` (`Info`, `Warning`, `Error`) define timed window notifications presented via `Extension::show_toast`. See [Extensions](../extensions.md#overlays-toasts-modals-prompts-and-file-dialogs) for the API and [Windows](../../windows.md#overlays-modals-toasts-and-prompts) for display and dismissal behavior.
 
 ## Reference
 

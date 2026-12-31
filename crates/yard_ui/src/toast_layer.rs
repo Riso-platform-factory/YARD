@@ -157,12 +157,17 @@ struct DismissTimer {
 #[derive(Clone)]
 struct ToastControls {
     action: Option<FocusHandle>,
+    copy: Option<FocusHandle>,
     dismiss: FocusHandle,
 }
 
 impl ToastControls {
     fn has_focus(&self, window: &Window) -> bool {
         self.dismiss.is_focused(window)
+            || self
+                .copy
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
             || self
                 .action
                 .as_ref()
@@ -311,6 +316,7 @@ impl ToastLayer {
                     .action
                     .as_ref()
                     .map(|_| cx.focus_handle().tab_stop(true)),
+                copy: (toast.kind == ToastKind::Error).then(|| cx.focus_handle()),
                 dismiss: cx.focus_handle(),
             },
             toast,
@@ -571,15 +577,28 @@ impl Render for ToastLayer {
         let id = self.id;
         let text = (toast.text)(cx);
         let announcement_pending = announcement_pending.clone();
-        let announcement = toast_announcement(toast, cx);
+        let announcement = toast_announcement(kind, &text);
+        let viewport = window.viewport_size();
+        let margin = gpui::px(16.); // ui-rules: minimum window edge clearance for the toast
+        let width = (viewport.width - margin * 2.).clamp(Pixels::ZERO, window.rem_size() * 30.);
         let message = h_flex()
             .id("toast-message")
+            .min_w_0()
+            .max_w_full()
             .role(kind.a11y_role())
             .aria_label(text.clone())
             .aria_value(text.clone())
             .gap_2()
             .child(Icon::new(icon).size(IconSize::Small).color(color))
-            .child(Label::new(text).color(Color::Default));
+            .child(
+                div()
+                    .id("toast-text")
+                    .debug_selector(|| "TOAST-MESSAGE".into())
+                    .min_w_0()
+                    .max_h(viewport.height * 0.4)
+                    .overflow_y_scroll()
+                    .child(Label::new(text.clone()).color(Color::Default)),
+            );
         let message =
             crate::a11y_producer::produce(message.into_element(), move |_, node, window, _| {
                 let mut prepared = announcement.clone();
@@ -594,44 +613,66 @@ impl Render for ToastLayer {
                 *node = prepared;
                 Vec::new()
             });
-        let mut row = raised_frame(h_flex(), cx)
+        let row = raised_frame(h_flex(), cx)
             .id("toast")
             .debug_selector(|| "TOAST".into())
+            .max_w(width)
+            .flex_wrap()
             .gap_2()
             .py_1p5()
             .pl_2p5()
             .pr_1p5()
             .flex_none()
             .child(message);
+        let mut buttons = h_flex().gap_2().min_w_0().max_w_full();
         if let Some(((label, _), focus)) = toast.action.as_ref().zip(controls.action.as_ref()) {
             let layer = cx.weak_entity();
-            let action = Button::new("toast-action", label(cx))
-                .color(Color::Muted)
-                .track_focus(focus)
-                .on_click(move |_, window, cx| invoke_action(&layer, id, window, cx));
-            row = row.child(
+            let action = crate::Button::new("toast-action", label(cx))
+                .truncate(true)
+                .with_focus_handle(focus.clone())
+                .on_click(move |window, cx| invoke_action(&layer, id, window, cx));
+            buttons = buttons.child(
                 div()
                     .debug_selector(|| "TOAST-ACTION".into())
-                    .child(crate::button::with_focus_ring(action, focus, window, cx)),
+                    .flex()
+                    .min_w_0()
+                    .child(action),
+            );
+        }
+        if let Some(focus) = &controls.copy {
+            buttons = buttons.child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "TOAST-COPY".into())
+                    .child(crate::feedback::copy_message_button(
+                        ("toast-copy", id).into(),
+                        text,
+                        focus.clone(),
+                        window,
+                        cx,
+                    )),
             );
         }
         let layer = cx.weak_entity();
         let dismiss_tooltip = yard_i18n::t(cx, "yard_ui.toast_dismiss");
-        row = row.child(
-            div().debug_selector(|| "TOAST-DISMISS".into()).child(
-                IconButton::new("toast-dismiss", IconName::Close)
-                    .aria_label(yard_i18n::t(cx, "yard_ui.dismiss"))
-                    .tooltip(Tooltip::text(dismiss_tooltip))
-                    .with_focus_handle(controls.dismiss.clone())
-                    .shape(IconButtonShape::Square)
-                    .icon_size(IconSize::Small)
-                    .icon_color(TextColor::Muted)
-                    .on_click(move |_, cx| {
-                        let _ = layer.update(cx, |this, cx| {
-                            this.dismiss(id, ToastHideReason::DismissButton.as_str(), cx);
-                        });
-                    }),
-            ),
+        buttons = buttons.child(
+            div()
+                .flex_none()
+                .debug_selector(|| "TOAST-DISMISS".into())
+                .child(
+                    IconButton::new("toast-dismiss", IconName::Close)
+                        .aria_label(yard_i18n::t(cx, "yard_ui.dismiss"))
+                        .tooltip(Tooltip::text(dismiss_tooltip))
+                        .with_focus_handle(controls.dismiss.clone())
+                        .shape(IconButtonShape::Square)
+                        .icon_size(IconSize::Small)
+                        .icon_color(TextColor::Muted)
+                        .on_click(move |_, cx| {
+                            let _ = layer.update(cx, |this, cx| {
+                                this.dismiss(id, ToastHideReason::DismissButton.as_str(), cx);
+                            });
+                        }),
+                ),
         );
         let layer = cx.weak_entity();
         let pointer_hitbox = canvas(
@@ -709,7 +750,12 @@ impl Render for ToastLayer {
                                 "enter" | "space" if controls.dismiss.is_focused(window) => {
                                     ToastHideReason::DismissButton.as_str()
                                 }
-                                "enter" | "space" => {
+                                "enter" | "space"
+                                    if controls
+                                        .action
+                                        .as_ref()
+                                        .is_some_and(|focus| focus.is_focused(window)) =>
+                                {
                                     cx.stop_propagation();
                                     invoke_action(&layer, id, window, cx);
                                     return;
@@ -727,7 +773,7 @@ impl Render for ToastLayer {
                         }),
                     )
                     .child(pointer_hitbox)
-                    .child(row),
+                    .child(row.child(buttons)),
             );
         self.entrance_snapped |= crate::reduced_motion(cx);
         let offset = Space::S40.rems(cx).to_pixels(window.rem_size());
@@ -767,12 +813,11 @@ impl Render for ToastLayer {
 #[cfg(test)]
 mod tests;
 
-fn toast_announcement(toast: &Toast, cx: &App) -> gpui::accesskit::Node {
-    let mut node = gpui::accesskit::Node::new(toast.kind.a11y_role());
-    let text = (toast.text)(cx);
+fn toast_announcement(kind: ToastKind, text: &str) -> gpui::accesskit::Node {
+    let mut node = gpui::accesskit::Node::new(kind.a11y_role());
     node.set_label(text.to_string());
     node.set_value(text.to_string());
-    node.set_live(match toast.kind {
+    node.set_live(match kind {
         ToastKind::Info => Live::Polite,
         _ => Live::Assertive,
     });

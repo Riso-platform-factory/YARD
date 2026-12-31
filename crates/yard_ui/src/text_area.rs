@@ -35,6 +35,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     Space, TextInputEvent,
     editor_spellcheck::EditorSpellcheck,
+    scroll::Reveal,
     text::{CARET_WIDTH, editor_text},
 };
 
@@ -346,7 +347,7 @@ impl TextArea {
             track_text_history_target(&focus, cx),
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.focused = true;
-                this.show_cursor(cx);
+                this.show_cursor(false, cx);
             }),
             cx.on_blur(&focus, window, |this, window, cx| {
                 if this.completion.open() || this.completion.pending() {
@@ -551,10 +552,9 @@ impl TextArea {
         // is revealed by the next edit or movement.
         self.scroll_y = Pixels::ZERO;
         self.reveal = false;
+        self.show_cursor(false, cx);
         if changed {
             self.changed(cx);
-        } else {
-            self.show_cursor(cx);
         }
     }
 
@@ -799,17 +799,15 @@ impl TextArea {
             );
             return false;
         };
-        self.preferred_x = None;
-        self.editing.move_to(anchor);
-        self.editing.select_to(focus);
-        self.set_affinity(affinity);
-        self.reveal = true;
+        self.change_selection(Reveal::Nearest, window, cx, |editing| {
+            editing.move_to(anchor);
+            editing.select_to(focus);
+            editing.set_upstream(affinity == Affinity::Upstream);
+        });
         tracing::debug!(
             selection_len = self.editing.selection().len(),
             "selection set"
         );
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
         true
     }
 
@@ -819,10 +817,6 @@ impl TextArea {
         } else {
             Affinity::Downstream
         }
-    }
-
-    fn set_affinity(&mut self, affinity: Affinity) {
-        self.editing.set_upstream(affinity == Affinity::Upstream);
     }
 
     fn accessible_name(&self) -> SharedString {
@@ -843,24 +837,44 @@ impl TextArea {
         }
     }
 
-    fn show_cursor(&mut self, cx: &mut Context<Self>) {
-        completion::State::sync(self, false, cx);
-        self.wake_cursor(cx);
+    fn change_selection<R>(
+        &mut self,
+        reveal: Reveal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Editing) -> R,
+    ) -> R {
+        let (changed, result) = self.editing.change_selection(change);
+        if changed {
+            window.notify_text_selection_changed(&self.focus);
+            self.selection_changed(reveal, false, window, cx);
+        }
+        result
     }
 
-    fn wake_cursor(&mut self, cx: &mut Context<Self>) {
+    fn selection_changed(
+        &mut self,
+        reveal: Reveal,
+        allow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preferred_x = None;
+        if reveal == Reveal::Nearest {
+            self.reveal = true;
+        }
+        window.invalidate_character_coordinates();
+        self.show_cursor(allow, cx);
+    }
+
+    fn show_cursor(&mut self, allow: bool, cx: &mut Context<Self>) {
+        completion::State::sync(self, allow, cx);
         self.blink_on = true;
         self.active = true;
         cx.notify();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        completion::State::sync(self, false, cx);
-        self.changed_after_sync(cx);
-    }
-
-    fn changed_after_sync(&mut self, cx: &mut Context<Self>) {
-        self.wake_cursor(cx);
         self.failed.0.set(false);
         tracing::trace!(text_len = self.text().len(), "text changed");
         cx.emit(TextInputEvent::Changed);
@@ -868,16 +882,12 @@ impl TextArea {
 
     /// After the value or the composition changed.
     fn edited(&mut self, changed: bool, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
-        completion::State::sync(self, allow, cx);
         self.spelling.changed(cx);
         self.revision += 1;
-        self.preferred_x = None;
-        self.reveal = true;
         window.notify_text_input_changed(&self.focus);
+        self.selection_changed(Reveal::Nearest, allow, window, cx);
         if changed {
-            self.changed_after_sync(cx);
-        } else {
-            self.wake_cursor(cx);
+            self.changed(cx);
         }
     }
 
@@ -893,15 +903,41 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         let _group = tracing::trace_span!("text-area-edit", kind).entered();
+        // At a soft break the caret stays on the row of the inserted text.
+        let affinity = if text.is_empty() {
+            self.affinity()
+        } else {
+            Affinity::Upstream
+        };
+        let range = self.editing.replacement_range(range);
+        self.replace(range, text, edit, affinity, window, cx);
+    }
+
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        edit: Edit,
+        affinity: Affinity,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let allow = self
+            .completion_input
+            .take()
+            .unwrap_or(matches!(edit, Edit::Typing | Edit::TypingStart));
         let before = self.text().len();
-        let allow = self.completion_input.take().unwrap_or(
-            matches!(edit, Edit::Typing | Edit::TypingStart)
-                || (text.is_empty() && kind == "delete"),
-        );
-        if self.completion.provider.is_some() {
-            self.completion.whitespace_input = text.chars().any(char::is_whitespace);
-        }
-        let changed = self.editing.replace(range, text, edit);
+        let changed = if self.editing.is_empty_edit(&range, text) {
+            false
+        } else {
+            if self.completion.provider.is_some() {
+                self.completion.whitespace_input = text.chars().any(char::is_whitespace);
+            }
+            let changed = self.editing.replace(Some(range), text, edit);
+            self.editing.set_upstream(affinity == Affinity::Upstream);
+            self.edited(changed, allow, window, cx);
+            changed
+        };
         let after = self.text().len();
         tracing::trace!(
             inserted_len = text.len(),
@@ -910,12 +946,6 @@ impl TextArea {
             changed,
             "edited"
         );
-        if !text.is_empty() {
-            // The caret follows what was inserted: at a soft break it stays on
-            // the row of the new text. A deletion keeps the caret's row.
-            self.set_affinity(Affinity::Upstream);
-        }
-        self.edited(changed, allow, window, cx);
     }
 
     pub(crate) fn spelling_eligible(&self) -> bool {
@@ -1290,28 +1320,33 @@ impl TextArea {
             self.preferred_x = None;
         }
         let selection = self.editing.selection();
-        if !select && !selection.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
-            // Leaving a selection sideways lands on its edge.
-            let (edge, affinity) = match motion {
-                Motion::Left => (selection.start, Affinity::Downstream),
-                _ => (selection.end, Affinity::Upstream),
-            };
-            self.editing.move_to(edge);
-            self.set_affinity(affinity);
-        } else if let Some((target, affinity)) = self.target(motion, window) {
-            if !select {
-                self.editing.move_to(target);
-            } else if let Some(anchor) = motion.selection_anchor(selection) {
-                self.editing.move_to(anchor);
-                self.editing.select_to(target);
+        let (target, affinity) =
+            if !select && !selection.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
+                // Leaving a selection sideways lands on its edge.
+                match motion {
+                    Motion::Left => (selection.start, Affinity::Downstream),
+                    _ => (selection.end, Affinity::Upstream),
+                }
+            } else if let Some(target) = self.target(motion, window) {
+                target
             } else {
-                self.editing.select_to(target);
+                return;
+            };
+        let preferred_x = self.preferred_x;
+        self.change_selection(Reveal::Nearest, window, cx, |editing| {
+            if !select {
+                editing.move_to(target);
+            } else {
+                if let Some(anchor) = motion.selection_anchor(selection) {
+                    editing.move_to(anchor);
+                }
+                editing.select_to(target);
             }
-            self.set_affinity(affinity);
+            editing.set_upstream(affinity == Affinity::Upstream);
+        });
+        if motion.is_vertical() {
+            self.preferred_x = preferred_x;
         }
-        self.reveal = true;
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
     }
 
     /// Scrolls to the start or the end of the text without moving the caret.
@@ -1355,12 +1390,16 @@ impl TextArea {
         } else {
             self.editing.next_grapheme(range.end)
         };
-        self.edit("delete", Some(start..end), "", edit, window, cx);
-        if matches!(motion, Motion::Left | Motion::WordLeft) {
+        let _group = tracing::trace_span!("text-area-edit", kind = "delete").entered();
+        let affinity = if start != end && matches!(motion, Motion::Left | Motion::WordLeft) {
             // The caret takes the row of the deleted text, which began where
             // the caret now is.
-            self.set_affinity(Affinity::Downstream);
-        }
+            Affinity::Downstream
+        } else {
+            self.affinity()
+        };
+        self.completion_input = Some(true);
+        self.replace(start..end, "", edit, affinity, window, cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1442,12 +1481,10 @@ impl TextArea {
         if self.disabled {
             return;
         }
-        let end = self.text().len();
-        self.editing.select(0..end);
-        completion::State::sync(self, false, cx);
-        self.set_affinity(Affinity::Upstream);
-        window.notify_text_selection_changed(&self.focus);
-        cx.notify();
+        self.change_selection(Reveal::Keep, window, cx, |editing| {
+            editing.select(0..editing.text().len());
+            editing.set_upstream(true);
+        });
     }
 
     /// Replaces the value as an edit, from assistive technology.
@@ -1491,11 +1528,10 @@ impl TextArea {
                     .iter()
                     .any(|fragment| fragment.contains(&position));
             if !inside {
-                self.editing.move_to(offset);
-                self.preferred_x = None;
-                self.set_affinity(affinity);
-                window.notify_text_selection_changed(&self.focus);
-                self.show_cursor(cx);
+                self.change_selection(Reveal::Keep, window, cx, |editing| {
+                    editing.move_to(offset);
+                    editing.set_upstream(affinity == Affinity::Upstream);
+                });
             }
         }
         window.focus(&self.focus, cx);
@@ -1557,22 +1593,21 @@ impl TextArea {
         };
         self.selecting = true;
         self.drag_position = None;
-        self.preferred_x = None;
         let (offset, affinity) = self.hit(&layout, event.position);
-        if event.modifiers.shift {
-            self.editing.select_to(offset);
-        } else {
-            let (selection, text) = self.editing.pointer_selection();
-            selection.begin(
-                offset,
-                event.click_count,
-                || layout.word_range(&text, offset),
-                || layout.line_range(offset),
-            );
-        }
-        self.set_affinity(affinity);
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
+        self.change_selection(Reveal::Keep, window, cx, |editing| {
+            if event.modifiers.shift {
+                editing.select_to(offset);
+            } else {
+                let (selection, text) = editing.pointer_selection();
+                selection.begin(
+                    offset,
+                    event.click_count,
+                    || layout.word_range(&text, offset),
+                    || layout.line_range(offset),
+                );
+            }
+            editing.set_upstream(affinity == Affinity::Upstream);
+        });
     }
 
     /// Extends the selection while dragging. Past the viewport's top or
@@ -1584,11 +1619,11 @@ impl TextArea {
         self.drag_position = Some(event.position);
         let outside = self.drag_step(window, cx);
         if outside && self.autoscroll.is_none() {
-            self.autoscroll = Some(cx.spawn(async move |this, cx| {
+            self.autoscroll = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor().timer(AUTOSCROLL).await;
                     let going = this
-                        .update(cx, |this, cx| {
+                        .update_in(cx, |this, window, cx| {
                             if !this.selecting {
                                 return false;
                             }
@@ -1603,7 +1638,7 @@ impl TextArea {
                                 tracing::trace!("text area autoscroll waits for layout");
                                 return true;
                             };
-                            let outside = this.drag_to(&layout, cx);
+                            let outside = this.drag_to(&layout, window, cx);
                             if !outside {
                                 this.autoscroll = None;
                             }
@@ -1624,14 +1659,12 @@ impl TextArea {
         let Some(layout) = self.layout(window) else {
             return false;
         };
-        let outside = self.drag_to(&layout, cx);
-        window.notify_text_selection_changed(&self.focus);
-        outside
+        self.drag_to(&layout, window, cx)
     }
 
     /// Scrolls by how far the pointer is past the viewport, then selects to
     /// the pointer held inside it, so the overflow counts once.
-    fn drag_to(&mut self, layout: &Layout, cx: &mut Context<Self>) -> bool {
+    fn drag_to(&mut self, layout: &Layout, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (Some(position), Some(inner)) = (
             self.drag_position,
             self.metrics.as_ref().map(|m| {
@@ -1663,18 +1696,20 @@ impl TextArea {
             position.y.clamp(inner.top(), last_y.max(inner.top())),
         );
         let (offset, affinity) = self.hit(layout, if unlimited { position } else { held });
-        if unlimited && past != Pixels::ZERO {
-            // Prepaint passes the selected row to the parent scroll region.
-            self.reveal = true;
-        }
-        let (selection, text) = self.editing.pointer_selection();
-        selection.extend(
-            offset,
-            || layout.word_range(&text, offset),
-            || layout.line_range(offset),
-        );
-        self.set_affinity(affinity);
-        self.show_cursor(cx);
+        let reveal = if unlimited && past != Pixels::ZERO {
+            Reveal::Nearest
+        } else {
+            Reveal::Keep
+        };
+        self.change_selection(reveal, window, cx, |editing| {
+            let (selection, text) = editing.pointer_selection();
+            selection.extend(
+                offset,
+                || layout.word_range(&text, offset),
+                || layout.line_range(offset),
+            );
+            editing.set_upstream(affinity == Affinity::Upstream);
+        });
         past != Pixels::ZERO
     }
 
@@ -1737,11 +1772,10 @@ impl EntityInputHandler for TextArea {
         cx: &mut Context<Self>,
     ) {
         let range = self.range_from_utf16(&range_utf16);
-        self.editing.select(range);
-        self.set_affinity(Affinity::Downstream);
-        self.preferred_x = None;
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
+        self.change_selection(Reveal::Keep, window, cx, |editing| {
+            editing.select(range);
+            editing.set_upstream(false);
+        });
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -1828,30 +1862,30 @@ impl EntityInputHandler for TextArea {
         }
         let _group = tracing::trace_span!("text-area-edit", kind = "ime").entered();
         let range = range_utf16.map(|range| self.range_from_utf16(&range));
-        let replaced = range
-            .clone()
-            .or_else(|| self.editing.marked())
-            .unwrap_or_else(|| self.editing.selection());
+        let replaced = self.editing.replacement_range(range.clone());
         self.completion.composition_replaces(&replaced);
         // The selection inside the new text is mapped through normalization.
         let (text, selected) = normalize_mapped(new_text, new_selected_range_utf16.clone());
         let selected = new_selected_range_utf16.map(|_| selected);
-        let target = range
-            .clone()
-            .or(self.editing.marked())
-            .unwrap_or(self.editing.selection());
-        let changed = self.editing.text()[target] != *text;
-        self.editing.compose_bytes(range, &text, selected);
+        let changed = self.text()[replaced.clone()] != text;
+        let compose = |editing: &mut Editing| {
+            editing.compose_bytes(range, &text, selected);
+            if !text.is_empty() {
+                editing.set_upstream(true);
+            }
+        };
+        if !changed && self.editing.marked().as_ref() == Some(&replaced) {
+            self.change_selection(Reveal::Nearest, window, cx, compose);
+        } else {
+            compose(&mut self.editing);
+            self.edited(changed, false, window, cx);
+        }
         tracing::trace!(
             marked_len = text.len(),
             text_len = self.text().len(),
             changed,
             "composing"
         );
-        if !text.is_empty() {
-            self.set_affinity(Affinity::Upstream);
-        }
-        self.edited(changed, false, window, cx);
     }
 
     fn bounds_for_range(
@@ -2241,3 +2275,6 @@ impl completion::Host for TextArea {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

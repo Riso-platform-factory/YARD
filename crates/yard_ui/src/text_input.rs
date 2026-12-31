@@ -431,10 +431,9 @@ impl TextInput {
             }
             (AccessibleAction::ReplaceSelectedText, Some(ActionData::Value(value))) => {
                 let value = single_line(&value);
-                let range = self.replacement_range(None);
+                let range = self.editing.replacement_range(None);
                 if let Some(text) = self.limit_input(&range, &value, true, cx) {
-                    self.edit(Some(range), text, Edit::Other, cx);
-                    window.notify_text_input_changed(&self.focus);
+                    self.edit(range, text, Edit::Other, window, cx);
                 }
             }
             (AccessibleAction::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => {
@@ -463,11 +462,18 @@ impl TextInput {
                     return false;
                 };
                 drop(snapshot);
-                self.cancel_composition(cx);
-                self.editing.move_to(anchor);
-                self.editing.select_to(focus);
-                window.notify_text_selection_changed(&self.focus);
-                self.show_cursor(cx);
+                let select = |editing: &mut Editing| {
+                    editing.move_to(anchor);
+                    editing.select_to(focus);
+                };
+                if self.editing.marked().is_some() {
+                    let changed = self.editing.cancel_composition();
+                    self.layout = None;
+                    select(&mut self.editing);
+                    self.edited(changed, false, window, cx);
+                } else {
+                    self.change_selection(window, cx, select);
+                }
             }
             _ => return false,
         }
@@ -480,7 +486,7 @@ impl TextInput {
             track_text_history_target(&focus, cx),
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.focused = true;
-                this.show_cursor(cx);
+                this.show_cursor(false, cx);
             }),
             cx.on_blur(&focus, window, |this, window, cx| {
                 if this.completion.open() || this.completion.pending() {
@@ -658,6 +664,8 @@ impl TextInput {
     fn cancel_composition(&mut self, cx: &mut Context<Self>) {
         if self.editing.cancel_composition() {
             self.layout = None;
+            self.spelling.changed(cx);
+            self.show_cursor(false, cx);
             self.changed(cx);
         }
     }
@@ -807,14 +815,11 @@ impl TextInput {
         let text = single_line(&text.into());
         let changed = self.text() != text;
         self.editing.set_text(text);
-        if !changed {
-            self.spelling.changed(cx);
-        }
+        self.spelling.changed(cx);
         self.scroll = Pixels::ZERO;
+        self.show_cursor(false, cx);
         if changed {
             self.changed(cx);
-        } else {
-            self.show_cursor(cx);
         }
     }
 
@@ -839,66 +844,71 @@ impl TextInput {
             return;
         }
 
-        self.edit(Some(range), value, Edit::Other, cx);
-        window.notify_text_input_changed(&self.focus);
+        self.edit(range, value, Edit::Other, window, cx);
         tracing::debug!("set");
     }
 
-    fn show_cursor(&mut self, cx: &mut Context<Self>) {
-        completion::State::sync(self, false, cx);
-        self.wake_cursor(cx);
+    fn change_selection<R>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Editing) -> R,
+    ) -> R {
+        let (changed, result) = self.editing.change_selection(change);
+        if changed {
+            window.notify_text_selection_changed(&self.focus);
+            self.selection_changed(false, window, cx);
+        }
+        result
     }
 
-    fn wake_cursor(&mut self, cx: &mut Context<Self>) {
+    fn selection_changed(&mut self, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        window.invalidate_character_coordinates();
+        self.show_cursor(allow, cx);
+    }
+
+    fn show_cursor(&mut self, allow: bool, cx: &mut Context<Self>) {
+        completion::State::sync(self, allow, cx);
         self.blink_on = true;
         self.active = true;
         cx.notify();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        completion::State::sync(self, false, cx);
-        self.changed_after_sync(cx);
-    }
-
-    fn changed_after_sync(&mut self, cx: &mut Context<Self>) {
-        self.spelling.changed(cx);
-        self.wake_cursor(cx);
         self.failed.changed();
         tracing::trace!(length = self.text().len(), "text changed");
         cx.emit(TextInputEvent::Changed);
     }
 
+    fn edited(&mut self, changed: bool, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.spelling.changed(cx);
+        window.notify_text_input_changed(&self.focus);
+        self.selection_changed(allow, window, cx);
+        if changed {
+            self.changed(cx);
+        }
+    }
+
     fn edit(
         &mut self,
-        range: Option<Range<usize>>,
+        range: Range<usize>,
         text: &str,
         edit: Edit,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let composing = self.editing.marked().is_some();
         let allow = self
             .completion_input
             .take()
             .unwrap_or(matches!(edit, Edit::Typing | Edit::TypingStart) || text.is_empty());
+        if self.editing.is_empty_edit(&range, text) {
+            return;
+        }
         if self.completion.provider.is_some() {
             self.completion.whitespace_input = text.chars().any(char::is_whitespace);
         }
-        let changed = self.editing.replace(range, text, edit);
-        completion::State::sync(self, allow, cx);
-        if changed {
-            self.changed_after_sync(cx);
-        } else {
-            if composing {
-                self.spelling.changed(cx);
-            }
-            self.wake_cursor(cx);
-        }
-    }
-
-    fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
-        range
-            .or_else(|| self.editing.marked())
-            .unwrap_or_else(|| self.editing.selection())
+        let changed = self.editing.replace(Some(range), text, edit);
+        self.edited(changed, allow, window, cx);
     }
 
     /// Cumulative character visits made by the completion scan.
@@ -1012,22 +1022,24 @@ impl TextInput {
             return;
         }
         let selection = self.editing.selection();
-        if select {
-            let target = self.target(motion);
-            self.editing.select_to(target);
-        } else if !selection.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
-            // Leaving a selection sideways lands on its edge.
-            self.editing.move_to(if matches!(motion, Motion::Left) {
-                selection.start
+        let target =
+            if !select && !selection.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
+                // Leaving a selection sideways lands on its edge.
+                if matches!(motion, Motion::Left) {
+                    selection.start
+                } else {
+                    selection.end
+                }
             } else {
-                selection.end
-            });
-        } else {
-            let target = self.target(motion);
-            self.editing.move_to(target);
-        }
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
+                self.target(motion)
+            };
+        self.change_selection(window, cx, |editing| {
+            if select {
+                editing.select_to(target);
+            } else {
+                editing.move_to(target);
+            }
+        });
     }
 
     fn delete(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
@@ -1053,8 +1065,7 @@ impl TextInput {
         } else {
             self.editing.next_grapheme(range.end)
         };
-        self.edit(Some(start..end), "", edit, cx);
-        window.notify_text_input_changed(&self.focus);
+        self.edit(start..end, "", edit, window, cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1090,19 +1101,23 @@ impl TextInput {
         if needs_limit {
             // Keep the oversized preedit out of the undo history.
             self.editing.delete_from_composition(selection);
-            if !self.commit_composition(false, cx) {
-                self.changed(cx);
+            if !self.commit_composition(false, window, cx) {
+                self.edited(true, false, window, cx);
             }
         } else {
             self.editing.unmark();
             self.completion_input = Some(false);
-            self.edit(Some(selection), "", Edit::Other, cx);
+            self.edit(selection, "", Edit::Other, window, cx);
         }
-        window.notify_text_input_changed(&self.focus);
     }
 
     /// Settles the preedit and reports whether truncation emitted a change.
-    fn commit_composition(&mut self, open_completion: bool, cx: &mut Context<Self>) -> bool {
+    fn commit_composition(
+        &mut self,
+        open_completion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(marked) = self.editing.marked() {
             let text = self.text()[marked.clone()].to_owned();
             let limited = self
@@ -1110,10 +1125,9 @@ impl TextInput {
                 .unwrap_or_default();
             if text.len() != limited.len() {
                 self.completion_input = Some(open_completion);
-                self.edit(Some(marked), limited, Edit::Other, cx);
+                self.edit(marked, limited, Edit::Other, window, cx);
                 return true;
             }
-            self.spelling.changed(cx);
         }
         self.editing.unmark();
         false
@@ -1157,8 +1171,7 @@ impl TextInput {
             self.editing.redo()
         };
         if changed {
-            window.notify_text_input_changed(&self.focus);
-            self.changed(cx);
+            self.edited(true, false, window, cx);
         }
     }
 
@@ -1200,9 +1213,7 @@ impl TextInput {
                     Some(layout) if position.x >= layout.bounds.right() => self.text().len(),
                     _ => self.offset_at(position),
                 };
-                self.editing.move_to(offset);
-                window.notify_text_selection_changed(&self.focus);
-                self.show_cursor(cx);
+                self.change_selection(window, cx, |editing| editing.move_to(offset));
             }
         }
         window.focus(&self.focus, cx);
@@ -1268,8 +1279,7 @@ impl TextInput {
         let text = single_line(suggestion);
         if let Some(text) = self.limit_input(&range, &text, false, cx) {
             self.completion_input = Some(false);
-            self.edit(Some(range), text, Edit::Other, cx);
-            window.notify_text_input_changed(&self.focus);
+            self.edit(range, text, Edit::Other, window, cx);
         }
     }
 
@@ -1280,15 +1290,18 @@ impl TextInput {
         window.focus(&self.focus, cx);
         self.selecting = true;
         let offset = self.offset_at(event.position);
-        if event.modifiers.shift {
-            self.editing.select_to(offset);
-        } else {
-            let (selection, text) = self.editing.pointer_selection();
+        let masked = self.masked;
+        self.change_selection(window, cx, |editing| {
+            if event.modifiers.shift {
+                editing.select_to(offset);
+                return;
+            }
+            let (selection, text) = editing.pointer_selection();
             selection.begin(
                 offset,
                 event.click_count,
                 || {
-                    if self.masked {
+                    if masked {
                         0..text.len()
                     } else {
                         text.word_at(offset)
@@ -1296,28 +1309,27 @@ impl TextInput {
                 },
                 || 0..text.len(),
             );
-        }
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
+        });
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.disabled && self.selecting {
             let offset = self.offset_at(event.position);
-            let (selection, text) = self.editing.pointer_selection();
-            selection.extend(
-                offset,
-                || {
-                    if self.masked {
-                        0..text.len()
-                    } else {
-                        text.word_at(offset)
-                    }
-                },
-                || 0..text.len(),
-            );
-            window.notify_text_selection_changed(&self.focus);
-            self.show_cursor(cx);
+            let masked = self.masked;
+            self.change_selection(window, cx, |editing| {
+                let (selection, text) = editing.pointer_selection();
+                selection.extend(
+                    offset,
+                    || {
+                        if masked {
+                            0..text.len()
+                        } else {
+                            text.word_at(offset)
+                        }
+                    },
+                    || 0..text.len(),
+                );
+            });
         }
     }
 
@@ -1365,9 +1377,7 @@ impl EntityInputHandler for TextInput {
             return;
         }
         let range = self.editing.range_from_utf16(&range_utf16);
-        self.editing.select(range);
-        window.notify_text_selection_changed(&self.focus);
-        self.show_cursor(cx);
+        self.change_selection(window, cx, |editing| editing.select(range));
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -1384,16 +1394,9 @@ impl EntityInputHandler for TextInput {
         if !self.editable() {
             return;
         }
-        let composing = self.editing.marked().is_some();
-        let changed = self.commit_composition(true, cx);
-        if composing && !changed {
-            completion::State::sync(self, true, cx);
+        if self.editing.marked().is_some() && !self.commit_composition(true, window, cx) {
+            self.edited(false, true, window, cx);
         }
-        window.notify_text_input_changed(&self.focus);
-        if !composing {
-            completion::State::sync(self, false, cx);
-        }
-        self.wake_cursor(cx);
     }
 
     fn replace_text_in_range(
@@ -1408,7 +1411,7 @@ impl EntityInputHandler for TextInput {
         }
         self.focused = self.focus.is_focused(window);
         let composing = self.editing.marked().is_some();
-        let range = self.replacement_range(
+        let range = self.editing.replacement_range(
             range_utf16
                 .clone()
                 .map(|range| self.editing.range_from_utf16(&range)),
@@ -1438,8 +1441,7 @@ impl EntityInputHandler for TextInput {
         {
             self.completion.clear_suppression();
         }
-        self.edit(Some(range), text, edit, cx);
-        window.notify_text_input_changed(&self.focus);
+        self.edit(range, text, edit, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1453,24 +1455,18 @@ impl EntityInputHandler for TextInput {
         if !self.editable() || self.masked {
             return;
         }
-        let range = range_utf16
-            .clone()
-            .map(|range| self.editing.range_from_utf16(&range));
-        let replaced = range
-            .clone()
-            .or_else(|| self.editing.marked())
-            .unwrap_or_else(|| self.editing.selection());
+        let range = range_utf16.map(|range| self.editing.range_from_utf16(&range));
+        let replaced = self.editing.replacement_range(range.clone());
         self.completion.composition_replaces(&replaced);
-        let before = self.text().to_owned();
-        self.editing
-            .compose(range, &single_line(new_text), new_selected_range_utf16);
-        window.notify_text_input_changed(&self.focus);
-        completion::State::sync(self, false, cx);
-        if self.text() != before {
-            self.changed_after_sync(cx);
+        let text = single_line(new_text);
+        let changed = self.text()[replaced.clone()] != text;
+        let compose =
+            |editing: &mut Editing| editing.compose(range, &text, new_selected_range_utf16);
+        if !changed && self.editing.marked().as_ref() == Some(&replaced) {
+            self.change_selection(window, cx, compose);
         } else {
-            self.spelling.changed(cx);
-            self.wake_cursor(cx);
+            compose(&mut self.editing);
+            self.edited(changed, false, window, cx);
         }
     }
 
@@ -2067,11 +2063,7 @@ impl Render for TextInput {
             },
             SelectAll => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if this.disabled { return; }
-                let end = this.editing.text().len();
-                this.editing.select(0..end);
-                completion::State::sync(this, false, cx);
-                window.notify_text_selection_changed(&this.focus);
-                cx.notify();
+                this.change_selection(window, cx, |editing| editing.select(0..editing.text().len()));
             },
             Copy => |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 if this.copy(cx) { tracing::debug!(length = this.editing.selection().len(), "copied"); }
@@ -2083,15 +2075,14 @@ impl Render for TextInput {
                 if !this.editable() { return; }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let text = single_line(&text);
-                    let range = this.replacement_range(None);
+                    let range = this.editing.replacement_range(None);
                     let limited = this.limit_input(&range, &text, true, cx).unwrap_or_default();
                     if limited.is_empty() && !text.is_empty() {
                         return;
                     }
                     tracing::debug!(length = limited.len(), "pasted");
                     this.completion_input = Some(false);
-                    this.edit(Some(range), limited, Edit::Other, cx);
-                    window.notify_text_input_changed(&this.focus);
+                    this.edit(range, limited, Edit::Other, window, cx);
                 }
             },
         )
@@ -2390,8 +2381,7 @@ impl completion::Host for TextInput {
         if self.limit_input(&range, &text, false, cx).is_none() {
             return false;
         }
-        self.edit(Some(range), &text, Edit::Other, cx);
-        window.notify_text_input_changed(&self.focus);
+        self.edit(range, &text, Edit::Other, window, cx);
         true
     }
 }

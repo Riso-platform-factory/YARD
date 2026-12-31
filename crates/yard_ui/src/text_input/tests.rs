@@ -430,3 +430,47 @@ fn set_value_from_assistive_technology_logs_in_its_group_without_the_text(cx: &m
         );
     }
 }
+
+#[gpui::test]
+fn select_all_wakes_the_caret_after_blink_off(cx: &mut TestAppContext) {
+    let (input, mut cx) = open_input(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+
+    input.input.update(&mut cx, |input, cx| {
+        input.set_text("alpha", cx);
+    });
+    cx.run_until_parked();
+
+    // First tick clears `active` set by `set_text`; second tick turns the caret off.
+    cx.executor().advance_clock(super::BLINK);
+    cx.run_until_parked();
+    cx.executor().advance_clock(super::BLINK);
+    cx.run_until_parked();
+    assert!(
+        !input.input.read_with(&cx, |input, _| input.blink_on),
+        "caret blinked off after two blink intervals"
+    );
+
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.simulate_keystrokes(select_all);
+    cx.run_until_parked();
+
+    assert_eq!(input.selection(&mut cx), 0..5);
+    assert!(
+        input.input.read_with(&cx, |input, _| input.blink_on),
+        "select all must wake the caret after it blinked off"
+    );
+    assert!(
+        input.input.read_with(&cx, |input, _| input.active),
+        "select all must reset the caret blink pause"
+    );
+}

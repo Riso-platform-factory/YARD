@@ -463,11 +463,27 @@ impl Editing {
     pub(crate) fn marked(&self) -> Option<Range<usize>> {
         self.marked.clone()
     }
+    pub(crate) fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        range
+            .or_else(|| self.marked())
+            .unwrap_or_else(|| self.selection())
+    }
+    pub(crate) fn is_empty_edit(&self, range: &Range<usize>, text: &str) -> bool {
+        self.marked.is_none() && range.is_empty() && text.is_empty()
+    }
     pub(crate) fn cursor(&self) -> usize {
         self.selection.cursor()
     }
     pub(crate) fn anchor(&self) -> usize {
         self.selection.anchor()
+    }
+
+    pub(crate) fn change_selection<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> (bool, R) {
+        // Direction and affinity can move the caret and IME anchor without changing the range.
+        let state = |editing: &Self| (editing.selection(), editing.reversed(), editing.upstream());
+        let before = state(self);
+        let result = change(self);
+        (state(self) != before, result)
     }
 
     /// Replaces everything and forgets the undo history.
@@ -636,9 +652,7 @@ impl Editing {
         edit: Edit,
     ) -> bool {
         let composing = self.marked.is_some();
-        let range = range
-            .or(self.marked.clone())
-            .unwrap_or_else(|| self.selection());
+        let range = self.replacement_range(range);
         if range.is_empty() && new_text.is_empty() {
             if composing {
                 self.end_composition();
@@ -711,9 +725,7 @@ impl Editing {
         if self.composition.is_none() {
             self.composition = Some(self.snapshot());
         }
-        let range = range
-            .or(self.marked.clone())
-            .unwrap_or_else(|| self.selection());
+        let range = self.replacement_range(range);
         self.graphemes.take();
         self.text.replace_range(range.clone(), new_text);
         let end = range.start + new_text.len();

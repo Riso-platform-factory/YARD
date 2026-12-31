@@ -1438,15 +1438,16 @@ pub(super) struct NodeView {
     node: NodeId,
     focus: Option<Rc<NodeFocus>>,
     pub(super) view: AnyView,
-    zone: Option<DropZone>,
+    // A refused zone still receives the release so the refusal is logged once.
+    zone: Option<(DropZone, bool)>,
 }
 
 impl NodeView {
-    fn set_drop_zone(&mut self, zone: Option<DropZone>, cx: &mut Context<Self>) {
+    fn set_drop_zone(&mut self, zone: Option<(DropZone, bool)>, cx: &mut Context<Self>) {
         if self.zone != zone {
             self.zone = zone;
             let target = drop_target_name(cx, &self.node);
-            tracing::trace!(target = %target, zone = zone.map_or("none", DropZone::name), "drop zone");
+            tracing::trace!(target = %target, zone = zone.map_or("none", |(zone, _)| zone.name()), "drop zone");
             cx.notify();
         }
     }
@@ -1564,13 +1565,13 @@ impl Render for NodeView {
                     view.set_drop_zone(None, cx);
                     return;
                 };
-                let next = drop_target_at(cx, position)
-                    .filter(|target| target == &view.node)
-                    .map(|_| zone);
+                let next = drop_target_at(cx, position, &event.drag(cx).node)
+                    .filter(|(target, _)| target == &view.node)
+                    .map(|(_, accepted)| (zone, accepted));
                 view.set_drop_zone(next, cx);
             },
         ));
-        if let Some(zone) = self.zone {
+        if let Some((zone, _)) = self.zone {
             container = container.on_drop::<DraggedNode>(cx.listener(
                 move |view, dragged: &DraggedNode, window, cx| {
                     view.zone = None;
@@ -1604,7 +1605,8 @@ impl Render for NodeView {
             )
             .children(
                 self.zone
-                    .map(|zone| zone_overlay(zone, yard_ui::palette(cx).drop_target)),
+                    .filter(|(_, accepted)| *accepted)
+                    .map(|(zone, _)| zone_overlay(zone, yard_ui::palette(cx).drop_target)),
             );
         NodeElement {
             container: Some(container),
@@ -2440,7 +2442,7 @@ fn zone_overlay(zone: DropZone, color: gpui::Hsla) -> Div {
     }
 }
 
-fn drop_target_at(cx: &App, position: Point<Pixels>) -> Option<NodeId> {
+fn drop_target_at(cx: &App, position: Point<Pixels>, dragged: &NodeId) -> Option<(NodeId, bool)> {
     #[cfg(any(debug_assertions, feature = "test-support"))]
     debug::record_drop_target_search();
     let state_handle = window_state(cx);
@@ -2475,12 +2477,41 @@ fn drop_target_at(cx: &App, position: Point<Pixels>) -> Option<NodeId> {
             return None;
         }
         let zone = zone_at(layout_state.nodes.bounds(node)?, position)?;
-        Some((
-            node.clone(),
-            zone != DropZone::Center || component == "yard.tabs",
-        ))
+        let accepted = accepts_zone(cx, tree, dragged, &parent, component, zone);
+        // Stop at a split child's centre without intercepting the shell's drop.
+        Some((accepted || component == "yard.tabs").then(|| (node.clone(), accepted)))
     })
-    .and_then(|(node, accepts)| accepts.then_some(node))
+    .flatten()
+}
+
+// Only decide whether the zone takes this drag. Layout rules run on release.
+fn accepts_zone(
+    cx: &App,
+    tree: &Tree,
+    node: &NodeId,
+    parent: &NodeId,
+    component: &str,
+    zone: DropZone,
+) -> bool {
+    if component != "yard.tabs" {
+        return zone != DropZone::Center;
+    }
+    if node == parent {
+        return false;
+    }
+    if current_location(tree, node).is_none_or(|(source, _, _, _)| &source != parent) {
+        return true;
+    }
+    zone != DropZone::Center
+        && window_state(cx)
+            .borrow()
+            .tabs
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .any(|tabs| {
+                let tabs = tabs.read(cx);
+                &tabs.node == parent && tabs.last_shown.iter().any(|other| other != node)
+            })
 }
 
 fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
@@ -2514,13 +2545,20 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
         let Some(component) = component_of(tree, &parent) else {
             return;
         };
+        if !accepts_zone(cx, tree, node, &parent, component.as_str(), zone) {
+            if component.as_str() == "yard.tabs" {
+                if node == &parent || zone == DropZone::Center {
+                    tracing::info!("moving a node onto itself would make a cycle");
+                } else {
+                    let _group = tracing::info_span!("split-on-drop", node = %node, target = %parent, edge = zone.name()).entered();
+                    tracing::info!("no other shown tab would remain");
+                }
+            }
+            return;
+        }
         (parent, component.clone())
     };
     if component.as_str() == "yard.tabs" {
-        if node == &parent || (zone == DropZone::Center && node == shown) {
-            tracing::info!("moving a node onto itself would make a cycle");
-            return;
-        }
         if zone == DropZone::Center {
             drop_on_tab_bar(cx, node, &parent);
             let in_target = {
@@ -2577,10 +2615,6 @@ fn split_on_drop(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeI
     let span =
         tracing::info_span!("split-on-drop", node = %node, target = %target, edge = zone.name());
     let _group = span.enter();
-    if node == shown {
-        tracing::info!("moving a node onto itself would make a cycle");
-        return;
-    }
     let (parent, slot, index, split, tabs) = {
         let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();

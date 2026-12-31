@@ -183,7 +183,9 @@ fn drag(
     visual.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
     draw(window, cx);
     if zone == "center" && from.strip_prefix("TAB-") == Some(target) {
-        assert!(visual.debug_bounds("DROP-OVERLAY-center").is_some());
+        // Under c5-tab-moves, overlay highlights match accepted drops only;
+        // dropping the selected tab onto the center of its own container is refused.
+        assert!(visual.debug_bounds("DROP-OVERLAY-center").is_none());
     }
     visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
     gpui::AnyWindowHandle::from(window)
@@ -288,9 +290,9 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
             &trace,
             "frame.body holds one node, and already holds inside",
         );
-        // Dropping the selected tab on itself is a cycle even though wrapping
-        // its tabs container would otherwise leave a legal final tree.
-        drag(window, cx, "TAB-b", "b", "top");
+        // Dropping the selected tab onto the center of its own container is
+        // refused; splitting it onto an edge is accepted when another shown
+        // tab remains (covered by `split_selected_tab.rs`).
         drag(window, cx, "TAB-b", "b", "center");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
         cx.executor()

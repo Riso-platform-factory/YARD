@@ -4,9 +4,9 @@ use crate::{
     IconId, IconName, IconSize, Label, LabelSize, Space, TextColor, Tooltip,
 };
 use gpui::{
-    App, ClipboardItem, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Task, Window,
+    App, ClipboardItem, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Task, Window,
     accesskit::{Live, Role},
     div,
     prelude::FluentBuilder,
@@ -14,7 +14,8 @@ use gpui::{
 use std::{sync::Arc, time::Duration};
 use theme::ActiveTheme;
 
-pub(crate) fn copy_message_button(
+/// Copies the full message and briefly shows a check mark.
+pub fn copy_message_button(
     id: ElementId,
     text: SharedString,
     focus: FocusHandle,
@@ -69,6 +70,37 @@ pub(crate) fn copy_message_button(
             }
         })
         .child(button)
+}
+
+/// Caps a caption at the given line count and lets its parent scroll at either end.
+pub fn scrollable_message(
+    id: ElementId,
+    body: Div,
+    lines: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let line_height = window.pixel_snap(
+        window
+            .text_style()
+            .line_height
+            .to_pixels(LabelSize::Small.rems().into(), window.rem_size()),
+    );
+    let scroll = window
+        .use_keyed_state((id.clone(), "body-scroll"), cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    let view = window.current_view();
+    body.id(id)
+        .max_h(line_height * lines.max(1))
+        .overflow_hidden()
+        .track_scroll(&scroll)
+        .on_scroll(move |event, window, cx| {
+            if crate::scroll::scroll_wheel_step(event, window, None, Some(&scroll)).is_some() {
+                cx.notify(view);
+                cx.stop_propagation();
+            }
+        })
 }
 
 /// The status conveyed by a callout.
@@ -157,7 +189,7 @@ impl Callout {
     /// Limits the body viewport to this many lines, scrolling any excess.
     /// A limit of zero behaves like one line.
     pub fn body_max_lines(mut self, lines: usize) -> Self {
-        self.body_max_lines = Some(lines.max(1));
+        self.body_max_lines = Some(lines);
         self
     }
 
@@ -244,31 +276,7 @@ impl RenderOnce for Callout {
                 let Some(lines) = self.body_max_lines else {
                     return body.into_any_element();
                 };
-                let line_height = window.pixel_snap(
-                    window
-                        .text_style()
-                        .line_height
-                        .to_pixels(LabelSize::Small.rems().into(), window.rem_size()),
-                );
-                let scroll = window
-                    .use_keyed_state((self.id.clone(), "body-scroll"), cx, |_, _| {
-                        ScrollHandle::new()
-                    })
-                    .read(cx)
-                    .clone();
-                let view = window.current_view();
-                body.id("callout-body")
-                    .max_h(line_height * lines)
-                    .overflow_hidden()
-                    .track_scroll(&scroll)
-                    .on_scroll(move |event, window, cx| {
-                        if crate::scroll::scroll_wheel_step(event, window, None, Some(&scroll))
-                            .is_some()
-                        {
-                            cx.notify(view);
-                            cx.stop_propagation();
-                        }
-                    })
+                scrollable_message((self.id.clone(), "body").into(), body, lines, window, cx)
                     .into_any_element()
             }));
         let header = div()

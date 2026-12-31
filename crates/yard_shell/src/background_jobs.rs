@@ -83,12 +83,22 @@ impl fmt::Display for JobError {
 impl Error for JobError {}
 
 /// The outcome of admitted work. Error details are only delivered to the result consumer.
-#[derive(Debug)]
 pub enum JobResult<T> {
     Ok(T),
     Cancelled,
     Failed(Box<dyn Error + Send + Sync>),
     Panicked,
+}
+
+impl<T: fmt::Debug> fmt::Debug for JobResult<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ok(value) => f.debug_tuple("Ok").field(value).finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::Failed(_) => f.write_str("Failed(..)"),
+            Self::Panicked => f.write_str("Panicked"),
+        }
+    }
 }
 
 impl<T> JobResult<T> {
@@ -132,13 +142,15 @@ impl Progress {
     }
 }
 
-/// An app-wide view of one job. The title is private display data.
+/// An app-wide view of one job. All text is private display data.
 #[derive(Clone)]
 pub struct JobSnapshot {
     pub id: u64,
     pub title: SharedString,
     pub state: JobState,
     pub progress: Progress,
+    pub status: Option<SharedString>,
+    pub failure_message: Option<SharedString>,
 }
 
 pub fn background_jobs_snapshot(cx: &App) -> Vec<JobSnapshot> {
@@ -222,7 +234,31 @@ impl JobContext {
 
     pub fn progress(&self, progress: Progress) {
         if let (Some(registry), Some(trace)) = (self.registry.upgrade(), self.trace.upgrade()) {
-            registry.progress(self.id, progress.normalized(), &trace);
+            registry.progress(self.id, &trace, |entry| {
+                entry.latest_progress = Some(progress.normalized());
+            });
+        }
+    }
+
+    /// Reports a localized line alongside progress. An empty line clears it.
+    pub fn status(&self, text: impl Into<SharedString>) {
+        if let (Some(registry), Some(trace)) = (self.registry.upgrade(), self.trace.upgrade()) {
+            let text = text.into();
+            registry.progress(self.id, &trace, |entry| entry.latest_status = Some(text));
+        }
+    }
+
+    /// Sets the localized message to show only if this job fails or panics.
+    pub fn failure_message(&self, text: impl Into<SharedString>) {
+        if let (Some(registry), Some(trace)) = (self.registry.upgrade(), self.trace.upgrade()) {
+            let text = text.into();
+            let mut schedule = registry.schedule.lock().unwrap();
+            let Some(entry) = schedule.active.get_mut(&self.id) else {
+                return;
+            };
+            entry.failure_message = (!text.is_empty()).then_some(text);
+            drop(schedule);
+            trace.in_scope(|| tracing::trace!(job = self.id, "failure message set"));
         }
     }
 }
@@ -357,6 +393,8 @@ impl Extension {
                     title,
                     state: JobState::Queued,
                     progress: Progress::Indeterminate,
+                    status: None,
+                    failure_message: None,
                 },
                 extension: self.name.clone(),
                 operation,
@@ -370,6 +408,8 @@ impl Extension {
                     finish_on_delivery,
                 })),
                 latest_progress: None,
+                latest_status: None,
+                failure_message: None,
             });
             let ready = schedule.take_ready(registry);
             let notify = schedule.note_change();
@@ -460,6 +500,8 @@ struct Entry {
     finish_on_delivery: bool,
     pending: Option<Box<dyn PendingJob>>,
     latest_progress: Option<Progress>,
+    latest_status: Option<SharedString>,
+    failure_message: Option<SharedString>,
 }
 
 struct JobCancellation {
@@ -565,6 +607,10 @@ impl Schedule {
     fn finish(&mut self, id: u64, state: JobState) -> (Entry, Option<JobSnapshot>) {
         let mut entry = self.active.remove(&id).expect("job ends once");
         entry.snapshot.state = state;
+        entry.snapshot.status = None;
+        if state == JobState::Failed {
+            entry.snapshot.failure_message = entry.failure_message.take();
+        }
         if let Some(progress) = entry.latest_progress.take() {
             entry.snapshot.progress = progress;
         }
@@ -671,13 +717,13 @@ impl Registry {
         tracing::debug!("cancellation requested");
     }
 
-    fn progress(self: &Arc<Self>, id: u64, progress: Progress, trace: &JobTrace) {
+    fn progress(self: &Arc<Self>, id: u64, trace: &JobTrace, update: impl FnOnce(&mut Entry)) {
         let start_timer = {
             let mut schedule = self.schedule.lock().unwrap();
             let Some(entry) = schedule.active.get_mut(&id) else {
                 return;
             };
-            entry.latest_progress = Some(progress);
+            update(entry);
             !std::mem::replace(&mut schedule.progress_scheduled, true)
         };
         trace.in_scope(|| tracing::trace!(job = id, "progress"));
@@ -696,6 +742,11 @@ impl Registry {
                                 if let Some(progress) = entry.latest_progress.take() {
                                     changed |= progress != entry.snapshot.progress;
                                     entry.snapshot.progress = progress;
+                                }
+                                if let Some(status) = entry.latest_status.take() {
+                                    let status = (!status.is_empty()).then_some(status);
+                                    changed |= status != entry.snapshot.status;
+                                    entry.snapshot.status = status;
                                 }
                             }
                             let notify = if changed {

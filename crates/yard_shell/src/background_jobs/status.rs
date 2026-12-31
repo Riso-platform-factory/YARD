@@ -23,7 +23,10 @@ use yard_i18n::{t, t_with};
 use yard_ui::{
     Button, ButtonSize, ButtonStyle, Headline, HeadlineSize, Icon, IconName, IconSize, Label,
     LabelSize, ListItem, Space, Toast, ToastKind,
-    feedback::{EmptyState, Progress as BarProgress, ProgressBar, Spinner},
+    feedback::{
+        EmptyState, Progress as BarProgress, ProgressBar, Spinner, copy_message_button,
+        scrollable_message,
+    },
     h_flex, raised_frame, v_flex,
 };
 
@@ -108,8 +111,20 @@ fn active(state: JobState) -> bool {
     )
 }
 
-fn cancellable(state: JobState) -> bool {
-    matches!(state, JobState::Queued | JobState::Running)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowButton {
+    Cancel(u64),
+    Copy(u64),
+}
+
+impl RowButton {
+    fn for_job(job: &JobSnapshot) -> Option<Self> {
+        match job.state {
+            JobState::Queued | JobState::Running => Some(Self::Cancel(job.id)),
+            JobState::Failed if job.failure_message.is_some() => Some(Self::Copy(job.id)),
+            _ => None,
+        }
+    }
 }
 
 fn state_label(cx: &App, state: JobState) -> SharedString {
@@ -464,9 +479,9 @@ fn deliver_failure_toast(window: &mut Window, cx: &mut App) {
 struct JobsList {
     heading: FocusHandle,
     clear: FocusHandle,
-    cancel: BTreeMap<u64, FocusHandle>,
+    buttons: Vec<(RowButton, FocusHandle)>,
     scroll: ScrollHandle,
-    last_focused_row: Option<u64>,
+    last_focused_row: Option<RowButton>,
     pending_announcements: Vec<Announcement>,
 }
 
@@ -475,7 +490,7 @@ impl JobsList {
         let list = cx.new(|cx| Self {
             heading: cx.focus_handle(),
             clear: cx.focus_handle(),
-            cancel: BTreeMap::new(),
+            buttons: Vec::new(),
             scroll: ScrollHandle::new(),
             last_focused_row: None,
             pending_announcements: Vec::new(),
@@ -486,52 +501,61 @@ impl JobsList {
         list
     }
 
-    fn reconcile_focus(&mut self, jobs: &[JobSnapshot], window: &mut Window, cx: &mut App) {
-        let available = |id| {
+    fn reconcile_focus(
+        &mut self,
+        jobs: &[JobSnapshot],
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<FocusHandle> {
+        let position = |button| {
             jobs.iter()
-                .any(|job| job.id == id && cancellable(job.state))
+                .position(|job| RowButton::for_job(job) == Some(button))
         };
-        if let Some((&id, _)) = self
-            .cancel
+        if let Some(index) = self
+            .buttons
             .iter()
-            .find(|(id, focus)| !available(**id) && focus.contains_focused(window, cx))
+            .position(|(button, focus)| focus.is_focused(window) && position(*button).is_none())
         {
-            // GPUI's previous frame still has the button tab stops. Skip any
-            // following controls that also went away in this update.
-            for (&candidate, _) in self
-                .cancel
-                .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
-            {
-                window.focus_next(cx);
-                if available(candidate) {
-                    break;
-                }
-            }
-            if !self
-                .cancel
+            // Finished rows follow completion order, which can differ from job ID order.
+            let next = self.buttons[index + 1..]
                 .iter()
-                .any(|(id, focus)| available(*id) && focus.contains_focused(window, cx))
-            {
-                self.heading.focus(window, cx);
-            }
+                .find(|(button, _)| position(*button).is_some())
+                .map_or(&self.heading, |(_, focus)| focus);
+            return Some(defer_focus_change(&self.buttons[index].1, next, window, cx));
         }
-        if !jobs.iter().any(|job| !active(job.state)) && self.clear.contains_focused(window, cx) {
-            self.heading.focus(window, cx);
+        if !jobs.iter().any(|job| !active(job.state)) && self.clear.is_focused(window) {
+            return Some(defer_focus_change(&self.clear, &self.heading, window, cx));
         }
-        self.cancel.retain(|id, _| available(*id));
         let focused = self
-            .cancel
+            .buttons
             .iter()
-            .find_map(|(&id, focus)| focus.contains_focused(window, cx).then_some(id));
-        if let Some(id) = focused
+            .find_map(|(button, focus)| focus.is_focused(window).then_some(*button));
+        if let Some(button) = focused
             && self.last_focused_row != focused
             && window.last_input_was_keyboard()
-            && let Some(index) = jobs.iter().position(|job| job.id == id)
+            && let Some(index) = position(button)
         {
             self.scroll.scroll_to_item(index);
         }
         self.last_focused_row = focused;
+        None
     }
+}
+
+fn defer_focus_change(
+    from: &FocusHandle,
+    to: &FocusHandle,
+    window: &Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let original = from.clone();
+    let to = to.clone();
+    window.defer(cx, move |window, cx| {
+        if original.is_focused(window) && items::shell_popup_open(ID, window, cx) {
+            to.focus(window, cx);
+        }
+    });
+    from.clone().tab_stop(false)
 }
 
 impl Focusable for JobsList {
@@ -545,7 +569,7 @@ impl EventEmitter<DismissEvent> for JobsList {}
 impl Render for JobsList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let jobs = background_jobs_snapshot(cx);
-        self.reconcile_focus(&jobs, window, cx);
+        let retiring = self.reconcile_focus(&jobs, window, cx);
         let margin = window.rem_size() / 2.;
         let padding = Space::S12.px(window, cx);
         let viewport = window.viewport_size();
@@ -567,14 +591,17 @@ impl Render for JobsList {
         );
 
         let finished = jobs.iter().any(|job| !active(job.state));
+        let previous = std::mem::take(&mut self.buttons);
         let rows = jobs
             .iter()
             .map(|job| {
-                let focus = cancellable(job.state).then(|| {
-                    self.cancel
-                        .entry(job.id)
-                        .or_insert_with(|| cx.focus_handle())
-                        .clone()
+                let focus = RowButton::for_job(job).map(|button| {
+                    let focus = previous
+                        .iter()
+                        .find(|(old, _)| *old == button)
+                        .map_or_else(|| cx.focus_handle(), |(_, focus)| focus.clone());
+                    self.buttons.push((button, focus.clone()));
+                    focus
                 });
                 row(job, focus, width - padding * 3., window, cx)
             })
@@ -592,6 +619,8 @@ impl Render for JobsList {
             &[]
         };
         raised_frame(v_flex(), cx)
+            // Keep the shell's focus-lost fallback from taking focus before the deferred move.
+            .when_some(retiring, |surface, focus| surface.track_focus(&focus))
             .relative()
             .w(width)
             .max_h((viewport.height - margin * 2.).max(Pixels::ZERO))
@@ -666,14 +695,22 @@ fn row(
     job: &JobSnapshot,
     focus: Option<FocusHandle>,
     width: Pixels,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
     let id = job.id;
     let state = state_label(cx, job.state);
     let row_id = format!("background-jobs-row-{id}");
     let state_id = format!("background-jobs-state-{id}");
-    let description = state.clone();
+    let description = job
+        .status
+        .as_ref()
+        .or(job.failure_message.as_ref())
+        .map_or_else(
+            || state.clone(),
+            |detail| format!("{state}: {detail}").into(),
+        );
+    let spinning = active(job.state) && job.progress == Progress::Indeterminate;
     let title = truncate(job.title.clone(), width, LabelSize::Default, window, cx);
     let progress = match (active(job.state), job.progress) {
         (true, Progress::Determinate { completed, total }) => Some(ProgressBar::new(
@@ -698,28 +735,56 @@ fn row(
         .child(
             h_flex()
                 .gap(Space::S4.rems(cx))
-                .when(
-                    active(job.state) && job.progress == Progress::Indeterminate,
-                    |line| {
-                        line.child(
-                            Spinner::new(format!("background-jobs-spinner-{id}"), state.clone())
-                                .small()
-                                .decorative(),
-                        )
-                    },
-                )
+                .when(spinning, |line| {
+                    line.child(
+                        Spinner::new(format!("background-jobs-spinner-{id}"), state.clone())
+                            .small()
+                            .decorative(),
+                    )
+                })
                 .child(
                     div()
                         .relative()
+                        .flex_none()
                         .debug_selector({
                             let state_id = state_id.clone();
                             move || state_id.clone()
                         })
                         .child(Label::caption(state.clone()))
-                        .child(debug::record(state_id, Some(state), None, None)),
-                ),
+                        .child(debug::record(state_id, Some(state.clone()), None, None)),
+                )
+                .children(job.status.as_ref().map(|status| {
+                    let gap = Space::S4.px(window, cx);
+                    let mut available = width - measure(state, window, cx) - gap;
+                    if spinning {
+                        available -= IconSize::XSmall.rems().to_pixels(window.rem_size()) + gap;
+                    }
+                    let line = status.replace(['\r', '\n'], " ").into();
+                    let visible = truncate(
+                        line,
+                        available.max(Pixels::ZERO),
+                        LabelSize::Small,
+                        window,
+                        cx,
+                    );
+                    let selector = format!("background-jobs-status-text-{id}");
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(|| selector.clone())
+                        .relative()
+                        .min_w_0()
+                        .tooltip(private_tooltip(
+                            format!("background-jobs-status-tooltip-{id}"),
+                            status.clone(),
+                        ))
+                        .child(Label::caption(visible.clone()).truncate())
+                        .child(debug::record(selector, Some(visible), None, None))
+                })),
         )
         .children(focus.map(|focus| {
+            if let Some(message) = &job.failure_message {
+                return failure(id, message.clone(), focus, window, cx);
+            }
             let label = t_with(
                 cx,
                 "yard_shell.background_jobs.cancel",
@@ -763,6 +828,58 @@ fn row(
     )
 }
 
+fn failure(
+    id: u64,
+    message: SharedString,
+    focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let selector = format!("background-jobs-failure-{id}");
+    let copy = format!("background-jobs-copy-{id}");
+    let body = div().debug_selector(|| selector.clone()).child(
+        div()
+            .debug_selector(|| format!("background-jobs-failure-text-{id}"))
+            .child(Label::caption(message.clone())),
+    );
+    h_flex()
+        .items_start()
+        .gap(Space::S4.rems(cx))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .child(scrollable_message(
+                    ("job-failure", id).into(),
+                    body,
+                    4,
+                    window,
+                    cx,
+                ))
+                .child(debug::record(selector, Some(message.clone()), None, None)),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .debug_selector(|| copy.clone())
+                .child(copy_message_button(
+                    ("job-copy", id).into(),
+                    message,
+                    focus.clone(),
+                    window,
+                    cx,
+                ))
+                .child(debug::record(
+                    copy,
+                    None,
+                    Some(named(Role::Button, &t(cx, "yard_ui.copy_message"))),
+                    Some(focus),
+                )),
+        )
+}
+
 fn action(
     id: String,
     text: SharedString,
@@ -778,12 +895,11 @@ fn action(
             move || id.clone()
         })
         .relative()
-        .track_focus(&focus)
         .capture_key_down({
             let focus = focus.clone();
             let callback = callback.clone();
             move |event, window, cx| {
-                if focus.contains_focused(window, cx) && activates_control(event) {
+                if focus.is_focused(window) && activates_control(event) {
                     window.prevent_default();
                     cx.stop_propagation();
                     if !event.is_held {
@@ -794,6 +910,7 @@ fn action(
         })
         .child(
             Button::new(id.clone(), text.clone())
+                .with_focus_handle(focus.clone())
                 .size(ButtonSize::Compact)
                 .style(ButtonStyle::Transparent)
                 .aria_label(label.clone())

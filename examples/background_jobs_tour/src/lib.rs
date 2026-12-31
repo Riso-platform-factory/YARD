@@ -17,7 +17,6 @@ use yard_ui::{
 };
 
 const VARIABLE: &str = "BACKGROUND_JOBS_TOUR";
-const PRIVATE_ERROR: &str = "background jobs tour private simulated failure";
 const CANCELLATION_DELAY: Duration = Duration::from_millis(750);
 
 struct Peer(Extension);
@@ -202,7 +201,7 @@ impl Action {
         let (operation, title) = match self {
             Self::Known => ("known-progress", "Known progress"),
             Self::Unknown => ("unknown-progress", "Unknown progress"),
-            Self::Failing => ("simulated-failure", "Failing job"),
+            Self::Failing => ("read-report", "Failing job"),
             Self::Short => ("short", "Short job"),
             Self::Slow => ("slow-cancellation", "Slow-to-cancel job"),
             Self::Never => ("never-ending", "Job that never stops"),
@@ -234,6 +233,7 @@ impl Action {
         let token = job.cancellation_token();
         for completed in 0..steps {
             if matches!(self, Self::Known) {
+                job.status(format!("Completed {completed} of {steps} steps"));
                 job.progress(Progress::Determinate {
                     completed: f64::from(completed),
                     total: f64::from(steps),
@@ -249,7 +249,22 @@ impl Action {
             }
         }
         if matches!(self, Self::Failing) {
-            return JobResult::Failed(PRIVATE_ERROR.into());
+            let report = std::env::temp_dir()
+                .join(format!("yard-background-jobs-tour-{}", std::process::id()))
+                .join("report.txt");
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "runs on the job's background executor"
+            )]
+            if let Err(error) = std::fs::read(report) {
+                job.failure_message(match error.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        "Could not find report.txt. Check the file name and try again."
+                    }
+                    _ => "Could not read report.txt. Check that you have permission to open it.",
+                });
+                return JobResult::Failed(error.into());
+            }
         }
         JobResult::Ok(())
     }

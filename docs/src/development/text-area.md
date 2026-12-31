@@ -84,15 +84,21 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 | Page up / down (by the viewport's rows) | `pageup` / `pagedown` | `pageup` / `pagedown` |
 | Start / end of the visual row | `cmd-left` / `cmd-right`, `ctrl-a` / `ctrl-e` | `home` / `end` |
 | Start / end of the text | `cmd-up` / `cmd-down` | `ctrl-home` / `ctrl-end` |
-| Delete back / forward | `backspace` / `delete` | `backspace` / `delete` |
-| Delete word back | `alt-backspace` | `ctrl-backspace` |
-| Select all, copy, cut, paste | `cmd-a`, `cmd-c`, `cmd-x`, `cmd-v` | `ctrl-a`, `ctrl-c`, `ctrl-x`, `ctrl-v` |
+| Delete back / forward | `backspace`, `shift-backspace` / `delete` | `backspace`, `shift-backspace` / `delete` |
+| Delete word back / forward | `alt-backspace` / `alt-delete` | `ctrl-backspace` / `ctrl-delete` |
+| Delete to the line's start | `cmd-backspace` | — |
+| Select all, copy, cut, paste | `cmd-a`, `cmd-c`, `cmd-x`, `cmd-v` | `ctrl-a`; `ctrl-c`, `ctrl-insert`; `ctrl-x`, `shift-delete`; `ctrl-v`, `shift-insert` |
 | Undo / redo | `cmd-z` / `cmd-shift-z` | `ctrl-z` / `ctrl-y`, `ctrl-shift-z` |
 | Focus | `tab` / `shift-tab` move the focus, as for every control | the same |
 
 - **At the first or last row:** on macOS, up moves to the start of the text and down to its end, as native text views do. On Windows and Linux the caret stays where it is.
 - **Movement keys:** movement goes by grapheme. Word movement follows `TextInput`'s classes and crosses lines. Up, down, and page keep the preferred x across short rows. A horizontal move, a click, or an edit resets it.
 - **On macOS, `home` and `end`** scroll to the start or end of the text without moving the caret, as native text views do.
+- **Deleting with a selection** takes the selection only, whichever key it is.
+- **Deleting a word** has its own range, the same in `TextInput`, and never takes a word of another line:
+  - back, right after a line break: that one line break; otherwise two or more spaces (any white space, the no-break space too) alone, or one space or none together with the word or punctuation before it;
+  - forward, right before a line break: that line break and the spaces that start the next line; otherwise the mirror of back.
+- **Deleting to the line's start** goes to the start of the logical line, across soft wraps; at that start it takes the line break before it.
 - **While composing,** keys go to the IME first.
 
 ## Editing, clipboard, and undo

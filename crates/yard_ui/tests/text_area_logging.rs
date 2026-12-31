@@ -19,6 +19,8 @@ use std::{
 use support::Fixture;
 use tracing::{Level, Metadata, Subscriber, field::Visit, span, subscriber::Interest};
 
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
+
 type Fields = BTreeMap<String, String>;
 
 #[derive(Default)]
@@ -163,6 +165,7 @@ impl log::Log for Diagnostics {
 
 #[gpui::test]
 fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SET: &str = "secretSetJc7";
     const TYPED: &str = "secretTypeQw8";
     const CLIPBOARD: &str = "secretClipboardVp4";
@@ -521,6 +524,87 @@ fn text_area_operations_log_lengths_and_kinds_without_leaking_text(cx: &mut Test
         "info capture must not see text-area-edit step events: {:?}",
         info_data.events
     );
+}
+
+#[gpui::test]
+fn each_new_deletion_key_logs_text_area_edit_delete_with_lengths(cx: &mut TestAppContext) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    const SECRET: &str = "secretDeleteMn2";
+    #[cfg(target_os = "macos")]
+    let keys: &[(&str, &str)] = &[
+        ("shift-backspace", "alpha beta"),
+        ("alt-backspace", "alpha beta"),
+        ("alt-delete", "alpha beta"),
+        ("cmd-backspace", "alpha\nbeta"),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let keys: &[(&str, &str)] = &[
+        ("shift-backspace", "alpha beta"),
+        ("ctrl-backspace", "alpha beta"),
+        ("ctrl-delete", "alpha beta"),
+    ];
+
+    let mut f = Fixture::new(cx, 240., Some(4), false);
+    let mut failures = Vec::new();
+    for &(key, sample) in keys {
+        let initial = format!("{SECRET} {sample}");
+        f.set_text(&initial);
+        if key.ends_with("delete") {
+            f.update(|area, window, cx| {
+                use gpui::EntityInputHandler as _;
+                area.set_selected_text_range(0..0, window, cx);
+            });
+        }
+        let trace = Trace::default();
+        tracing::subscriber::with_default(trace.clone(), || {
+            f.keys(key);
+        });
+        if f.text() == initial {
+            failures.push(format!("{key}: did not delete text"));
+            continue;
+        }
+        let data = trace.captured.lock().unwrap();
+        let groups: Vec<_> = data
+            .spans
+            .iter()
+            .filter_map(|(id, span)| {
+                (span.name == "text-area-edit"
+                    && span
+                        .fields
+                        .get("kind")
+                        .is_some_and(|field| field.trim_matches('"') == "delete"))
+                .then_some(*id)
+            })
+            .collect();
+        if groups.is_empty() {
+            failures.push(format!(
+                "{key}: missing text-area-edit{{kind=delete}} group"
+            ));
+            continue;
+        }
+        if !groups.iter().all(|id| data.spans[id].level == Level::TRACE) {
+            failures.push(format!(
+                "{key}: text-area-edit{{kind=delete}} must be TRACE"
+            ));
+        }
+        if !data.events.iter().any(|event| {
+            event.level == Level::TRACE
+                && event.parents.iter().any(|id| groups.contains(id))
+                && event.fields.iter().any(|(name, value)| {
+                    (name.contains("len") || name.contains("bytes"))
+                        && value.parse::<usize>().is_ok()
+                })
+        }) {
+            failures.push(format!(
+                "{key}: missing byte length trace event inside text-area-edit{{kind=delete}}"
+            ));
+        }
+        let output = format!("{:?} {:?}", data.spans, data.events);
+        if output.contains(SECRET) {
+            failures.push(format!("{key}: leaked text into tracing output"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

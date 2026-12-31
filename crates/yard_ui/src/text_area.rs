@@ -9,7 +9,11 @@ pub(crate) mod runs;
 use crate::text_input::completion;
 use crate::text_input::{
     blink::{Blink, has_focus},
-    editing::{Direction, Edit, Editing, HistoryLimit},
+    editing::{
+        Deletion,
+        Direction::{Backward, Forward},
+        Edit, Editing, HistoryLimit,
+    },
     history_actions::{Redo, Undo},
     track_text_history_target,
 };
@@ -83,6 +87,8 @@ pub(crate) mod actions {
             Backspace,
             Delete,
             DeleteWordBackward,
+            DeleteWordForward,
+            DeleteToLineStart,
             SelectAll,
             Copy,
             Cut,
@@ -110,6 +116,7 @@ pub fn bind_text_area_keys(cx: &mut App) {
         ("pagedown", Box::new(PageDown)),
         ("shift-pageup", Box::new(SelectPageUp)),
         ("shift-pagedown", Box::new(SelectPageDown)),
+        ("shift-backspace", Box::new(Backspace)),
         ("backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
     ];
@@ -135,6 +142,8 @@ pub fn bind_text_area_keys(cx: &mut App) {
         ("home", Box::new(ScrollToStart)),
         ("end", Box::new(ScrollToEnd)),
         ("alt-backspace", Box::new(DeleteWordBackward)),
+        ("alt-delete", Box::new(DeleteWordForward)),
+        ("cmd-backspace", Box::new(DeleteToLineStart)),
         ("cmd-a", Box::new(SelectAll)),
         ("cmd-c", Box::new(Copy)),
         ("cmd-x", Box::new(Cut)),
@@ -158,7 +167,11 @@ pub fn bind_text_area_keys(cx: &mut App) {
         ("ctrl-shift-home", Box::new(SelectTextStart)),
         ("ctrl-shift-end", Box::new(SelectTextEnd)),
         ("ctrl-backspace", Box::new(DeleteWordBackward)),
+        ("ctrl-delete", Box::new(DeleteWordForward)),
         ("ctrl-a", Box::new(SelectAll)),
+        ("ctrl-insert", Box::new(Copy)),
+        ("shift-delete", Box::new(Cut)),
+        ("shift-insert", Box::new(Paste)),
         ("ctrl-c", Box::new(Copy)),
         ("ctrl-x", Box::new(Cut)),
         ("ctrl-v", Box::new(Paste)),
@@ -1332,42 +1345,19 @@ impl TextArea {
         cx.notify();
     }
 
-    fn delete(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, what: Deletion, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editable() {
             return;
         }
-        // The range is worked out without moving the selection, so that undo
-        // restores the caret as it was.
-        let selection = self.editing.selection();
-        let (range, edit) = if selection.is_empty() {
-            let Some((target, _)) = self.target(motion, window) else {
-                return;
-            };
-            let cursor = self.editing.cursor();
-            let edit = match motion {
-                Motion::Left => Edit::Deleting(Direction::Backward),
-                Motion::Right => Edit::Deleting(Direction::Forward),
-                _ => Edit::DeleteRange,
-            };
-            (cursor.min(target)..cursor.max(target), edit)
-        } else {
-            (selection, Edit::DeleteRange)
-        };
-        let start = self.editing.grapheme_boundary(range.start);
-        let end = if self.editing.grapheme_boundary(range.end) == range.end {
-            range.end
-        } else {
-            self.editing.next_grapheme(range.end)
+        let Some((range, edit)) = self.editing.deletion(what) else {
+            return;
         };
         let _group = tracing::trace_span!("text-area-edit", kind = "delete").entered();
-        let affinity = if start != end && matches!(motion, Motion::Left | Motion::WordLeft) {
-            // The caret takes the row of the deleted text, which began where
-            // the caret now is.
-            Affinity::Downstream
-        } else {
-            self.affinity()
+        let affinity = match what {
+            Deletion::Grapheme(Forward) | Deletion::Word(Forward) => self.affinity(),
+            _ => Affinity::Downstream,
         };
-        self.replace(start..end, "", edit, affinity, window, cx);
+        self.replace(range, "", edit, affinity, window, cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1946,6 +1936,11 @@ impl Render for TextArea {
                 this.go(motion, select, window, cx)
             }
         };
+        let delete = |what| {
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.delete(what, window, cx)
+            }
+        };
         macro_rules! on {
             ($element:expr, $($action:ty => $handler:expr),+ $(,)?) => {
                 $element$(.on_action(cx.listener({
@@ -2097,15 +2092,11 @@ impl Render for TextArea {
             ScrollToEnd => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.scroll_to(true, window, cx)
             },
-            Backspace => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::Left, window, cx)
-            },
-            Delete => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::Right, window, cx)
-            },
-            DeleteWordBackward => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::WordLeft, window, cx)
-            },
+            Backspace => delete(Deletion::Grapheme(Backward)),
+            Delete => delete(Deletion::Grapheme(Forward)),
+            DeleteWordBackward => delete(Deletion::Word(Backward)),
+            DeleteWordForward => delete(Deletion::Word(Forward)),
+            DeleteToLineStart => delete(Deletion::LineStart),
             Copy => |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 this.copy(cx);
             },

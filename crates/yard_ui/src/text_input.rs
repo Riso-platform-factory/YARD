@@ -21,7 +21,11 @@ pub(crate) use number_keys::{
 use crate::editor_spellcheck::EditorSpellcheck;
 use crate::text::{CARET_WIDTH, editor_text};
 use blink::{Blink, has_focus};
-use editing::{Direction, Edit, Editing};
+use editing::{
+    Deletion,
+    Direction::{Backward, Forward},
+    Edit, Editing,
+};
 use failure::Failure;
 use gpui::{
     AccessibleAction, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
@@ -50,6 +54,7 @@ mod actions {
             Backspace,
             Delete,
             DeleteWordBackward,
+            DeleteWordForward,
             DeleteToLineStart,
             Left,
             Right,
@@ -118,6 +123,7 @@ pub fn is_text_history_target(focus: &FocusHandle, window: &Window, cx: &App) ->
 pub fn bind_text_input_keys(cx: &mut App) {
     completion::bind_keys(cx);
     let mut bindings: Vec<(&str, Box<dyn gpui::Action>)> = vec![
+        ("shift-backspace", Box::new(Backspace)),
         ("backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
         ("left", Box::new(Left)),
@@ -133,6 +139,7 @@ pub fn bind_text_input_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
     bindings.extend::<[(&str, Box<dyn gpui::Action>); _]>([
         ("alt-backspace", Box::new(DeleteWordBackward)),
+        ("alt-delete", Box::new(DeleteWordForward)),
         ("cmd-backspace", Box::new(DeleteToLineStart)),
         ("alt-left", Box::new(WordLeft)),
         ("alt-right", Box::new(WordRight)),
@@ -156,11 +163,15 @@ pub fn bind_text_input_keys(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
     bindings.extend::<[(&str, Box<dyn gpui::Action>); _]>([
         ("ctrl-backspace", Box::new(DeleteWordBackward)),
+        ("ctrl-delete", Box::new(DeleteWordForward)),
         ("ctrl-left", Box::new(WordLeft)),
         ("ctrl-right", Box::new(WordRight)),
         ("ctrl-shift-left", Box::new(SelectWordLeft)),
         ("ctrl-shift-right", Box::new(SelectWordRight)),
         ("ctrl-a", Box::new(SelectAll)),
+        ("ctrl-insert", Box::new(Copy)),
+        ("shift-delete", Box::new(Cut)),
+        ("shift-insert", Box::new(Paste)),
         ("ctrl-c", Box::new(Copy)),
         ("ctrl-x", Box::new(Cut)),
         ("ctrl-v", Box::new(Paste)),
@@ -1015,30 +1026,17 @@ impl TextInput {
         });
     }
 
-    fn delete(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable() {
+    fn delete(&mut self, what: Deletion, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() || self.editing.marked().is_some() {
             return;
         }
-        let selection = self.editing.selection();
-        let (range, edit) = if selection.is_empty() {
-            let target = self.target(motion);
-            let cursor = self.editing.cursor();
-            let edit = match motion {
-                Motion::Left => Edit::Deleting(Direction::Backward),
-                Motion::Right => Edit::Deleting(Direction::Forward),
-                _ => Edit::DeleteRange,
-            };
-            (cursor.min(target)..cursor.max(target), edit)
-        } else {
-            (selection, Edit::DeleteRange)
+        let what = match what {
+            Deletion::Word(direction) if self.masked => Deletion::TextEdge(direction),
+            _ => what,
         };
-        let start = self.editing.grapheme_boundary(range.start);
-        let end = if self.editing.grapheme_boundary(range.end) == range.end {
-            range.end
-        } else {
-            self.editing.next_grapheme(range.end)
-        };
-        self.edit(start..end, "", edit, window, cx);
+        if let Some((range, edit)) = self.editing.deletion(what) {
+            self.edit(range, "", edit, window, cx);
+        }
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1895,6 +1893,11 @@ impl Render for TextInput {
                 this.go(motion, select, window, cx)
             }
         };
+        let delete = |what| {
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.delete(what, window, cx)
+            }
+        };
         macro_rules! on {
             ($element:expr, $($action:ty => $handler:expr),+ $(,)?) => {
                 $element$(.on_action(cx.listener({
@@ -2014,18 +2017,11 @@ impl Render for TextInput {
             SelectWordRight => go(Motion::WordRight, true),
             SelectLineStart => go(Motion::LineStart, true),
             SelectLineEnd => go(Motion::LineEnd, true),
-            Backspace => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::Left, window, cx)
-            },
-            Delete => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::Right, window, cx)
-            },
-            DeleteWordBackward => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::WordLeft, window, cx)
-            },
-            DeleteToLineStart => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.delete(Motion::LineStart, window, cx)
-            },
+            Backspace => delete(Deletion::Grapheme(Backward)),
+            Delete => delete(Deletion::Grapheme(Forward)),
+            DeleteWordBackward => delete(Deletion::Word(Backward)),
+            DeleteWordForward => delete(Deletion::Word(Forward)),
+            DeleteToLineStart => delete(Deletion::LineStart),
             SelectAll => |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if this.disabled { return; }
                 this.change_selection(window, cx, |editing| editing.select(0..editing.text().len()));

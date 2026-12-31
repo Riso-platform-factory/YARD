@@ -28,15 +28,17 @@ impl gpui::Render for Host {
 
 // The number of key bindings the contract's table gives for this OS.
 #[cfg(target_os = "macos")]
-const BINDINGS: usize = 31;
+const BINDINGS: usize = 33;
 #[cfg(not(target_os = "macos"))]
-const BINDINGS: usize = 23;
+const BINDINGS: usize = 28;
 
 #[cfg(target_os = "macos")]
 const KEYS: &[&str] = &[
+    "shift-backspace",
     "backspace",
     "delete",
     "alt-backspace",
+    "alt-delete",
     "cmd-backspace",
     "left",
     "right",
@@ -69,9 +71,11 @@ const KEYS: &[&str] = &[
 
 #[cfg(not(target_os = "macos"))]
 const KEYS: &[&str] = &[
+    "shift-backspace",
     "backspace",
     "delete",
     "ctrl-backspace",
+    "ctrl-delete",
     "left",
     "right",
     "ctrl-left",
@@ -85,6 +89,9 @@ const KEYS: &[&str] = &[
     "shift-home",
     "shift-end",
     "ctrl-a",
+    "ctrl-insert",
+    "shift-delete",
+    "shift-insert",
     "ctrl-c",
     "ctrl-x",
     "ctrl-v",

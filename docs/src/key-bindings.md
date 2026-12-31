@@ -46,9 +46,9 @@ The page actions do nothing while a modal is open. `yard::SelectNextTab` and `ya
 
 Single-line text inputs (`TextInput` context) bind standard editing, selection, clipboard, and undo keys for each operating system:
 
-- **All platforms:** `backspace`, `delete`, `left`, `right`, `home`, `end`, `shift-left`, `shift-right`, `shift-home`, `shift-end`, `enter`.
-- **macOS:** `alt-backspace` (delete word), `cmd-backspace` (delete to line start), `alt-left`/`alt-right` (word), `cmd-left`/`cmd-right` and `ctrl-a`/`ctrl-e` (line start/end), `alt-shift-left`/`alt-shift-right` (select word), `cmd-shift-left`/`cmd-shift-right` and `ctrl-shift-a`/`ctrl-shift-e` (select to line start/end), `cmd-a` (select all), `cmd-c`/`cmd-x`/`cmd-v` (copy/cut/paste), `cmd-z`/`cmd-shift-z` (undo/redo).
-- **Linux and Windows:** `ctrl-backspace` (delete word), `ctrl-left`/`ctrl-right` (word), `ctrl-shift-left`/`ctrl-shift-right` (select word), `ctrl-a` (select all), `ctrl-c`/`ctrl-x`/`ctrl-v` (copy/cut/paste), `ctrl-z`/`ctrl-y`/`ctrl-shift-z` (undo/redo).
+- **All platforms:** `backspace`, `shift-backspace`, `delete`, `left`, `right`, `home`, `end`, `shift-left`, `shift-right`, `shift-home`, `shift-end`, `enter`.
+- **macOS:** `alt-backspace`/`alt-delete` (delete word back/forward), `cmd-backspace` (delete to line start), `alt-left`/`alt-right` (word), `cmd-left`/`cmd-right` and `ctrl-a`/`ctrl-e` (line start/end), `alt-shift-left`/`alt-shift-right` (select word), `cmd-shift-left`/`cmd-shift-right` and `ctrl-shift-a`/`ctrl-shift-e` (select to line start/end), `cmd-a` (select all), `cmd-c`/`cmd-x`/`cmd-v` (copy/cut/paste), `cmd-z`/`cmd-shift-z` (undo/redo).
+- **Linux and Windows:** `ctrl-backspace`/`ctrl-delete` (delete word back/forward), `ctrl-left`/`ctrl-right` (word), `ctrl-shift-left`/`ctrl-shift-right` (select word), `ctrl-a` (select all), `ctrl-c`/`ctrl-x`/`ctrl-v` and `ctrl-insert`/`shift-delete`/`shift-insert` (copy/cut/paste), `ctrl-z`/`ctrl-y`/`ctrl-shift-z` (undo/redo).
 
 ## Focus Tracking and Layout Action Refusals
 

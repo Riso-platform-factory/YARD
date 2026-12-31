@@ -134,6 +134,7 @@ fn shell_keys() -> Vec<Key> {
 
 fn text_input_keys() -> Vec<(&'static str, &'static str)> {
     let mut keys = vec![
+        ("shift-backspace", "Backspace"),
         ("backspace", "Backspace"),
         ("delete", "Delete"),
         ("left", "Left"),
@@ -149,6 +150,7 @@ fn text_input_keys() -> Vec<(&'static str, &'static str)> {
     #[cfg(target_os = "macos")]
     keys.extend([
         ("alt-backspace", "DeleteWordBackward"),
+        ("alt-delete", "DeleteWordForward"),
         ("cmd-backspace", "DeleteToLineStart"),
         ("alt-left", "WordLeft"),
         ("alt-right", "WordRight"),
@@ -172,11 +174,15 @@ fn text_input_keys() -> Vec<(&'static str, &'static str)> {
     #[cfg(not(target_os = "macos"))]
     keys.extend([
         ("ctrl-backspace", "DeleteWordBackward"),
+        ("ctrl-delete", "DeleteWordForward"),
         ("ctrl-left", "WordLeft"),
         ("ctrl-right", "WordRight"),
         ("ctrl-shift-left", "SelectWordLeft"),
         ("ctrl-shift-right", "SelectWordRight"),
         ("ctrl-a", "SelectAll"),
+        ("ctrl-insert", "Copy"),
+        ("shift-delete", "Cut"),
+        ("shift-insert", "Paste"),
         ("ctrl-c", "Copy"),
         ("ctrl-x", "Cut"),
         ("ctrl-v", "Paste"),
@@ -203,6 +209,7 @@ fn text_area_keys() -> Vec<(&'static str, &'static str)> {
         ("pagedown", "PageDown"),
         ("shift-pageup", "SelectPageUp"),
         ("shift-pagedown", "SelectPageDown"),
+        ("shift-backspace", "Backspace"),
         ("backspace", "Backspace"),
         ("delete", "Delete"),
     ];
@@ -228,6 +235,8 @@ fn text_area_keys() -> Vec<(&'static str, &'static str)> {
         ("home", "ScrollToStart"),
         ("end", "ScrollToEnd"),
         ("alt-backspace", "DeleteWordBackward"),
+        ("alt-delete", "DeleteWordForward"),
+        ("cmd-backspace", "DeleteToLineStart"),
         ("cmd-a", "SelectAll"),
         ("cmd-c", "Copy"),
         ("cmd-x", "Cut"),
@@ -251,7 +260,11 @@ fn text_area_keys() -> Vec<(&'static str, &'static str)> {
         ("ctrl-shift-home", "SelectTextStart"),
         ("ctrl-shift-end", "SelectTextEnd"),
         ("ctrl-backspace", "DeleteWordBackward"),
+        ("ctrl-delete", "DeleteWordForward"),
         ("ctrl-a", "SelectAll"),
+        ("ctrl-insert", "Copy"),
+        ("shift-delete", "Cut"),
+        ("shift-insert", "Paste"),
         ("ctrl-c", "Copy"),
         ("ctrl-x", "Cut"),
         ("ctrl-v", "Paste"),

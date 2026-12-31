@@ -61,6 +61,14 @@ pub(crate) enum Direction {
     Forward,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Deletion {
+    Grapheme(Direction),
+    Word(Direction),
+    LineStart,
+    TextEdge(Direction),
+}
+
 /// How much undo history to keep. The oldest entries are dropped first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryLimit {
@@ -100,6 +108,34 @@ pub(crate) fn class(grapheme: &str) -> Class {
         Some(c) if c.is_alphanumeric() || c == '_' => Class::Word,
         _ => Class::Punctuation,
     }
+}
+
+fn word_deletion_len<'a>(graphemes: impl Iterator<Item = &'a str>, direction: Direction) -> usize {
+    let mut graphemes = graphemes.peekable();
+    let newline = graphemes.next_if(|g| g.ends_with('\n'));
+    let mut bytes = newline.map_or(0, str::len);
+    if newline.is_some() && direction == Direction::Backward {
+        return bytes;
+    }
+
+    let mut line = graphemes.take_while(|g| !g.ends_with('\n')).peekable();
+    let mut spaces = 0;
+    while let Some(space) = line.next_if(|g| class(g) == Class::Space) {
+        bytes += space.len();
+        spaces += 1;
+    }
+    if newline.is_none()
+        && spaces < 2
+        && let Some(first) = line.next()
+    {
+        let kind = class(first);
+        bytes += first.len();
+        bytes += line
+            .take_while(|g| class(g) == kind)
+            .map(str::len)
+            .sum::<usize>();
+    }
+    bytes
 }
 
 /// The byte offset of the UTF-16 offset `offset` in `text`, clamped to its end.
@@ -593,6 +629,48 @@ impl Editing {
     pub(crate) fn next_word(&self, offset: usize) -> usize {
         self.boundaries().next_word(offset)
     }
+
+    // Leave the selection and its affinity intact for the undo snapshot.
+    pub(crate) fn deletion(&self, what: Deletion) -> Option<(Range<usize>, Edit)> {
+        use Direction::{Backward, Forward};
+
+        let bounds = Boundaries::new(&self.text);
+        let selection = self.selection();
+        let start = bounds.grapheme_boundary(selection.start);
+        let mut end = bounds.grapheme_boundary(selection.end);
+        if end < selection.end {
+            end = bounds.next_grapheme(end);
+        }
+        if !selection.is_empty() {
+            return Some((start..end, Edit::DeleteRange));
+        }
+
+        let edit = match what {
+            Deletion::Grapheme(direction) => Edit::Deleting(direction),
+            _ => Edit::DeleteRange,
+        };
+        let range = match what {
+            Deletion::Grapheme(Backward) => bounds.previous_grapheme(end)..end,
+            Deletion::Grapheme(Forward) => start..bounds.next_grapheme(start),
+            Deletion::Word(Backward) => {
+                let len = word_deletion_len(self.text[..end].graphemes(true).rev(), Backward);
+                end - len..end
+            }
+            Deletion::Word(Forward) => {
+                let len = word_deletion_len(self.text[start..].graphemes(true), Forward);
+                start..start + len
+            }
+            Deletion::LineStart => match self.text[..end].rfind('\n') {
+                Some(i) if i + 1 == end => bounds.previous_grapheme(end)..end,
+                Some(i) => i + 1..end,
+                None => 0..end,
+            },
+            Deletion::TextEdge(Backward) => 0..end,
+            Deletion::TextEdge(Forward) => start..self.text.len(),
+        };
+        (!range.is_empty()).then_some((range, edit))
+    }
+
     #[cfg(test)]
     fn word_at(&self, offset: usize) -> Range<usize> {
         self.boundaries().word_at(offset)
@@ -948,6 +1026,97 @@ mod tests {
         assert_eq!(editing.next_grapheme(0), 1);
         assert_eq!(editing.next_grapheme(e), flag);
         assert_eq!(editing.next_grapheme(end), end);
+    }
+
+    #[test]
+    fn deletion_widens_a_partial_selection_without_moving_it() {
+        let mut editing = typed("ae\u{301}🇻🇳z");
+        editing.select(2..8);
+        for what in [
+            Deletion::Grapheme(Direction::Forward),
+            Deletion::Word(Direction::Backward),
+            Deletion::LineStart,
+        ] {
+            assert_eq!(editing.deletion(what), Some((1..12, Edit::DeleteRange)));
+            assert_eq!(editing.selection(), 2..8);
+        }
+    }
+
+    #[test]
+    fn deletion_targets_and_undo_groups_at_a_caret() {
+        use Deletion::{Grapheme, LineStart, Word};
+        use Direction::{Backward, Forward};
+
+        let mut editing = typed("ab\r\n  \r\ncd");
+        for (cursor, what, range, edit) in [
+            (4, Grapheme(Backward), 2..4, Edit::Deleting(Backward)),
+            (2, Grapheme(Forward), 2..4, Edit::Deleting(Forward)),
+            (4, Word(Backward), 2..4, Edit::DeleteRange),
+            (2, Word(Forward), 2..6, Edit::DeleteRange),
+            (6, Word(Backward), 4..6, Edit::DeleteRange),
+            (8, LineStart, 6..8, Edit::DeleteRange),
+            (10, LineStart, 8..10, Edit::DeleteRange),
+        ] {
+            editing.move_to(cursor);
+            assert_eq!(editing.deletion(what), Some((range, edit)));
+            assert_eq!(editing.cursor(), cursor);
+        }
+        assert_eq!(editing.deletion(Word(Forward)), None);
+        editing.move_to(0);
+        assert_eq!(editing.deletion(LineStart), None);
+    }
+
+    #[test]
+    fn deletion_from_inside_a_crlf_removes_only_the_line_break() {
+        use Deletion::{Grapheme, LineStart, Word};
+        use Direction::{Backward, Forward};
+
+        let mut editing = typed("ab\r\ncd");
+        editing.select(3..3);
+        for (what, edit) in [
+            (Grapheme(Backward), Edit::Deleting(Backward)),
+            (Grapheme(Forward), Edit::Deleting(Forward)),
+            (Word(Backward), Edit::DeleteRange),
+            (Word(Forward), Edit::DeleteRange),
+            (LineStart, Edit::DeleteRange),
+        ] {
+            assert_eq!(editing.deletion(what), Some((2..4, edit)));
+            assert_eq!(editing.selection(), 3..3);
+        }
+    }
+
+    #[test]
+    fn word_deletion_from_inside_a_letter_keeps_the_adjacent_comma() {
+        let mut editing = typed("a e\u{301},b");
+        editing.select(3..3);
+        for direction in [Direction::Backward, Direction::Forward] {
+            assert_eq!(
+                editing.deletion(Deletion::Word(direction)),
+                Some((2..5, Edit::DeleteRange))
+            );
+        }
+    }
+
+    #[test]
+    fn deletion_to_a_text_edge_stops_at_a_selection() {
+        use Deletion::TextEdge;
+        use Direction::{Backward, Forward};
+
+        let mut editing = typed("abcd");
+        for (selection, direction, expected) in [
+            (2..2, Backward, Some(0..2)),
+            (2..2, Forward, Some(2..4)),
+            (0..0, Backward, None),
+            (4..4, Forward, None),
+            (1..3, Backward, Some(1..3)),
+            (1..3, Forward, Some(1..3)),
+        ] {
+            editing.select(selection);
+            assert_eq!(
+                editing.deletion(TextEdge(direction)),
+                expected.map(|range| (range, Edit::DeleteRange))
+            );
+        }
     }
 
     #[test]

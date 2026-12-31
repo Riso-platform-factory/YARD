@@ -343,7 +343,7 @@ struct MenuItemRow {
     index: usize,
     label: String,
     enabled: bool,
-    has_shortcut: bool,
+    shortcut: Option<String>,
 }
 
 fn menu_items(visual: &mut VisualTestContext) -> Vec<MenuItemRow> {
@@ -359,7 +359,7 @@ fn menu_items(visual: &mut VisualTestContext) -> Vec<MenuItemRow> {
                 index,
                 label: node.label().expect("menu item has a label").to_owned(),
                 enabled: !node.is_disabled(),
-                has_shortcut: node.keyboard_shortcut().is_some(),
+                shortcut: node.keyboard_shortcut().map(str::to_owned),
             }),
             other => panic!("unexpected menu row role {other:?} at index {index}"),
         }
@@ -376,6 +376,7 @@ fn selected_menu_label(visual: &mut VisualTestContext) -> Option<String> {
 }
 
 fn assert_default_menu_states(visual: &mut VisualTestContext, expected: [bool; 6], context: &str) {
+    let os = visual.read(|cx| cx.platform_info().os);
     let items = menu_items(visual);
     let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(
@@ -390,9 +391,24 @@ fn assert_default_menu_states(visual: &mut VisualTestContext, expected: [bool; 6
     );
     for item in &items {
         assert!(
-            item.has_shortcut,
+            item.shortcut.is_some(),
             "{context}: expected keyboard shortcut hint on {:?}",
             item.label
+        );
+    }
+    for (label, key) in [("Cut", "x"), ("Copy", "c"), ("Paste", "v")] {
+        let hint = Keystroke::parse_with_os(&format!("{PRIMARY}-{key}"), os)
+            .unwrap()
+            .display(os)
+            .to_string();
+        let item = items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("{context}: missing {label}"));
+        assert_eq!(
+            item.shortcut.as_deref(),
+            Some(hint.as_str()),
+            "{context}: {label} hint must stay {PRIMARY}-{key}"
         );
     }
 }

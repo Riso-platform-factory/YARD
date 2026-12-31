@@ -270,19 +270,19 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                     "Cut",
                     "text_input::Cut",
                     Some(ExpectedOsAction::Cut),
-                    &["ctrl-x"],
+                    &["shift-delete", "ctrl-x"],
                 ),
                 action(
                     "Copy",
                     "text_input::Copy",
                     Some(ExpectedOsAction::Copy),
-                    &["ctrl-c"],
+                    &["ctrl-insert", "ctrl-c"],
                 ),
                 action(
                     "Paste",
                     "text_input::Paste",
                     Some(ExpectedOsAction::Paste),
-                    &["ctrl-v"],
+                    &["shift-insert", "ctrl-v"],
                 ),
                 action(
                     "Select All",

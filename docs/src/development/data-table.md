@@ -50,6 +50,7 @@ It follows `ui-design-rules.md`:
   - a click selects the row; in `Multiple`, `shift`-click selects the range from the anchor, and `cmd`-click (`ctrl` elsewhere) toggles a row;
   - `space` selects the active row (toggles it in `Multiple`); `shift` with arrows extends the range, and going back shrinks it; `cmd-a`/`ctrl-a` selects all in `Multiple`;
   - movement alone does not change the selection.
+- **Opening a row:** `enter` on a body cell, or a double click on one (with or without modifiers; a third click opens nothing more), opens its row: the application gets the row's id, the cell's column id, and how (`Key` or `DoubleClick`). The table always takes `enter` on a body row, so it does not reach the window. A double click on a header or a column divider never opens a row, and an empty table opens nothing.
 - **Sorting:** a click on a sortable header (released inside it), or `enter`/`space` on it, cycles ascending, descending, and the original order. Sorting is stable, so equal values keep their original order. The application reads the sort column and direction at any time.
 - **Ranges stay in the body:** `shift` with `left` or `right` only moves the active cell, and `shift-up` stops at the first row instead of entering the header.
 - **New rows:** replacing the snapshot keeps the selection of the ids that remain; if the active row is gone, the nearest row becomes active. The view does not follow the active row: the first visible row stays where it was (or, when it is gone, the offset stays), and the horizontal offset does not change.
@@ -67,7 +68,7 @@ With nothing selected, Copy is disabled and the clipboard is not touched.
 
 ## Events
 
-The application observes a selection change (the selected row ids and the active id), a sort change (the column id and direction), and a column width change (the column id). It reads the current state at any time.
+The application observes a selection change (the selected row ids and the active id), an opened row (`TableRowActivated`: the row id, the column id, and `TableRowActivation::Key` or `DoubleClick`), a sort change (the column id and direction), and a column width change (the column id). It reads the current state at any time.
 
 ## Accessibility
 
@@ -84,6 +85,7 @@ The pinned adapters do not pass everything to the systems: macOS and AT-SPI get 
 |---|---|
 | `table-set-rows{rows, columns}` | a snapshot or schema is validated and applied (`debug`; a refusal is a `WARN`) |
 | `table-sort{column, direction, rows}` | a sort is applied |
+| `table-activate{column, via}` | a row is opened (`via` is `key` or `click`) |
 | `table-resize{column, via}` | a width is committed or reset (`via` is `drag`, `reset`, or `key`) |
 | `table-copy{rows, columns, via}` | rows are formatted and written (`via` is `key` or `menu`) |
 

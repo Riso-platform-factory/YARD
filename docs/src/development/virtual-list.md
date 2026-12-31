@@ -24,7 +24,7 @@ The research behind this contract is kept by the lead. Its sources:
 - **Rows** are built on demand: the application gives a count, a stable id for each index, and a builder that returns a row for an index. No row data is copied into the list.
 - **Ids are unique.** Two rows with the same id would share their element state. When rows built in one frame share an id, the list keeps drawing and logs a `WARN` without the id: once in the diagnostic log, and in the lifecycle trace at most once per frame.
 - **State lives in the application.** A row's element state (a hover, an animation) lasts while the row is built; a row scrolled out of the built range is rebuilt fresh. What must last belongs in the application's model.
-- **Heights** are whatever the row's content takes, and at least one step of the spacing scale, so a row can never be empty and the rows built in a frame stay bounded. A row is measured when it is first built and when the application says it changed (`remeasure_item(s)`). A change of UI font size or density remeasures every row.
+- **Heights** are whatever the row's content takes, and at least one step of the spacing scale, so a row can never be empty and the rows built in a frame stay bounded. A row is measured when it is first built and when the application says it changed (`remeasure_item(s)`). A change of UI font size or density remeasures every row. A row being remeasured keeps its last height until it is built again, as in GPUI, so the scrollbar does not jump.
 - **Changes:** `splice(range, added)`, `push(added)`, `prepend_keeping_position(added)`, and `reset(count)`. A range outside the list is refused with a `WARN`, and the list keeps its previous state.
 - **No selection** in this slice: one row is the keyboard's active row, and `enter`, `space`, or a click activates a row. Selection stays with `DataTable` and #62 `tree-view`.
 - **Rows hold no controls** in this slice, as a table's cells do not: a row is one item of the list's single tab stop, and a focusable control inside it would be a second one.
@@ -47,7 +47,8 @@ It follows `ui-design-rules.md`: rows are transparent at rest, hover is `ghost_e
 
 - `set_keep_at_bottom(true)` makes the list follow its end: while it follows, new rows at the end and a last row that grows keep the end in view. A short list still starts at the top.
 - **Following stops** when the user scrolls up (wheel or scrollbar), moves the active row up from the keyboard, or the application calls `scroll_to_item` for a row other than the last, or `pause_following()`.
-- **Following resumes** when the user scrolls back to the very end, presses `end`, or the application calls `scroll_to_end()`.
+- **Following resumes** when the user scrolls back to the very end, presses `end`, or the application calls `scroll_to_end()`. A pause stays until then: rows that arrive while it is paused, even at the very end, do not move the view.
+- **A tall last row.** When the keyboard reveals a last row taller than the view, the list shows its top and still follows: a row appended after it, or the row growing, returns the view to the end.
 - `is_following_bottom()` and a `FollowChanged` event let the application show a "Jump to bottom" button.
 - **Anchoring.** Rows inserted or removed above the view, or rows above it that change height, do not move what the user is reading. `prepend_keeping_position` keeps the first visible row in place even when the list was at its very top, as when older messages load.
 

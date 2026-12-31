@@ -2,7 +2,8 @@
 
 use crate::button::TooltipBuilder;
 use crate::{
-    Icon, IconName, IconSize, Menu, TextColor, button::button_content, menu::DropdownAnchor,
+    Icon, IconName, IconSize, Menu, OverlayCloseReason, TextColor, button::button_content,
+    menu::DropdownAnchor,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -135,14 +136,19 @@ impl Dropdown {
         let mut dismiss = vec![window.observe_global::<LocaleChanged>(cx, {
             let trigger = trigger.clone();
             move |window, cx| {
-                Menu::dismiss_dropdown(&trigger, window, cx, "locale-changed");
+                Menu::dismiss_dropdown(&trigger, window, cx, OverlayCloseReason::LocaleChanged);
             }
         })];
         if self.dismiss_on_theme_list_change {
             dismiss.push(window.observe_global::<crate::ThemeListChanged>(cx, {
                 let trigger = trigger.clone();
                 move |window, cx| {
-                    Menu::dismiss_dropdown(&trigger, window, cx, "theme-list-changed");
+                    Menu::dismiss_dropdown(
+                        &trigger,
+                        window,
+                        cx,
+                        OverlayCloseReason::ThemeListChanged,
+                    );
                 }
             }));
         }
@@ -253,7 +259,8 @@ impl RenderOnce for Dropdown {
                     })
                     .on_a11y_action(Action::Expand, move |_, window, cx| open(window, cx))
                     .on_a11y_action(Action::Collapse, move |_, window, cx| {
-                        if Menu::dismiss_dropdown(&focus, window, cx, "collapse") {
+                        if Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Collapse)
+                        {
                             focus.focus(window, cx);
                         }
                     })
@@ -297,7 +304,7 @@ impl RenderOnce for Dropdown {
             .on_action({
                 let focus = focus.clone();
                 move |_: &DismissDropdownOnTab, window, cx| {
-                    if !Menu::dismiss_dropdown(&focus, window, cx, "tab") {
+                    if !Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Tab) {
                         cx.propagate();
                     }
                 }
@@ -305,7 +312,7 @@ impl RenderOnce for Dropdown {
             .on_action({
                 let focus = focus.clone();
                 move |_: &DismissOpeningDropdown, window, cx| {
-                    if !Menu::dismiss_dropdown(&focus, window, cx, "escape") {
+                    if !Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Escape) {
                         cx.propagate();
                     }
                 }
@@ -318,7 +325,7 @@ impl RenderOnce for Dropdown {
                             .read(cx)
                             .get()
                             .is_some_and(|anchor| anchor.contains(&event.position))
-                        && Menu::dismiss_dropdown(&focus, window, cx, "toggle")
+                        && Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Toggle)
                     {
                         focus.focus(window, cx);
                         window.prevent_default();

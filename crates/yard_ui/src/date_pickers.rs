@@ -22,8 +22,8 @@ use self::{
     segments::{Draft, EditState, OnChange, Segment, Segmented},
 };
 use crate::{
-    Icon, IconName, Label, LabelSize, Popover, PopoverTrigger, Space, TextColor, TextField,
-    Tooltip, h_flex, v_flex,
+    Icon, IconName, Label, LabelSize, OverlayCloseReason, Popover, PopoverTrigger, Space,
+    TextColor, TextField, Tooltip, h_flex, v_flex,
 };
 use chrono::{Datelike, NaiveDate};
 use gpui::{
@@ -368,9 +368,9 @@ impl RenderOnce for DatePicker {
                 && (locale_changed || props.disabled)
             {
                 let reason = if props.disabled {
-                    "disabled"
+                    OverlayCloseReason::Disabled
                 } else {
-                    "locale-change"
+                    OverlayCloseReason::LocaleChanged
                 };
                 window.defer(cx, move |window, cx| {
                     calendar.update(cx, |calendar, cx| {

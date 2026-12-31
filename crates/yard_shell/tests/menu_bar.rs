@@ -1932,13 +1932,13 @@ fn menu_popover_dropdown_and_toast_paint_the_same_level_two_frame() {
             .open(window, cx, point(px(40.), px(130.)));
         let upper_left = |area: Bounds<Pixels>| area.left() < px(180.) && area.top() < px(300.);
         assert_eq!(frame(window, cx, "menu", upper_left), reference);
-        yard_ui::close_window_overlay(window, cx, "test");
+        yard_ui::close_window_overlay(window, cx, yard_ui::OverlayCloseReason::Escape);
 
         window.refresh();
         window.draw(cx).clear(cx);
         click_surface_trigger(window, cx, 55.);
         assert_eq!(frame(window, cx, "popover", upper_left), reference);
-        yard_ui::close_window_overlay(window, cx, "test");
+        yard_ui::close_window_overlay(window, cx, yard_ui::OverlayCloseReason::Escape);
 
         window.refresh();
         window.draw(cx).clear(cx);

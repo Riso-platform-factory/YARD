@@ -1,7 +1,8 @@
 use super::menu::{WindowPlacement, bounds_probe, menu_contains_point, surface_min_width};
 use crate::{
-    Button, Space, WindowOverlay, close_window_overlay, focus_window_overlay_origin, raised_frame,
-    set_window_overlay, theming::MenuEscape, window_overlay_has_child,
+    Button, OverlayCloseReason, Space, WindowOverlay, close_window_overlay,
+    focus_window_overlay_origin, raised_frame, set_window_overlay, theming::MenuEscape,
+    window_overlay_has_child,
 };
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
@@ -150,16 +151,19 @@ pub struct Popover<T: PopoverTrigger = Button> {
 }
 
 #[derive(Default)]
-struct Triggers {
-    surfaces: HashMap<WindowId, ScrollHandle>,
-    open: HashMap<WindowId, ElementId>,
+struct Triggers(HashMap<WindowId, OpenTrigger>);
+
+struct OpenTrigger {
+    id: ElementId,
+    surface: ScrollHandle,
 }
+
 impl gpui::Global for Triggers {}
 
 pub(super) fn popover_contains_point(position: Point<Pixels>, window: &Window, cx: &App) -> bool {
     cx.try_global::<Triggers>()
-        .and_then(|triggers| triggers.surfaces.get(&window.window_handle().window_id()))
-        .is_some_and(|surface| surface.bounds().contains(&position))
+        .and_then(|triggers| triggers.0.get(&window.window_handle().window_id()))
+        .is_some_and(|trigger| trigger.surface.bounds().contains(&position))
 }
 
 impl<T: PopoverTrigger> Popover<T> {
@@ -178,7 +182,7 @@ impl<T: PopoverTrigger> Popover<T> {
                 let focus = entity.read(cx).focus_handle(cx);
                 let dismiss =
                     window.subscribe(&entity, cx, |_, _: &gpui::DismissEvent, window, cx| {
-                        close_window_overlay(window, cx, "dismiss");
+                        close_window_overlay(window, cx, OverlayCloseReason::Dismiss);
                     });
                 Content {
                     view: entity.into(),
@@ -216,28 +220,35 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
             cx.set_global(Triggers::default());
             cx.on_window_closed(|cx, window| {
                 let triggers = cx.global_mut::<Triggers>();
-                triggers.open.remove(&window);
-                triggers.surfaces.remove(&window);
+                triggers.0.remove(&window);
             })
             .detach();
         }
         let triggers = cx.global::<Triggers>();
-        let expanded = triggers.open.get(&window_id) == Some(&self.id);
+        let expanded = triggers
+            .0
+            .get(&window_id)
+            .is_some_and(|trigger| trigger.id == self.id);
         let trigger_focus = self.trigger.popover_focus(window, cx);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let probe = bounds.clone();
         let id = self.id.clone();
         let scroll_body_min_height = self.scroll_body_min_height;
         let open = move |window: &mut Window, cx: &mut App| {
-            if cx.default_global::<Triggers>().open.get(&window_id) == Some(&id) {
-                close_window_overlay(window, cx, "toggle");
+            if cx
+                .default_global::<Triggers>()
+                .0
+                .get(&window_id)
+                .is_some_and(|trigger| trigger.id == id)
+            {
+                close_window_overlay(window, cx, OverlayCloseReason::Toggle);
                 return;
             }
             if !has_room(window, cx) {
                 return;
             }
             let _group = tracing::info_span!("popover-open", id = %id).entered();
-            close_window_overlay(window, cx, "replaced");
+            close_window_overlay(window, cx, OverlayCloseReason::Replaced);
             let before = window.focused(cx);
             let Content {
                 view: entity,
@@ -253,13 +264,14 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
             let content_focus = surface_focus.clone();
             let previous = trigger_focus.clone();
             let anchor = bounds.get();
-            cx.default_global::<Triggers>()
-                .open
-                .insert(window_id, id.clone());
             let surface = ScrollHandle::new();
-            cx.global_mut::<Triggers>()
-                .surfaces
-                .insert(window_id, surface.clone());
+            cx.global_mut::<Triggers>().0.insert(
+                window_id,
+                OpenTrigger {
+                    id: id.clone(),
+                    surface: surface.clone(),
+                },
+            );
             set_window_overlay(
                 window,
                 cx,
@@ -271,7 +283,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                     render: Some(Rc::new(move |window, cx| {
                         let is_opening = first_draw.replace(false);
                         if !has_room(window, cx) {
-                            close_window_overlay(window, cx, "no-room");
+                            close_window_overlay(window, cx, OverlayCloseReason::NoRoom);
                         } else if is_opening
                             || (trigger.is_focused(window) && !window.last_input_was_keyboard())
                             || window_overlay_has_child("popover", window, cx)
@@ -286,7 +298,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                                 cx,
                             );
                         } else {
-                            close_window_overlay(window, cx, "focus-out");
+                            close_window_overlay(window, cx, OverlayCloseReason::FocusOut);
                         }
 
                         // Refresh after drawing so already-rendered triggers update expanded state.
@@ -296,10 +308,9 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                     close: Rc::new(move |window, cx, reason| {
                         let _keep_subscription = &dismiss;
                         let triggers = cx.default_global::<Triggers>();
-                        triggers.open.remove(&window_id);
-                        triggers.surfaces.remove(&window_id);
-                        tracing::debug!(reason, "closed popover");
-                        if reason != "outside" && surface_focus.contains_focused(window, cx) {
+                        triggers.0.remove(&window_id);
+                        tracing::debug!(reason = reason.as_str(), "closed popover");
+                        if reason.restores_focus() && surface_focus.contains_focused(window, cx) {
                             focus_window_overlay_origin(Some(&previous), window, cx);
                         }
                     }),
@@ -355,14 +366,14 @@ fn draw(
                     .track_scroll(surface)
                     .occlude()
                     .on_action(|_: &MenuEscape, window, cx| {
-                        close_window_overlay(window, cx, "escape");
+                        close_window_overlay(window, cx, OverlayCloseReason::Escape);
                         cx.stop_propagation();
                     })
                     .on_mouse_down_out(move |event, window, cx| {
                         if !anchor.contains(&event.position)
                             && !menu_contains_point(event.position, window, cx)
                         {
-                            close_window_overlay(window, cx, "outside");
+                            close_window_overlay(window, cx, OverlayCloseReason::Outside);
                         }
                     })
                     .child(entity),

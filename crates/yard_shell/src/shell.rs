@@ -8478,7 +8478,7 @@ impl Extension {
             return;
         };
         // An open item popup never stays above a modal.
-        items::close_popup(window, cx, "modal opened", items::Refocus::Stay);
+        items::close_popup(window, cx, items::PopupCloseReason::ModalOpened);
         layer.update(cx, |layer, cx| {
             layer.toggle_modal(window, cx, build);
         });

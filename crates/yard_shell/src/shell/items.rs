@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, DismissEvent, Display, Focusable, LayoutId, ManagedView, Position, Style,
     WeakFocusHandle, WindowId, deferred, point, rems,
 };
-use yard_ui::{Icon, IconId};
+use yard_ui::{Icon, IconId, OverlayCloseReason};
 
 /// The side of the title bar or the status bar that holds an item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -369,15 +369,44 @@ impl gpui::Global for ItemRegistry {}
 
 gpui::actions!(yard, [CloseItemPopup]);
 
-/// Where the focus goes when a popup closes.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Refocus {
-    /// If the focus is in the popup when it closes: to the item if it is
-    /// shown and not clipped, else to what had the focus before the popup
-    /// opened, if that can still take it.
-    Item,
-    /// The focus already moved, or moves with what closed the popup.
-    Stay,
+#[derive(Clone, Copy)]
+pub(super) enum PopupCloseReason {
+    Overlay(OverlayCloseReason),
+    RegisteredAgain,
+    Updated,
+    Hidden,
+    Escape,
+    ItemClicked,
+    DismissedByView,
+    ModalOpened,
+    ItemNoLongerShown,
+    FocusLeft,
+    ClickOutside,
+}
+
+impl PopupCloseReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Overlay(reason) => reason.as_str(),
+            Self::RegisteredAgain => "item registered again",
+            Self::Updated => "item updated",
+            Self::Hidden => "item hidden",
+            Self::Escape => "escape",
+            Self::ItemClicked => "item clicked",
+            Self::DismissedByView => "dismissed by its view",
+            Self::ModalOpened => "modal opened",
+            Self::ItemNoLongerShown => "item no longer shown",
+            Self::FocusLeft => "focus left",
+            Self::ClickOutside => "click outside",
+        }
+    }
+
+    fn restores_focus(self) -> bool {
+        !matches!(
+            self,
+            Self::Overlay(_) | Self::ModalOpened | Self::FocusLeft | Self::ClickOutside
+        )
+    }
 }
 
 impl Extension {
@@ -422,7 +451,7 @@ impl Extension {
             tracing::info!(?region, reason = "region left out", "item not shown");
         }
         if hidden.is_some() {
-            close_everywhere(cx, id, "item registered again");
+            close_everywhere(cx, id, PopupCloseReason::RegisteredAgain);
             tracing::debug!("registered again");
         } else {
             tracing::debug!("registered");
@@ -446,7 +475,7 @@ impl Extension {
         if let Some(entry) = cx.global_mut::<ItemRegistry>().items.get_mut(id) {
             entry.item = updated;
         }
-        close_everywhere(cx, id.into(), "item updated");
+        close_everywhere(cx, id.into(), PopupCloseReason::Updated);
         tracing::debug!("updated");
         redraw_everywhere(cx);
     }
@@ -462,7 +491,7 @@ impl Extension {
         }
         tracing::debug!(hidden, "visibility changed");
         if hidden {
-            close_everywhere(cx, id.into(), "item hidden");
+            close_everywhere(cx, id.into(), PopupCloseReason::Hidden);
         }
         redraw_everywhere(cx);
     }
@@ -480,14 +509,14 @@ impl Extension {
 }
 
 /// Closes the popups of the item `id` in every window, after the current update.
-fn close_everywhere(cx: &mut App, id: String, reason: &'static str) {
+fn close_everywhere(cx: &mut App, id: String, reason: PopupCloseReason) {
     cx.defer(move |cx| {
         for window in cx.windows() {
             let _ = window.update(cx, |_, window, cx| {
                 if open_popup(cx, window)
                     .is_some_and(|(open, _)| open == ItemKey::Registered(id.clone()))
                 {
-                    close_popup(window, cx, reason, Refocus::Item);
+                    close_popup(window, cx, reason);
                 }
             });
         }
@@ -901,7 +930,7 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
         })
         .when(open, |element| element.key_context("ItemPopup"))
         .on_action(|_: &CloseItemPopup, window, cx| {
-            close_popup(window, cx, "escape", Refocus::Item)
+            close_popup(window, cx, PopupCloseReason::Escape)
         })
         .on_action({
             let id = id.clone();
@@ -970,7 +999,7 @@ fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {
         }
         Some(ClickKind::Popup(factory)) => {
             if open_popup(cx, window).is_some_and(|(open, _)| &open == id) {
-                close_popup(window, cx, "item clicked", Refocus::Item);
+                close_popup(window, cx, PopupCloseReason::ItemClicked);
             } else {
                 show_popup(id, name, owner, factory, false, window, cx);
             }
@@ -988,7 +1017,7 @@ fn show_popup(
     window: &mut Window,
     cx: &mut App,
 ) {
-    yard_ui::close_window_overlay(window, cx, "replaced");
+    yard_ui::close_window_overlay(window, cx, OverlayCloseReason::Replaced);
     let before = yard_ui::window_overlay_origin(window, cx);
     let surface = cx.focus_handle();
     yard_ui::set_window_overlay(
@@ -1000,7 +1029,9 @@ fn show_popup(
             origin: before.clone(),
             focus: vec![surface.clone()],
             render: None,
-            close: Rc::new(|window, cx, reason| close_popup(window, cx, reason, Refocus::Stay)),
+            close: Rc::new(|window, cx, reason| {
+                close_popup(window, cx, PopupCloseReason::Overlay(reason))
+            }),
         },
     );
     let _group =
@@ -1008,7 +1039,7 @@ fn show_popup(
     let target = id.clone();
     let on_dismiss: OnDismiss = Rc::new(move |window, cx| {
         if open_popup(cx, window).is_some_and(|(open, _)| open == target) {
-            close_popup(window, cx, "dismissed by its view", Refocus::Item);
+            close_popup(window, cx, PopupCloseReason::DismissedByView);
         }
     });
     let focused_before = window.focused(cx);
@@ -1036,12 +1067,7 @@ fn show_popup(
 }
 
 /// Closes the window's open popup, if any.
-pub(super) fn close_popup(
-    window: &mut Window,
-    cx: &mut App,
-    reason: &'static str,
-    refocus: Refocus,
-) {
+pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseReason) {
     let _scope = window_scope(window, cx);
     let window_id = window.window_handle().window_id();
     let Some(popup) = cx
@@ -1064,7 +1090,7 @@ pub(super) fn close_popup(
     // never under a modal. A fully clipped item counts as gone.
     let item = side_bars::control_handle(cx, window_id, &popup.id.control());
     let on_item = item.as_ref().is_some_and(|item| item.is_focused(window));
-    let target = (refocus == Refocus::Item
+    let target = (reason.restores_focus()
         && (popup.has_focus(window, cx) || on_item)
         && !has_modal(window, cx))
     .then(|| {
@@ -1108,7 +1134,7 @@ pub(super) fn close_popup(
             });
         });
     }
-    tracing::debug!(reason, "closed");
+    tracing::debug!(reason = reason.as_str(), "closed");
     side_bars::redraw_bars(window, cx);
     window.refresh();
 }
@@ -1119,7 +1145,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let (id, _) = open_popup(cx, window)?;
     let window_id = window.window_handle().window_id();
     if has_modal(window, cx) {
-        close_popup(window, cx, "modal opened", Refocus::Stay);
+        close_popup(window, cx, PopupCloseReason::ModalOpened);
         return None;
     }
     let shell_item = match &id {
@@ -1128,7 +1154,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     };
     let detached = shell_item.is_some();
     let Some((_, item)) = shell_item.or_else(|| shown_item(cx, &id)) else {
-        close_popup(window, cx, "item no longer shown", Refocus::Item);
+        close_popup(window, cx, PopupCloseReason::ItemNoLongerShown);
         return None;
     };
     let registry = cx.global::<ItemRegistry>();
@@ -1140,7 +1166,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .focused(cx)
             .is_some_and(|focused| item_handle.as_ref() == Some(&focused));
     if !kept {
-        close_popup(window, cx, "focus left", Refocus::Stay);
+        close_popup(window, cx, PopupCloseReason::FocusLeft);
         return None;
     }
     if !detached {
@@ -1164,7 +1190,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .occlude()
         .key_context("ItemPopup")
         .on_action(|_: &CloseItemPopup, window, cx| {
-            close_popup(window, cx, "escape", Refocus::Item)
+            close_popup(window, cx, PopupCloseReason::Escape)
         })
         .on_mouse_down_out({
             let id = id.clone();
@@ -1187,7 +1213,7 @@ pub(super) fn popup(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                     item_bounds(cx, window_id, &id)
                         .is_some_and(|item| item.contains(&event.position))
                 }) {
-                    close_popup(window, cx, "click outside", Refocus::Stay);
+                    close_popup(window, cx, PopupCloseReason::ClickOutside);
                 }
             }
         })

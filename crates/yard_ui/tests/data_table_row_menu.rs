@@ -960,7 +960,8 @@ fn closing_menu_restores_focus_except_when_item_moves_focus(cx: &mut TestAppCont
 
     // Programmatic overlay close restores focus.
     press_key(&mut visual, "shift-f10");
-    visual.update(|window, cx| close_window_overlay(window, cx, "test"));
+    visual
+        .update(|window, cx| close_window_overlay(window, cx, yard_ui::OverlayCloseReason::Escape));
     draw(&mut visual);
     assert!(is_focused(&mut visual, &table));
 

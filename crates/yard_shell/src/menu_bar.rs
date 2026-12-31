@@ -14,8 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 use yard_ui::{
-    ButtonSize, Icon, IconName, Label, LabelSize, Menu, MenuAccessKey, MenuBarNavigation, Space,
-    TextColor, TitleBar, close_window_overlay, window_overlay_origin,
+    ButtonSize, Icon, IconName, Label, LabelSize, Menu, MenuAccessKey, MenuBarNavigation,
+    OverlayCloseReason, Space, TextColor, TitleBar, close_window_overlay, window_overlay_origin,
 };
 
 pub(crate) type DrawnActionRow =
@@ -181,10 +181,10 @@ fn system_always_underline() -> bool {
 
 fn menus_changed(menus: Rc<[AppMenu]>, cx: &mut App) {
     state(cx).menus = menus;
-    close_open_bars(cx, "menus-changed");
+    close_open_bars(cx, OverlayCloseReason::MenusChanged);
 }
 
-fn close_open_bars(cx: &mut App, reason: &'static str) {
+fn close_open_bars(cx: &mut App, reason: OverlayCloseReason) {
     let windows = cx.windows();
     cx.defer(move |cx| {
         for handle in windows {
@@ -223,7 +223,8 @@ pub fn register_menu_bar(cx: &mut App) {
             if stroke.key == "alt" {
                 let tap =
                     window_bar_mut(window, cx).is_some_and(|bar| std::mem::take(&mut bar.alt_tap));
-                if event.action.is_none() && tap && toggle_bar("alt", window, cx) {
+                if event.action.is_none() && tap && toggle_bar(OverlayCloseReason::Alt, window, cx)
+                {
                     cx.stop_propagation();
                 }
             } else if event.action.is_none()
@@ -263,7 +264,7 @@ pub fn force_menu_bar(cx: &mut App, force: bool) {
     register_menu_bar(cx);
     state(cx).forced = force;
     if !force && !cfg!(any(target_os = "linux", target_os = "windows")) {
-        close_open_bars(cx, "disabled");
+        close_open_bars(cx, OverlayCloseReason::Disabled);
     }
     cx.refresh_windows();
 }
@@ -475,7 +476,7 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
             let _build =
                 tracing::debug_span!("menu-bar-build", menus = titles.len(), collapsed = collapse)
                     .entered();
-            close_open_bar(window, cx, "layout-changed");
+            close_open_bar(window, cx, OverlayCloseReason::LayoutChanged);
             let state = cx.global_mut::<MenuBar>().windows.get_mut(&id).unwrap();
             state.collapsed = collapse;
             state.buttons = buttons(&titles, &label, collapse);
@@ -555,10 +556,10 @@ fn button_element(
     let probe = button.bounds.clone();
     let activate = move |action, via, window: &mut Window, cx: &mut App| match action {
         Action::Click if button.is_open(window, cx) => {
-            close_window_overlay(window, cx, "toggle");
+            close_window_overlay(window, cx, OverlayCloseReason::Toggle);
         }
         Action::Collapse if button.is_open(window, cx) => {
-            close_window_overlay(window, cx, "collapse");
+            close_window_overlay(window, cx, OverlayCloseReason::Collapse);
         }
         Action::Click => open_button(index, None, via, window, cx),
         Action::Expand if !button.is_open(window, cx) => {
@@ -731,7 +732,7 @@ fn button_element(
         )
 }
 
-fn close_open_bar(window: &mut Window, cx: &mut App, reason: &'static str) {
+fn close_open_bar(window: &mut Window, cx: &mut App, reason: OverlayCloseReason) {
     if Menu::open_bar_id(window, cx).is_some() {
         close_window_overlay(window, cx, reason);
     } else {
@@ -809,7 +810,7 @@ fn pointer_down(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
             .iter()
             .any(|button| button.bounds.get().contains(&event.position))
     {
-        leave_bar("outside", true, window, cx);
+        leave_bar(OverlayCloseReason::Outside, true, window, cx);
     }
 }
 
@@ -824,7 +825,7 @@ fn key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     let stroke = &event.keystroke;
     let modifiers = stroke.modifiers;
     if modifiers == Modifiers::default() && stroke.key == "f10" {
-        if !event.is_held && toggle_bar("f10", window, cx) {
+        if !event.is_held && toggle_bar(OverlayCloseReason::F10, window, cx) {
             cx.stop_propagation();
         }
         return;
@@ -845,7 +846,7 @@ fn key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         "home" => select(0, window, cx),
         "end" => select(bar.buttons.len() - 1, window, cx),
         "down" | "enter" | "space" => open_button(index, None, "keyboard", window, cx),
-        "escape" => leave_bar("escape", true, window, cx),
+        "escape" => leave_bar(OverlayCloseReason::Escape, true, window, cx),
         _ => return,
     }
     cx.stop_propagation();
@@ -898,7 +899,7 @@ fn open_access_key(
     true
 }
 
-fn toggle_bar(via: &'static str, window: &mut Window, cx: &mut App) -> bool {
+fn toggle_bar(via: OverlayCloseReason, window: &mut Window, cx: &mut App) -> bool {
     let Some(bar) = window_bar(window, cx) else {
         return false;
     };
@@ -912,9 +913,9 @@ fn toggle_bar(via: &'static str, window: &mut Window, cx: &mut App) -> bool {
     if bar.buttons.is_empty() {
         return false;
     }
-    let _enter = tracing::info_span!("menu-bar-enter", via).entered();
+    let _enter = tracing::info_span!("menu-bar-enter", via = via.as_str()).entered();
     let origin = window_overlay_origin(window, cx);
-    close_window_overlay(window, cx, "replaced");
+    close_window_overlay(window, cx, OverlayCloseReason::Replaced);
     if let Some(bar) = window_bar_mut(window, cx) {
         bar.entered = Some(Entered { index: 0, origin });
         if let Some(focus) = bar.focus.clone() {
@@ -925,11 +926,11 @@ fn toggle_bar(via: &'static str, window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
-fn leave_bar(reason: &'static str, restore: bool, window: &mut Window, cx: &mut App) {
+fn leave_bar(reason: OverlayCloseReason, restore: bool, window: &mut Window, cx: &mut App) {
     let Some(entered) = window_bar_mut(window, cx).and_then(|bar| bar.entered.take()) else {
         return;
     };
-    tracing::debug!(reason, "left application menu bar");
+    tracing::debug!(reason = reason.as_str(), "left application menu bar");
     if restore {
         if let Some(origin) = entered.origin {
             origin.focus(window, cx);
@@ -1034,8 +1035,8 @@ fn open_button(
             origin,
             on_edge: Rc::new(|forward, window, cx| move_bar(forward, true, window, cx)),
             on_close: Rc::new(|reason, window, cx| match reason {
-                "menu-bar-switch" => true,
-                "escape" => {
+                OverlayCloseReason::MenuBarSwitch => true,
+                OverlayCloseReason::Escape => {
                     if let Some(focus) = window_bar(window, cx).and_then(|bar| bar.focus.clone()) {
                         focus.focus(window, cx);
                         true

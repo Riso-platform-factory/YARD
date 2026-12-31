@@ -15,8 +15,8 @@ use super::{
     tr,
 };
 use crate::{
-    Button, ButtonStyle, IconButton, IconName, Label, LabelSize, Space, TextColor, Tooltip,
-    close_window_overlay, h_flex, v_flex,
+    Button, ButtonStyle, IconButton, IconName, Label, LabelSize, OverlayCloseReason, Space,
+    TextColor, Tooltip, close_window_overlay, h_flex, v_flex,
 };
 use chrono::{Datelike, Days, Months, NaiveDate, TimeDelta, Weekday};
 use gpui::{
@@ -228,7 +228,7 @@ impl Calendar {
 
     pub(super) fn dismiss(
         &mut self,
-        reason: &'static str,
+        reason: OverlayCloseReason,
         restore: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -236,9 +236,12 @@ impl Calendar {
         if self.closed {
             return;
         }
-        let _span =
-            tracing::info_span!("picker-dismiss", kind = self.picker.kind().as_str(), reason)
-                .entered();
+        let _span = tracing::info_span!(
+            "picker-dismiss",
+            kind = self.picker.kind().as_str(),
+            reason = reason.as_str()
+        )
+        .entered();
         self.close(restore, reason, window, cx);
         tracing::debug!("dismissed calendar");
     }
@@ -246,7 +249,7 @@ impl Calendar {
     fn close(
         &mut self,
         restore: bool,
-        reason: &'static str,
+        reason: OverlayCloseReason,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -276,7 +279,7 @@ impl Calendar {
                     state.submit(Ok(Some(date)), via, window, cx)
                 });
                 if accepted {
-                    self.close(true, "commit", window, cx);
+                    self.close(true, OverlayCloseReason::Commit, window, cx);
                 } else {
                     self.refused = Some(date);
                     self.keyboard_focus = via != "calendar-pointer";
@@ -324,7 +327,7 @@ impl Calendar {
         };
         let on_change = state.props.on_change.clone();
         feedback::submit(Kind::Range, Ok(Some(value)), via, |value| {
-            self.close(true, "commit", window, cx);
+            self.close(true, OverlayCloseReason::Commit, window, cx);
             if let Some(on_change) = on_change {
                 on_change(value, window, cx);
             }
@@ -432,7 +435,7 @@ impl Calendar {
                 return;
             }
             "escape" => {
-                self.dismiss("escape", true, window, cx);
+                self.dismiss(OverlayCloseReason::Escape, true, window, cx);
                 return;
             }
             "tab" | "shift-tab" => {
@@ -450,7 +453,7 @@ impl Calendar {
                     self.focus_handle(cx).focus(window, cx);
                     return;
                 }
-                self.dismiss("tab", false, window, cx);
+                self.dismiss(OverlayCloseReason::Tab, false, window, cx);
                 picker.exit_target(forward, cx).focus(window, cx);
                 return;
             }

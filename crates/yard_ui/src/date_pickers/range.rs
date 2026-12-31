@@ -10,7 +10,7 @@ use super::{
     segments::OnChange,
     tr,
 };
-use crate::{Label, Popover, Space, TextColor, TextField, h_flex, v_flex};
+use crate::{Label, OverlayCloseReason, Popover, Space, TextColor, TextField, h_flex, v_flex};
 use chrono::NaiveDate;
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, IntoElement, ParentElement, RenderOnce,
@@ -251,9 +251,9 @@ impl RenderOnce for DateRangePicker {
                 && (state.locale != locale || props.disabled)
             {
                 let reason = if props.disabled {
-                    "disabled"
+                    OverlayCloseReason::Disabled
                 } else {
-                    "locale-change"
+                    OverlayCloseReason::LocaleChanged
                 };
                 window.defer(cx, move |window, cx| {
                     calendar.update(cx, |calendar, cx| {

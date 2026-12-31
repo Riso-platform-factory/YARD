@@ -1,9 +1,10 @@
 use super::popover::popover_contains_point;
 use crate::{
-    Icon, IconId, IconName, IconSize, Label, LabelSize, Space, TextColor, WindowOverlay,
-    close_top_window_overlay, close_window_overlay, focus_window_overlay_origin, raised_frame,
-    set_window_overlay, set_window_overlay_above, theming::*, window_overlay_contains_focus,
-    window_overlay_has_child, window_overlay_origin, window_overlay_origin_for,
+    Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, Space, TextColor,
+    WindowOverlay, close_top_window_overlay, close_window_overlay, focus_window_overlay_origin,
+    raised_frame, set_window_overlay, set_window_overlay_above, theming::*,
+    window_overlay_contains_focus, window_overlay_has_child, window_overlay_origin,
+    window_overlay_origin_for,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, Display, Element, ElementId, FocusHandle, GlobalElementId,
@@ -137,7 +138,7 @@ impl MenuAccessKey {
 }
 
 type BarEdge = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-type BarClose = Rc<dyn Fn(&'static str, &mut Window, &mut App) -> bool>;
+type BarClose = Rc<dyn Fn(OverlayCloseReason, &mut Window, &mut App) -> bool>;
 
 /// Connects a menu to its title bar's focus and keyboard navigation.
 #[doc(hidden)]
@@ -488,7 +489,7 @@ impl Menu {
         trigger: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
-        reason: &'static str,
+        reason: OverlayCloseReason,
     ) -> bool {
         if Self::dropdown_is_open(trigger, window, cx) {
             close_top_window_overlay(window, cx, reason);
@@ -512,7 +513,7 @@ impl Menu {
                 .is_some_and(|menu| menu.anchor.upgrade().is_none())
         });
         if unmounted {
-            close_top_window_overlay(window, cx, "trigger-removed");
+            close_top_window_overlay(window, cx, OverlayCloseReason::TriggerRemoved);
         }
     }
 
@@ -570,14 +571,14 @@ impl Menu {
             );
         let previous = if in_popover {
             if window_overlay_has_child("popover", window, cx) {
-                close_top_window_overlay(window, cx, "replaced");
+                close_top_window_overlay(window, cx, OverlayCloseReason::Replaced);
             }
             self.text_origin.clone().or_else(|| window.focused(cx))
         } else {
             let reason = if from_bar && Self::open_bar_id(window, cx).is_some() {
-                "menu-bar-switch"
+                OverlayCloseReason::MenuBarSwitch
             } else {
-                "replaced"
+                OverlayCloseReason::Replaced
             };
             close_window_overlay(window, cx, reason);
             self.bar_navigation.as_ref().map_or_else(
@@ -658,9 +659,10 @@ impl Menu {
             render: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
             close: Rc::new(move |window, cx, reason| {
                 first_row_task.take();
-                tracing::debug!(reason, "closed menu");
-                if from_bar && on_bar_close.is_none() && reason != "menu-bar-switch" {
-                    tracing::debug!(reason, "left application menu bar");
+                tracing::debug!(reason = reason.as_str(), "closed menu");
+                if from_bar && on_bar_close.is_none() && reason != OverlayCloseReason::MenuBarSwitch
+                {
+                    tracing::debug!(reason = reason.as_str(), "left application menu bar");
                 }
                 cx.default_global::<Menus>()
                     .0
@@ -669,7 +671,7 @@ impl Menu {
                     .as_ref()
                     .is_some_and(|close| close(reason, window, cx));
                 if !handled
-                    && (reason != "outside" || dropdown)
+                    && (reason.restores_focus() || dropdown)
                     && (closing_focus.contains_focused(window, cx)
                         || sub_focus.contains_focused(window, cx))
                 {
@@ -705,7 +707,7 @@ impl Menu {
                         {
                             focus.focus(window, cx);
                         } else {
-                            close_top_window_overlay(window, cx, "focus-out");
+                            close_top_window_overlay(window, cx, OverlayCloseReason::FocusOut);
                         }
                     }
                 });
@@ -1111,7 +1113,7 @@ fn activate(
     };
     let span = tracing::info_span!("menu-run", id = %id, item = index);
     let _group = span.enter();
-    close_top_window_overlay(window, cx, "run");
+    close_top_window_overlay(window, cx, OverlayCloseReason::Run);
     run(window, cx, &span);
 }
 
@@ -1122,8 +1124,10 @@ fn key(command: &str, window: &mut Window, cx: &mut App) {
     };
     state.borrow_mut().hover += 1;
     match command {
-        "escape" if state.borrow().sub.is_none() => close_top_window_overlay(window, cx, "escape"),
-        "tab" => close_top_window_overlay(window, cx, "tab"),
+        "escape" if state.borrow().sub.is_none() => {
+            close_top_window_overlay(window, cx, OverlayCloseReason::Escape)
+        }
+        "tab" => close_top_window_overlay(window, cx, OverlayCloseReason::Tab),
         "escape" => close_sub(&mut state.borrow_mut(), true, window, cx),
         "left" | "right" => {
             let forward = command == "right";
@@ -1450,7 +1454,7 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
         && !view.sub_focus.contains_focused(window, cx)
     {
         drop(view);
-        close_top_window_overlay(window, cx, "focus-out");
+        close_top_window_overlay(window, cx, OverlayCloseReason::FocusOut);
         // Refresh after drawing so already-rendered triggers update expanded state.
         window.defer(cx, |window, _| window.refresh());
         return div().absolute().into_any_element();
@@ -1470,7 +1474,7 @@ fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpu
     let room = if overlap { available } else { outside };
     if viewport.width <= margin * 2. || room <= Pixels::ZERO {
         drop(view);
-        close_top_window_overlay(window, cx, "no-room");
+        close_top_window_overlay(window, cx, OverlayCloseReason::NoRoom);
         window.defer(cx, |window, _| window.refresh());
         return div().absolute().into_any_element();
     }
@@ -1726,7 +1730,7 @@ fn surface(
                     focus_window_overlay_origin(Some(&origin), window, cx);
                 }
                 drop(view);
-                close_top_window_overlay(window, cx, "outside");
+                close_top_window_overlay(window, cx, OverlayCloseReason::Outside);
             })
         })
         .when(submenu, |surface| {
@@ -2137,10 +2141,10 @@ impl RenderOnce for MenuButton {
         let id = self.id.clone();
         let action = move |w: &mut Window, cx: &mut App| {
             if active(w, cx).is_some_and(|state| state.borrow().trigger.as_ref() == Some(&id)) {
-                close_top_window_overlay(w, cx, "toggle");
+                close_top_window_overlay(w, cx, OverlayCloseReason::Toggle);
             } else if let Some(build) = &self.build {
                 let origin = window_overlay_origin_for(&own_focus, w, cx);
-                close_window_overlay(w, cx, "replaced");
+                close_window_overlay(w, cx, OverlayCloseReason::Replaced);
                 focus_window_overlay_origin(origin.as_ref(), w, cx);
                 build(w, cx).open_at(w, cx, bounds.get(), "button", Some(id.clone()));
             }

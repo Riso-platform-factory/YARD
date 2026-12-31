@@ -412,7 +412,7 @@ fn replacement_closes_overlay_once_and_preserves_focus_restore(cx: &mut TestAppC
                 origin: Some(background.clone()),
                 focus: vec![focus],
                 render: None,
-                close: Rc::new(move |_, _, reason| closed.borrow_mut().push(reason)),
+                close: Rc::new(move |_, _, reason| closed.borrow_mut().push(reason.as_str())),
             },
         );
     });

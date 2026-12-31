@@ -1,6 +1,6 @@
 use super::{DropRouteSlot, DropStatus, polite_status, write_status};
 use crate::{
-    Button, Label, Menu, MenuButton, Space, close_window_overlay, color,
+    Button, Label, Menu, MenuButton, OverlayCloseReason, Space, close_window_overlay, color,
     menu::bounds_probe,
     modal_layer::{close_top_window_overlay, has_window_overlay_root},
     render_menu_overlay,
@@ -248,11 +248,11 @@ impl<T: 'static> Render for ComponentDragSource<T> {
                     .is_expanded()
                     == Some(true)
                 {
-                    close_top_window_overlay(window, cx, "toggle");
+                    close_top_window_overlay(window, cx, OverlayCloseReason::Toggle);
                     cx.stop_propagation();
                     return;
                 }
-                close_window_overlay(window, cx, "replaced");
+                close_window_overlay(window, cx, OverlayCloseReason::Replaced);
                 focus.focus(window, cx);
                 source.read(cx).menu(window, cx, &origin).open_at(
                     window,

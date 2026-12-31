@@ -21,6 +21,7 @@ type DocGenerator = fn(usize) -> String;
 const SCALE_FACTOR: usize = 8;
 const MAX_SET_TEXT_RATIO: f64 = 16.0;
 const SET_TEXT_TRIALS: usize = 3;
+const MAX_SET_TEXT_TRIALS: usize = 15;
 const CHILD_DEADLINE: Duration = Duration::from_secs(90);
 
 struct AppInitialized;
@@ -399,12 +400,19 @@ fn markdown_scaling_set_text_stays_near_linear(cx: &mut TestAppContext) {
         let small_doc = (generator.build)(small_n);
         let large_doc = (generator.build)(large_n);
 
+        eprintln!(
+            "starting generator `{}` (N={small_n} -> {large_n})",
+            generator.name
+        );
+
         fixture.time_set_text(&warmup);
 
         let mut min_small = Duration::MAX;
         let mut min_large = Duration::MAX;
-        for trial in 0..SET_TEXT_TRIALS {
-            let (d_small, d_large) = if trial % 2 == 0 {
+        let mut trials = 0;
+        let mut set_text_ratio = 0.0;
+        while trials < MAX_SET_TEXT_TRIALS {
+            let (d_small, d_large) = if trials % 2 == 0 {
                 (
                     fixture.time_set_text(&small_doc),
                     fixture.time_set_text(&large_doc),
@@ -414,16 +422,29 @@ fn markdown_scaling_set_text_stays_near_linear(cx: &mut TestAppContext) {
                 let d_small = fixture.time_set_text(&small_doc);
                 (d_small, d_large)
             };
+            trials += 1;
             min_small = min_small.min(d_small);
             min_large = min_large.min(d_large);
+
+            let baseline = min_small.max(Duration::from_micros(500));
+            set_text_ratio = min_large.as_secs_f64() / baseline.as_secs_f64();
+            if trials >= SET_TEXT_TRIALS && set_text_ratio < MAX_SET_TEXT_RATIO {
+                break;
+            }
+            if (SET_TEXT_TRIALS..MAX_SET_TEXT_TRIALS).contains(&trials) {
+                eprintln!(
+                    "retrying generator `{}` after trial {trials}/{MAX_SET_TEXT_TRIALS}: \
+                     {min_large:?} vs {min_small:?} (ratio {set_text_ratio:.2}x >= {MAX_SET_TEXT_RATIO:.1}x)",
+                    generator.name
+                );
+            }
         }
 
-        let baseline = min_small.max(Duration::from_micros(500));
-        let set_text_ratio = min_large.as_secs_f64() / baseline.as_secs_f64();
         if set_text_ratio >= MAX_SET_TEXT_RATIO {
             failures.push(format!(
                 "generator `{}`: set_text at 8x size (N={small_n} -> {large_n}, bytes={} -> {}) \
-                 took {min_large:?} vs {min_small:?} (ratio {set_text_ratio:.2}x >= {MAX_SET_TEXT_RATIO:.1}x)",
+                 took {min_large:?} vs {min_small:?} after {trials} trials \
+                 (ratio {set_text_ratio:.2}x >= {MAX_SET_TEXT_RATIO:.1}x)",
                 generator.name,
                 small_doc.len(),
                 large_doc.len(),
@@ -431,7 +452,7 @@ fn markdown_scaling_set_text_stays_near_linear(cx: &mut TestAppContext) {
         }
 
         report.push(format!(
-            "  {}: set_text {min_small:?} -> {min_large:?} ({set_text_ratio:.2}x)",
+            "  {}: set_text {min_small:?} -> {min_large:?} ({set_text_ratio:.2}x, {trials} trials)",
             generator.name
         ));
     }

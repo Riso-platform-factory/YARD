@@ -60,7 +60,7 @@ cx.subscribe(&notes, |this, _, event: &TextInputEvent, cx| match event {
 - **The viewport** is `rows × line height` plus padding.
 - **Scrolling:**
   - Content taller than the viewport scrolls vertically: by the wheel, by a drag selection past the edge, and by revealing the caret.
-  - A reveal moves just enough to show the caret's row.
+  - A reveal moves just enough to show the caret's row. Select all does not scroll, as in Zed.
   - At the scroll limit, the wheel goes on to the parent view.
 - **The pointer:**
   - Click puts the caret; shift-click extends.
@@ -125,6 +125,7 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 - **`selection_bounds_for_range`:** it returns one rectangle per visual row of the range.
 - **`character_index_for_point`:** it is row-aware. A point outside the viewport gives `None`.
 - **Committing a composition** never inserts an extra new line or confirms.
+- **One path for every selection change.** Keys, select all, the pointer, a drag that scrolls, an accessibility selection, the input method, spelling, and the context menu all change the selection through one function, in `TextArea` and in `TextInput`. Only when the selection really changed (its range, direction, or row affinity) does it tell the input method (`notify_text_selection_changed` and new character coordinates, so a candidate window follows the caret), show the caret, sync the completion menu, reset the preferred x, and reveal the caret where that path reveals it. A key that does not move the caret, a click on the caret, or a drag that stays on one offset reports nothing. An edit runs the same follow-up once, after the value changed.
 
 ## Accessibility
 

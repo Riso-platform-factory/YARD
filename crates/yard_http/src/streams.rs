@@ -366,9 +366,15 @@ impl HttpClient {
             let url = options.upgrade_url(url?)?;
             let headers = options.request_headers()?;
             let loopback = options.loopback.filter(|cap| cap.matches(&url));
-            let route = self.stream_route(&url, loopback.is_some()).await?;
-            let test_root = loopback.and_then(|cap| cap.test_root);
-            open_websocket(route, url, headers, options.protocols, deadline, test_root).await
+            open_websocket(
+                self,
+                url,
+                headers,
+                options.protocols,
+                deadline,
+                loopback.as_ref(),
+            )
+            .await
         });
         let mut timeout = None;
         let result = poll_fn(|cx| {
@@ -410,59 +416,138 @@ impl OpenDeadline {
     }
 }
 
-async fn resolve_socks_proxy(
-    mut proxy: Url,
-    deadline: &OpenDeadline,
-    #[cfg(any(test, feature = "test-support"))] resolver: Option<crate::client::SocksLookup>,
-) -> Result<Url, WebSocketError> {
-    let host = proxy.host_str().expect("validated proxy has a host");
-    if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
-        return Ok(proxy);
-    }
-    let host = host.to_owned();
-    let port = proxy.port().unwrap_or(1080);
-    deadline.remaining()?;
-    // Dropping the task set aborts a queued lookup. Only a system lookup already
-    // executing can outlive the open, and it never dials anything.
-    let mut lookup = JoinSet::new();
-    lookup.spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(resolve) = resolver {
-            return resolve(&host, port).map(Vec::into_iter);
+struct OpenFailure {
+    error: WebSocketError,
+    temporary: bool,
+    before_server: bool,
+}
+
+impl OpenFailure {
+    fn proxy(temporary: bool) -> Self {
+        Self {
+            error: WebSocketError::Proxy,
+            temporary,
+            before_server: true,
         }
-        (host.as_str(), port).to_socket_addrs()
-    });
-    let mut addresses = lookup
-        .join_next()
-        .await
-        .expect("lookup task was spawned")
-        .map_err(|_| WebSocketError::Transport)?
-        .map_err(|_| WebSocketError::Proxy)?;
+    }
+
+    fn unreachable(proxy: bool) -> Self {
+        if proxy {
+            Self::proxy(true)
+        } else {
+            Self {
+                error: WebSocketError::Transport,
+                temporary: true,
+                before_server: true,
+            }
+        }
+    }
+}
+
+impl From<WebSocketError> for OpenFailure {
+    fn from(error: WebSocketError) -> Self {
+        Self {
+            error,
+            temporary: matches!(error, WebSocketError::Timeout | WebSocketError::Transport),
+            before_server: false,
+        }
+    }
+}
+
+impl From<StreamRouteError> for OpenFailure {
+    fn from(error: StreamRouteError) -> Self {
+        match error {
+            StreamRouteError::Unavailable => WebSocketError::Unavailable.into(),
+            StreamRouteError::InvalidProxy => Self::proxy(false),
+            StreamRouteError::Resolution => Self::proxy(true),
+        }
+    }
+}
+
+async fn prepare_first_hop(
+    route: &mut StreamRoute,
+    url: &Url,
+    routes_left: usize,
+    deadline: &OpenDeadline,
+) -> Result<(), OpenFailure> {
+    let hop = route.proxy.as_ref().unwrap_or(url);
+    let socks = is_socks(hop);
+    let host = hop
+        .host_str()
+        .expect("validated first hop has a host")
+        .trim_matches(['[', ']']);
+    let ip = host.parse::<IpAddr>().ok();
+    if routes_left == 1 && (!socks || ip.is_some()) {
+        return Ok(());
+    }
+    let port = hop.port_or_known_default().unwrap_or(1080);
+    let unreachable = || OpenFailure::unreachable(route.proxy.is_some());
+    let share = deadline.remaining()?.div_f64(routes_left as f64);
+    let until = deadline.clock.now() + share;
+    let mut addresses = if let Some(ip) = ip {
+        vec![SocketAddr::new(ip, port)].into_iter()
+    } else {
+        let host = host.to_owned();
+        #[cfg(any(test, feature = "test-support"))]
+        let resolver = route.socks_lookup();
+        // Dropping the set aborts a queued lookup. A running system lookup
+        // can outlive the open, but never dials anything.
+        let mut lookup = JoinSet::new();
+        lookup.spawn_blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(resolve) = resolver {
+                return resolve(&host, port).map(Vec::into_iter);
+            }
+            (host.as_str(), port).to_socket_addrs()
+        });
+        let result = if routes_left == 1 {
+            lookup.join_next().await
+        } else {
+            match select(
+                std::pin::pin!(lookup.join_next()),
+                deadline.clock.sleep(share),
+            )
+            .await
+            {
+                Either::Left((result, _)) => result,
+                Either::Right(_) => return Err(unreachable()),
+            }
+        };
+        result
+            .expect("lookup task was spawned")
+            .map_err(|_| WebSocketError::Transport)?
+            .map_err(|_| unreachable())?
+    };
     while let Some(address) = addresses.next() {
-        // Reserve part of the remaining budget for later addresses.
-        let attempt = deadline.remaining()?.div_f64(addresses.len() as f64 + 1.0);
-        let connect = std::pin::pin!(TcpStream::connect(address));
-        if matches!(
-            select(connect, deadline.clock.sleep(attempt)).await,
-            Either::Left((Ok(_), _))
-        ) {
+        deadline.remaining()?;
+        let left = until.saturating_duration_since(deadline.clock.now());
+        if left.is_zero() {
+            break;
+        }
+        // With no alternative, let reqwest make the only connection.
+        if routes_left > 1 || addresses.len() > 0 {
+            let attempt = left.div_f64(addresses.len() as f64 + 1.0);
+            let connect = std::pin::pin!(TcpStream::connect(address));
+            if !matches!(
+                select(connect, deadline.clock.sleep(attempt)).await,
+                Either::Left((Ok(_), _))
+            ) {
+                continue;
+            }
+        }
+        if socks {
+            let proxy = route.proxy.as_mut().expect("SOCKS route has a proxy");
             proxy
                 .set_ip_host(address.ip())
                 .map_err(|_| WebSocketError::Transport)?;
-            return Ok(proxy);
+            proxy
+                .set_port(Some(address.port()))
+                .map_err(|_| WebSocketError::Transport)?;
         }
+        return Ok(());
     }
     deadline.remaining()?;
-    Err(WebSocketError::Proxy)
-}
-
-impl From<StreamRouteError> for WebSocketError {
-    fn from(error: StreamRouteError) -> Self {
-        match error {
-            StreamRouteError::Unavailable => Self::Unavailable,
-            StreamRouteError::InvalidProxy => Self::Proxy,
-        }
-    }
+    Err(unreachable())
 }
 
 type StreamSetup<T> = Shared<BoxFuture<'static, Result<T, &'static str>>>;
@@ -486,12 +571,14 @@ fn shared_stream_setup<T: Clone + Send + Sync + 'static>(
 }
 
 async fn streaming_client(
-    mut route: StreamRoute,
+    route: StreamRoute,
     http1_only: bool,
     test_root: Option<CertificateDer<'static>>,
     deadline: &OpenDeadline,
 ) -> Result<zed_reqwest::Client, WebSocketError> {
     deadline.remaining()?;
+    #[cfg(any(test, feature = "test-support"))]
+    let test_root = test_root.or_else(|| route.stream_root().map(CertificateDer::from));
     let socks = route.proxy.as_ref().is_some_and(is_socks);
     if !socks && test_root.is_none() {
         let profiles = route
@@ -515,18 +602,6 @@ async fn streaming_client(
         return client.await.map_err(|_| WebSocketError::Transport);
     }
 
-    if socks {
-        let proxy = route.proxy.take().expect("SOCKS route has a proxy");
-        route.proxy = Some(
-            resolve_socks_proxy(
-                proxy,
-                deadline,
-                #[cfg(any(test, feature = "test-support"))]
-                route.socks_lookup(),
-            )
-            .await?,
-        );
-    }
     // Initialize the process-wide verifier once. A SOCKS address or fixture
     // trust root belongs to this open and is only used after shared setup.
     static TLS: OnceLock<StreamSetup<rustls::ClientConfig>> = OnceLock::new();
@@ -568,17 +643,72 @@ fn build_streaming_client(
         .map_err(|_| "HTTP streaming profile could not be configured")
 }
 
+enum StreamKind {
+    WebSocket,
+    Sse,
+}
+
+impl HttpClient {
+    async fn send_stream_request(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        loopback: Option<&LoopbackCapability>,
+        kind: StreamKind,
+        deadline: &OpenDeadline,
+    ) -> Result<zed_reqwest::Response, OpenFailure> {
+        let routes = self.stream_route(&url, loopback.is_some()).await?;
+        let http1_only = matches!(kind, StreamKind::WebSocket);
+        let test_root = loopback
+            .filter(|_| http1_only && url.scheme() == "https")
+            .and_then(|cap| cap.test_root.clone());
+        let mut temporary = false;
+        let mut routes = routes.into_iter();
+        while let Some(mut route) = routes.next() {
+            let result = async {
+                prepare_first_hop(&mut route, &url, routes.len() + 1, deadline).await?;
+                let explicit_proxy = route.proxy.is_some();
+                let client =
+                    streaming_client(route, http1_only, test_root.clone(), deadline).await?;
+                deadline.remaining()?;
+                client
+                    .get(url.clone())
+                    .headers(headers.clone())
+                    .send()
+                    .await
+                    .map_err(|error| open_error(&error, explicit_proxy))
+            }
+            .await;
+            match result {
+                Err(mut failure) if failure.before_server => {
+                    temporary |= failure.temporary;
+                    if routes.len() == 0 {
+                        failure.temporary = temporary;
+                        return Err(failure);
+                    }
+                    let reason = match kind {
+                        StreamKind::WebSocket => failure.error.reason(),
+                        StreamKind::Sse => {
+                            EventStreamError::from_shared_error(failure.error).reason()
+                        }
+                    };
+                    log::warn!("{reason}, trying next stream route");
+                }
+                result => return result,
+            }
+        }
+        Err(OpenFailure::proxy(true))
+    }
+}
+
 async fn open_websocket(
-    route: StreamRoute,
+    client: &HttpClient,
     url: Url,
     mut headers: HeaderMap,
     protocols: Vec<String>,
     deadline: &OpenDeadline,
-    test_root: Option<CertificateDer<'static>>,
+    loopback: Option<&LoopbackCapability>,
 ) -> Result<WebSocketUpgrade, WebSocketError> {
-    let explicit_proxy = route.proxy.is_some();
-    let test_root = test_root.filter(|_| url.scheme() == "https");
-    let client = streaming_client(route, true, test_root, deadline).await?;
     let key = generate_key();
     let accept = derive_accept_key(key.as_bytes());
     headers.insert(
@@ -591,13 +721,10 @@ async fn open_websocket(
     );
     headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
     headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-    deadline.remaining()?;
     let response = client
-        .get(url)
-        .headers(headers)
-        .send()
+        .send_stream_request(url, headers, loopback, StreamKind::WebSocket, deadline)
         .await
-        .map_err(|error| open_error(&error, explicit_proxy))?;
+        .map_err(|failure| failure.error)?;
     let status = response.status();
     if status.is_redirection() {
         return Err(WebSocketError::RedirectRefused(status.as_u16()));
@@ -624,41 +751,56 @@ async fn open_websocket(
     let stream = response
         .upgrade()
         .await
-        .map_err(|error| open_error(&error, explicit_proxy))?;
+        .map_err(|error| open_error(&error, false).error)?;
     Ok(WebSocketUpgrade {
         stream,
         subprotocol,
     })
 }
 
-fn open_error(error: &zed_reqwest::Error, explicit_proxy: bool) -> WebSocketError {
+fn open_error(error: &zed_reqwest::Error, explicit_proxy: bool) -> OpenFailure {
     if error.is_timeout() {
-        return WebSocketError::Timeout;
+        return WebSocketError::Timeout.into();
     }
     if !error.is_connect() {
-        return WebSocketError::Transport;
+        return WebSocketError::Transport.into();
     }
     let mut source = error.source();
     while let Some(cause) = source {
         if cause.is::<rustls::Error>() {
-            return WebSocketError::Tls;
+            return WebSocketError::Tls.into();
         }
         // The pinned connector erases CONNECT and SOCKS failure types. Match
         // its fixed causes only within the connector error chain.
-        let detail = cause.to_string();
-        if matches!(
-            detail.as_str(),
-            "proxy authentication required"
-                | "unsuccessful tunnel"
-                | "proxy headers too long for tunnel"
-                | "unexpected eof while tunneling"
-        ) || detail.starts_with("socks connect error: ")
-            || (explicit_proxy && matches!(detail.as_str(), "tcp connect error" | "dns error"))
-        {
-            return WebSocketError::Proxy;
-        }
-        if detail == "tls handshake eof" {
-            return WebSocketError::Tls;
+        match cause.to_string().as_str() {
+            "proxy authentication required" | "proxy headers too long for tunnel" => {
+                return OpenFailure::proxy(false);
+            }
+            "unsuccessful tunnel" | "unexpected eof while tunneling" => {
+                return OpenFailure::proxy(true);
+            }
+            "tcp connect error" | "dns error" => return OpenFailure::unreachable(explicit_proxy),
+            "tls handshake eof" => {
+                return OpenFailure {
+                    error: WebSocketError::Tls,
+                    temporary: true,
+                    before_server: false,
+                };
+            }
+            detail => {
+                if let Some(reason) = detail.strip_prefix("socks connect error: ") {
+                    let auth = matches!(
+                        reason,
+                        "Authorization required"
+                            | "No acceptable auth methods"
+                            | "Unknown auth method"
+                            | "Request rejected because SOCKS server cannot connect to identd on the client"
+                            | "Request rejected because the client program and identd report different user-ids"
+                    ) || reason.starts_with("Password auth failure, code: ")
+                        || reason.starts_with("Invalid auth values: ");
+                    return OpenFailure::proxy(!auth);
+                }
+            }
         }
         source = match cause.downcast_ref::<io::Error>() {
             // Hyper Rustls wraps the TLS I/O error, which in turn wraps the
@@ -667,7 +809,7 @@ fn open_error(error: &zed_reqwest::Error, explicit_proxy: bool) -> WebSocketErro
             None => cause.source(),
         };
     }
-    WebSocketError::Transport
+    WebSocketError::Transport.into()
 }
 
 fn single_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, WebSocketError> {

@@ -18,8 +18,8 @@ use std::{
 };
 use tokio::io::{AsyncRead, ReadBuf};
 use yard_http::{
-    EventStreamConnector, EventStreamError, EventStreamJitter, EventStreamRequest,
-    EventStreamResponse, WebSocketClock,
+    EventStreamConnector, EventStreamError, EventStreamFailure, EventStreamJitter,
+    EventStreamRequest, EventStreamResponse, WebSocketClock,
     http_client::{
         StatusCode,
         http::{HeaderMap, HeaderName, HeaderValue, header},
@@ -388,7 +388,7 @@ struct PendingConnectFuture {
 }
 
 impl Future for PendingConnectFuture {
-    type Output = Result<EventStreamResponse, EventStreamError>;
+    type Output = Result<EventStreamResponse, EventStreamFailure>;
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         Poll::Pending
@@ -424,7 +424,7 @@ impl RecordedRequest {
 
 pub enum ScriptedOutcome {
     Response(EventStreamResponse),
-    Error(EventStreamError),
+    Error(EventStreamFailure),
     Pending(PendingConnectHandle),
 }
 
@@ -502,7 +502,14 @@ impl ScriptedSseConnector {
     }
 
     pub fn push_error(&self, error: EventStreamError) {
-        self.push_outcome(ScriptedOutcome::Error(error));
+        self.push_outcome(ScriptedOutcome::Error(EventStreamFailure::from(error)));
+    }
+
+    pub fn push_failure(&self, error: EventStreamError, temporary: bool) {
+        self.push_outcome(ScriptedOutcome::Error(EventStreamFailure {
+            error,
+            temporary,
+        }));
     }
 
     pub fn push_pending(&self) -> PendingConnectHandle {
@@ -553,7 +560,7 @@ impl EventStreamConnector for ScriptedSseConnector {
     fn connect(
         &self,
         request: EventStreamRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<EventStreamResponse, EventStreamError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<EventStreamResponse, EventStreamFailure>> + Send>> {
         let (lock, cvar) = &*self.shared;
         let outcome = {
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -567,9 +574,9 @@ impl EventStreamConnector for ScriptedSseConnector {
         };
         match outcome {
             Some(ScriptedOutcome::Response(response)) => Box::pin(async move { Ok(response) }),
-            Some(ScriptedOutcome::Error(error)) => Box::pin(async move { Err(error) }),
+            Some(ScriptedOutcome::Error(failure)) => Box::pin(async move { Err(failure) }),
             Some(ScriptedOutcome::Pending(handle)) => Box::pin(handle.into_future()),
-            None => Box::pin(async { Err(EventStreamError::Transport) }),
+            None => Box::pin(async { Err(EventStreamFailure::from(EventStreamError::Transport)) }),
         }
     }
 }
@@ -924,4 +931,58 @@ pub fn content_type_header(value: &str) -> HeaderMap {
         HeaderValue::from_str(value).expect("valid content-type"),
     );
     map
+}
+
+/// Polls `fut` until `condition` becomes true or `fut` resolves first.
+pub fn poll_until_condition_or_ready<F: Future + ?Sized>(
+    mut fut: Pin<&mut F>,
+    mut condition: impl FnMut() -> bool,
+    timeout: Duration,
+    label: &str,
+) -> Result<(), F::Output> {
+    struct ThreadWaker(thread::Thread);
+
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Poll::Ready(output) = fut.as_mut().poll(&mut cx) {
+            return Err(output);
+        }
+        if condition() {
+            return Ok(());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{label}: timed out waiting for condition"
+        );
+        thread::park_timeout(Duration::from_millis(10));
+    }
+}
+
+/// Polls `fut` until `expected_sleep` is active on `clock`, or returns `Err(output)` if
+/// `fut` resolves first.
+pub fn poll_for_sleep_or_ready<F: Future + ?Sized>(
+    fut: Pin<&mut F>,
+    clock: &SseManualClock,
+    expected_sleep: Duration,
+    timeout: Duration,
+) -> Result<(), F::Output> {
+    let label = format!("sleep {expected_sleep:?}");
+    poll_until_condition_or_ready(
+        fut,
+        || clock.active_sleeps().contains(&expected_sleep),
+        timeout,
+        &label,
+    )
 }

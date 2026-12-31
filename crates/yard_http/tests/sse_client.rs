@@ -1249,8 +1249,7 @@ fn reconnect_retry_clamp_and_jitter_seam_respect_250ms_to_60s_bounds() {
         );
     }
 
-    // 2. Non-zero jitter offset is applied to the actual sleep, and final sleep is still
-    //    clamped to <= 60 s even if jitter pushes past 60 s.
+    // 2. Non-zero jitter offset is applied after the 60 s cap, so 60 s + 400 ms waits 60.4 s.
     {
         let connector = Arc::new(ScriptedSseConnector::new());
         let clock = SseManualClock::new();
@@ -1291,12 +1290,122 @@ fn reconnect_retry_clamp_and_jitter_seam_respect_250ms_to_60s_bounds() {
             .unwrap();
         assert_eq!(ev2.data, "j2");
         assert!(
-            clock.wait_for_exact_sleep(Duration::from_secs(60), WAIT),
-            "jittered sleep must never exceed 60 s cap, active={:?}",
+            clock.wait_for_exact_sleep(Duration::from_millis(60_400), WAIT),
+            "jittered sleep at the 60 s cap must be 60 s + 400 ms = 60.4 s, active={:?}",
             clock.active_sleeps()
         );
-        clock.advance(Duration::from_secs(60));
+        clock.advance(Duration::from_millis(60_400));
         assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+    }
+}
+
+#[test]
+fn real_jitter_stays_between_250ms_and_72s_and_spreads_at_the_cap() {
+    let client = test_client();
+
+    // Base clamped low (0 ms -> 250 ms) stays in [250 ms, 300 ms].
+    {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        let clock = SseManualClock::new();
+        for _ in 0..8 {
+            connector.push_ok_bytes(b"retry: 0\ndata: low\n\n".to_vec());
+        }
+        connector.push_status(StatusCode::NO_CONTENT);
+
+        let mut stream = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/real-jitter-low")
+                    .reconnect(true)
+                    .idle_timeout(None)
+                    .with_clock_for_test(Arc::new(clock.clone())),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .unwrap();
+
+        for _ in 0..8 {
+            let ev = block_on_timeout(stream.next(), WAIT)
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(ev.data, "low");
+            let mut sleep = None;
+            poll_pinned_until(
+                std::pin::pin!(std::future::pending::<()>()),
+                || {
+                    let sleeps = clock.active_sleeps();
+                    sleep = sleeps.first().copied();
+                    sleep.is_some()
+                },
+                WAIT,
+                "real jitter low sleep",
+            );
+            let sleep = sleep.unwrap();
+            assert!(
+                (Duration::from_millis(250)..=Duration::from_millis(300)).contains(&sleep),
+                "real jitter for 250 ms base must be in [250 ms, 300 ms], got {sleep:?}"
+            );
+            clock.advance(sleep);
+        }
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+    }
+
+    // Base at/above the 60 s cap (120000 ms -> 60 s) stays in [60 s, 72 s] and spreads across draws.
+    {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        let clock = SseManualClock::new();
+        let draws = 32;
+        for _ in 0..draws {
+            connector.push_ok_bytes(b"retry: 120000\ndata: cap\n\n".to_vec());
+        }
+        connector.push_status(StatusCode::NO_CONTENT);
+
+        let mut stream = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/real-jitter-cap")
+                    .reconnect(true)
+                    .idle_timeout(None)
+                    .with_clock_for_test(Arc::new(clock.clone())),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .unwrap();
+
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..draws {
+            let ev = block_on_timeout(stream.next(), WAIT)
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(ev.data, "cap");
+            let mut sleep = None;
+            poll_pinned_until(
+                std::pin::pin!(std::future::pending::<()>()),
+                || {
+                    let sleeps = clock.active_sleeps();
+                    sleep = sleeps.first().copied();
+                    sleep.is_some()
+                },
+                WAIT,
+                "real jitter cap sleep",
+            );
+            let sleep = sleep.unwrap();
+            assert!(
+                (Duration::from_secs(60)..=Duration::from_secs(72)).contains(&sleep),
+                "real jitter for 60 s cap must be in [60 s, 72 s], got {sleep:?}"
+            );
+            seen.insert(sleep);
+            clock.advance(sleep);
+        }
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        assert!(
+            seen.len() > 1,
+            "real jitter at the 60 s cap must spread draws over [60 s, 72 s], got {seen:?}"
+        );
     }
 }
 

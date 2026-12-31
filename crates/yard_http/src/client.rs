@@ -50,31 +50,35 @@ struct SharedClient {
     transport: RwLock<Result<Arc<Routes>, &'static str>>,
     stream_context: OnceLock<Arc<dyn Any + Send + Sync>>,
     direct_streams: OnceLock<Arc<Transport>>,
+    #[cfg(any(test, feature = "test-support"))]
+    stream_root: OnceLock<Vec<u8>>,
 }
 
 #[cfg(feature = "test-support")]
 type ProxyResolver = Arc<dyn Fn(&Url) -> Result<Vec<String>, String> + Send + Sync>;
 
 enum Routes {
-    Single {
-        transport: Arc<Transport>,
-        // Managed and injected transports allow no exceptions, even from the environment.
-        exceptions: Option<String>,
-        direct: OnceLock<Arc<Transport>>,
-    },
+    Single(SingleRoute),
     Automatic(
         Mutex<std::collections::HashMap<String, Arc<Transport>>>,
         Arc<proxy::Resolver>,
     ),
 }
 
+struct SingleRoute {
+    transport: Arc<Transport>,
+    // Managed and injected transports allow no exceptions, even from the environment.
+    exceptions: Option<String>,
+    direct: OnceLock<Arc<Transport>>,
+}
+
 impl Routes {
     fn single(transport: Arc<Transport>, exceptions: Option<String>) -> Self {
-        Self::Single {
+        Self::Single(SingleRoute {
             transport,
             exceptions,
             direct: OnceLock::new(),
-        }
+        })
     }
 
     fn cached_route(
@@ -140,12 +144,14 @@ impl Routes {
         timeout: Option<Duration>,
         started: Instant,
     ) -> Result<Response<AsyncBody>> {
-        let Self::Automatic(cache, resolver) = self else {
-            return self
-                .select(url)
-                .await?
-                .send(user_agent, request, timeout, started)
-                .await;
+        let (cache, resolver) = match self {
+            Self::Single(route) => {
+                return route
+                    .select(url)
+                    .send(user_agent, request, timeout, started)
+                    .await;
+            }
+            Self::Automatic(cache, resolver) => (cache, resolver),
         };
         let routes = Self::resolve(resolver.clone(), url, timeout, started).await?;
         let (parts, body) = request.into_parts();
@@ -203,30 +209,20 @@ impl Routes {
         }
         Err(failure.unwrap_or_else(|| warn_failure("HTTP proxy resolution failed")))
     }
+}
 
-    async fn select(&self, url: &Url) -> Result<Arc<Transport>> {
-        match self {
-            Self::Single {
-                transport,
-                exceptions,
-                direct,
-            } => {
-                if exceptions.as_ref().is_some_and(|setting| {
-                    let env = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy"));
-                    proxy::excepted(url, setting, env.as_deref().ok())
-                }) {
-                    return Ok(direct.get_or_init(|| Transport::new(None, false)).clone());
-                }
-                Ok(transport.clone())
-            }
-            Self::Automatic(cache, resolver) => {
-                let routes = Self::resolve(resolver.clone(), url, None, Instant::now()).await?;
-                let route = routes
-                    .first()
-                    .ok_or_else(|| warn_failure("HTTP proxy resolution failed"))?;
-                Ok(Self::cached_route(cache, route))
-            }
+impl SingleRoute {
+    fn select(&self, url: &Url) -> Arc<Transport> {
+        if self.exceptions.as_ref().is_some_and(|setting| {
+            let env = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy"));
+            proxy::excepted(url, setting, env.as_deref().ok())
+        }) {
+            return self
+                .direct
+                .get_or_init(|| Transport::new(None, false))
+                .clone();
         }
+        self.transport.clone()
     }
 }
 
@@ -462,12 +458,28 @@ impl HttpClient {
     pub fn with_socks_lookup_for_test(self, lookup: SocksLookup) -> Self {
         {
             let routes = self.shared.get().unwrap().transport.read().unwrap();
-            let Routes::Single { transport, .. } = routes.as_ref().unwrap().as_ref() else {
+            let Routes::Single(SingleRoute { transport, .. }) = routes.as_ref().unwrap().as_ref()
+            else {
                 panic!("expected an explicit proxy");
             };
             assert!(transport.proxy.as_ref().is_some_and(is_socks));
             assert!(transport.socks_lookup.set(lookup).is_ok());
         }
+        self
+    }
+
+    /// Trusts a fixture certificate authority for stream opens on this client.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_stream_root_for_test(self, der: &[u8]) -> Self {
+        assert!(
+            self.shared
+                .get()
+                .expect("initialized client")
+                .stream_root
+                .set(der.to_vec())
+                .is_ok()
+        );
         self
     }
 
@@ -486,6 +498,8 @@ impl HttpClient {
                 transport,
                 stream_context: OnceLock::new(),
                 direct_streams: OnceLock::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                stream_root: OnceLock::new(),
             }))),
             caller: Arc::from("app"),
             stream_owner: None,
@@ -529,7 +543,7 @@ impl HttpClient {
     pub fn reconfigure_with_managed_proxy(&self, network: &NetworkSettings, managed_proxy: bool) {
         if let Some(shared) = self.shared.get() {
             let mut transport = shared.transport.write().unwrap();
-            if matches!(&*transport, Ok(routes) if matches!(routes.as_ref(), Routes::Single { transport, .. } if transport.injected.is_some()))
+            if matches!(&*transport, Ok(routes) if matches!(routes.as_ref(), Routes::Single(route) if route.transport.injected.is_some()))
             {
                 return;
             }
@@ -562,31 +576,42 @@ impl HttpClient {
         &self,
         url: &Url,
         direct: bool,
-    ) -> Result<StreamRoute, StreamRouteError> {
+    ) -> Result<Vec<StreamRoute>, StreamRouteError> {
         let shared = self.shared.get().ok_or(StreamRouteError::Unavailable)?;
-        let transport = if direct {
-            shared
-                .direct_streams
-                .get_or_init(|| Transport::new(None, false))
-                .clone()
-        } else {
-            let routes = shared
-                .transport
-                .read()
-                .unwrap()
-                .as_ref()
-                .map_err(|_| StreamRouteError::InvalidProxy)?
-                .clone();
-            routes
-                .select(url)
-                .await
-                .map_err(|_| StreamRouteError::InvalidProxy)?
-        };
-        Ok(StreamRoute {
+        let stream = |transport: Arc<Transport>| StreamRoute {
             user_agent: shared.user_agent.clone(),
             proxy: transport.proxy.clone(),
             transport,
-        })
+            #[cfg(any(test, feature = "test-support"))]
+            stream_root: shared.stream_root.get().cloned(),
+        };
+        if direct {
+            let transport = shared
+                .direct_streams
+                .get_or_init(|| Transport::new(None, false));
+            return Ok(vec![stream(transport.clone())]);
+        }
+        let routes = shared
+            .transport
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_err(|_| StreamRouteError::InvalidProxy)?
+            .clone();
+        let (cache, resolver) = match routes.as_ref() {
+            Routes::Single(route) => return Ok(vec![stream(route.select(url))]),
+            Routes::Automatic(cache, resolver) => (cache, resolver),
+        };
+        let answer = Routes::resolve(resolver.clone(), url, None, Instant::now())
+            .await
+            .map_err(|_| StreamRouteError::Resolution)?;
+        Ok(answer
+            .iter()
+            .filter_map(|route| {
+                let transport = Routes::cached_route(cache, route);
+                (route == "DIRECT" || transport.proxy.is_some()).then(|| stream(transport))
+            })
+            .collect())
     }
 }
 
@@ -594,6 +619,7 @@ impl HttpClient {
 pub(crate) enum StreamRouteError {
     Unavailable,
     InvalidProxy,
+    Resolution,
 }
 
 #[allow(dead_code)]
@@ -602,6 +628,8 @@ pub(crate) struct StreamRoute {
     user_agent: HeaderValue,
     pub(crate) proxy: Option<Url>,
     transport: Arc<Transport>,
+    #[cfg(any(test, feature = "test-support"))]
+    stream_root: Option<Vec<u8>>,
 }
 
 #[allow(dead_code)]
@@ -609,6 +637,11 @@ impl StreamRoute {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn socks_lookup(&self) -> Option<SocksLookup> {
         self.transport.socks_lookup.get().cloned()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn stream_root(&self) -> Option<Vec<u8>> {
+        self.stream_root.clone()
     }
 
     pub(crate) fn profiles(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {

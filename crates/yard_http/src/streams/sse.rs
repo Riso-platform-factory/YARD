@@ -1,7 +1,7 @@
 use super::{
     HttpClient, LoopbackCapability, MAX_HEADER_BYTES, OPEN_TIMEOUT, OpenDeadline, RuntimeClock,
-    WebSocketClock, WebSocketError, lifetime::run_open, open_error, parse_stream_url,
-    single_header, stream_request_headers, streaming_client,
+    StreamKind, WebSocketClock, WebSocketError, lifetime::run_open, parse_stream_url,
+    single_header, stream_request_headers,
 };
 use futures::{
     TryStreamExt as _,
@@ -189,7 +189,7 @@ impl fmt::Display for EventStreamError {
 impl std::error::Error for EventStreamError {}
 
 impl EventStreamError {
-    fn reason(self) -> &'static str {
+    pub(super) fn reason(self) -> &'static str {
         match self {
             Self::InvalidUrl => "invalid SSE URL",
             Self::UrlTooLong => "SSE URL exceeds the size limit",
@@ -257,7 +257,7 @@ impl EventStreamError {
         tracing::info!(reason = self.reason(), "SSE request refused");
     }
 
-    fn from_shared_error(error: WebSocketError) -> Self {
+    pub(super) fn from_shared_error(error: WebSocketError) -> Self {
         match error {
             WebSocketError::InvalidUrl => Self::InvalidUrl,
             WebSocketError::UrlTooLong => Self::UrlTooLong,
@@ -304,12 +304,29 @@ pub struct EventStreamResponse {
     pub body: Body,
 }
 
+/// Why an attempt failed, and whether waiting may repair it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventStreamFailure {
+    pub error: EventStreamError,
+    pub temporary: bool,
+}
+
+impl From<EventStreamError> for EventStreamFailure {
+    fn from(error: EventStreamError) -> Self {
+        Self {
+            error,
+            temporary: error.retryable(),
+        }
+    }
+}
+
 #[doc(hidden)]
 pub trait EventStreamConnector: Send + Sync {
     fn connect(
         &self,
         request: EventStreamRequest,
-    ) -> BoxFuture<'static, Result<EventStreamResponse, EventStreamError>>;
+    ) -> BoxFuture<'static, Result<EventStreamResponse, EventStreamFailure>>;
 }
 
 struct SharedConnector {
@@ -323,7 +340,7 @@ impl EventStreamConnector for SharedConnector {
     fn connect(
         &self,
         request: EventStreamRequest,
-    ) -> BoxFuture<'static, Result<EventStreamResponse, EventStreamError>> {
+    ) -> BoxFuture<'static, Result<EventStreamResponse, EventStreamFailure>> {
         let client = self.client.clone();
         let loopback = self.loopback.clone();
         let deadline = OpenDeadline {
@@ -332,25 +349,13 @@ impl EventStreamConnector for SharedConnector {
         };
         Box::pin(async move {
             let url = Url::parse(&request.url).map_err(|_| EventStreamError::InvalidUrl)?;
-            let direct = loopback.is_some_and(|cap| cap.matches(&url));
-            let route = client
-                .stream_route(&url, direct)
-                .await
-                .map_err(|error| EventStreamError::from_shared_error(error.into()))?;
-            let explicit_proxy = route.proxy.is_some();
-            let client = streaming_client(route, false, None, &deadline)
-                .await
-                .map_err(EventStreamError::from_shared_error)?;
-            deadline
-                .remaining()
-                .map_err(EventStreamError::from_shared_error)?;
+            let loopback = loopback.as_ref().filter(|cap| cap.matches(&url));
             let mut response = client
-                .get(url)
-                .headers(request.headers)
-                .send()
+                .send_stream_request(url, request.headers, loopback, StreamKind::Sse, &deadline)
                 .await
-                .map_err(|error| {
-                    EventStreamError::from_shared_error(open_error(&error, explicit_proxy))
+                .map_err(|failure| EventStreamFailure {
+                    error: EventStreamError::from_shared_error(failure.error),
+                    temporary: failure.temporary,
                 })?;
             let status = response.status();
             let headers = std::mem::take(response.headers_mut());
@@ -711,23 +716,23 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             let span = tracing::info_span!("sse-connect", attempt = self.attempt);
             let result = async {
                 let result = self.connect().await;
-                if let Err(error) = result {
-                    error.report();
+                if let Err(failure) = result {
+                    failure.error.report();
                 }
                 result
             }
             .instrument(span)
             .await;
             match result {
-                Err(error) if self.can_retry() && error.retryable() => {
+                Err(failure) if self.can_retry() && failure.temporary => {
                     self.wait_to_retry().await;
                 }
-                result => return result,
+                result => return result.map_err(|failure| failure.error),
             }
         }
     }
 
-    async fn connect(&self) -> Result<Option<Body>, EventStreamError> {
+    async fn connect(&self) -> Result<Option<Body>, EventStreamFailure> {
         let mut headers = self.headers.clone();
         if let Some(id) = &self.checkpoint {
             headers.insert(LAST_EVENT_ID, resume_header(id, self.caller_header_bytes)?);
@@ -738,9 +743,7 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             attempt: self.attempt,
         };
         let response = self
-            .timed(Some(self.open_timeout), async {
-                self.connector.connect(request).await
-            })
+            .timed(Some(self.open_timeout), self.connector.connect(request))
             .await?;
         match response.status {
             StatusCode::NO_CONTENT => Ok(None),
@@ -755,14 +758,14 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
                         .trim()
                         .eq_ignore_ascii_case("text/event-stream")
                 }) {
-                    return Err(EventStreamError::InvalidContentType);
+                    return Err(EventStreamError::InvalidContentType.into());
                 }
                 Ok(Some(response.body))
             }
             status if status.is_redirection() => {
-                Err(EventStreamError::RedirectRefused(status.as_u16()))
+                Err(EventStreamError::RedirectRefused(status.as_u16()).into())
             }
-            status => Err(EventStreamError::BadStatus(status.as_u16())),
+            status => Err(EventStreamError::BadStatus(status.as_u16()).into()),
         }
     }
 
@@ -829,7 +832,7 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
     async fn wait_to_retry(&mut self) {
         let base = self.retry.clamp(MIN_RETRY, MAX_RETRY);
         let delay = (base * (1 << self.consecutive_failures.min(8))).min(MAX_RETRY);
-        let delay = self.jitter.jitter(delay).clamp(MIN_RETRY, MAX_RETRY);
+        let delay = self.jitter.jitter(delay).max(MIN_RETRY);
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         tracing::debug!(
             delay_ms = delay.as_millis() as u64,
@@ -842,14 +845,14 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
         self.clock.sleep(delay).await;
     }
 
-    async fn timed<T>(
+    async fn timed<T, E: From<EventStreamError>>(
         &self,
         timeout: Option<Duration>,
-        work: impl Future<Output = Result<T, EventStreamError>>,
-    ) -> Result<T, EventStreamError> {
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
         if let Some(timeout) = timeout {
             match select(self.clock.sleep(timeout), std::pin::pin!(work)).await {
-                Either::Left(_) => Err(EventStreamError::Timeout),
+                Either::Left(_) => Err(EventStreamError::Timeout.into()),
                 Either::Right((result, _)) => result,
             }
         } else {

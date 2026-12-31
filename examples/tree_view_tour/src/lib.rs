@@ -9,8 +9,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use yard_shell::Extension;
 use yard_ui::{
     ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, Reveal, SectionHeader, Space,
-    StatusLine, TreeChildren, TreeLoader, TreeNode, TreeSelectionMode, TreeView, TreeViewEvent,
-    v_flex,
+    StatusLine, TreeChildren, TreeEdit, TreeLoader, TreeNode, TreeSelectionMode, TreeView,
+    TreeViewError, TreeViewEvent, v_flex,
 };
 
 const VARIABLE: &str = "TREE_VIEW_TOUR";
@@ -28,7 +28,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
         "tree_view_tour",
         "Tree view",
         "TREE_VIEW_TOUR",
-        &["large", "lazy", "selection", "empty"],
+        &["large", "lazy", "selection", "empty", "edit"],
         move |_selected_case, _window, cx| {
             let _extension = &owner;
 
@@ -38,6 +38,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
                 Some("lazy") => Tour::lazy,
                 Some("selection") => Tour::selection,
                 Some("empty") => Tour::empty,
+                Some("edit") => Tour::edit,
                 _ => {
                     log::warn!("Unknown {VARIABLE} case {case:?}");
                     tracing::warn!(variable = VARIABLE, "unknown tree view tour case");
@@ -108,6 +109,7 @@ fn large_nodes() -> Vec<Node> {
 }
 
 const LAZY_FOLDER_LABELS: [&str; 4] = ["Projects", "Empty folder", "Slow folder", "Failing folder"];
+const PROJECT_LABELS: [&str; 4] = ["Design", "Engineering", "Research", "Shared"];
 
 fn lazy_nodes() -> Vec<Node> {
     LAZY_FOLDER_LABELS
@@ -130,7 +132,7 @@ fn lazy_loader() -> TreeLoader<usize, ()> {
         cx.spawn(async move |_| {
             timer.await;
             match id {
-                0 => Ok(["Design", "Engineering", "Research", "Shared"]
+                0 => Ok(PROJECT_LABELS
                     .into_iter()
                     .enumerate()
                     .map(|(id, label)| node(10 + id, label, TreeChildren::Leaf))
@@ -293,14 +295,152 @@ impl SelectionExample {
     }
 }
 
+fn projects() -> Vec<Node> {
+    vec![node(0, LAZY_FOLDER_LABELS[0], TreeChildren::Lazy)]
+}
+
+#[derive(Clone, Copy)]
+enum EditAction {
+    Add(usize),
+    Rename,
+    MoveUp,
+    Remove,
+    Refresh,
+}
+
+impl EditAction {
+    fn apply(
+        self,
+        tree: &mut Tree,
+        next: &mut usize,
+        cx: &mut Context<Tree>,
+    ) -> Result<&'static str, TreeViewError> {
+        let row = match tree.active_id() {
+            Some(id) => (0..tree.visible_count())
+                .find(|&row| tree.visible_id_at(row) == Some(id))
+                .expect("the active project row is visible"),
+            None => tree.visible_count() - 1,
+        };
+        let target = tree.visible_id_at(row).copied().filter(|&id| id != 0);
+        let edit = match (self, target) {
+            (Self::Refresh, _) => {
+                tree.set_roots(projects(), cx)?;
+                return Ok("Roots refreshed");
+            }
+            (Self::Add(count), _) => {
+                let end = *next + count;
+                tree.edit(
+                    (*next..end).map(|id| TreeEdit::Insert {
+                        parent: Some(0),
+                        index: usize::MAX,
+                        node: node(id, format!("Project {id}"), TreeChildren::Leaf),
+                    }),
+                    cx,
+                )?;
+                *next = end;
+                tree.expand(&0, cx);
+                tree.set_active(&(end - 1), Reveal::Nearest, cx);
+                return Ok(if count == 1 {
+                    "Project added"
+                } else {
+                    "Five projects added"
+                });
+            }
+            (_, None) => return Ok("Open Projects and choose a project"),
+            (Self::Rename, Some(id)) => {
+                let label = format!("Renamed project {}", *next);
+                *next += 1;
+                TreeEdit::Rename {
+                    id,
+                    label: label.into(),
+                }
+            }
+            (Self::MoveUp, _) if row == 1 => return Ok("Already first"),
+            (Self::MoveUp, Some(id)) => TreeEdit::Move {
+                id,
+                parent: Some(0),
+                index: row - 2,
+            },
+            (Self::Remove, Some(id)) => TreeEdit::Remove { id },
+        };
+        tree.edit([edit], cx)?;
+        Ok("Applied")
+    }
+}
+
+struct EditExample {
+    example: Example,
+    next: usize,
+    status: String,
+}
+
 enum Tour {
     Large { example: Example, guides: bool },
     Lazy(Example),
     Selection([SelectionExample; 3]),
     Empty { empty: Example, one: Example },
+    Edit(EditExample),
 }
 
 impl Tour {
+    fn edit(cx: &mut Context<Self>) -> Self {
+        let example = Example::new(
+            "tree-view-tour-edit",
+            "Editable projects",
+            projects(),
+            |tree| {
+                tree.with_loader(lazy_loader())
+                    .with_selection_mode(TreeSelectionMode::Single)
+            },
+            cx,
+        );
+        example.tree.update(cx, |tree, cx| tree.expand(&0, cx));
+        Self::Edit(EditExample {
+            example,
+            next: 10 + PROJECT_LABELS.len(),
+            status: "Choose a project or edit the last one".into(),
+        })
+    }
+
+    fn edit_group(edit: &EditExample, cx: &mut Context<Self>) -> AnyElement {
+        let mut actions = ActionRow::new();
+        for (id, label, action) in [
+            ("tree-view-tour-add", "Add", EditAction::Add(1)),
+            ("tree-view-tour-rename", "Rename", EditAction::Rename),
+            ("tree-view-tour-move-up", "Move up", EditAction::MoveUp),
+            ("tree-view-tour-remove", "Remove", EditAction::Remove),
+            ("tree-view-tour-five", "Five edits", EditAction::Add(5)),
+            ("tree-view-tour-refresh", "Refresh", EditAction::Refresh),
+        ] {
+            let click = cx.listener(move |tour, _: &(), _, cx| {
+                if let Self::Edit(edit) = tour {
+                    let result = edit
+                        .example
+                        .tree
+                        .update(cx, |tree, cx| action.apply(tree, &mut edit.next, cx));
+                    edit.status = match result {
+                        Ok(message) => format!("{label} · {message}"),
+                        Err(error) => format!("{label} · {error}"),
+                    };
+                    cx.notify();
+                }
+            });
+            actions = actions.child(button(id, label, move |window, cx| click(&(), window, cx)));
+        }
+        group(
+            0,
+            "Edit projects",
+            edit.example.viewport(Space::S48.rems(cx) * 5.),
+            Some(actions),
+            format!(
+                "{} · {} visible rows",
+                edit.status,
+                edit.example.tree.read(cx).visible_count()
+            ),
+            cx,
+        )
+    }
+
     fn large(cx: &mut Context<Self>) -> Self {
         Self::Large {
             example: Example::new(
@@ -515,6 +655,7 @@ impl Render for Tour {
         let groups = match self {
             Self::Large { example, guides } => vec![Self::large_group(example, *guides, cx)],
             Self::Lazy(example) => vec![Self::lazy_group(example, cx)],
+            Self::Edit(edit) => vec![Self::edit_group(edit, cx)],
             Self::Selection(examples) => examples
                 .iter()
                 .enumerate()

@@ -223,7 +223,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         let error = match result {
             Ok(children) => {
                 let count = children.len();
-                match self.replace_children(id, children) {
+                match self.replace_children(Some(id), children) {
                     Ok(()) => {
                         tracing::debug!(children = count, "children loaded");
                         cx.emit(TreeViewEvent::ChildrenLoaded {
@@ -273,12 +273,6 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             }
             _ => {}
         }
-    }
-
-    pub(super) fn clear_loads(&mut self) {
-        self.cancel_all_loads();
-        self.loads.clear();
-        self.completed_loads.clear();
     }
 
     pub(super) fn cancel_all_loads(&mut self) {

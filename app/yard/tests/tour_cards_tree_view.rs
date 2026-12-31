@@ -27,6 +27,14 @@ const RELOAD: &str = "tree-view-tour-reload";
 const REMOVE: &str = "tree-view-tour-remove-active";
 const EMPTY: &str = "tree-view-tour-empty";
 const ONE: &str = "tree-view-tour-one";
+const EDIT_CONTROLS: &[&str] = &[
+    "tree-view-tour-add",
+    "tree-view-tour-rename",
+    "tree-view-tour-move-up",
+    "tree-view-tour-remove",
+    "tree-view-tour-five",
+    "tree-view-tour-refresh",
+];
 
 fn open(case: Option<&str>) -> BootedTour {
     let mut tour = BootedTour::open_with_env(TOUR, case, 16., 1400., 1400.);
@@ -68,6 +76,7 @@ fn tree_view_tour_uses_one_template_card_per_case_and_is_inert_when_unset() {
         ("lazy", TOUR.single_control()),
         ("selection", TOUR.min_groups(3).without_buttons()),
         ("empty", TOUR.min_groups(2).single_control()),
+        ("edit", TOUR.with_control_selectors(EDIT_CONTROLS)),
     ] {
         // The shared verifier also compares the disabled extension with a shell without the tour.
         verify_tour_card_template_with_env(spec, case);

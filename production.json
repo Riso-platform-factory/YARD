@@ -1007,10 +1007,11 @@
   },
   "yard_ui/tree_view": {
     "files": {
-      "crates/yard_ui/src/tree_view.rs": "e72ed8de8a6c88fd",
+      "crates/yard_ui/src/tree_view.rs": "39f598c4e743877d",
       "crates/yard_ui/src/tree_view/accessibility.rs": "9ca338f59653e2ef",
+      "crates/yard_ui/src/tree_view/edit.rs": "7f3352545b499790",
       "crates/yard_ui/src/tree_view/interaction.rs": "68ad81889c6f0519",
-      "crates/yard_ui/src/tree_view/loading.rs": "b7cc7a9ee310bbd6"
+      "crates/yard_ui/src/tree_view/loading.rs": "c6df860ac13c4060"
     },
     "promoted": "2026-12-31"
   },

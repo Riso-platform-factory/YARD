@@ -411,6 +411,7 @@ cases!(tree_view_tour, "TREE_VIEW_TOUR",
     lazy => "lazy",
     selection => "selection",
     empty => "empty",
+    edit => "edit",
 );
 
 cases!(virtual_list_tour, "VIRTUAL_LIST_TOUR",

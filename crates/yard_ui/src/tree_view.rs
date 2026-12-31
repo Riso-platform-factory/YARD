@@ -1,9 +1,11 @@
 //! Wraps Zed's indent guide decoration from `ui` (GPL-3.0-or-later).
 
 mod accessibility;
+mod edit;
 mod interaction;
 mod loading;
 
+pub use edit::TreeEdit;
 pub use interaction::{TreeSelectionMode, TreeViewEvent};
 pub use loading::TreeLoader;
 
@@ -62,6 +64,9 @@ impl<Id, Data> TreeChildren<Id, Data> {
 pub enum TreeViewError {
     DuplicateNodeId,
     UnknownParent,
+    UnknownNode,
+    NotLoaded,
+    MoveIntoItself,
 }
 
 impl fmt::Display for TreeViewError {
@@ -69,6 +74,9 @@ impl fmt::Display for TreeViewError {
         f.write_str(match self {
             Self::DuplicateNodeId => "tree node IDs must be unique",
             Self::UnknownParent => "tree parent does not exist",
+            Self::UnknownNode => "tree node does not exist",
+            Self::NotLoaded => "tree children have not loaded yet",
+            Self::MoveIntoItself => "cannot move a node into its own subtree",
         })
     }
 }
@@ -193,14 +201,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         cx: &mut Context<Self>,
     ) -> Result<(), TreeViewError> {
         let _span = tracing::info_span!("tree-set-roots", roots = roots.len()).entered();
-        let mut next_element_key = self.next_element_key;
-        let locations = index_nodes(&roots, None, 0, &self.locations, &mut next_element_key)
+        self.replace_children(None, roots)
             .map_err(duplicate_refused)?;
-        self.next_element_key = next_element_key;
-        self.clear_loads();
-        self.roots = roots;
-        self.locations = locations;
-        self.retain_expanded_branches();
         self.rebuild_visible(None, Reveal::Keep, cx);
         tracing::debug!("tree roots set");
         Ok(())
@@ -221,7 +223,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             children = children.len()
         )
         .entered();
-        self.replace_children(parent, children)
+        self.replace_children(Some(parent), children)
             .map_err(duplicate_refused)?;
         if self.visible_indices.contains_key(parent) && self.is_expanded(parent) {
             self.rebuild_visible(Some(parent), Reveal::Keep, cx);
@@ -230,59 +232,6 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         }
         self.pump_loads(cx);
         tracing::debug!("tree children set");
-        Ok(())
-    }
-
-    fn replace_children(
-        &mut self,
-        parent: &Id,
-        children: Vec<TreeNode<Id, Data>>,
-    ) -> Result<(), TreeViewError> {
-        let mut next_element_key = self.next_element_key;
-        let incoming = index_nodes(
-            &children,
-            Some(parent),
-            self.locations[parent].depth + 1,
-            &self.locations,
-            &mut next_element_key,
-        )?;
-        let path = self.node_path(parent);
-        let old_ids: HashSet<_> = descendants(self.node_at_path(&path).children.nodes())
-            .map(|node| node.id.clone())
-            .collect();
-        if incoming
-            .keys()
-            .any(|id| self.locations.contains_key(id) && !old_ids.contains(id))
-        {
-            return Err(TreeViewError::DuplicateNodeId);
-        }
-
-        self.remove_load(parent);
-        for id in &old_ids {
-            self.remove_load(id);
-        }
-
-        let mut siblings = &mut self.roots;
-        let (&target, ancestors) = path.split_first().expect("nonempty node path");
-        for &index in ancestors.iter().rev() {
-            match &mut siblings[index].children {
-                TreeChildren::Loaded(children) => siblings = children,
-                TreeChildren::Leaf | TreeChildren::Lazy => unreachable!("an ancestor has children"),
-            }
-        }
-        siblings[target].children = TreeChildren::Loaded(children);
-        for id in old_ids {
-            self.locations.remove(&id);
-            if !incoming.get(&id).is_some_and(|location| location.is_branch) {
-                self.expanded.remove(&id);
-            }
-        }
-        self.locations
-            .get_mut(parent)
-            .expect("indexed parent")
-            .is_branch = true;
-        self.next_element_key = next_element_key;
-        self.locations.extend(incoming);
         Ok(())
     }
 
@@ -435,14 +384,6 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     pub fn set_show_indent_guides(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_indent_guides = show;
         cx.notify();
-    }
-
-    fn retain_expanded_branches(&mut self) {
-        self.expanded.retain(|id| {
-            self.locations
-                .get(id)
-                .is_some_and(|location| location.is_branch)
-        });
     }
 
     // Paths run from the node to its root. The index stores just one location

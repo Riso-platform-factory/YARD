@@ -14,6 +14,7 @@ use gpui::{
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
 use yard_ui::{TreeSelectionMode, TreeViewEvent};
 
+#[allow(unused_imports)]
 pub use input::{draw, press_key};
 #[allow(unused_imports)]
 pub use model::{TestNode, TestTree, TreeChildren, TreeEntity, branch, leaf, viewport};

@@ -378,7 +378,7 @@ pub const EXPECTED: &[Expected] = &[
         "controls",
         false,
         "TREE_VIEW_TOUR",
-        ["large", "lazy", "selection", "empty"]
+        ["large", "lazy", "selection", "empty", "edit"]
     ),
     entry!(
         "undo_stack_tour",

@@ -688,7 +688,7 @@ static TOURS: &[Tour] = &[
         group: "controls",
         variable: "TREE_VIEW_TOUR",
         kind: TourKind::Page,
-        cases: &["large", "lazy", "selection", "empty"],
+        cases: &["large", "lazy", "selection", "empty", "edit"],
         init: init_tree_view_tour,
     },
     Tour {

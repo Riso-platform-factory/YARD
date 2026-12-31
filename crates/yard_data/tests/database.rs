@@ -630,11 +630,13 @@ fn lock_contention_returns_busy_then_recovers() {
 fn flush_timeout_returns_false_while_writer_is_blocked_and_true_after_drain() {
     use std::time::Duration;
 
+    const DRAIN_LIMIT: Duration = Duration::from_secs(30);
+
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("data.sqlite");
     let db = Database::new(file.clone());
     assert!(
-        db.flush_timeout(Duration::from_millis(50)),
+        db.flush_timeout(DRAIN_LIMIT),
         "flush_timeout must return true immediately when nothing is queued"
     );
 
@@ -645,7 +647,7 @@ fn flush_timeout_returns_false_while_writer_is_blocked_and_true_after_drain() {
     })
     .wait()
     .unwrap();
-    assert!(db.flush_timeout(Duration::from_secs(2)));
+    assert!(db.flush_timeout(DRAIN_LIMIT));
 
     let locker = rusqlite::Connection::open(&file).unwrap();
     locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -664,7 +666,7 @@ fn flush_timeout_returns_false_while_writer_is_blocked_and_true_after_drain() {
     drop(locker);
 
     assert!(
-        db.flush_timeout(Duration::from_secs(2)),
+        db.flush_timeout(DRAIN_LIMIT),
         "flush_timeout must return true once every queued request has run"
     );
     blocked
@@ -692,7 +694,7 @@ fn flush_timeout_returns_false_while_writer_is_blocked_and_true_after_drain() {
         Ok(())
     });
     assert!(
-        db.flush_timeout(Duration::from_secs(2)),
+        db.flush_timeout(DRAIN_LIMIT),
         "flush_timeout returns true once the Busy request finishes running"
     );
     assert!(

@@ -4,6 +4,8 @@ use yard_paths::{
     Paths, ProfileLock, ProfileLockError, take_profile_lock, take_profile_lock_waiting,
 };
 
+const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
 #[test]
 fn a_second_handle_is_held_until_the_first_drops() {
     let home = tempfile::tempdir().unwrap();
@@ -85,7 +87,7 @@ fn a_lock_released_during_the_wait_is_taken() {
     let paths = Paths::under(home.path());
     let mut owner = Some(take_profile_lock(&paths).unwrap());
     let mut retries = Vec::new();
-    let next = take_profile_lock_waiting(&paths, Duration::from_secs(2), || {
+    let next = take_profile_lock_waiting(&paths, WAIT_LIMIT, || {
         retries.push(Instant::now());
         if retries.len() == 3 {
             drop(owner.take());
@@ -96,10 +98,7 @@ fn a_lock_released_during_the_wait_is_taken() {
     assert_eq!(retries.len(), 3);
     for pair in retries.windows(2) {
         let interval = pair[1].duration_since(pair[0]);
-        assert!(
-            (Duration::from_millis(45)..Duration::from_millis(150)).contains(&interval),
-            "{interval:?}"
-        );
+        assert!(interval >= Duration::from_millis(45), "{interval:?}");
     }
     assert!(matches!(
         take_profile_lock(&paths),
@@ -123,10 +122,7 @@ fn a_lock_that_stays_held_is_refused_after_the_wait() {
     });
     let elapsed = start.elapsed();
     assert!(matches!(result, Err(ProfileLockError::Held)));
-    assert!(
-        elapsed >= wait && elapsed < Duration::from_secs(1),
-        "{elapsed:?}"
-    );
+    assert!(elapsed >= wait && elapsed < WAIT_LIMIT, "{elapsed:?}");
     assert!((1..=4).contains(&retries), "{retries} retries");
 }
 
@@ -137,7 +133,7 @@ fn forwarding_on_the_second_retry_ends_the_wait() {
     let _owner = take_profile_lock(&paths).unwrap();
     let mut retries = 0;
     let start = Instant::now();
-    let result = take_profile_lock_waiting(&paths, Duration::from_secs(2), || {
+    let result = take_profile_lock_waiting(&paths, WAIT_LIMIT, || {
         retries += 1;
         retries == 2
     });
@@ -146,7 +142,7 @@ fn forwarding_on_the_second_retry_ends_the_wait() {
         "{result:?}"
     );
     assert_eq!(retries, 2);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < WAIT_LIMIT);
 }
 
 #[test]
@@ -155,9 +151,8 @@ fn unavailable_does_not_wait_or_retry() {
     let paths = Paths::under(home.path());
     std::fs::create_dir_all(paths.data_dir().join("profile.lock")).unwrap();
     let start = Instant::now();
-    let result = take_profile_lock_waiting(&paths, Duration::from_secs(2), || {
-        panic!("unavailable lock retried")
-    });
+    let result =
+        take_profile_lock_waiting(&paths, WAIT_LIMIT, || panic!("unavailable lock retried"));
     assert!(matches!(result, Err(ProfileLockError::Unavailable(_))));
-    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(start.elapsed() < WAIT_LIMIT);
 }

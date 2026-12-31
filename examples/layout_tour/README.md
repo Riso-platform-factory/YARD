@@ -547,3 +547,15 @@ With a `keymap.json` in the fresh home's `config/`, the user's keys act on the `
 | Press `escape` | The popup closes and the focus is on Options. |
 | Press `tab` from the last tab | The focus goes through the tabs, then Count, then Options; `enter` or `space` activates the focused one. |
 | Drag tab `c` onto the space around Count or Options | `c` moves to the end of the tabs. |
+
+### Feature 33: tab-focus
+
+Selecting a tab puts the keyboard in its content, on the field used last there. The case has two contact cards with a Name and an Email field, and a plain card without fields. Use a fresh home: `YARD_HOME=/tmp/yard-tabfocus`.
+
+| Command and action | What to look for |
+|---|---|
+| `YARD_HOME=/tmp/yard-tabfocus LAYOUT_TOUR=tab-focus cargo run dev`, click the tab `Contact B`, type | The text goes into Contact B's Name, its first field. `tab-focus{tabs=tabs, tab=b, result=First}`. |
+| Click Contact A, click its Email, type; then `cmd-}` and `cmd-{` (`ctrl-pagedown` and `ctrl-pageup` on Linux and Windows), type again | The text goes on in Contact A's Email, at the caret. `result=Remembered`. |
+| Press the keys until `Plain card` is selected, then once more | The plain card has no field, so the tabs keep the focus (`result=None`) and the key still works. |
+| In Contact A, press `shift-tab` until a tab has the focus ring, then `right` | The next tab is selected and the ring stays on the tabs; `tab` goes into the content. |
+| Click the empty part of the tab bar, type | The text goes to the field used last in the selected tab. |

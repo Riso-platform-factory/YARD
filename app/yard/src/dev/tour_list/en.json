@@ -95,6 +95,7 @@
   "case.layout_tour.empty-split": "Only the background appears; split creation reports zero children.",
   "case.layout_tour.reserved": "Registering yard.badge is refused with ERROR because yard is the shell namespace.",
   "case.layout_tour.tabs": "Tabs a, b and c start on a; selecting a different tab shows its card and logs tab selected.",
+  "case.layout_tour.tab-focus": "Type in Email, switch contacts and return to keep typing in the same field. The plain card leaves focus on the tabs.",
   "case.layout_tour.tabs-in-split": "A sits left of tabs b and c. Resize the divider and select c in the right tabs.",
   "case.layout_tour.empty-tabs": "An empty tab bar appears over the background; tabs creation reports zero tabs.",
   "case.layout_tour.hide-show": "Hide b after changing its count and width; showing it restores the same count and width.",

@@ -384,7 +384,7 @@ fn hiding_a_focused_node_moves_focus_to_its_neighbour_or_container(cx: &mut Test
         assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
-            Some(id("tabs")),
+            Some(id("b")),
             "hiding a tab inside yard.tabs moves focus to the tabs container"
         );
     }
@@ -477,7 +477,7 @@ fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
         draw(window, &mut app);
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
-            Some(id("tabs")),
+            Some(id("b")),
             "removing a tab inside yard.tabs moves focus to the tabs container"
         );
     }

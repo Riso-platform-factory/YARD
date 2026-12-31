@@ -95,6 +95,7 @@
   "case.layout_tour.empty-split": "Chỉ nền xuất hiện; tạo vùng chia báo không có nút con.",
   "case.layout_tour.reserved": "Đăng ký yard.badge bị từ chối với ERROR vì yard là không gian tên của shell.",
   "case.layout_tour.tabs": "Tab a, b, c bắt đầu ở a; chọn tab khác hiện thẻ tương ứng và ghi tab selected.",
+  "case.layout_tour.tab-focus": "Nhập vào ô Email, đổi thẻ liên hệ rồi quay lại để tiếp tục nhập vào ô đó. Với thẻ trống, tiêu điểm vẫn ở thanh thẻ.",
   "case.layout_tour.tabs-in-split": "A ở trái các tab b và c. Đổi vạch chia và chọn c trong nhóm tab phải.",
   "case.layout_tour.empty-tabs": "Thanh tab trống xuất hiện trên nền; tạo tab báo không có tab.",
   "case.layout_tour.hide-show": "Ẩn b sau khi đổi bộ đếm và chiều rộng; hiện lại sẽ giữ bộ đếm và chiều rộng.",

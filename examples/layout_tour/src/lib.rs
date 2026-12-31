@@ -17,6 +17,7 @@
 //! `LAYOUT_TOUR=one cargo run dev`: one card fills a row.
 //! `LAYOUT_TOUR=empty-split cargo run dev`: an empty row.
 //! `LAYOUT_TOUR=tabs cargo run dev`: three cards in tabs.
+//! `LAYOUT_TOUR=tab-focus cargo run dev`: return to the last field used in each tab.
 //! `LAYOUT_TOUR=tabs-in-split cargo run dev`: tabs inside a row.
 //! `LAYOUT_TOUR=empty-tabs cargo run dev`: an empty tab bar.
 //! `LAYOUT_TOUR=hide-show cargo run dev`: hide and show a counted card in a row.
@@ -49,6 +50,7 @@ mod item_slots;
 mod item_tabs;
 mod named_layouts;
 mod tab_actions;
+mod tab_focus;
 #[cfg(test)]
 mod tests;
 
@@ -67,6 +69,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
     }
     let _group = tracing::info_span!("layout-tour", case).entered();
     match case.as_str() {
+        "tab-focus" => tab_focus::init(cx, ext),
         "tab-actions" => tab_actions::init(cx, ext),
         "named-layouts" => named_layouts::init(cx, ext),
         "item-slots" => item_slots::init(cx, ext),
@@ -782,7 +785,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             "unknown LAYOUT_TOUR case {case:?}; known cases: {}{}{}titles, host, card, missing, twice, \
              bad-id, nested, duplicate-id, missing-parent, missing-slot, \
              missing-child, duplicate-slot, row, column, nested-split, one, empty-split, reserved, \
-             tabs, tabs-in-split, empty-tabs, hide-show, hide-tab, hide-root, operations, two-tabs, zoom, zoom-root, user-layer, fixed-sizes, component-sizes, actions, props, required, slot-count, placement-order, contexts",
+             tabs, tab-focus, tabs-in-split, empty-tabs, hide-show, hide-tab, hide-root, operations, two-tabs, zoom, zoom-root, user-layer, fixed-sizes, component-sizes, actions, props, required, slot-count, placement-order, contexts",
             "item-slots, item-tabs, empty-nodes, ",
             "tab-overflow, ",
             "named-layouts, "

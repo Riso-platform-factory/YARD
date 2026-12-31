@@ -1967,8 +1967,15 @@ impl Default for Registry {
             Component {
                 slots: vec![SlotName::parse("children").unwrap()],
                 create: Rc::new(|node, slots, _, cx| {
-                    let tabs = cx.new(|_| TabsView {
+                    let focus = slots.nodes.focus(&node.id).expect("tabs node focus");
+                    let tabs = cx.new(|cx| TabsView {
                         node: node.id.clone(),
+                        focus: focus.handle.clone(),
+                        new_button: cx.focus_handle(),
+                        drawn: None,
+                        passed: false,
+                        // The wrapper precedes even the lowest child index in its group.
+                        content: cx.focus_handle().tab_index(isize::MIN).tab_stop(false),
                         slots,
                         selected: None,
                         history: TabHistory::default(),
@@ -2575,7 +2582,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
                 for tabs in tabs {
                     tabs.update(cx, |tabs, cx| {
                         if tabs.node == parent {
-                            tabs.select(node.clone(), cx);
+                            tabs.select(node.clone(), window, cx);
                         }
                     })
                     .ok(); // The drop may have released the tabs.
@@ -3172,11 +3179,66 @@ impl Render for Split {
     }
 }
 
+#[derive(Debug)]
+enum ContentFocus {
+    Remembered,
+    First,
+    None,
+}
+
+// GPUI exposes Tab order through focus moves. Finish the search synchronously
+// so the next draw sees only the destination, even if Tab wrapped around.
+fn focus_content(
+    content: &FocusHandle,
+    remembered: Option<FocusHandle>,
+    fallback: Option<&FocusHandle>,
+    accept: impl Fn(&Window) -> bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> ContentFocus {
+    if let Some(handle) = remembered.filter(|handle| content.contains(handle, window)) {
+        handle.focus(window, cx);
+        if accept(window) {
+            return ContentFocus::Remembered;
+        }
+    }
+    content.focus(window, cx);
+    let mut first = None;
+    loop {
+        window.focus_next(cx);
+        let Some(handle) = window.focused(cx) else {
+            break;
+        };
+        if handle == *content
+            || !content.contains(&handle, window)
+            || first.as_ref() == Some(&handle)
+        {
+            break;
+        }
+        if accept(window) {
+            return ContentFocus::First;
+        }
+        first.get_or_insert(handle);
+    }
+    if let Some(fallback) = fallback {
+        fallback.focus(window, cx);
+    } else {
+        window.blur(cx);
+    }
+    ContentFocus::None
+}
+
 pub(super) struct TabsView {
     pub(super) node: NodeId,
     slots: Slots,
     pub(super) selected: Option<NodeId>,
     history: TabHistory<NodeId>,
+    focus: FocusHandle,
+    new_button: FocusHandle,
+    content: FocusHandle,
+    // Selection can change more than once between draws.
+    drawn: Option<NodeId>,
+    passed: bool,
     last_shown: Vec<NodeId>,
     /// Keep the original neighbour position until layout confirms the replacement.
     lost: Option<NodeId>,
@@ -3193,7 +3255,96 @@ pub(super) struct TabsView {
     pub(super) pending: Option<String>,
 }
 
+fn in_tab_bar(window: &Window) -> bool {
+    window
+        .context_stack()
+        .iter()
+        .any(|key| key.contains("LayoutTabBar"))
+}
+
 impl TabsView {
+    fn selection_source(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        window
+            .focused(cx)
+            .filter(|handle| self.content.contains(handle, window) || *handle == self.new_button)
+    }
+
+    fn track_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        let changed = self.drawn != self.selected;
+        let focused = window.focused(cx);
+        let in_content = focused
+            .as_ref()
+            .is_some_and(|handle| self.content.contains(handle, window));
+        // GPUI reports focus-out only for active windows. Capture the outgoing
+        // control from the last draw, even if the next draw replaces its tab.
+        if in_content
+            && let Some(id) = &self.drawn
+            && self.history.remembered(id) != focused
+            && let Some(handle) = &focused
+            && !in_tab_bar(window)
+        {
+            let id = id.clone();
+            let handle = handle.downgrade();
+            cx.defer_in(window, move |tabs, _, _| tabs.history.remember(&id, handle));
+        }
+        if !changed && self.focus.is_focused(window) == self.passed {
+            return;
+        }
+        // Layout can discover a replacement only as it draws, for example
+        // when the selected tab has become empty.
+        let source = if changed && self.drawn.is_some() {
+            self.selection_source(window, cx)
+        } else {
+            None
+        };
+        let selected = self.selected.clone();
+        cx.defer_in(window, move |tabs, window, cx| {
+            tabs.drawn = selected;
+            tabs.passed = false;
+            if tabs.drawn != tabs.selected
+                || !tabs.content.is_rendered(window)
+                || has_modal(window, cx)
+            {
+                return;
+            }
+            if source.is_some_and(|handle| handle.is_focused(window)) {
+                tabs.focus.focus(window, cx);
+            }
+            if tabs.focus.is_focused(window)
+                && let Some(id) = &tabs.drawn
+            {
+                tabs.pass_focus(id, window, cx);
+                tabs.passed = tabs.focus.is_focused(window);
+            }
+        });
+    }
+
+    fn pass_focus(&self, id: &NodeId, window: &mut Window, cx: &mut App) {
+        let group = tracing::debug_span!(
+            "tab-focus", tabs = %self.node, tab = %id, result = tracing::field::Empty
+        )
+        .entered();
+        // A nested tabs container owns focus when its selected card has no control.
+        let remembered = self.history.remembered(id).filter(|handle| {
+            !self.slots.nodes.records.borrow().iter().any(|(id, node)| {
+                node.focus
+                    .as_ref()
+                    .is_some_and(|focus| !focus.taken.get() && focus.handle == *handle)
+                    && component_of(self.slots.tree.borrow().current(), id)
+                        .is_none_or(|component| component.as_str() != "yard.tabs")
+            })
+        });
+        let result = focus_content(
+            &self.content,
+            remembered,
+            Some(&self.focus),
+            |window| !in_tab_bar(window),
+            window,
+            cx,
+        );
+        group.record("result", tracing::field::debug(result));
+    }
+
     /// The children that have a tab: shown and not empty.
     fn shown(&self, cx: &App, mode: Emptiness<'_>) -> Vec<NodeId> {
         self.slots
@@ -3261,12 +3412,26 @@ impl TabsView {
         self.last_shown = nodes.to_vec();
     }
 
-    fn select(&mut self, node: NodeId, cx: &mut Context<Self>) {
+    fn select(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = None;
         self.lost = None;
         self.history.activate(&node);
         if self.selected.as_ref() == Some(&node) {
             return;
+        }
+        // Consume the outgoing tab now. A second action can already target the
+        // container, and layout must not reclaim focus from a later choice.
+        let outgoing = self.drawn.take();
+        if let Some(source) = self.selection_source(window, cx)
+            && !has_modal(window, cx)
+        {
+            if self.content.contains(&source, window)
+                && let Some(id) = &outgoing
+                && !in_tab_bar(window)
+            {
+                self.history.remember(id, source.downgrade());
+            }
+            self.focus.focus(window, cx);
         }
         self.selected = Some(node.clone());
         cx.notify();
@@ -3287,6 +3452,7 @@ impl Render for TabsView {
             self.confirm_selection();
         }
         self.last_shown = nodes;
+        self.track_focus(window, cx);
         let nodes = &self.last_shown;
         let selected_index = nodes
             .iter()
@@ -3355,7 +3521,9 @@ impl Render for TabsView {
                 tab.selected(Some(node) == self.selected.as_ref())
                     .on_click(move |window, cx| {
                         let _window_scope = window_context(window, cx);
-                        let _ = entity.update(cx, |tabs, cx| tabs.select(click_node.clone(), cx));
+                        entity
+                            .update(cx, |tabs, cx| tabs.select(click_node.clone(), window, cx))
+                            .ok(); // The click may have outlived the container.
                     })
                     .on_drag(dragged, |dragged, window, cx| {
                         let _window_scope = window_context(window, cx);
@@ -3373,15 +3541,10 @@ impl Render for TabsView {
             .collect();
         let bar_parent = self.node.clone();
         let bar_entity = cx.entity().downgrade();
-        let mouse_focus = window_state(cx)
-            .borrow()
-            .nodes
-            .focus(&self.node)
-            .map(|focus| focus.handle.clone());
         let bar = yard_ui::TabBar::new(SharedString::from(self.node.to_string()))
             .tabs(tabs)
             .track_scroll(&self.scroll)
-            .when_some(mouse_focus, |bar, focus| bar.focus_on_mouse_down(focus))
+            .focus_on_mouse_down(self.focus.clone())
             .on_drop::<DraggedNode>(move |dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 drop_on_tab_bar(cx, &dragged.node, &bar_parent);
@@ -3396,6 +3559,7 @@ impl Render for TabsView {
                     .debug_selector(move || format!("NEW-{selector}"))
                     .child(
                         yard_ui::IconButton::new("new item", yard_ui::IconName::Plus)
+                            .with_focus_handle(self.new_button.clone())
                             .aria_label(label.clone())
                             .icon_size(yard_ui::IconSize::Small)
                             .tooltip(yard_ui::Tooltip::text(label))
@@ -3463,15 +3627,22 @@ impl Render for TabsView {
                 }
             }))
             .child(
-                tab_region(0, div().flex_none().w_full())
-                    .id("tabs-bar-region")
+                div()
+                    .flex_none()
+                    .w_full()
+                    .tab_group()
+                    .key_context("LayoutTabBar")
                     .child(bar),
             )
             .children(
                 selected_index
                     .and_then(|index| nodes.get(index))
                     .and_then(|node| self.slots.nodes.view(node))
-                    .map(|view| tab_region(1, div().flex_1().min_h_0()).child(view)),
+                    .map(|view| {
+                        tab_region(1, div().flex_1().min_h_0())
+                            .track_focus(&self.content)
+                            .child(view)
+                    }),
             )
     }
 }
@@ -4403,22 +4574,25 @@ fn select_adjacent_tab(
         tracing::info!(reason = "no tabs container holds it", "refused");
         return false;
     };
-    let selected = tabs.update(cx, |tabs, cx| {
+    tabs.update(cx, |tabs, cx| {
         // The focused node's view is being updated by this action: every
         // other child's emptiness is read now.
         let nodes = tabs.shown(cx, Emptiness::AskBesides(node));
         tabs.select_shown(&nodes);
         if nodes.is_empty() {
             tracing::info!(reason = "no tabs", "refused");
-            return None;
+            return false;
         }
         if nodes.len() == 1 {
             tracing::info!(reason = "one tab", "refused");
-            return None;
+            return false;
         }
-        let index = nodes
+        let Some(index) = nodes
             .iter()
-            .position(|node| Some(node) == tabs.selected.as_ref())?;
+            .position(|node| Some(node) == tabs.selected.as_ref())
+        else {
+            return false;
+        };
         let adjacent = if next {
             (index + 1) % nodes.len()
         } else {
@@ -4436,24 +4610,13 @@ fn select_adjacent_tab(
                 .is_some_and(|node| has_ancestor(tree, node, tabs.node.as_str()))
         };
         if zoom_inside {
+            // A zoomed descendant is drawn outside its tabs container.
             shell.zoom_out(cx);
+            tabs.focus.focus(window, cx);
         }
-        tabs.select(nodes[adjacent].clone(), cx);
-        Some(tabs.node.clone())
-    });
-    if let Some(node) = selected {
-        let handle = window_state(cx)
-            .borrow()
-            .nodes
-            .focus(&node)
-            .map(|focus| focus.handle.clone());
-        if let Some(handle) = handle {
-            handle.focus(window, cx);
-        }
+        tabs.select(nodes[adjacent].clone(), window, cx);
         true
-    } else {
-        false
-    }
+    })
 }
 
 /// Returns the innermost shown node that contains the keyboard focus.
@@ -5789,7 +5952,7 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                         .cloned()
                 });
             match first_added {
-                Some(copy) => select_new_item(cx, &owner, copy),
+                Some(copy) => select_new_item(window, cx, &owner, copy),
                 None => tracing::debug!(tabs = %owner, "no new item to select"),
             }
         }
@@ -5954,7 +6117,7 @@ fn item_model_notified(model: gpui::EntityId, window: &mut Window, cx: &mut App)
 }
 
 /// Selects `copy` in the item tabs `tabs`, as Zed activates a newly added item.
-fn select_new_item(cx: &mut App, tabs: &NodeId, copy: NodeId) {
+fn select_new_item(window: &mut Window, cx: &mut App, tabs: &NodeId, copy: NodeId) {
     let containers = window_state(cx).borrow().tabs.clone();
     let entity = containers
         .iter()
@@ -5962,7 +6125,7 @@ fn select_new_item(cx: &mut App, tabs: &NodeId, copy: NodeId) {
         .find(|entity| entity.read(cx).node == *tabs);
     if let Some(entity) = entity {
         entity.update(cx, |tabs, cx| {
-            tabs.select(copy, cx);
+            tabs.select(copy, window, cx);
         });
     }
 }
@@ -8584,8 +8747,15 @@ impl Shell {
         {
             return Some(target);
         }
-        let node = node_containing_focus(&target, window, cx)?;
         let state = self.state.borrow();
+        // Emptying or moving a tab can detach its focused control during layout.
+        for tabs in state.tabs.iter().filter_map(WeakEntity::upgrade) {
+            let tabs = tabs.read(cx);
+            if tabs.content == target && tabs.drawn != tabs.selected {
+                return Some(tabs.focus.clone());
+            }
+        }
+        let node = node_containing_focus(&target, window, cx)?;
         let layers = state.tree.borrow();
         let component = component_of(layers.current(), &node)?;
         (!matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")).then_some(target)

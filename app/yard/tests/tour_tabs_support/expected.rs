@@ -224,6 +224,7 @@ pub const EXPECTED: &[Expected] = &[
             "empty-split",
             "reserved",
             "tabs",
+            "tab-focus",
             "tabs-in-split",
             "empty-tabs",
             "hide-show",

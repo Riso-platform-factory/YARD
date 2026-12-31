@@ -422,6 +422,7 @@ static TOURS: &[Tour] = &[
             "empty-split",
             "reserved",
             "tabs",
+            "tab-focus",
             "tabs-in-split",
             "empty-tabs",
             "hide-show",

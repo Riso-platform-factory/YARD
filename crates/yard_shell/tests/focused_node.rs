@@ -193,7 +193,9 @@ fn a_click_on_the_tab_bar_focuses_the_tabs_node(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn moving_the_focused_node_to_an_unselected_tab_leaves_no_node_focused(cx: &mut TestAppContext) {
+fn moving_the_focused_node_to_an_unselected_tab_focuses_the_container_it_left(
+    cx: &mut TestAppContext,
+) {
     cx.update(yard_ui::init);
     let (ext, window) = open_cards_app(cx, |cx, ext| {
         ext.place_root(cx, "root", "yard.row");
@@ -210,7 +212,7 @@ fn moving_the_focused_node_to_an_unselected_tab_leaves_no_node_focused(cx: &mut 
     // `a` keeps its view and stays shown, but `right` keeps `c` selected.
     cx.update(|cx| ext.move_node(cx, "a", "right", "children", usize::MAX));
     draw(window, cx);
-    assert_eq!(focused(&mut visual), None);
+    assert_eq!(focused(&mut visual), Some("left".into()));
 }
 
 #[gpui::test]

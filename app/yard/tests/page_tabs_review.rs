@@ -202,3 +202,71 @@ fn modal_keeps_previous_page_key(cx: &mut TestAppContext) {
 fn modal_keeps_close_page_key(cx: &mut TestAppContext) {
     modal_keeps_key(cx, CLOSE_KEY);
 }
+
+struct TwoFieldsPage([gpui::Entity<yard_ui::TextInput>; 2]);
+#[derive(Default)]
+struct SavedPageFields(Option<[gpui::Entity<yard_ui::TextInput>; 2]>);
+impl gpui::Global for SavedPageFields {}
+
+impl gpui::Render for TwoFieldsPage {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled};
+        yard_ui::v_flex()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .children(self.0.iter().enumerate().map(|(i, input)| {
+                gpui::div()
+                    .w(px(240.))
+                    .debug_selector(move || format!("page-field-{i}"))
+                    .child(input.clone())
+            }))
+    }
+}
+
+// Closing and reopening a page whose view stays alive must restore its last focused field.
+#[gpui::test]
+fn closing_and_reopening_page_restores_its_last_focused_field(cx: &mut TestAppContext) {
+    fn fixture(cx: &mut App, ext: &Extension) {
+        yard_ui::bind_text_input_keys(cx);
+        counted_root(cx, ext);
+        ext.register_page(cx, Page::new("fields").title("Fields"), |window, cx| {
+            let pair = [
+                cx.new(|cx| yard_ui::TextInput::new(window, cx).label("Field 0")),
+                cx.new(|cx| yard_ui::TextInput::new(window, cx).label("Field 1")),
+            ];
+            cx.default_global::<SavedPageFields>().0 = Some(pair.clone());
+            cx.new(|_| TwoFieldsPage(pair)).into()
+        });
+    }
+    let (app, window) = app(cx, fixture);
+    let mut visual = app.visual(cx);
+    open(window, cx, "fields");
+    let pair = cx.read(|cx| {
+        cx.global::<SavedPageFields>()
+            .0
+            .clone()
+            .expect("page fields created")
+    });
+
+    click(&mut visual, "page-field-1");
+    draw(window, cx);
+    visual.simulate_input("1");
+    draw(window, cx);
+    assert_eq!(cx.read(|cx| pair[1].read(cx).text().to_owned()), "1");
+
+    close(window, cx, "fields");
+    open(window, cx, "fields");
+    visual.simulate_input("2");
+    draw(window, cx);
+    assert_eq!(
+        cx.read(|cx| pair[1].read(cx).text().to_owned()),
+        "12",
+        "reopening a closed page must return typing to its second field"
+    );
+    assert_eq!(cx.read(|cx| pair[0].read(cx).text().to_owned()), "");
+}

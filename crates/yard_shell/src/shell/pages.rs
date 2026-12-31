@@ -209,7 +209,6 @@ struct WindowPages {
     selected: Option<String>,
     reveal_selection: bool,
     history: TabHistory<String>,
-    focus: BTreeMap<String, WeakFocusHandle>,
     views: BTreeMap<String, AnyView>,
     claims: BTreeMap<String, PageBars>,
     /// Each page's claim number: a page's items are keyed by it, so a new
@@ -453,7 +452,7 @@ pub(super) fn track_focus(window: &mut Window, cx: &mut App) {
             let pages = window_pages(cx, id);
             if let Some(owner) = pages.focus_owner.take() {
                 if let Some(owner) = owner {
-                    pages.focus.insert(owner, event.blurred);
+                    pages.history.remember(&owner, event.blurred);
                 } else {
                     pages.root_focus = Some(event.blurred);
                 }
@@ -470,10 +469,9 @@ pub(super) fn remembered_body_focus(window: &Window, cx: &App) -> Option<FocusHa
     let body = side_bars::region_focus(cx, id, 3)?;
     let pages = cx.try_global::<PageRegistry>()?.windows.get(&id)?;
     let handle = match top(cx, id) {
-        Some(page) => pages.focus.get(&page)?,
-        None => pages.root_focus.as_ref()?,
-    }
-    .upgrade()?;
+        Some(page) => pages.history.remembered(&page)?,
+        None => pages.root_focus.as_ref()?.upgrade()?,
+    };
     body.contains(&handle, window).then_some(handle)
 }
 
@@ -495,7 +493,7 @@ fn remember_focus(window: &Window, cx: &mut App) {
     let pages = window_pages(cx, id);
     pages.focus_owner = Some(owner.clone());
     if let Some(owner) = owner {
-        pages.focus.insert(owner, focused.downgrade());
+        pages.history.remember(&owner, focused.downgrade());
     } else {
         pages.root_focus = Some(focused.downgrade());
     }
@@ -523,7 +521,7 @@ fn begin_transition(window: &Window, cx: &mut App, window_id: WindowId) {
         && let Some(from) = &from
         && let Some(focused) = remembered
     {
-        pages.focus.insert(from.clone(), focused.downgrade());
+        pages.history.remember(from, focused.downgrade());
     }
     if from.is_none()
         && follows
@@ -583,51 +581,16 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         return;
     }
     if let Some(to) = &to {
-        let remembered = window_pages(cx, window_id)
-            .focus
-            .get(to)
-            .and_then(|handle| handle.upgrade());
+        let remembered = window_pages(cx, window_id).history.remembered(to);
         let container = container(cx, window_id);
-        if let Some(handle) = remembered.filter(|handle| container.contains(handle, window)) {
-            handle.focus(window, cx);
-            remember_focus(window, cx);
-            return;
-        }
-        // The wrapper only starts the search: it never keeps the focus.
-        container.focus(window, cx);
-        window.focus_next(cx);
-        let inside = window
-            .focused(cx)
-            .is_some_and(|focused| focused != container && container.contains(&focused, window));
-        if !inside {
-            window.blur(cx);
-        }
+        let result = focus_content(&container, remembered, None, |_| true, window, cx);
         remember_focus(window, cx);
-        tracing::debug!(inside, "focus moved into the page");
+        tracing::debug!(?result, "focus moved into the page");
         return;
     }
-    let body = side_bars::region_focus(cx, window_id, 3);
-    let handle = root_focus
-        .and_then(|handle| handle.upgrade())
-        .filter(|handle| {
-            body.as_ref()
-                .is_some_and(|body| body.contains(handle, window))
-        });
-    if let Some(handle) = handle {
-        handle.focus(window, cx);
-    } else if let Some(body) = body {
-        body.focus(window, cx);
-        window.focus_next(cx);
-        if !window
-            .focused(cx)
-            .is_some_and(|focus| focus != body && body.contains(&focus, window))
-        {
-            if let Some(fallback) = fallback {
-                fallback.focus(window, cx);
-            } else {
-                window.blur(cx);
-            }
-        }
+    if let Some(body) = side_bars::region_focus(cx, window_id, 3) {
+        let remembered = root_focus.and_then(|handle| handle.upgrade());
+        focus_content(&body, remembered, fallback.as_ref(), |_| true, window, cx);
     } else if let Some(fallback) = fallback {
         fallback.focus(window, cx);
     } else {
@@ -1182,7 +1145,8 @@ fn close(
     };
     let closed = open.remove(at);
     let pages = window_pages(cx, window_id);
-    pages.history.forget(&closed);
+    // The view survives close. Keep its focus, since next only considers open
+    // pages and reopening moves the entry to the end of the history.
     if pages.selected.as_ref() == Some(&closed) {
         let next = pages.history.next(Some(&closed), &pages.stack, &open);
         if next.is_some() {

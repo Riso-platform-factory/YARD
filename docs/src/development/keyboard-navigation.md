@@ -76,6 +76,7 @@ Tab bars and lists are one tab stop each: the arrows move inside them ("roving t
 
 - **`TabBar` (`yard_ui`) and the shell's tabs:** the arrows, `Home`, and `End` move only among the tabs that can be selected (that have a selection callback), skipping the others; a bar with none ignores the arrows, and the focus stays on the selected tab.
   - `Left` and `Right` move between tabs and select them as they move;
+  - a click on a tab, or the next and previous tab keys, put the focus in the content of the layout tab instead ([Focus in tabs](../layout.md#tab-bar-behavior));
   - `Home` and `End` go to the first and last;
   - `Tab` enters the bar on the selected tab.
 - **`List` (`yard_ui`) with focusable rows and an explicit id:** a list without an id keeps its earlier behavior, with no roving and no id scope, so two lists made at the same place never share state. A list without an id inside one with an id is not roved by it either.

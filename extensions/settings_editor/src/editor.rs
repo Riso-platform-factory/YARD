@@ -6,7 +6,7 @@ use gpui::{
 };
 use serde_json::Value;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     fs,
     io::{self, Write},
@@ -42,19 +42,35 @@ pub fn init(cx: &mut App, ext: &Extension) {
     }
     yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
     ext.bind_keys(cx, &[(OPEN_KEY, Box::new(Open), "Shell")]);
+    let page_editors: Rc<RefCell<HashMap<gpui::WindowId, gpui::WeakEntity<SettingsEditor>>>> =
+        Default::default();
     ext.register_page(
         cx,
         yard_shell::Page::new("settings_editor.settings").title_key("settings_editor.title"),
         {
             let ext = ext.clone();
+            let page_editors = page_editors.clone();
             move |window, cx| {
-                cx.new(|cx| {
+                let window_id = window.window_handle().window_id();
+                let view = cx.new(|cx| {
                     let mut editor = SettingsEditor::new(ext.clone(), window, cx);
                     editor.page = true;
                     editor.search.focus_handle(cx).focus(window, cx);
+                    let owner = cx.weak_entity();
+                    let page_editors = page_editors.clone();
+                    cx.on_release(move |_: &mut SettingsEditor, _| {
+                        let mut editors = page_editors.borrow_mut();
+                        if editors.get(&window_id) == Some(&owner) {
+                            editors.remove(&window_id);
+                        }
+                    })
+                    .detach();
                     editor
-                })
-                .into()
+                });
+                page_editors
+                    .borrow_mut()
+                    .insert(window_id, view.downgrade());
+                view.into()
             }
         },
     );
@@ -62,11 +78,16 @@ pub fn init(cx: &mut App, ext: &Extension) {
         let ext = ext.clone();
         move |_, window, cx| {
             ext.open_page(window, cx, "settings_editor.settings");
-            if let Some(editor) = cx
-                .try_global::<RenderedEditors>()
-                .and_then(|editors| editors.0.get(&window.window_handle().window_id()))
-                .and_then(|editor| editor.upgrade())
-            {
+            let window_id = window.window_handle().window_id();
+            let editor = page_editors
+                .borrow()
+                .get(&window_id)
+                .and_then(|editor| editor.upgrade());
+            if let Some(editor) = editor {
+                #[cfg(any(test, feature = "test-support"))]
+                cx.default_global::<TestEditors>()
+                    .0
+                    .insert(window_id, editor.downgrade());
                 editor.read(cx).search.focus_handle(cx).focus(window, cx);
             }
         }
@@ -145,9 +166,71 @@ impl FieldError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct FieldPath {
+    pub(super) section: &'static str,
+    pub(super) field: Rc<str>,
+}
+
+impl FieldPath {
+    pub(super) fn new(section: &'static str, field: impl Into<Rc<str>>) -> Self {
+        Self {
+            section,
+            field: field.into(),
+        }
+    }
+
+    pub(super) fn selector(&self, prefix: &str) -> String {
+        format!("{prefix}:{}.{}", self.section, self.field)
+    }
+
+    pub(super) fn part_base(&self, nested: &[Rc<str>]) -> String {
+        let mut out = format!("{}.{}", self.section, self.field);
+        for segment in nested {
+            out.push('.');
+            out.push_str(segment);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PartKey {
+    pub(super) nested: Vec<Rc<str>>,
+    pub(super) role: PartRole,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum PartRole {
+    Property,
+    Item(usize),
+    MapKey(Rc<str>),
+    MapValue(Rc<str>),
+    NewItem,
+    NewMapKey,
+    NewMapValue,
+}
+
+impl PartRole {
+    pub(super) fn is_new_entry(&self) -> bool {
+        matches!(self, Self::NewItem | Self::NewMapKey | Self::NewMapValue)
+    }
+
+    pub(super) fn selector(&self, path: &FieldPath, nested: &[Rc<str>]) -> String {
+        let base = path.part_base(nested);
+        match self {
+            Self::Property => format!("field:{base}"),
+            Self::Item(index) => format!("item:{base}:{index}"),
+            Self::MapKey(key) => format!("key:{base}:{key}"),
+            Self::MapValue(key) => format!("value:{base}:{key}"),
+            Self::NewItem => format!("draft:{base}"),
+            Self::NewMapKey => format!("new-key:{base}"),
+            Self::NewMapValue => format!("new-value:{base}"),
+        }
+    }
+}
+
 struct FieldInput {
-    section: &'static str,
-    field: Rc<str>,
     input: Entity<TextInput>,
     control: FieldControl,
     published: PublishedInput,
@@ -167,6 +250,61 @@ struct PendingWrites {
     remaining: usize,
 }
 
+#[derive(Default)]
+struct FieldState {
+    value: Option<Value>,
+    input: Option<FieldInput>,
+    error: Option<FieldError>,
+    pending: PendingWrites,
+    drafts: HashMap<Vec<Rc<str>>, Option<Value>>,
+    parts: HashMap<PartKey, structured::StructuredInput>,
+}
+
+impl FieldState {
+    fn discard_draft(&mut self, cx: &mut App) {
+        self.error = None;
+        if let Some(input) = &self.input {
+            input
+                .input
+                .update(cx, |text, cx| text.set_text(&input.published.text, cx));
+        }
+        self.drafts.clear();
+        self.parts.retain(|key, state| {
+            if key.role.is_new_entry() {
+                return false;
+            }
+            state
+                .input
+                .update(cx, |input, cx| input.set_text(&state.published, cx));
+            true
+        });
+    }
+
+    fn sync_parts(&mut self, value: &Value, changed: bool, pending: bool, cx: &mut App) {
+        self.parts.retain(|key, state| {
+            if key.role.is_new_entry() {
+                return pending || !changed;
+            }
+            let Some(text) = structured::part_text(key, value) else {
+                return pending;
+            };
+            let dirty = state.input.read(cx).text() != state.published;
+            if (!pending && changed) || (!dirty && state.published != text) {
+                state
+                    .input
+                    .update(cx, |input, cx| input.set_text(&text, cx));
+                state.published = text;
+            }
+            true
+        });
+    }
+}
+
+enum FocusTarget {
+    Field(FieldPath),
+    SectionNav(&'static str),
+}
+
 /// The settings editor modal opened by [`Open`].
 ///
 /// Element IDs and GPUI debug selectors use the same names.
@@ -177,18 +315,15 @@ struct PendingWrites {
 pub struct SettingsEditor {
     ext: Extension,
     focus: FocusHandle,
-    structured_inputs: HashMap<String, structured::StructuredInput>,
-    drafts: std::collections::HashSet<String>,
-    map_drafts: HashMap<String, Value>,
-    repair_section: Option<String>,
+    fields: HashMap<FieldPath, FieldState>,
+    repair_section: Option<&'static str>,
     confirm_file_reset: bool,
     page: bool,
     search: Entity<TextInput>,
     controls: HashMap<String, FocusHandle>,
     button_handles: HashMap<String, FocusHandle>,
     control_ids: HashMap<String, usize>,
-    pending_focus: Option<String>,
-    announcements: Vec<yard_ui::Toast>,
+    focus_target: Option<FocusTarget>,
     _search_subscription: Subscription,
     section_scroll: ScrollHandle,
     field_scroll: ScrollHandle,
@@ -196,10 +331,6 @@ pub struct SettingsEditor {
     shortcut_capture: Option<shortcuts::Capture>,
     shortcut_error: Option<(String, yard_keymap::ShortcutError)>,
     advanced: HashMap<String, AdvancedState>,
-    field_values: HashMap<String, Value>,
-    inputs: HashMap<Rc<str>, FieldInput>,
-    errors: HashMap<Rc<str>, FieldError>,
-    pending_writes: HashMap<String, PendingWrites>,
     _locale_subscription: Subscription,
     _theme_subscription: Subscription,
     _observe: Vec<Subscription>,
@@ -211,9 +342,12 @@ impl SettingsEditor {
         let _group = tracing::info_span!("settings-editor-open").entered();
         let sections = yard_settings::described_sections(cx);
         let view = cx.weak_entity();
-        let mut observe = yard_settings::observe_described_sections(cx, move |cx| {
-            let _ = view.update(cx, |_, cx| cx.notify());
-        });
+        let mut observe = vec![yard_settings::observe_described_sections(cx, move |cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.sync_described(&yard_settings::described_sections(cx), cx);
+                cx.notify();
+            });
+        })];
         observe.push(
             cx.observe_global::<yard_keymap::KeymapProblems>(|this, cx| {
                 if yard_keymap::keymap_problems(cx).file.is_some() {
@@ -226,9 +360,17 @@ impl SettingsEditor {
             cx.observe_global::<yard_settings::SettingsFileProblem>(|this, cx| {
                 this.confirm_file_reset = false;
                 if yard_settings::file_problem(cx).is_none() {
-                    this.errors.retain(|_, error| {
-                        !matches!(error, FieldError::Write(WriteRefusal::UnreadableFile))
-                    });
+                    let sections = yard_settings::described_sections(cx);
+                    for (path, state) in &mut this.fields {
+                        if matches!(
+                            state.error,
+                            Some(FieldError::Write(WriteRefusal::UnreadableFile))
+                        ) {
+                            state.error = None;
+                            sync_field_a11y(path, state, &sections, cx);
+                        }
+                    }
+                    this.sync_advanced(&Screen::new(this, &sections, cx), cx);
                 }
                 cx.notify();
             }),
@@ -236,18 +378,16 @@ impl SettingsEditor {
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let theme_subscription =
             cx.observe_global::<yard_ui::ThemeListChanged>(|_, cx| cx.notify());
-        let window_id = window.window_handle().window_id();
-        let owner = cx.weak_entity();
-        cx.on_release(move |_: &mut Self, cx| {
-            if cx
-                .try_global::<RenderedEditors>()
-                .and_then(|editors| editors.0.get(&window_id))
-                == Some(&owner)
-            {
-                cx.global_mut::<RenderedEditors>().0.remove(&window_id);
-            }
-        })
-        .detach();
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let window_id = window.window_handle().window_id();
+            let owner = cx.weak_entity();
+            cx.default_global::<TestEditors>()
+                .0
+                .insert(window_id, owner.clone());
+            cx.on_release(move |_: &mut Self, cx| unregister_test_editor(window_id, &owner, cx))
+                .detach();
+        }
         tracing::debug!(sections = sections.len(), "opened");
         let search = cx.new(|cx| {
             let search = t(cx, "settings_editor.search");
@@ -255,20 +395,21 @@ impl SettingsEditor {
                 .label(search.clone())
                 .placeholder(search)
         });
-        let search_subscription = cx.subscribe(&search, |_, _, _, cx| cx.notify());
-        Self {
+        let search_subscription = cx.subscribe(&search, |this, _, _, cx| {
+            let sections = yard_settings::described_sections(cx);
+            this.sync_advanced(&Screen::new(this, &sections, cx), cx);
+            cx.notify();
+        });
+        let mut editor = Self {
             search,
-            structured_inputs: HashMap::new(),
-            drafts: std::collections::HashSet::new(),
-            map_drafts: HashMap::new(),
+            fields: HashMap::new(),
             repair_section: None,
             confirm_file_reset: false,
             page: false,
             controls: HashMap::new(),
             button_handles: HashMap::new(),
             control_ids: HashMap::new(),
-            pending_focus: None,
-            announcements: Vec::new(),
+            focus_target: None,
             _search_subscription: search_subscription,
             ext,
             focus: cx.focus_handle(),
@@ -280,79 +421,74 @@ impl SettingsEditor {
                 .first()
                 .map(SettingsPage::identity),
             advanced: HashMap::new(),
-            field_values: HashMap::new(),
-            inputs: HashMap::new(),
-            errors: HashMap::new(),
-            pending_writes: HashMap::new(),
             _observe: observe,
             _locale_subscription: locale_subscription,
             _theme_subscription: theme_subscription,
-        }
-    }
-
-    fn discard_field_draft(&mut self, section: &str, field: &str, cx: &mut Context<Self>) {
-        let base = format!("{section}.{field}");
-        let belongs = |key: &str| {
-            key == base
-                || key.starts_with(&format!("{base}."))
-                || key.starts_with(&format!("{base}:"))
         };
-        self.errors.retain(|key, _| !belongs(key));
-        if let Some(input) = self.inputs.get(base.as_str()) {
-            input
-                .input
-                .update(cx, |text, cx| text.set_text(&input.published.text, cx));
-        }
-        self.drafts.retain(|key| !belongs(key));
-        self.map_drafts.retain(|key, _| !belongs(key));
-        self.structured_inputs.retain(|key, state| {
-            let Some((kind, path)) = key.split_once(':') else {
-                return true;
-            };
-            if !belongs(path) {
-                return true;
-            }
-            if ["draft", "new-key", "new-value"].contains(&kind) {
-                return false;
-            }
-            state
-                .input
-                .update(cx, |input, cx| input.set_text(&state.published, cx));
-            true
-        });
+        editor.sync_described(&sections, cx);
+        editor
     }
 
-    fn announce_reset(&mut self, section: &'static str, field: &str) {
-        let field = field.to_owned();
-        self.announcements.push(yard_ui::Toast::localized(
-            yard_ui::ToastKind::Info,
-            move |cx| {
-                t_with(
-                    cx,
-                    "settings_editor.announcement.reset",
-                    &[("title", &localized_field_title(section, &field, cx))],
-                )
-            },
-        ));
+    fn sync_described(&mut self, sections: &[DescribedSection], cx: &mut Context<Self>) {
+        for section in sections {
+            if let Some(properties) = section.schema["properties"].as_object() {
+                for (field, schema) in properties {
+                    let path = FieldPath::new(section.key, field.as_str());
+                    sync_field(
+                        &path,
+                        self.fields.entry(path.clone()).or_default(),
+                        section,
+                        schema,
+                        sections,
+                        cx,
+                    );
+                }
+            }
+        }
+        self.sync_advanced(&Screen::new(self, sections, cx), cx);
     }
 
-    fn field_description(
-        &self,
-        key: &str,
-        name: &str,
-        schema: &Value,
-        cx: &App,
-    ) -> Option<SharedString> {
-        let input_key = format!("{key}.{name}");
-        let help = field_help(key, name, schema, cx);
-        let error = self
-            .errors
-            .get(input_key.as_str())
-            .map(|error| error.message(self.inputs.get(input_key.as_str()), cx));
-        match (help, error) {
-            (Some(help), Some(error)) => Some(format!("{help} {error}").into()),
-            (help, error) => help.or(error),
+    fn sync_advanced(&mut self, screen: &Screen<'_>, cx: &App) {
+        for page in screen.shown_pages().filter(|p| p.key == "appearance") {
+            let members = screen.subgroup_members(page, "advanced");
+            if members.is_empty() {
+                continue;
+            }
+            let key = format!("{}.advanced", page.identity());
+            let auto_open = members.iter().any(|(section, name, _)| {
+                !screen.query.is_empty()
+                    || self
+                        .fields
+                        .get(&FieldPath::new(section.key, *name))
+                        .is_some_and(|state| state.error.is_some())
+                    || yard_settings::saved_section(cx, section.key)
+                        .is_some_and(|v| v.get(*name).is_some())
+                    || yard_settings::invalid_fields(cx, section.key)
+                        .iter()
+                        .any(|f| f == *name)
+            });
+            let state = self.advanced.entry(key).or_default();
+            if auto_open && !state.automatic {
+                state.expanded = true;
+                tracing::debug!(page = page.key, expanded = true, "advanced opened");
+            }
+            state.automatic = auto_open;
         }
+    }
+
+    fn sync_error_a11y(&mut self, path: &FieldPath, cx: &mut App) {
+        let sections = yard_settings::described_sections(cx);
+        if let Some(state) = self.fields.get(path) {
+            sync_field_a11y(path, state, &sections, cx);
+        }
+        self.sync_advanced(&Screen::new(self, &sections, cx), cx);
+    }
+
+    fn discard_field_draft(&mut self, path: &FieldPath, cx: &mut Context<Self>) {
+        if let Some(state) = self.fields.get_mut(path) {
+            state.discard_draft(cx);
+        }
+        self.sync_error_a11y(path, cx);
     }
 
     fn refresh_language(&mut self, cx: &mut Context<Self>) {
@@ -361,102 +497,101 @@ impl SettingsEditor {
             input.set_label(search.clone(), cx);
             input.set_placeholder(search, cx);
         });
-        {
-            for input in self.inputs.values() {
-                let title = localized_field_title(input.section, &input.field, cx);
-                input
-                    .input
-                    .update(cx, |input, cx| input.set_label(title, cx));
-            }
+        let sections = yard_settings::described_sections(cx);
+        for (path, state) in &self.fields {
+            sync_field_a11y(path, state, &sections, cx);
         }
         cx.notify();
     }
 
-    fn commit(&mut self, section: &'static str, field: &str, cx: &mut Context<Self>) {
-        let input_key = format!("{section}.{field}");
-        let Some(input) = self.inputs.get(input_key.as_str()) else {
+    fn commit(&mut self, path: &FieldPath, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.fields.get_mut(path) else {
+            return;
+        };
+        let Some(input) = &state.input else {
             return;
         };
         let text = input.input.read(cx).text();
         let clearing = input.control.nullable && text.is_empty() && !input.published.is_null;
-        if text == input.published.text
-            && !clearing
-            && !self.pending_writes.contains_key(&input_key)
-        {
+        if text == input.published.text && !clearing && state.pending.remaining == 0 {
             if matches!(
-                self.errors.get(input_key.as_str()),
+                state.error,
                 Some(FieldError::Write(WriteRefusal::Invalid(_)))
             ) {
-                self.errors.remove(input_key.as_str());
+                state.error = None;
+                self.sync_error_a11y(path, cx);
                 cx.notify();
             }
             return;
         }
-        let span = tracing::info_span!("settings-editor-change", section, field);
+        let span = tracing::info_span!(
+            "settings-editor-change",
+            section = path.section,
+            field = %path.field
+        );
         let _group = span.enter();
         let value = if clearing {
             Ok(None)
         } else {
             match &input.control.kind {
-                FieldKind::Text => Ok(Some(Value::String(text.to_owned()))),
-                kind => parse_number(text, kind).map(Some),
+                kind @ FieldKind::Number { .. } => parse_number(text, kind).map(Some),
+                _ => Ok(Some(Value::String(text.to_owned()))),
             }
         };
         match value {
             Ok(value) => {
-                let task = save(section, field, value, cx);
+                let task = save(path.section, &path.field, value, cx);
                 drop(_group);
-                self.await_write(input_key, task, span, cx, |_, _, _| {});
+                self.await_write(path.clone(), task, span, window, cx, |_, _, _, _| {});
             }
             Err(reason) => {
                 tracing::info!(?reason, "refused");
-                self.show_error(&input_key, FieldError::Number(reason), cx);
+                self.show_error(path, FieldError::Number(reason), window, cx);
             }
         }
     }
 
-    fn show_error(&mut self, field: &str, error: FieldError, cx: &mut Context<Self>) {
+    fn show_error(
+        &mut self,
+        path: &FieldPath,
+        error: FieldError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.fields.entry(path.clone()).or_default();
         if !matches!(error, FieldError::Write(WriteRefusal::Invalid(_)))
-            && let Some(input) = self.inputs.get(field)
+            && let Some(input) = &state.input
         {
             input
                 .input
                 .update(cx, |text, cx| text.set_text(&input.published.text, cx));
         }
-        let announcement = error.clone();
-        let kind = self
-            .inputs
-            .get(field)
-            .map(|input| input.control.kind.clone());
-        self.announcements.push(yard_ui::Toast::localized(
-            yard_ui::ToastKind::Info,
-            move |cx| match &announcement {
-                FieldError::Number(error) => number_error_message(*error, kind.as_ref(), cx),
-                error => error.message(None, cx),
-            },
-        ));
-        self.errors.insert(field.into(), error);
+        let kind = state.input.as_ref().map(|input| input.control.kind.clone());
+        state.error = Some(error.clone());
+        self.ext.show_toast(error_toast(error, kind), window, cx);
+        self.sync_error_a11y(path, cx);
         cx.notify();
     }
 
     fn await_write(
         &mut self,
-        key: String,
+        path: FieldPath,
         task: gpui::Task<WriteOutcome>,
         span: tracing::Span,
+        window: &mut Window,
         cx: &mut Context<Self>,
-        finish: impl FnOnce(&mut Self, WriteOutcome, &mut Context<Self>) + 'static,
+        finish: impl FnOnce(&mut Self, WriteOutcome, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let pending = self.pending_writes.entry(key.clone()).or_default();
+        let pending = &mut self.fields.entry(path.clone()).or_default().pending;
         pending.latest += 1;
         pending.remaining += 1;
         let token = pending.latest;
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             async move {
                 let outcome = task.await;
-                let _ = view.update(cx, |this, cx| {
-                    this.record_outcome(&key, token, outcome, cx);
-                    finish(this, outcome, cx);
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.record_outcome(&path, token, outcome, window, cx);
+                    finish(this, outcome, window, cx);
                 });
             }
             .instrument(span)
@@ -465,24 +600,101 @@ impl SettingsEditor {
         .detach();
     }
 
+    fn is_settings_visible(&self, window: &Window, cx: &App) -> bool {
+        !self.page || yard_shell::page_is_visible(window, cx, "settings_editor.settings")
+    }
+
+    fn resolve_focus(
+        &self,
+        target: &FocusTarget,
+        screen: &Screen<'_>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let section = match target {
+            FocusTarget::Field(path) => path.section,
+            FocusTarget::SectionNav(section) => *section,
+        };
+        let Some(page) = screen.pages.iter().find(|p| p.sections.contains(&section)) else {
+            return;
+        };
+        let handle = match target {
+            FocusTarget::SectionNav(_) => None,
+            FocusTarget::Field(path) => {
+                let mut first = None;
+                let mut found = None;
+                if screen
+                    .shown_pages()
+                    .any(|p| p.identity() == page.identity())
+                {
+                    for (subgroup, members) in screen.shown_subgroups(page) {
+                        let hidden = subgroup == "advanced"
+                            && page.key == "appearance"
+                            && screen.query.is_empty()
+                            && !self
+                                .advanced
+                                .get(&format!("{}.advanced", page.identity()))
+                                .is_some_and(|s| s.expanded);
+                        if hidden {
+                            continue;
+                        }
+                        for (section, name, _) in members {
+                            let candidate = FieldPath::new(section.key, name);
+                            if let Some(handle) = self.controls.get(&candidate.selector("field")) {
+                                first.get_or_insert(handle);
+                                if &candidate == path {
+                                    found = Some(handle);
+                                }
+                            }
+                        }
+                    }
+                }
+                found.or(first)
+            }
+        }
+        .or_else(|| {
+            self.controls
+                .get(&format!("settings-nav:{}", page.identity()))
+        })
+        .cloned();
+        if let Some(focus) = handle {
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+    }
+
     fn reset_field(
         &mut self,
-        section: &'static str,
-        field: &str,
+        path: FieldPath,
         task: gpui::Task<WriteOutcome>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let field = field.to_owned();
+        let target = path.clone();
         self.await_write(
-            format!("{section}.{field}"),
+            path,
             task,
             tracing::Span::none(),
+            window,
             cx,
-            move |this, outcome, cx| {
+            move |this, outcome, window, cx| {
                 if !matches!(outcome, WriteOutcome::Refused(_)) {
-                    this.discard_field_draft(section, &field, cx);
-                    this.announce_reset(section, &field);
-                    this.pending_focus = Some(format!("field:{section}.{field}"));
+                    this.discard_field_draft(&target, cx);
+                    let section = target.section;
+                    let field = target.field.clone();
+                    this.ext.show_toast(
+                        yard_ui::Toast::localized(yard_ui::ToastKind::Info, move |cx| {
+                            t_with(
+                                cx,
+                                "settings_editor.announcement.reset",
+                                &[("title", &localized_field_title(section, &field, cx))],
+                            )
+                        }),
+                        window,
+                        cx,
+                    );
+                    if this.is_settings_visible(window, cx) {
+                        this.focus_target = Some(FocusTarget::Field(target));
+                    }
                 }
             },
         );
@@ -490,108 +702,118 @@ impl SettingsEditor {
 
     fn record_outcome(
         &mut self,
-        field: &str,
+        path: &FieldPath,
         token: usize,
         outcome: WriteOutcome,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self
-            .pending_writes
-            .get_mut(field)
+        let state = self
+            .fields
+            .get_mut(path)
             .expect("write registered before completion");
-        let latest = token == pending.latest;
-        pending.remaining -= 1;
-        if pending.remaining == 0 {
-            self.pending_writes.remove(field);
-        }
+        let latest = token == state.pending.latest;
+        state.pending.remaining -= 1;
+        let has_scalar_input = state.input.is_some();
         // Scalar drafts supersede one another. Structured edits to the same
         // field can target different items, each with its own finish callback.
-        if !latest && self.inputs.contains_key(field) {
+        if !latest && has_scalar_input {
             return;
         }
         if let WriteOutcome::Refused(reason) = outcome {
             tracing::info!(?reason, "refused");
-            self.show_error(field, FieldError::Write(reason), cx);
+            self.show_error(path, FieldError::Write(reason), window, cx);
         } else {
-            self.errors.remove(field);
+            state.error = None;
+            self.sync_error_a11y(path, cx);
             cx.notify();
+        }
+        if self
+            .fields
+            .get(path)
+            .is_some_and(|state| state.pending.remaining == 0)
+        {
+            let sections = yard_settings::described_sections(cx);
+            if let Some(section) = sections.iter().find(|s| s.key == path.section)
+                && let Some(schema) = section.schema["properties"].get(path.field.as_ref())
+            {
+                sync_field(
+                    path,
+                    self.fields.entry(path.clone()).or_default(),
+                    section,
+                    schema,
+                    &sections,
+                    cx,
+                );
+            }
+            self.sync_advanced(&Screen::new(self, &sections, cx), cx);
         }
     }
 
-    fn commit_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some((section, field)) = self.inputs.values().find_map(|input| {
-            input
+    fn commit_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.fields.iter().find_map(|(path, state)| {
+            state
                 .input
-                .focus_handle(cx)
-                .is_focused(window)
-                .then(|| (input.section, input.field.clone()))
+                .as_ref()
+                .is_some_and(|input| input.input.focus_handle(cx).is_focused(window))
+                .then(|| path.clone())
         }) {
-            self.commit(section, &field, cx);
+            self.commit(&path, window, cx);
         }
     }
 
     fn input(
         &mut self,
-        section: &'static str,
-        field: Rc<str>,
+        path: &FieldPath,
         control: FieldControl,
         published: PublishedInput,
+        (description, invalid): (Option<SharedString>, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextInput> {
-        let input_key: Rc<str> = format!("{section}.{field}").into();
-        if let Some(input) = self.inputs.get_mut(input_key.as_ref()) {
-            if input.published != published {
-                input
-                    .input
-                    .update(cx, |input, cx| input.set_text(&published.text, cx));
-                input.published = published;
-                self.errors.remove(input_key.as_ref());
-            }
+        let state = self.fields.entry(path.clone()).or_default();
+        if let Some(input) = &state.input {
             return input.input.clone();
         }
-        let title = localized_field_title(section, &field, cx);
+        let title = localized_field_title(path.section, &path.field, cx);
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx).label(title);
             input.set_text(&published.text, cx);
+            input.set_field_accessibility(description, invalid, cx);
             input
         });
         let focus = input.focus_handle(cx);
         let confirm = cx.subscribe_in(&input, window, {
-            let field = field.clone();
-            let input_key = input_key.clone();
-            move |this, _, event, _, cx| {
+            let path = path.clone();
+            move |this, _, event, window, cx| {
                 if *event == TextInputEvent::Confirmed {
-                    this.commit(section, &field, cx);
+                    this.commit(&path, window, cx);
                 } else if *event == TextInputEvent::Changed
-                    && let Some(input) = this.inputs.get(input_key.as_ref())
+                    && let Some(state) = this.fields.get_mut(&path)
+                    && let Some(input) = &state.input
                     && input.input.read(cx).text() == input.published.text
                     && matches!(
-                        this.errors.get(input_key.as_ref()),
+                        state.error,
                         Some(FieldError::Write(WriteRefusal::Invalid(_)))
                     )
                 {
-                    this.errors.remove(input_key.as_ref());
+                    state.error = None;
+                    this.sync_error_a11y(&path, cx);
                     cx.notify();
                 }
             }
         });
         let blur = cx.on_blur(&focus, window, {
-            let field = field.clone();
-            move |this, _, cx| this.commit(section, &field, cx)
+            let path = path.clone();
+            move |this, window, cx| this.commit(&path, window, cx)
         });
-        self.inputs.insert(
-            input_key,
-            FieldInput {
-                section,
-                field,
-                input: input.clone(),
-                control,
-                published,
-                _confirm: confirm,
-                _blur: blur,
-            },
-        );
+        self.fields.entry(path.clone()).or_default().input = Some(FieldInput {
+            input: input.clone(),
+            control,
+            published,
+            _confirm: confirm,
+            _blur: blur,
+        });
         input
     }
 
@@ -606,11 +828,10 @@ impl SettingsEditor {
     ) -> AnyElement {
         let (index, name) = field;
         let key = section.key;
-        let input_key = format!("{key}.{name}");
+        let path = FieldPath::new(key, name);
         let title = localized_field_title(key, name, cx);
-        let field: Rc<str> = name.into();
-        let id = format!("field:{key}.{name}");
-        let row_id = format!("field-row:{key}.{name}");
+        let id = path.selector("field");
+        let row_id = path.selector("field-row");
         let (focus, anchor) = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
         let value = section.value.get(name).unwrap_or(&schema["default"]);
         if yard_settings::is_managed(cx, key, name) {
@@ -669,18 +890,27 @@ impl SettingsEditor {
             });
         let view = cx.weak_entity();
         let change = {
-            let field = field.clone();
-            move |value, cx: &mut App| {
-                let span =
-                    tracing::info_span!("settings-editor-change", section = key, field = %field);
-                let task = span.in_scope(|| save(key, &field, value, cx));
+            let path = path.clone();
+            move |value, window: &mut Window, cx: &mut App| {
+                let span = tracing::info_span!(
+                    "settings-editor-change",
+                    section = path.section,
+                    field = %path.field
+                );
+                let task = span.in_scope(|| save(path.section, &path.field, value, cx));
                 let _ = view.update(cx, |this, cx| {
-                    this.await_write(format!("{key}.{field}"), task, span, cx, |_, _, _| {});
+                    this.await_write(path.clone(), task, span, window, cx, |_, _, _, _| {});
                 });
             }
         };
-        let control_description = self.field_description(key, name, schema, cx);
-        let invalid = self.errors.contains_key(input_key.as_str());
+        let error = self.fields.get(&path).and_then(|state| {
+            state
+                .error
+                .as_ref()
+                .map(|error| error.message(state.input.as_ref(), cx))
+        });
+        let control_description = join_description(field_help(key, name, schema, cx), error);
+        let invalid = self.fields.get(&path).is_some_and(|s| s.error.is_some());
         let control_focus = self
             .button_handles
             .entry(id.clone())
@@ -709,13 +939,14 @@ impl SettingsEditor {
                 )
                 .with_focus_handle(control_focus.clone())
                 .field_accessibility(control_description.clone(), invalid)
-                .on_select(move |index, _, cx| {
+                .on_select(move |index, window, cx| {
                     change(
                         Some(match index {
                             0 => Value::Bool(true),
                             1 => Value::Bool(false),
                             _ => Value::Null,
                         }),
+                        window,
                         cx,
                     )
                 })
@@ -727,7 +958,7 @@ impl SettingsEditor {
                     .field_accessibility(control_description.clone(), invalid)
                     .on_toggle({
                         let change = change.clone();
-                        move |on, _, cx| change(Some(Value::Bool(on)), cx)
+                        move |on, window, cx| change(Some(Value::Bool(on)), window, cx)
                     })
                     .into_any_element()
             }
@@ -752,14 +983,14 @@ impl SettingsEditor {
                     .dismiss_on_theme_list_change(preserve_selection)
                     .on_select({
                         let change = change.clone();
-                        move |index, _, cx| {
+                        move |index, window, cx| {
                             if preserve_selection && selected == Some(index) {
                                 return;
                             }
                             if let Some(option) = options.get(index) {
-                                change(Some(Value::String(option.clone())), cx);
+                                change(Some(Value::String(option.clone())), window, cx);
                             } else if nullable && index == options.len() {
-                                change(None, cx);
+                                change(None, window, cx);
                             }
                         }
                     })
@@ -777,24 +1008,16 @@ impl SettingsEditor {
             )
             .into_any_element(),
             FieldKind::Text | FieldKind::Number { .. } => {
-                let published = if let Some(text) = value.as_str() {
-                    display_text(text, schema)
-                } else if value.is_number() {
-                    value.to_string()
-                } else {
-                    String::new()
-                };
                 let input = self.input(
-                    key,
-                    field.clone(),
+                    &path,
                     FieldControl { kind, nullable },
-                    PublishedInput {
-                        text: published,
-                        is_null: value.is_null(),
-                    },
+                    published_input(value, schema),
+                    (control_description.clone(), invalid),
                     window,
                     cx,
                 );
+                self.controls
+                    .insert(path.selector("field"), input.focus_handle(cx));
                 div()
                     .id(id.clone())
                     .debug_selector(|| id)
@@ -808,7 +1031,7 @@ impl SettingsEditor {
             FieldKind::FileOnly => {
                 if fields::supported_value(&section.schema, schema, value) {
                     self.controls.remove(&id);
-                    self.render_structured(key, name, schema, value, window, cx)
+                    self.render_structured_at(&path, schema, value, &[], window, cx)
                 } else {
                     let ext = self.ext.clone();
                     let view = cx.weak_entity();
@@ -817,7 +1040,7 @@ impl SettingsEditor {
                         .gap_1()
                         .child(
                             Label::new(t(cx, "settings_editor.unsupported_shape"))
-                                .id(format!("unsupported:{key}.{name}")),
+                                .id(path.selector("unsupported")),
                         )
                         .child(
                             Button::new(id, t(cx, "settings_editor.edit_file"))
@@ -828,7 +1051,7 @@ impl SettingsEditor {
                                     &[("title", &title)],
                                 ))
                                 .on_click({
-                                    let field = field.clone();
+                                    let path = path.clone();
                                     move |_, cx| {
                                         let opened =
                                             yard_settings::settings_path(cx).is_some_and(|path| {
@@ -836,15 +1059,10 @@ impl SettingsEditor {
                                                     && ext.open_path(&path, cx).is_ok()
                                             });
                                         let _ = view.update(cx, |this, cx| {
-                                            if opened {
-                                                this.errors
-                                                    .remove(format!("{key}.{field}").as_str());
-                                            } else {
-                                                this.errors.insert(
-                                                    format!("{key}.{field}").into(),
-                                                    FieldError::OpenFile,
-                                                );
-                                            }
+                                            let state =
+                                                this.fields.entry(path.clone()).or_default();
+                                            state.error = (!opened).then_some(FieldError::OpenFile);
+                                            this.sync_error_a11y(&path, cx);
                                             cx.notify();
                                         });
                                     }
@@ -854,20 +1072,8 @@ impl SettingsEditor {
                 }
             }
         };
-        let description = control_description;
-        if let Some(input) = self.inputs.get(input_key.as_str()) {
-            input.input.update(cx, |input, cx| {
-                input.set_field_accessibility(
-                    description.clone(),
-                    self.errors.contains_key(input_key.as_str()),
-                    cx,
-                )
-            });
-            self.controls
-                .insert(format!("field:{key}.{name}"), input.input.focus_handle(cx));
-        }
         let reset = modified.then(|| {
-            let id = format!("reset:{key}.{name}");
+            let id = path.selector("reset");
             div().debug_selector(|| id.clone()).child(
                 Button::new(id, t(cx, "settings_editor.reset"))
                     .aria_label(t_with(
@@ -877,11 +1083,11 @@ impl SettingsEditor {
                     ))
                     .on_click({
                         let view = cx.weak_entity();
-                        let field = field.clone();
-                        move |_, cx| {
-                            let task = save(key, &field, None, cx);
+                        let path = path.clone();
+                        move |window, cx| {
+                            let task = save(path.section, &path.field, None, cx);
                             let _ = view.update(cx, |this, cx| {
-                                this.reset_field(key, &field, task, cx);
+                                this.reset_field(path.clone(), task, window, cx);
                             });
                         }
                     }),
@@ -938,12 +1144,28 @@ impl SettingsEditor {
             .w_full()
             .gap_1()
             .child(content)
-            .children(self.errors.get(input_key.as_str()).map(|error| {
-                Label::new(error.message(self.inputs.get(input_key.as_str()), cx))
-                    .id(format!("error:{key}.{name}"))
-                    .color(TextColor::Error)
+            .children(self.fields.get(&path).and_then(|state| {
+                state.error.as_ref().map(|error| {
+                    Label::new(error.message(state.input.as_ref(), cx))
+                        .id(path.selector("error"))
+                        .color(TextColor::Error)
+                })
             }));
         yard_ui::production_a11y_element(row, |_, _, _, _| Vec::new()).into_any_element()
+    }
+}
+
+fn published_input(value: &Value, schema: &Value) -> PublishedInput {
+    let text = if let Some(text) = value.as_str() {
+        display_text(text, schema)
+    } else if value.is_number() {
+        value.to_string()
+    } else {
+        String::new()
+    };
+    PublishedInput {
+        text,
+        is_null: value.is_null(),
     }
 }
 
@@ -987,7 +1209,7 @@ fn language_dropdown(
     id: String,
     title: SharedString,
     configured: Option<&str>,
-    change: impl Fn(Option<Value>, &mut App) + 'static,
+    change: impl Fn(Option<Value>, &mut Window, &mut App) + 'static,
     focus: FocusHandle,
     description: Option<SharedString>,
     invalid: bool,
@@ -1044,9 +1266,9 @@ fn language_dropdown(
                     Dropdown::new(id, title, labels, Some(selected))
                         .with_focus_handle(focus)
                         .field_accessibility(description, invalid)
-                        .on_select(move |index, _, cx| {
+                        .on_select(move |index, window, cx| {
                             if index == 0 {
-                                change(None, cx);
+                                change(None, window, cx);
                             } else if let Some(language) = languages.get(index - 1) {
                                 let current =
                                     &yard_settings::get::<yard_i18n::LanguageSettings>(cx).locale;
@@ -1054,7 +1276,11 @@ fn language_dropdown(
                                     .as_deref()
                                     .is_some_and(|tag| language.tag.eq_ignore_ascii_case(tag))
                                 {
-                                    change(Some(Value::String(language.tag.to_string())), cx);
+                                    change(
+                                        Some(Value::String(language.tag.to_string())),
+                                        window,
+                                        cx,
+                                    );
                                 }
                             }
                         }),
@@ -1220,14 +1446,10 @@ impl ModalView for SettingsEditor {
         // stays open. Closing it before the deferred hook runs skips this cleanup;
         // window-close cleanup must not rely on it. Registry cleanup also runs
         // when the editor is released.
-        let window_id = window.window_handle().window_id();
-        if cx
-            .try_global::<RenderedEditors>()
-            .and_then(|editors| editors.0.get(&window_id))
-            == Some(&cx.weak_entity())
-        {
-            cx.global_mut::<RenderedEditors>().0.remove(&window_id);
-        }
+        #[cfg(any(test, feature = "test-support"))]
+        unregister_test_editor(window.window_handle().window_id(), &cx.weak_entity(), cx);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = (window, cx);
     }
 }
 
@@ -1348,47 +1570,29 @@ fn settings_heading(title: SharedString, window: &mut Window, cx: &mut App) -> A
     yard_ui::production_a11y_element(heading, |_, _, _, _| Vec::new()).into_any_element()
 }
 
-impl Render for SettingsEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.controls.clear();
-        for announcement in std::mem::take(&mut self.announcements) {
-            self.ext.show_toast(announcement, window, cx);
-        }
-        self.controls
-            .insert("settings-search".into(), self.search.focus_handle(cx));
-        let owner = cx.weak_entity();
-        cx.default_global::<RenderedEditors>()
-            .0
-            .insert(window.window_handle().window_id(), owner);
-        let size = window.viewport_size();
-        let compact = size.width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
-        let query = fold_search(self.search.read(cx).text());
-        let sections = yard_settings::described_sections(cx);
-        for section in &sections {
-            if let Some(properties) = section.schema["properties"].as_object() {
-                for (field, schema) in properties {
-                    let value = section.value.get(field).unwrap_or(&schema["default"]);
-                    let key = format!("{}.{}", section.key, field);
-                    if self
-                        .field_values
-                        .get(&key)
-                        .is_some_and(|previous| previous != value)
-                    {
-                        self.discard_field_draft(section.key, field, cx);
-                    }
-                    self.field_values.insert(key, value.clone());
-                }
-            }
-        }
-        let pages = settings_pages(&sections, cx);
-        if !pages
-            .iter()
-            .any(|p| Some(p.identity().as_str()) == self.selected.as_deref())
-        {
-            self.selected = pages.first().map(SettingsPage::identity);
-        }
-        let shortcuts_open = self.selected.as_deref() == Some("shortcuts");
-        let search_settings = !shortcuts_open && !query.is_empty();
+type ScreenField<'a> = (&'a DescribedSection, &'a str, &'a Value);
+
+struct Screen<'a> {
+    sections: &'a [DescribedSection],
+    pages: Vec<SettingsPage>,
+    query: String,
+    selected: Option<usize>,
+    shortcuts_open: bool,
+    searching: bool,
+    matched: std::collections::HashSet<(&'static str, &'a str)>,
+}
+
+impl<'a> Screen<'a> {
+    fn new(editor: &SettingsEditor, sections: &'a [DescribedSection], cx: &App) -> Self {
+        let pages = settings_pages(sections, cx);
+        let query = fold_search(editor.search.read(cx).text());
+        let selected = editor
+            .selected
+            .as_deref()
+            .and_then(|id| pages.iter().position(|page| page.identity() == id))
+            .or_else(|| (!pages.is_empty()).then_some(0));
+        let shortcuts_open = selected.is_some_and(|i| pages[i].identity() == "shortcuts");
+        let searching = !shortcuts_open && !query.is_empty();
         let mut matched = std::collections::HashSet::new();
         for section in sections.iter().filter(|_| !shortcuts_open) {
             if let Some(properties) = section.schema["properties"].as_object() {
@@ -1408,262 +1612,115 @@ impl Render for SettingsEditor {
                 }
             }
         }
-        tracing::trace!(count = matched.len(), "settings-search-matches");
-        let matches = |section: &DescribedSection, name: &str, _: &Value, _: &App| {
-            matched.contains(&(section.key, name))
-        };
-        let mut fields = Vec::new();
-        fields.extend(self.file_repair_controls(window, cx));
-        let mut result_count = 0;
-        let mut row_index = 0;
-        for page in &pages {
-            if !search_settings && Some(page.identity().as_str()) != self.selected.as_deref() {
-                continue;
-            }
-            if search_settings
-                && !sections
-                    .iter()
-                    .filter(|section| page.sections.contains(&section.key))
-                    .any(|section| {
-                        section.schema["properties"]
-                            .as_object()
-                            .is_some_and(|properties| {
-                                properties
-                                    .iter()
-                                    .any(|(name, schema)| matches(section, name, schema, cx))
-                            })
+        Self {
+            sections,
+            pages,
+            query,
+            selected,
+            shortcuts_open,
+            searching,
+            matched,
+        }
+    }
+
+    fn selected_page(&self) -> Option<&SettingsPage> {
+        self.selected.map(|i| &self.pages[i])
+    }
+
+    fn page_has_match(&self, page: &SettingsPage) -> bool {
+        self.sections
+            .iter()
+            .filter(|section| page.sections.contains(&section.key))
+            .any(|section| {
+                section.schema["properties"]
+                    .as_object()
+                    .is_some_and(|props| {
+                        props
+                            .keys()
+                            .any(|name| self.matched.contains(&(section.key, name.as_str())))
                     })
-            {
-                continue;
-            }
-            let title = page_title(page, &sections, cx);
-            if !search_settings {
-                fields.push(
-                    div()
-                        .debug_selector(|| "settings-breadcrumb".into())
-                        .child(
-                            Label::caption(t_with(
-                                cx,
-                                "settings_editor.breadcrumb",
-                                &[("page", &title)],
-                            ))
-                            .id("settings-breadcrumb-label"),
-                        )
-                        .into_any_element(),
-                );
-                fields.push(
-                    div()
-                        .debug_selector(|| "settings-page-title".into())
-                        .child(
-                            yard_ui::Headline::new(title.clone())
-                                .id(format!("page-title:{}", page.key)),
-                        )
-                        .into_any_element(),
-                );
-                let description = if page.group == "app" {
-                    sections
-                        .iter()
-                        .find(|s| s.key == page.key)
-                        .and_then(|s| s.schema["description"].as_str())
-                        .map(SharedString::from)
-                } else {
-                    Some(t(
-                        cx,
-                        &format!("settings_editor.page.{}.description", page.key),
-                    ))
-                };
-                if let Some(description) = description {
-                    fields.push(
-                        div()
-                            .debug_selector(|| "settings-page-description".into())
-                            .child(Label::caption(description).id("settings-description-label"))
-                            .into_any_element(),
-                    );
-                }
-            }
-            if shortcuts_open {
-                result_count = self.render_shortcuts(&query, &mut fields, window, cx);
-                break;
-            }
-            for section in sections.iter().filter(|s| page.sections.contains(&s.key)) {
-                fields.extend(self.repair_controls(section, window, cx));
-            }
-            let subgroups: Vec<&str> = if page.group == "app" {
-                vec![page.key]
+            })
+    }
+
+    fn shown_pages(&self) -> impl Iterator<Item = &SettingsPage> {
+        self.pages.iter().filter(move |page| {
+            if self.searching {
+                self.page_has_match(page)
             } else {
-                match page.key {
-                    "general" => vec!["language", "updates"],
-                    "appearance" => vec!["theme", "font", "advanced"],
-                    "accessibility" => vec!["accessibility"],
-                    "network" => vec!["proxy"],
-                    "extensions" => vec!["extensions"],
-                    key => vec![key],
-                }
-            };
-            for subgroup in subgroups {
-                let mut members = Vec::new();
-                for section in sections.iter().filter(|s| page.sections.contains(&s.key)) {
-                    if let Some(properties) = section.schema["properties"].as_object() {
-                        for (index, (name, schema)) in properties.iter().enumerate() {
-                            if (page.group == "app" || subgroup_for(section.key, name) == subgroup)
-                                && matches(section, name, schema, cx)
-                            {
-                                members.push((section, index, name, schema));
-                            }
-                        }
+                self.selected_page()
+                    .is_some_and(|selected| selected.identity() == page.identity())
+            }
+        })
+    }
+
+    fn subgroup_members(&self, page: &SettingsPage, subgroup: &str) -> Vec<ScreenField<'a>> {
+        let mut members = Vec::new();
+        for section in self
+            .sections
+            .iter()
+            .filter(|s| page.sections.contains(&s.key))
+        {
+            if let Some(properties) = section.schema["properties"].as_object() {
+                for (name, schema) in properties {
+                    if (page.group == "app" || subgroup_for(section.key, name) == subgroup)
+                        && self.matched.contains(&(section.key, name.as_str()))
+                    {
+                        members.push((section, name.as_str(), schema));
                     }
                 }
-                if members.is_empty() {
-                    continue;
-                }
-                if page.key == "network" && subgroup == "proxy" {
-                    members.sort_by_key(|(_, _, name, _)| name.as_str() != "proxy");
-                } else if page.key == "appearance" && subgroup == "theme" {
-                    members.sort_by_key(|(_, _, name, _)| {
-                        ["mode", "light", "dark", "product_icon_theme"]
-                            .iter()
-                            .position(|field| field == name)
-                            .unwrap_or(usize::MAX)
-                    });
-                }
-                result_count += members.len();
-                let key = format!("{}.{}", page.identity(), subgroup);
-                let heading = if page.group == "app" {
-                    title.clone()
-                } else {
-                    t(cx, &format!("settings_editor.subgroup.{key}"))
-                };
-                let heading = if query.is_empty() {
-                    heading
-                } else {
-                    format!("{title} › {heading}").into()
-                };
-                let advanced = subgroup == "advanced" && page.key == "appearance";
-                let auto_open = advanced
-                    && members.iter().any(|(section, _, name, _)| {
-                        !query.is_empty()
-                            || self
-                                .errors
-                                .contains_key(format!("{}.{}", section.key, name).as_str())
-                            || yard_settings::saved_section(cx, section.key)
-                                .is_some_and(|v| v.get(*name).is_some())
-                            || yard_settings::invalid_fields(cx, section.key)
-                                .iter()
-                                .any(|f| f == *name)
-                    });
-                let state = self.advanced.entry(key.clone()).or_default();
-                if auto_open && !state.automatic {
-                    state.expanded = true;
-                    tracing::debug!(page = page.key, expanded = true, "advanced opened");
-                }
-                state.automatic = auto_open;
-                let expanded = state.expanded;
-                let mut rows = Vec::new();
-                if advanced {
-                    let id = format!("settings-advanced:{key}");
-                    let focus = self
-                        .button_handles
-                        .entry(id.clone())
-                        .or_insert_with(|| cx.focus_handle())
-                        .clone();
-                    self.controls.insert(id.clone(), focus.clone());
-                    let anchor = control_anchor(&id, &focus, &self.field_scroll, window, cx, false);
-                    let view = cx.weak_entity();
-                    let toggle_key = key.clone();
-                    let page_key = page.key;
-                    rows.push(
-                        div()
-                            .relative()
-                            .self_start()
-                            .p(yard_ui::Space::S8.rems(cx))
-                            .debug_selector(|| id.clone())
-                            .child(anchor)
-                            .child(
-                                // TODO(atspi-expanded): Linux AT-SPI reports no expanded state for the Advanced button. Unblocked by an AccessKit release that maps expanded to AT-SPI, reached through a GPUI update.
-                                // https://github.com/Riso-platform-factory/YARD/issues/85
-                                Button::new(id, t(cx, "settings_editor.advanced"))
-                                    .with_focus_handle(focus)
-                                    .aria_expanded(expanded)
-                                    .end_icon(if expanded {
-                                        yard_ui::IconName::ChevronDown
-                                    } else {
-                                        yard_ui::IconName::ChevronRight
-                                    })
-                                    .on_click(move |_, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            let expanded = !expanded;
-                                            this.advanced
-                                                .entry(toggle_key.clone())
-                                                .or_default()
-                                                .expanded = expanded;
-                                            tracing::debug!(
-                                                page = page_key,
-                                                expanded,
-                                                "advanced toggled"
-                                            );
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                if !advanced || expanded {
-                    for (section, _index, name, schema) in members {
-                        if !rows.is_empty() {
-                            rows.push(
-                                div()
-                                    .h(gpui::px(1.))
-                                    .w_full()
-                                    .bg(yard_ui::color("border_variant", cx).unwrap())
-                                    .into_any_element(),
-                            );
-                        }
-                        let row = self.render_field(
-                            section,
-                            (row_index, name),
-                            schema,
-                            compact,
-                            window,
-                            cx,
-                        );
-                        row_index += 1;
-                        // The outer row includes the managed treatment as well as editable controls.
-                        rows.push(
-                            div()
-                                .debug_selector(|| format!("settings-row:{}.{}", section.key, name))
-                                .w_full()
-                                .p(yard_ui::Space::S8.rems(cx))
-                                .child(row)
-                                .into_any_element(),
-                        );
-                    }
-                }
-                let card_id = format!("settings-card:{key}");
-                let card = yard_ui::raised_frame(v_flex(), cx)
-                    .id(card_id.clone())
-                    .debug_selector(|| card_id)
-                    .w_full()
-                    .children(rows);
-                let group_id = format!("settings-subgroup:{key}");
-                let group = v_flex()
-                    .id(group_id.clone())
-                    .debug_selector(|| group_id)
-                    .role(Role::Group)
-                    .aria_label(heading.clone())
-                    .w_full()
-                    .gap(yard_ui::Space::S8.rems(cx))
-                    .child(settings_heading(heading, window, cx))
-                    .child(card);
-                fields.push(
-                    yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new())
-                        .into_any_element(),
-                );
             }
         }
+        if page.key == "network" && subgroup == "proxy" {
+            members.sort_by_key(|(_, name, _)| *name != "proxy");
+        } else if page.key == "appearance" && subgroup == "theme" {
+            members.sort_by_key(|(_, name, _)| {
+                ["mode", "light", "dark", "product_icon_theme"]
+                    .iter()
+                    .position(|field| field == name)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        members
+    }
+
+    fn shown_subgroups<'b>(&self, page: &'b SettingsPage) -> Vec<(&'b str, Vec<ScreenField<'a>>)> {
+        let subgroups: &[&str] = if page.group == "app" {
+            std::slice::from_ref(&page.key)
+        } else {
+            match page.key {
+                "general" => &["language", "updates"],
+                "appearance" => &["theme", "font", "advanced"],
+                "accessibility" => &["accessibility"],
+                "network" => &["proxy"],
+                "extensions" => &["extensions"],
+                _ => std::slice::from_ref(&page.key),
+            }
+        };
+        subgroups
+            .iter()
+            .copied()
+            .filter_map(|subgroup| {
+                let members = self.subgroup_members(page, subgroup);
+                (!members.is_empty()).then_some((subgroup, members))
+            })
+            .collect()
+    }
+}
+
+impl SettingsEditor {
+    fn render_sidebar(
+        &self,
+        screen: &Screen<'_>,
+        (compact, height): (bool, gpui::Pixels),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<(String, FocusHandle)>) {
+        let selected_id = screen.selected_page().map(SettingsPage::identity);
         let mut groups = Vec::new();
+        let mut nav_handles = Vec::new();
         for group in ["preferences", "system", "app"] {
-            let group_pages: Vec<_> = pages
+            let group_pages: Vec<_> = screen
+                .pages
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| p.group == group)
@@ -1681,22 +1738,19 @@ impl Render for SettingsEditor {
             let mut rows = Vec::new();
             for (index, page) in group_pages {
                 let key = page.key;
-                let title = page_title(page, &sections, cx);
+                let title = page_title(page, screen.sections, cx);
                 let id = format!("settings-nav:{}", page.identity());
                 let (focus, anchor) = scroll_focus(&id, index, &self.section_scroll, window, cx);
-                self.controls.insert(id.clone(), focus.clone());
+                nav_handles.push((id.clone(), focus.clone()));
                 let identity = page.identity();
-                let selected = Some(identity.as_str()) == self.selected.as_deref();
-                let dimmed = search_settings
-                    && !page.sections.is_empty()
-                    && !sections
-                        .iter()
-                        .filter(|s| page.sections.contains(&s.key))
-                        .any(|s| {
-                            s.schema["properties"].as_object().is_some_and(|props| {
-                                props.iter().any(|(n, v)| matches(s, n, v, cx))
-                            })
-                        });
+                let selected = Some(identity.as_str()) == selected_id.as_deref();
+                let dimmed =
+                    screen.searching && !page.sections.is_empty() && !screen.page_has_match(page);
+                let color = if dimmed {
+                    TextColor::Disabled
+                } else {
+                    TextColor::Default
+                };
                 let view = cx.weak_entity();
                 let row = ListItem::new(id.clone())
                     .track_focus(&focus)
@@ -1707,17 +1761,9 @@ impl Render for SettingsEditor {
                     .child(
                         h_flex()
                             .gap(yard_ui::Space::S8.rems(cx))
-                            .child(yard_ui::Icon::new(page.icon).color(if dimmed {
-                                TextColor::Disabled
-                            } else {
-                                TextColor::Default
-                            }))
+                            .child(yard_ui::Icon::new(page.icon).color(color))
                             .when(!compact, |row| {
-                                row.child(Label::new(title.clone()).color(if dimmed {
-                                    TextColor::Disabled
-                                } else {
-                                    TextColor::Default
-                                }))
+                                row.child(Label::new(title.clone()).color(color))
                             }),
                     )
                     .on_click(move |window, cx| {
@@ -1733,6 +1779,8 @@ impl Render for SettingsEditor {
                                 this.shortcut_error = None;
                                 this.field_scroll.set_offset(gpui::Point::default());
                                 this.selected = Some(identity.clone());
+                                let sections = yard_settings::described_sections(cx);
+                                this.sync_advanced(&Screen::new(this, &sections, cx), cx);
                             }
                             cx.notify();
                         });
@@ -1766,62 +1814,280 @@ impl Render for SettingsEditor {
                 yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new()).into_any_element(),
             );
         }
-        if let Some(mut selector) = self.pending_focus.take() {
-            let section = selector.strip_prefix("repair-page:").or_else(|| {
-                selector
-                    .strip_prefix("field:")
-                    .and_then(|field| field.split('.').next())
-            });
-            let page = section
-                .and_then(|section| pages.iter().find(|page| page.sections.contains(&section)));
-            let fallback = page
-                .map(|page| format!("settings-nav:{}", page.identity()))
-                .or_else(|| {
-                    if section.is_none() {
-                        self.selected
-                            .as_ref()
-                            .map(|key| format!("settings-nav:{key}"))
-                    } else {
-                        None
-                    }
-                });
-            if selector.starts_with("repair-page:")
-                && let Some(target) = &fallback
-            {
-                selector = target.clone();
-            }
-            if let Some(focus) = self
-                .controls
-                .get(&selector)
-                .or_else(|| {
-                    if selector.starts_with("field:") {
-                        let section = selector.strip_prefix("field:")?.split('.').next()?;
-                        self.controls
-                            .iter()
-                            .filter(|(id, _)| {
-                                page.map_or_else(
-                                    || id.starts_with(&format!("field:{section}.")),
-                                    |page| {
-                                        page.sections.iter().any(|section| {
-                                            id.starts_with(&format!("field:{section}."))
-                                        })
-                                    },
-                                )
-                            })
-                            .min_by_key(|(id, _)| *id)
-                            .map(|(_, focus)| focus)
-                    } else {
-                        None
-                    }
+        let sidebar = List::navigation(
+            v_flex()
+                .id("settings-sidebar")
+                .debug_selector(|| "settings-sidebar".into())
+                .role(Role::ListBox)
+                .aria_label(t(cx, "settings_editor.sections"))
+                .w(if compact {
+                    yard_ui::Space::S48.rems(cx)
+                } else {
+                    yard_ui::Space::S48.rems(cx) * 5.
                 })
-                .or_else(|| fallback.as_ref().and_then(|id| self.controls.get(id)))
-                .cloned()
-            {
-                window.defer(cx, move |window, cx| focus.focus(window, cx));
-            }
+                .flex_shrink_0()
+                .h(height)
+                .overflow_y_scroll()
+                .track_scroll(&self.section_scroll)
+                .gap(yard_ui::Space::S12.rems(cx))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-search".into())
+                        .min_w_0()
+                        .w_full()
+                        .child(
+                            yard_ui::TextField::frame(
+                                self.search.focus_handle(cx).is_focused(window),
+                                cx,
+                            )
+                            .child(self.search.clone()),
+                        ),
+                )
+                .children(groups),
+            true,
+        )
+        .into_any_element();
+        (sidebar, nav_handles)
+    }
+
+    fn render_page(
+        &mut self,
+        screen: &Screen<'_>,
+        page: &SettingsPage,
+        compact: bool,
+        fields: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let title = page_title(page, screen.sections, cx);
+        fields.push(
+            div()
+                .debug_selector(|| "settings-breadcrumb".into())
+                .child(
+                    Label::caption(t_with(
+                        cx,
+                        "settings_editor.breadcrumb",
+                        &[("page", &title)],
+                    ))
+                    .id("settings-breadcrumb-label"),
+                )
+                .into_any_element(),
+        );
+        fields.push(
+            div()
+                .debug_selector(|| "settings-page-title".into())
+                .child(yard_ui::Headline::new(title).id(format!("page-title:{}", page.key)))
+                .into_any_element(),
+        );
+        let description = if page.group == "app" {
+            screen
+                .sections
+                .iter()
+                .find(|s| s.key == page.key)
+                .and_then(|s| s.schema["description"].as_str())
+                .map(SharedString::from)
+        } else {
+            Some(t(
+                cx,
+                &format!("settings_editor.page.{}.description", page.key),
+            ))
+        };
+        if let Some(description) = description {
+            fields.push(
+                div()
+                    .debug_selector(|| "settings-page-description".into())
+                    .child(Label::caption(description).id("settings-description-label"))
+                    .into_any_element(),
+            );
         }
+        if screen.shortcuts_open {
+            return self.render_shortcuts(&screen.query, fields, window, cx);
+        }
+        let mut row_index = 0;
+        let (subgroups, count) =
+            self.render_page_subgroups(screen, page, compact, &mut row_index, window, cx);
+        fields.extend(subgroups);
+        count
+    }
+
+    fn render_search_results(
+        &mut self,
+        screen: &Screen<'_>,
+        compact: bool,
+        fields: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let mut result_count = 0;
+        let mut row_index = 0;
+        for page in screen.shown_pages() {
+            let (subgroups, count) =
+                self.render_page_subgroups(screen, page, compact, &mut row_index, window, cx);
+            fields.extend(subgroups);
+            result_count += count;
+        }
+        result_count
+    }
+
+    fn render_page_subgroups(
+        &mut self,
+        screen: &Screen<'_>,
+        page: &SettingsPage,
+        compact: bool,
+        row_index: &mut usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, usize) {
+        let title = page_title(page, screen.sections, cx);
+        let mut groups = Vec::new();
+        for section in screen
+            .sections
+            .iter()
+            .filter(|s| page.sections.contains(&s.key))
+        {
+            groups.extend(self.repair_controls(section, window, cx));
+        }
+        let mut result_count = 0;
+        for (subgroup, members) in screen.shown_subgroups(page) {
+            result_count += members.len();
+            let key = format!("{}.{}", page.identity(), subgroup);
+            let heading = if page.group == "app" {
+                title.clone()
+            } else {
+                t(cx, &format!("settings_editor.subgroup.{key}"))
+            };
+            let heading = if screen.query.is_empty() {
+                heading
+            } else {
+                format!("{title} › {heading}").into()
+            };
+            let advanced = subgroup == "advanced" && page.key == "appearance";
+            let expanded = self.advanced.get(&key).is_some_and(|state| state.expanded);
+            let mut rows = Vec::new();
+            if advanced {
+                let id = format!("settings-advanced:{key}");
+                let focus = self
+                    .button_handles
+                    .entry(id.clone())
+                    .or_insert_with(|| cx.focus_handle())
+                    .clone();
+                self.controls.insert(id.clone(), focus.clone());
+                let anchor = control_anchor(&id, &focus, &self.field_scroll, window, cx, false);
+                let view = cx.weak_entity();
+                let toggle_key = key.clone();
+                let page_key = page.key;
+                rows.push(
+                    div()
+                        .relative()
+                        .self_start()
+                        .p(yard_ui::Space::S8.rems(cx))
+                        .debug_selector(|| id.clone())
+                        .child(anchor)
+                        .child(
+                            // TODO(atspi-expanded): Linux AT-SPI reports no expanded state for the Advanced button. Unblocked by an AccessKit release that maps expanded to AT-SPI, reached through a GPUI update.
+                            // https://github.com/Riso-platform-factory/YARD/issues/85
+                            Button::new(id, t(cx, "settings_editor.advanced"))
+                                .with_focus_handle(focus)
+                                .aria_expanded(expanded)
+                                .end_icon(if expanded {
+                                    yard_ui::IconName::ChevronDown
+                                } else {
+                                    yard_ui::IconName::ChevronRight
+                                })
+                                .on_click(move |_, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        let expanded = !expanded;
+                                        this.advanced
+                                            .entry(toggle_key.clone())
+                                            .or_default()
+                                            .expanded = expanded;
+                                        tracing::debug!(
+                                            page = page_key,
+                                            expanded,
+                                            "advanced toggled"
+                                        );
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if !advanced || expanded {
+                for (section, name, schema) in members {
+                    if !rows.is_empty() {
+                        rows.push(
+                            div()
+                                .h(gpui::px(1.))
+                                .w_full()
+                                .bg(yard_ui::color("border_variant", cx).unwrap())
+                                .into_any_element(),
+                        );
+                    }
+                    let row =
+                        self.render_field(section, (*row_index, name), schema, compact, window, cx);
+                    *row_index += 1;
+                    // The outer row includes the managed treatment as well as editable controls.
+                    rows.push(
+                        div()
+                            .debug_selector(|| format!("settings-row:{}.{}", section.key, name))
+                            .w_full()
+                            .p(yard_ui::Space::S8.rems(cx))
+                            .child(row)
+                            .into_any_element(),
+                    );
+                }
+            }
+            let card_id = format!("settings-card:{key}");
+            let card = yard_ui::raised_frame(v_flex(), cx)
+                .id(card_id.clone())
+                .debug_selector(|| card_id)
+                .w_full()
+                .children(rows);
+            let group_id = format!("settings-subgroup:{key}");
+            let group = v_flex()
+                .id(group_id.clone())
+                .debug_selector(|| group_id)
+                .role(Role::Group)
+                .aria_label(heading.clone())
+                .w_full()
+                .gap(yard_ui::Space::S8.rems(cx))
+                .child(settings_heading(heading, window, cx))
+                .child(card);
+            groups.push(
+                yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new()).into_any_element(),
+            );
+        }
+        (groups, result_count)
+    }
+}
+
+impl Render for SettingsEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.controls.clear();
+        self.controls
+            .insert("settings-search".into(), self.search.focus_handle(cx));
+        let size = window.viewport_size();
+        let compact = size.width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
         let height = (size.height - rems(5.).to_pixels(yard_ui::ui_font_size(cx)))
             .max(rems(6.).to_pixels(yard_ui::ui_font_size(cx)));
+        let sections = yard_settings::described_sections(cx);
+        let screen = Screen::new(self, &sections, cx);
+        tracing::trace!(count = screen.matched.len(), "settings-search-matches");
+        let mut fields = Vec::new();
+        fields.extend(self.file_repair_controls(window, cx));
+        let result_count = if screen.searching {
+            self.render_search_results(&screen, compact, &mut fields, window, cx)
+        } else if let Some(page) = screen.selected_page() {
+            self.render_page(&screen, page, compact, &mut fields, window, cx)
+        } else {
+            0
+        };
+        let (sidebar, nav_handles) = self.render_sidebar(&screen, (compact, height), window, cx);
+        self.controls.extend(nav_handles);
+        if let Some(target) = self.focus_target.take() {
+            self.resolve_focus(&target, &screen, window, cx);
+        }
         let root = h_flex()
             .id("settings-editor")
             .role(Role::Pane)
@@ -1830,38 +2096,7 @@ impl Render for SettingsEditor {
             .p(yard_ui::Space::S16.rems(cx))
             .gap(yard_ui::Space::S16.rems(cx))
             .track_focus(&self.focus)
-            .child(List::navigation(
-                v_flex()
-                    .id("settings-sidebar")
-                    .debug_selector(|| "settings-sidebar".into())
-                    .role(Role::ListBox)
-                    .aria_label(t(cx, "settings_editor.sections"))
-                    .w(if compact {
-                        yard_ui::Space::S48.rems(cx)
-                    } else {
-                        yard_ui::Space::S48.rems(cx) * 5.
-                    })
-                    .flex_shrink_0()
-                    .h(height)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.section_scroll)
-                    .gap(yard_ui::Space::S12.rems(cx))
-                    .child(
-                        div()
-                            .debug_selector(|| "settings-search".into())
-                            .min_w_0()
-                            .w_full()
-                            .child(
-                                yard_ui::TextField::frame(
-                                    self.search.focus_handle(cx).is_focused(window),
-                                    cx,
-                                )
-                                .child(self.search.clone()),
-                            ),
-                    )
-                    .children(groups),
-                true,
-            ))
+            .child(sidebar)
             .child(
                 v_flex()
                     .id("settings-fields")
@@ -1875,9 +2110,9 @@ impl Render for SettingsEditor {
                     .track_scroll(&self.field_scroll)
                     .children(fields)
                     .when(result_count == 0, |panel| {
-                        let message = if shortcuts_open {
+                        let message = if screen.shortcuts_open {
                             t(cx, "settings_editor.shortcuts.no_matches")
-                        } else if query.is_empty() {
+                        } else if screen.query.is_empty() {
                             t(cx, "settings_editor.empty")
                         } else {
                             t(cx, "settings_editor.no_matches")
@@ -1898,9 +2133,128 @@ impl Render for SettingsEditor {
     }
 }
 
+fn sync_field(
+    path: &FieldPath,
+    state: &mut FieldState,
+    section: &DescribedSection,
+    schema: &Value,
+    sections: &[DescribedSection],
+    cx: &mut App,
+) {
+    let value = section
+        .value
+        .get(path.field.as_ref())
+        .unwrap_or(&schema["default"]);
+    if let Some(input) = &mut state.input {
+        input.control = field_control(&section.schema, schema);
+    }
+    let pending = state.pending.remaining > 0;
+    if pending {
+        state.sync_parts(value, false, true, cx);
+    } else {
+        let changed = state
+            .value
+            .as_ref()
+            .is_some_and(|previous| previous != value);
+        if changed {
+            state.error = None;
+            state.drafts.clear();
+        }
+        if let Some(input) = &mut state.input {
+            let published = published_input(value, schema);
+            if changed || input.published != published {
+                input
+                    .input
+                    .update(cx, |text, cx| text.set_text(&published.text, cx));
+                input.published = published;
+                state.error = None;
+            }
+        }
+        state.sync_parts(value, changed, false, cx);
+        state.value = Some(value.clone());
+    }
+    sync_field_a11y(path, state, sections, cx);
+}
+
+fn sync_field_a11y(
+    path: &FieldPath,
+    state: &FieldState,
+    sections: &[DescribedSection],
+    cx: &mut App,
+) {
+    if state.input.is_none() && state.parts.is_empty() {
+        return;
+    }
+    let Some(schema) = sections
+        .iter()
+        .find(|s| s.key == path.section)
+        .and_then(|s| s.schema["properties"].get(path.field.as_ref()))
+    else {
+        return;
+    };
+    let error = state
+        .error
+        .as_ref()
+        .map(|error| error.message(state.input.as_ref(), cx));
+    let invalid = error.is_some();
+    if let Some(input) = &state.input {
+        let title = localized_field_title(path.section, &path.field, cx);
+        let help = field_help(path.section, &path.field, schema, cx);
+        let description = join_description(help, error.clone());
+        input.input.update(cx, |input, cx| {
+            input.set_label(title, cx);
+            input.set_field_accessibility(description, invalid, cx);
+        });
+    }
+    for (part_key, part) in &state.parts {
+        let part_schema = structured::part_schema(schema, part_key);
+        let title = structured::part_title(path, part_key, part_schema, cx);
+        let help = structured::part_help(path, part_key, schema, part_schema, cx);
+        let description = join_description(help, error.clone());
+        part.input.update(cx, |input, cx| {
+            input.set_label(title, cx);
+            input.set_field_accessibility(description, invalid, cx);
+        });
+    }
+}
+
+fn join_description(
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+) -> Option<SharedString> {
+    match (help, error) {
+        (Some(help), Some(error)) => Some(format!("{help} {error}").into()),
+        (help, error) => help.or(error),
+    }
+}
+
+fn error_toast(error: FieldError, kind: Option<FieldKind>) -> yard_ui::Toast {
+    yard_ui::Toast::localized(yard_ui::ToastKind::Info, move |cx| match &error {
+        FieldError::Number(error) => number_error_message(*error, kind.as_ref(), cx),
+        error => error.message(None, cx),
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-struct RenderedEditors(HashMap<gpui::WindowId, gpui::WeakEntity<SettingsEditor>>);
-impl Global for RenderedEditors {}
+struct TestEditors(HashMap<gpui::WindowId, gpui::WeakEntity<SettingsEditor>>);
+#[cfg(any(test, feature = "test-support"))]
+impl Global for TestEditors {}
+
+#[cfg(any(test, feature = "test-support"))]
+fn unregister_test_editor(
+    window_id: gpui::WindowId,
+    owner: &gpui::WeakEntity<SettingsEditor>,
+    cx: &mut App,
+) {
+    if cx
+        .try_global::<TestEditors>()
+        .and_then(|editors| editors.0.get(&window_id))
+        == Some(owner)
+    {
+        cx.global_mut::<TestEditors>().0.remove(&window_id);
+    }
+}
 
 #[derive(Clone)]
 struct ManagedRow {
@@ -1926,7 +2280,7 @@ fn managed_row_semantics(
 #[doc(hidden)]
 pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit::TreeUpdate> {
     let editor = cx
-        .try_global::<RenderedEditors>()?
+        .try_global::<TestEditors>()?
         .0
         .get(&window.window_handle().window_id())?
         .upgrade()?;
@@ -1942,7 +2296,7 @@ pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit:
 #[doc(hidden)]
 pub fn debug_control_focus(window: &Window, cx: &App, selector: &str) -> Option<FocusHandle> {
     let editor = cx
-        .try_global::<RenderedEditors>()?
+        .try_global::<TestEditors>()?
         .0
         .get(&window.window_handle().window_id())?
         .upgrade()?;

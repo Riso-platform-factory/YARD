@@ -11,21 +11,18 @@ pub(super) struct StructuredInput {
     _subscription: Subscription,
 }
 
-#[derive(Clone)]
-enum Operation {
-    At(String, Box<Operation>),
-    Item(usize),
-    Rename(String),
-    Value(String),
-    Path(String),
-    DraftItem,
-    DraftValue,
-    Draft,
-}
-
 enum ScalarEdit {
     Text(String),
     Value(Value),
+}
+
+impl PartKey {
+    fn at(nested: &[Rc<str>], role: PartRole) -> Self {
+        Self {
+            nested: nested.to_vec(),
+            role,
+        }
+    }
 }
 
 impl SettingsEditor {
@@ -89,21 +86,18 @@ impl SettingsEditor {
 
     fn apply_structured(
         &mut self,
-        section: &'static str,
-        field: &str,
+        path: &FieldPath,
         edit: ScalarEdit,
-        operation: &Operation,
+        part: &PartKey,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let schema = operation_schema(section, field, operation, cx);
-        let (pointer, operation) = operation_target(operation);
-        let base = format!("{section}.{field}{}", selector_suffix(pointer));
-        let kind = match operation {
-            Operation::At(_, _) => unreachable!("one collection target"),
-            Operation::Item(_) | Operation::Value(_) | Operation::Path(_) => "item",
-            Operation::Rename(_) => "rename",
-            Operation::DraftItem => "add",
-            Operation::Draft | Operation::DraftValue => "draft",
+        let schema = part_schema(&field_schema_for(path, cx), part).clone();
+        let kind = match &part.role {
+            PartRole::Item(_) | PartRole::MapValue(_) | PartRole::Property => "item",
+            PartRole::MapKey(_) => "rename",
+            PartRole::NewItem => "add",
+            PartRole::NewMapKey | PartRole::NewMapValue => "draft",
         };
         let span = tracing::info_span!("settings-editor-change", kind);
         let _group = span.enter();
@@ -115,139 +109,188 @@ impl SettingsEditor {
             Ok(value) => value,
             Err(error) => {
                 tracing::info!(kind = "number", count = 0, "refused");
-                self.show_error(&format!("{section}.{field}"), FieldError::Number(error), cx);
+                self.show_error(path, FieldError::Number(error), window, cx);
                 return;
             }
         };
-        match operation {
-            Operation::DraftValue => {
-                self.map_drafts.insert(base, parsed);
+        match part.role {
+            PartRole::NewMapValue => {
+                self.fields
+                    .entry(path.clone())
+                    .or_default()
+                    .drafts
+                    .insert(part.nested.clone(), Some(parsed));
                 cx.notify();
                 return;
             }
-            Operation::Draft => return,
+            PartRole::NewMapKey => return,
             _ => {}
         }
-        let operation = operation.clone();
-        let task = save_at(section, field, pointer, cx, move |value| {
-            let missing = WriteRefusal::ConcurrentChange;
-            match &operation {
-                Operation::Item(index) => *value.get_mut(*index).ok_or(missing)? = parsed.clone(),
-                Operation::Value(key) => *value.get_mut(key).ok_or(missing)? = parsed.clone(),
-                Operation::Path(path) => *value.pointer_mut(path).ok_or(missing)? = parsed.clone(),
-                Operation::Rename(key) => {
-                    let ScalarEdit::Text(text) = &edit else {
-                        return Err(WriteRefusal::InvalidValue);
-                    };
+        let task = match &part.role {
+            PartRole::Property => {
+                let pointer = json_pointer(&part.nested);
+                save_at(path, &[], cx, move |value| {
+                    *value
+                        .pointer_mut(&pointer)
+                        .ok_or(WriteRefusal::ConcurrentChange)? = parsed.clone();
+                    Ok(())
+                })
+            }
+            PartRole::Item(index) => {
+                let index = *index;
+                save_at(path, &part.nested, cx, move |value| {
+                    *value.get_mut(index).ok_or(WriteRefusal::ConcurrentChange)? = parsed.clone();
+                    Ok(())
+                })
+            }
+            PartRole::MapValue(key) => {
+                let key = key.to_string();
+                save_at(path, &part.nested, cx, move |value| {
+                    *value.get_mut(&key).ok_or(WriteRefusal::ConcurrentChange)? = parsed.clone();
+                    Ok(())
+                })
+            }
+            PartRole::MapKey(key) => {
+                let ScalarEdit::Text(text) = edit else {
+                    return;
+                };
+                let key = key.to_string();
+                save_at(path, &part.nested, cx, move |value| {
+                    let missing = WriteRefusal::ConcurrentChange;
                     let map = value.as_object_mut().ok_or(missing)?;
-                    if text != key && map.contains_key(text) {
+                    if text != key && map.contains_key(&text) {
                         return Err(WriteRefusal::Invalid("settings_editor.error.duplicate_key"));
                     }
-                    let item = map.remove(key).ok_or(missing)?;
+                    let item = map.remove(&key).ok_or(missing)?;
                     map.insert(text.clone(), item);
-                }
-                Operation::DraftItem => value.as_array_mut().ok_or(missing)?.push(parsed.clone()),
-                Operation::DraftValue | Operation::Draft | Operation::At(..) => unreachable!(),
+                    Ok(())
+                })
             }
-            Ok(())
-        });
+            PartRole::NewItem => {
+                if !self
+                    .fields
+                    .get(path)
+                    .is_some_and(|state| state.drafts.contains_key(&part.nested))
+                {
+                    tracing::info!(reason = "draft is gone", "refused");
+                    return;
+                }
+                save_at(path, &part.nested, cx, move |value| {
+                    value
+                        .as_array_mut()
+                        .ok_or(WriteRefusal::ConcurrentChange)?
+                        .push(parsed.clone());
+                    Ok(())
+                })
+            }
+            PartRole::NewMapValue | PartRole::NewMapKey => unreachable!(),
+        };
+        let draft_nested = (part.role == PartRole::NewItem).then(|| part.nested.clone());
         drop(_group);
-        self.finish_structured(format!("{section}.{field}"), task, span, Some(base), cx);
+        self.finish_structured(path.clone(), task, span, draft_nested, window, cx);
     }
 
     fn finish_structured(
         &mut self,
-        key: String,
+        path: FieldPath,
         task: gpui::Task<WriteOutcome>,
         span: tracing::Span,
-        draft: Option<String>,
+        draft: Option<Vec<Rc<str>>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.await_write(key, task, span, cx, move |this, outcome, _| {
+        let target = path.clone();
+        self.await_write(path, task, span, window, cx, move |this, outcome, _, _| {
             tracing::debug!(
-                kind = outcome_kind(&outcome),
+                kind = match &outcome {
+                    WriteOutcome::Written => "written",
+                    WriteOutcome::Unchanged => "unchanged",
+                    WriteOutcome::Refused(_) => "refused",
+                },
                 count = 1,
                 "structured commit completed"
             );
             if !matches!(outcome, WriteOutcome::Refused(_))
-                && let Some(base) = draft
+                && let Some(nested) = draft
+                && let Some(state) = this.fields.get_mut(&target)
             {
-                this.drafts.remove(&base);
-                this.map_drafts.remove(&base);
+                state.drafts.remove(&nested);
+                state
+                    .parts
+                    .retain(|key, _| !(key.nested == nested && key.role.is_new_entry()));
             }
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn structured_input(
+    fn ensure_structured_input(
         &mut self,
-        section: &'static str,
-        field: &str,
-        selector: String,
+        path: &FieldPath,
         text: String,
-        operation: Operation,
+        part: PartKey,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let draft_input = matches!(
-            operation_target(&operation).1,
-            Operation::Draft | Operation::DraftItem | Operation::DraftValue
-        );
-        let schema = operation_schema(section, field, &operation, cx);
-        let title = operation_title(section, field, &operation, &schema, cx);
-        let help = operation_help(section, field, &operation, &schema, cx);
-        if !self.structured_inputs.contains_key(&selector) {
-            let input = cx.new(|cx| {
-                let mut input = TextInput::new(window, cx).label(title);
-                input.set_text(&text, cx);
-                input
-            });
-            let field = field.to_owned();
-            let subscription = cx.subscribe_in(&input, window, move |this, input, event, _, cx| {
+    ) -> FocusHandle {
+        if let Some(state) = self
+            .fields
+            .get(path)
+            .and_then(|state| state.parts.get(&part))
+        {
+            return state.input.focus_handle(cx);
+        }
+        let field_schema = field_schema_for(path, cx);
+        let schema = part_schema(&field_schema, &part);
+        let (title, description, invalid) = self.part_a11y(path, &part, &field_schema, schema, cx);
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx).label(title);
+            input.set_text(&text, cx);
+            input.set_field_accessibility(description, invalid, cx);
+            input
+        });
+        let focus = input.focus_handle(cx);
+        let path_for_sub = path.clone();
+        let part_for_sub = part.clone();
+        let subscription =
+            cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
                 if *event != TextInputEvent::Confirmed {
                     return;
                 }
                 let text = input.read(cx).text().to_owned();
-                this.apply_structured(section, &field, ScalarEdit::Text(text), &operation, cx);
+                this.apply_structured(
+                    &path_for_sub,
+                    ScalarEdit::Text(text),
+                    &part_for_sub,
+                    window,
+                    cx,
+                );
             });
-            self.structured_inputs.insert(
-                selector.clone(),
-                StructuredInput {
-                    input,
-                    published: text.clone(),
-                    _subscription: subscription,
-                },
-            );
-        }
-        let control_id = self.opaque_control_id(&selector);
-        let state = self.structured_inputs.get_mut(&selector).unwrap();
-        if !draft_input && state.published != text {
-            state
-                .input
-                .update(cx, |input, cx| input.set_text(&text, cx));
-            state.published = text;
-        }
-        let error = self
-            .errors
-            .get(format!("{section}.{field}").as_str())
-            .map(|error| error.message(None, cx));
-        let description = match (help, error.clone()) {
-            (Some(help), Some(error)) => Some(format!("{help} {error}").into()),
-            (help, error) => help.or(error),
-        };
-        state.input.update(cx, |input, cx| {
-            input.set_field_accessibility(description, error.is_some(), cx)
-        });
-        self.controls
-            .insert(selector.clone(), state.input.focus_handle(cx));
-        let anchor = super::control_anchor(
-            &selector,
-            &state.input.focus_handle(cx),
-            &self.field_scroll,
-            window,
-            cx,
-            false,
+        self.fields.entry(path.clone()).or_default().parts.insert(
+            part,
+            StructuredInput {
+                input,
+                published: text,
+                _subscription: subscription,
+            },
         );
+        focus
+    }
+
+    fn structured_input(
+        &mut self,
+        path: &FieldPath,
+        text: String,
+        part: PartKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selector = part.role.selector(path, &part.nested);
+        self.ensure_structured_input(path, text, part.clone(), window, cx);
+        let control_id = self.opaque_control_id(&selector);
+        let state = &self.fields[path].parts[&part];
+        let focus = state.input.focus_handle(cx);
+        let input_entity = state.input.clone();
+        self.controls.insert(selector.clone(), focus.clone());
+        let anchor =
+            super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
         div()
             .id((control_id, "anchor"))
             .relative()
@@ -255,77 +298,88 @@ impl SettingsEditor {
             .flex_1()
             .min_w(yard_ui::Space::S48.rems(cx) * 2.)
             .debug_selector(|| selector)
-            .child(
-                yard_ui::TextField::frame(state.input.focus_handle(cx).is_focused(window), cx)
-                    .child(state.input.clone()),
-            )
+            .child(yard_ui::TextField::frame(focus.is_focused(window), cx).child(input_entity))
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn part_a11y(
+        &self,
+        path: &FieldPath,
+        part: &PartKey,
+        field_schema: &Value,
+        schema: &Value,
+        cx: &App,
+    ) -> (SharedString, Option<SharedString>, bool) {
+        let title = part_title(path, part, schema, cx);
+        let help = part_help(path, part, field_schema, schema, cx);
+        let error = self
+            .fields
+            .get(path)
+            .and_then(|s| s.error.as_ref().map(|e| e.message(s.input.as_ref(), cx)));
+        let invalid = error.is_some();
+        (title, join_description(help, error), invalid)
+    }
+
+    fn anchor_control(
+        &mut self,
+        selector: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(gpui::ElementId, FocusHandle, &mut App) -> AnyElement,
+    ) -> AnyElement {
+        let focus = self
+            .button_handles
+            .entry(selector.clone())
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.controls.insert(selector.clone(), focus.clone());
+        let anchor =
+            super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
+        let control_id = self.opaque_control_id(&selector);
+        let control = build(control_id.clone(), focus, cx);
+        div()
+            .id((control_id, "anchor"))
+            .relative()
+            .child(anchor)
+            .debug_selector(|| selector)
+            .child(control)
+            .into_any_element()
+    }
+
     fn scalar_control(
         &mut self,
-        section: &'static str,
-        field: &str,
-        selector: String,
+        path: &FieldPath,
         schema: &Value,
         value: &Value,
-        operation: Operation,
+        part: PartKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selector = part.role.selector(path, &part.nested);
         let kind = field_control(schema, schema);
-        let title = operation_title(section, field, &operation, schema, cx);
-        let help = operation_help(section, field, &operation, schema, cx);
-        let error = self
-            .errors
-            .get(format!("{section}.{field}").as_str())
-            .map(|error| error.message(None, cx));
-        let description = match (help, error.clone()) {
-            (Some(help), Some(error)) => Some(format!("{help} {error}").into()),
-            (help, error) => help.or(error),
-        };
+        let field_schema = field_schema_for(path, cx);
+        let (title, description, invalid) = self.part_a11y(path, &part, &field_schema, schema, cx);
         if kind.kind == FieldKind::Switch && !kind.nullable {
-            let focus = self
-                .button_handles
-                .entry(selector.clone())
-                .or_insert_with(|| cx.focus_handle())
-                .clone();
-            self.controls.insert(selector.clone(), focus.clone());
             let view = cx.weak_entity();
-            let field_name = field.to_owned();
-            let anchor =
-                super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
-            let control_id = self.opaque_control_id(&selector);
-            let control = Switch::new(
-                control_id.clone(),
-                title.clone(),
-                value.as_bool().unwrap_or(false),
-            )
-            .with_focus_handle(focus)
-            .field_accessibility(
-                description.clone(),
-                self.errors
-                    .contains_key(format!("{section}.{field}").as_str()),
-            )
-            .on_toggle(move |on, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.apply_structured(
-                        section,
-                        &field_name,
-                        ScalarEdit::Value(Value::Bool(on)),
-                        &operation,
-                        cx,
-                    )
-                });
+            let path = path.clone();
+            let on = value.as_bool().unwrap_or(false);
+            return self.anchor_control(selector, window, cx, |control_id, focus, _| {
+                Switch::new(control_id, title, on)
+                    .with_focus_handle(focus)
+                    .field_accessibility(description, invalid)
+                    .on_toggle(move |on, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.apply_structured(
+                                &path,
+                                ScalarEdit::Value(Value::Bool(on)),
+                                &part,
+                                window,
+                                cx,
+                            )
+                        });
+                    })
+                    .into_any_element()
             });
-            return div()
-                .id((control_id, "anchor"))
-                .relative()
-                .child(anchor)
-                .debug_selector(|| selector)
-                .child(control)
-                .into_any_element();
         }
         let options = match &kind.kind {
             FieldKind::Choice(options) => Some(
@@ -347,60 +401,41 @@ impl SettingsEditor {
                     if value.is_null() {
                         t(cx, "settings_editor.follow_system")
                     } else {
-                        value_label(section, field, value, cx)
+                        value_label(path.section, &path.field, value, cx)
                     }
                 })
                 .collect();
             let selected = options.iter().position(|option| option == value);
-            let focus = self
-                .button_handles
-                .entry(selector.clone())
-                .or_insert_with(|| cx.focus_handle())
-                .clone();
-            self.controls.insert(selector.clone(), focus.clone());
             let view = cx.weak_entity();
-            let invalid = self
-                .errors
-                .contains_key(format!("{section}.{field}").as_str());
-            let anchor =
-                super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
-            let control_id = self.opaque_control_id(&selector);
-            let field = field.to_owned();
-            div()
-                .id((control_id.clone(), "anchor"))
-                .relative()
-                .child(anchor)
-                .debug_selector(|| selector.clone())
-                .child(
-                    Dropdown::new(control_id, title, labels, selected)
-                        .with_focus_handle(focus)
-                        .field_accessibility(description, invalid)
-                        .on_select(move |index, _, cx| {
-                            if let Some(value) = options.get(index) {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.apply_structured(
-                                        section,
-                                        &field,
-                                        ScalarEdit::Value(value.clone()),
-                                        &operation,
-                                        cx,
-                                    )
-                                });
-                            }
-                        }),
-                )
-                .into_any_element()
+            let path = path.clone();
+            self.anchor_control(selector, window, cx, |control_id, focus, _| {
+                Dropdown::new(control_id, title, labels, selected)
+                    .with_focus_handle(focus)
+                    .field_accessibility(description, invalid)
+                    .on_select(move |index, window, cx| {
+                        if let Some(value) = options.get(index) {
+                            let _ = view.update(cx, |this, cx| {
+                                this.apply_structured(
+                                    &path,
+                                    ScalarEdit::Value(value.clone()),
+                                    &part,
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                    })
+                    .into_any_element()
+            })
         } else {
             self.structured_input(
-                section,
-                field,
-                selector,
-                if matches!(operation_target(&operation).1, Operation::DraftItem) {
+                path,
+                if part.role == PartRole::NewItem {
                     String::new()
                 } else {
                     display(value)
                 },
-                operation,
+                part,
                 window,
                 cx,
             )
@@ -410,20 +445,21 @@ impl SettingsEditor {
     #[allow(clippy::too_many_arguments)]
     fn nested_fields(
         &mut self,
-        section: &'static str,
-        field: &str,
-        base: &str,
-        pointer: &str,
+        path: &FieldPath,
+        nested: &[Rc<str>],
         schema: &Value,
         value: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, Option<FocusHandle>) {
         let mut rows = Vec::new();
+        let mut first_focus = None;
         if let Some(properties) = schema["properties"].as_object() {
             for (name, schema) in properties {
-                let selector = format!("field:{base}.{name}");
-                let path = format!("{pointer}/{}", name.replace('~', "~0").replace('/', "~1"));
+                let mut child_nested = nested.to_vec();
+                let segment: Rc<str> = name.as_str().into();
+                child_nested.push(segment.clone());
+                let selector = PartRole::Property.selector(path, &child_nested);
                 let value = &value[name];
                 let plain_map = schema["type"] == "object"
                     && schema["additionalProperties"].is_object()
@@ -431,35 +467,29 @@ impl SettingsEditor {
                         .as_object()
                         .is_none_or(serde_json::Map::is_empty);
                 let child = if plain_map {
-                    self.render_structured_at(section, field, schema, value, &path, window, cx)
+                    self.render_structured_at(path, schema, value, &child_nested, window, cx)
                 } else if schema["type"] == "object" && schema["properties"].is_object() {
-                    v_flex()
-                        .gap_2()
-                        .children(self.nested_fields(
-                            section,
-                            field,
-                            &format!("{base}.{name}"),
-                            &path,
-                            schema,
-                            value,
-                            window,
-                            cx,
-                        ))
-                        .into_any_element()
+                    let (children, inner_focus) =
+                        self.nested_fields(path, &child_nested, schema, value, window, cx);
+                    if first_focus.is_none() {
+                        first_focus = inner_focus;
+                    }
+                    v_flex().gap_2().children(children).into_any_element()
                 } else if field_control(schema, schema).kind == FieldKind::FileOnly {
-                    self.render_structured_at(section, field, schema, value, &path, window, cx)
+                    self.render_structured_at(path, schema, value, &child_nested, window, cx)
                 } else {
                     self.scalar_control(
-                        section,
-                        field,
-                        selector,
+                        path,
                         schema,
                         value,
-                        Operation::Path(path),
+                        PartKey::at(&child_nested, PartRole::Property),
                         window,
                         cx,
                     )
                 };
+                if first_focus.is_none() {
+                    first_focus = self.controls.get(&selector).cloned();
+                }
                 rows.push(
                     v_flex()
                         .gap_1()
@@ -469,44 +499,27 @@ impl SettingsEditor {
                 );
             }
         }
-        rows
+        (rows, first_focus)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_structured(
+    pub(super) fn render_structured_at(
         &mut self,
-        section: &'static str,
-        field: &str,
+        path: &FieldPath,
         schema: &Value,
         value: &Value,
+        nested: &[Rc<str>],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_structured_at(section, field, schema, value, "", window, cx)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_structured_at(
-        &mut self,
-        section: &'static str,
-        field: &str,
-        schema: &Value,
-        value: &Value,
-        pointer: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let base = format!("{section}.{field}{}", selector_suffix(pointer));
+        let base = path.part_base(nested);
         let mut rows = Vec::new();
         if let Some(items) = value.as_array() {
             for (index, item) in items.iter().enumerate() {
                 let input = self.scalar_control(
-                    section,
-                    field,
-                    format!("item:{base}:{index}"),
+                    path,
                     &schema["items"],
                     item,
-                    at(pointer, Operation::Item(index)),
+                    PartKey::at(nested, PartRole::Item(index)),
                     window,
                     cx,
                 );
@@ -518,21 +531,21 @@ impl SettingsEditor {
                 ] {
                     let at_boundary =
                         (delta < 0 && index == 0) || (delta > 0 && index + 1 == items.len());
-                    let pointer = pointer.to_owned();
-                    let field = field.to_owned();
+                    let nested = nested.to_vec();
+                    let path = path.clone();
                     let button = self.structured_button(
                         format!("{prefix}:{base}:{index}"),
                         label,
                         window,
                         cx,
-                        move |this, _, cx| {
+                        move |this, window, cx| {
                             if at_boundary {
                                 return;
                             }
                             let span =
                                 tracing::info_span!("settings-editor-change", kind = "list_action");
                             let task = span.in_scope(|| {
-                                save_at(section, &field, &pointer, cx, move |value| {
+                                save_at(&path, &nested, cx, move |value| {
                                     let items = value
                                         .as_array_mut()
                                         .ok_or(WriteRefusal::ConcurrentChange)?;
@@ -550,27 +563,23 @@ impl SettingsEditor {
                                     Ok(())
                                 })
                             });
-                            this.finish_structured(
-                                format!("{section}.{field}"),
-                                task,
-                                span,
-                                None,
-                                cx,
-                            );
+                            this.finish_structured(path.clone(), task, span, None, window, cx);
                         },
                     );
                     row = row.child(button);
                 }
                 rows.push(row.into_any_element());
             }
-            if self.drafts.contains(&base) {
+            if self
+                .fields
+                .get(path)
+                .is_some_and(|state| state.drafts.contains_key(nested))
+            {
                 rows.push(self.scalar_control(
-                    section,
-                    field,
-                    format!("draft:{base}"),
+                    path,
                     &schema["items"],
                     &schema_initial(&schema["items"]),
-                    at(pointer, Operation::DraftItem),
+                    PartKey::at(nested, PartRole::NewItem),
                     window,
                     cx,
                 ));
@@ -580,17 +589,11 @@ impl SettingsEditor {
                 .get("additionalProperties")
                 .is_some_and(Value::is_object);
             if !is_map {
-                rows.extend(
-                    self.nested_fields(section, field, &base, pointer, schema, value, window, cx),
-                );
-                let prefix = format!("field:{base}.");
-                if let Some((_, focus)) = self
-                    .controls
-                    .iter()
-                    .filter(|(selector, _)| selector.starts_with(&prefix))
-                    .min_by(|(left, _), (right, _)| left.cmp(right))
-                {
-                    self.controls.insert(format!("field:{base}"), focus.clone());
+                let (children, first_focus) =
+                    self.nested_fields(path, nested, schema, value, window, cx);
+                rows.extend(children);
+                if let Some(focus) = first_focus {
+                    self.controls.insert(format!("field:{base}"), focus);
                 }
                 return div()
                     .debug_selector(|| format!("field:{base}"))
@@ -598,47 +601,36 @@ impl SettingsEditor {
                     .into_any_element();
             }
             for (key, item) in map {
+                let key: Rc<str> = key.as_str().into();
                 let mut row = h_flex().w_full().flex_wrap().gap_2();
-                if is_map {
-                    row = row.child(self.structured_input(
-                        section,
-                        field,
-                        format!("key:{base}:{key}"),
-                        key.clone(),
-                        at(pointer, Operation::Rename(key.clone())),
-                        window,
-                        cx,
-                    ));
-                } else {
-                    row = row.child(Label::new(field_title(key)));
-                }
-                row = row.child(self.scalar_control(
-                    section,
-                    field,
-                    format!("value:{base}:{key}"),
-                    &schema["additionalProperties"],
-                    item,
-                    if is_map {
-                        at(pointer, Operation::Value(key.clone()))
-                    } else {
-                        Operation::Path(format!("/{}", key.replace('~', "~0").replace('/', "~1")))
-                    },
+                row = row.child(self.structured_input(
+                    path,
+                    key.to_string(),
+                    PartKey::at(nested, PartRole::MapKey(key.clone())),
                     window,
                     cx,
                 ));
-                let pointer = pointer.to_owned();
-                let field = field.to_owned();
-                let key = key.clone();
+                row = row.child(self.scalar_control(
+                    path,
+                    &schema["additionalProperties"],
+                    item,
+                    PartKey::at(nested, PartRole::MapValue(key.clone())),
+                    window,
+                    cx,
+                ));
+                let nested = nested.to_vec();
+                let path = path.clone();
+                let remove_key = key.clone();
                 row = row.child(self.structured_button(
                     format!("remove:{base}:{key}"),
                     "Remove",
                     window,
                     cx,
-                    move |this, _, cx| {
+                    move |this, window, cx| {
                         let span = tracing::info_span!("settings-editor-change", kind = "remove");
-                        let key = key.clone();
+                        let key = remove_key.to_string();
                         let task = span.in_scope(|| {
-                            save_at(section, &field, &pointer, cx, move |value| {
+                            save_at(&path, &nested, cx, move |value| {
                                 value
                                     .as_object_mut()
                                     .ok_or(WriteRefusal::ConcurrentChange)?
@@ -646,66 +638,77 @@ impl SettingsEditor {
                                 Ok(())
                             })
                         });
-                        this.finish_structured(format!("{section}.{field}"), task, span, None, cx);
+                        this.finish_structured(path.clone(), task, span, None, window, cx);
                     },
                 ));
                 rows.push(row.into_any_element());
             }
-            if is_map && self.drafts.contains(&base) {
+            let draft_value = self
+                .fields
+                .get(path)
+                .and_then(|state| state.drafts.get(nested));
+            if let Some(draft_value) = draft_value {
+                let draft_value = draft_value
+                    .clone()
+                    .unwrap_or_else(|| schema_initial(&schema["additionalProperties"]));
                 rows.push(self.structured_input(
-                    section,
-                    field,
-                    format!("new-key:{base}"),
+                    path,
                     String::new(),
-                    Operation::Draft,
+                    PartKey::at(nested, PartRole::NewMapKey),
                     window,
                     cx,
                 ));
-                let draft_value = self
-                    .map_drafts
-                    .get(&base)
-                    .cloned()
-                    .unwrap_or_else(|| schema_initial(&schema["additionalProperties"]));
                 rows.push(self.scalar_control(
-                    section,
-                    field,
-                    format!("new-value:{base}"),
+                    path,
                     &schema["additionalProperties"],
                     &draft_value,
-                    at(pointer, Operation::DraftValue),
+                    PartKey::at(nested, PartRole::NewMapValue),
                     window,
                     cx,
                 ));
-                let pointer = pointer.to_owned();
-                let field = field.to_owned();
-                let base = base.clone();
+                let nested_for_add = nested.to_vec();
+                let path_for_add = path.clone();
                 let item_schema = schema["additionalProperties"].clone();
                 rows.push(self.structured_button(
                     format!("confirm-add:{base}"),
                     "Add",
                     window,
                     cx,
-                    move |this, _, cx| {
-                        let text = |prefix| {
-                            this.structured_inputs
-                                .get(&format!("{prefix}:{base}"))
-                                .map(|state| state.input.read(cx).text().to_owned())
-                                .unwrap_or_default()
-                        };
+                    move |this, window, cx| {
                         let span = tracing::info_span!("settings-editor-change", kind = "add");
                         let _group = span.enter();
-                        let key = text("new-key");
-                        let text = text("new-value");
+                        let state = this.fields.get(&path_for_add);
+                        if !state.is_some_and(|state| state.drafts.contains_key(&nested_for_add)) {
+                            tracing::info!(reason = "draft is gone", "refused");
+                            return;
+                        }
+                        let part_text = |role| {
+                            state
+                                .and_then(|state| {
+                                    state.parts.get(&PartKey {
+                                        nested: nested_for_add.clone(),
+                                        role,
+                                    })
+                                })
+                                .map(|state| state.input.read(cx).text().to_owned())
+                        };
+                        let Some(key) = part_text(PartRole::NewMapKey) else {
+                            tracing::info!(reason = "draft key is missing", "refused");
+                            return;
+                        };
                         let parsed = if matches!(
                             field_control(&item_schema, &item_schema).kind,
                             FieldKind::Choice(_) | FieldKind::Switch
                         ) {
-                            Ok(this
-                                .map_drafts
-                                .get(&base)
-                                .cloned()
+                            Ok(state
+                                .and_then(|state| state.drafts.get(&nested_for_add))
+                                .and_then(Clone::clone)
                                 .unwrap_or_else(|| schema_initial(&item_schema)))
                         } else {
+                            let Some(text) = part_text(PartRole::NewMapValue) else {
+                                tracing::info!(reason = "draft value is missing", "refused");
+                                return;
+                            };
                             parse_scalar(&text, &item_schema)
                         };
                         let parsed = match parsed {
@@ -713,14 +716,15 @@ impl SettingsEditor {
                             Err(error) => {
                                 tracing::info!(kind = "number", count = 0, "refused");
                                 this.show_error(
-                                    &format!("{section}.{field}"),
+                                    &path_for_add,
                                     FieldError::Number(error),
+                                    window,
                                     cx,
                                 );
                                 return;
                             }
                         };
-                        let task = save_at(section, &field, &pointer, cx, move |value| {
+                        let task = save_at(&path_for_add, &nested_for_add, cx, move |value| {
                             let map = value
                                 .as_object_mut()
                                 .ok_or(WriteRefusal::ConcurrentChange)?;
@@ -734,31 +738,56 @@ impl SettingsEditor {
                         });
                         drop(_group);
                         this.finish_structured(
-                            format!("{section}.{field}"),
+                            path_for_add.clone(),
                             task,
                             span,
-                            Some(base.clone()),
+                            Some(nested_for_add.clone()),
+                            window,
                             cx,
                         );
                     },
                 ));
             }
         }
-        let draft = base.clone();
+        let draft_nested = nested.to_vec();
+        let draft_path = path.clone();
         let array = value.is_array();
+        let item_is_button = array
+            && matches!(
+                field_control(&schema["items"], &schema["items"]).kind,
+                FieldKind::Choice(_) | FieldKind::Switch
+            );
         rows.push(self.structured_button(
             format!("add:{base}"),
             "Add",
             window,
             cx,
-            move |this, _, cx| {
-                this.drafts.insert(draft.clone());
-                this.map_drafts.remove(&draft);
-                this.pending_focus = Some(if array {
-                    format!("draft:{draft}")
-                } else {
-                    format!("new-key:{draft}")
-                });
+            move |this, window, cx| {
+                this.fields
+                    .entry(draft_path.clone())
+                    .or_default()
+                    .drafts
+                    .insert(draft_nested.clone(), None);
+                if this.is_settings_visible(window, cx) {
+                    let part = PartKey::at(
+                        &draft_nested,
+                        if array {
+                            PartRole::NewItem
+                        } else {
+                            PartRole::NewMapKey
+                        },
+                    );
+                    let focus = if item_is_button {
+                        let selector = part.role.selector(&draft_path, &draft_nested);
+                        this.button_handles
+                            .entry(selector)
+                            .or_insert_with(|| cx.focus_handle())
+                            .clone()
+                    } else {
+                        this.ensure_structured_input(&draft_path, String::new(), part, window, cx)
+                    };
+                    window.defer(cx, move |window, cx| focus.focus(window, cx));
+                }
                 cx.notify();
             },
         ));
@@ -778,6 +807,28 @@ impl SettingsEditor {
             .into_any_element()
     }
 }
+
+pub(super) fn part_text(key: &PartKey, root: &Value) -> Option<String> {
+    let mut current = root;
+    for segment in &key.nested {
+        match current.get(segment.as_ref()) {
+            Some(next) => current = next,
+            None if key.role == PartRole::Property => return Some(display(&Value::Null)),
+            None => return None,
+        }
+    }
+    match &key.role {
+        PartRole::Property => Some(display(current)),
+        PartRole::Item(index) => current.as_array()?.get(*index).map(display),
+        PartRole::MapKey(name) => current
+            .as_object()?
+            .contains_key(name.as_ref())
+            .then(|| name.to_string()),
+        PartRole::MapValue(name) => current.as_object()?.get(name.as_ref()).map(display),
+        PartRole::NewItem | PartRole::NewMapKey | PartRole::NewMapValue => None,
+    }
+}
+
 fn display(value: &Value) -> String {
     value
         .as_str()
@@ -920,12 +971,18 @@ impl SettingsEditor {
             // The user may have closed Settings while the write was pending.
             view.update_in(cx, |this, window, cx| {
                 this.ext.show_toast(toast, window, cx);
-                let focus = if refused {
+                let focus = if !this.is_settings_visible(window, cx) {
+                    None
+                } else if refused {
                     this.controls.get("settings-file-reset")
                 } else {
-                    this.selected
-                        .as_ref()
-                        .and_then(|selected| this.controls.get(&format!("settings-nav:{selected}")))
+                    let sections = yard_settings::described_sections(cx);
+                    Screen::new(this, &sections, cx)
+                        .selected_page()
+                        .and_then(|selected| {
+                            this.controls
+                                .get(&format!("settings-nav:{}", selected.identity()))
+                        })
                 };
                 if let Some(focus) = focus {
                     focus.focus(window, cx);
@@ -974,15 +1031,15 @@ impl SettingsEditor {
             .filter(|field| !scalar || field.as_str() != section.key)
         {
             let key = section.key;
-            let field = field.clone();
+            let field_path = FieldPath::new(key, field.as_str());
             controls.push(self.structured_button(
-                format!("repair-field:{key}.{field}"),
+                field_path.selector("repair-field"),
                 "Reset this field",
                 window,
                 cx,
-                move |this, _, cx| {
-                    let task = yard_settings::repair_value(cx, key, Some(&field));
-                    this.reset_field(key, &field, task, cx);
+                move |this, window, cx| {
+                    let task = yard_settings::repair_value(cx, key, Some(&field_path.field));
+                    this.reset_field(field_path.clone(), task, window, cx);
                 },
             ));
         }
@@ -993,56 +1050,67 @@ impl SettingsEditor {
             window,
             cx,
             move |this, _, cx| {
-                this.repair_section = Some(key.into());
+                this.repair_section = Some(key);
                 cx.notify();
             },
         ));
-        if self.repair_section.as_deref() == Some(key) {
+        if self.repair_section == Some(key) {
             controls.push(self.structured_button(
                 "repair-confirm".into(),
                 "Confirm reset",
                 window,
                 cx,
-                move |this, _, cx| {
+                move |this, window, cx| {
                     let bad = yard_settings::invalid_fields(cx, key);
                     let fields = if bad.iter().any(|field| field == key) {
-                        this.field_values
+                        this.fields
                             .keys()
-                            .filter_map(|field| {
-                                field.strip_prefix(&format!("{key}.")).map(str::to_owned)
-                            })
+                            .filter(|path| path.section == key)
+                            .cloned()
                             .collect::<Vec<_>>()
                     } else {
-                        bad
+                        bad.into_iter()
+                            .map(|field| FieldPath::new(key, field))
+                            .collect()
                     };
                     let task = yard_settings::repair_value(cx, key, None);
-                    this.await_write(
-                        key.into(),
-                        task,
-                        tracing::Span::none(),
-                        cx,
-                        move |this, outcome, cx| {
-                            if !matches!(outcome, WriteOutcome::Refused(_)) {
-                                for field in fields {
-                                    if !yard_settings::is_managed(cx, key, &field) {
-                                        this.discard_field_draft(key, &field, cx);
-                                    }
-                                }
-                                this.repair_section = None;
-                                this.announcements.push(yard_ui::Toast::localized(
-                                    yard_ui::ToastKind::Info,
-                                    move |cx| {
-                                        t_with(
-                                            cx,
-                                            "settings_editor.announcement.repair",
-                                            &[("title", &section_title_for_key(key, cx))],
-                                        )
-                                    },
-                                ));
-                                this.pending_focus = Some(format!("repair-page:{key}"));
+                    cx.spawn_in(window, async move |view, cx| {
+                        let outcome = task.await;
+                        let _ = view.update_in(cx, |this, window, cx| {
+                            if let WriteOutcome::Refused(reason) = outcome {
+                                tracing::info!(?reason, "refused");
+                                this.ext.show_toast(
+                                    error_toast(FieldError::Write(reason), None),
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                                return;
                             }
-                        },
-                    );
+                            for path in fields {
+                                if !yard_settings::is_managed(cx, key, &path.field) {
+                                    this.discard_field_draft(&path, cx);
+                                }
+                            }
+                            this.repair_section = None;
+                            this.ext.show_toast(
+                                yard_ui::Toast::localized(yard_ui::ToastKind::Info, move |cx| {
+                                    t_with(
+                                        cx,
+                                        "settings_editor.announcement.repair",
+                                        &[("title", &section_title_for_key(key, cx))],
+                                    )
+                                }),
+                                window,
+                                cx,
+                            );
+                            if this.is_settings_visible(window, cx) {
+                                this.focus_target = Some(FocusTarget::SectionNav(key));
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
                 },
             ));
             controls.push(self.structured_button(
@@ -1083,104 +1151,81 @@ fn schema_initial(schema: &Value) -> Value {
         })
 }
 
-fn operation_schema(section: &str, field: &str, operation: &Operation, cx: &App) -> Value {
-    let root = yard_settings::described_sections(cx)
-        .into_iter()
-        .find(|s| s.key == section)
-        .map(|s| s.schema)
-        .unwrap_or(Value::Null);
-    let mut schema = &root["properties"][field];
-    let (pointer, operation) = operation_target(operation);
-    for part in pointer.split('/').skip(1) {
-        let name = part.replace("~1", "/").replace("~0", "~");
-        schema = &schema["properties"][name];
+pub(super) fn part_schema<'a>(field_schema: &'a Value, key: &PartKey) -> &'a Value {
+    let mut schema = field_schema;
+    for name in &key.nested {
+        schema = &schema["properties"][name.as_ref()];
     }
-    match operation {
-        Operation::Item(_) | Operation::DraftItem => schema = &schema["items"],
-        Operation::Value(_) | Operation::DraftValue => schema = &schema["additionalProperties"],
-        Operation::Path(path) => {
-            for part in path.split('/').skip(1) {
-                let name = part.replace("~1", "/").replace("~0", "~");
-                schema = &schema["properties"][name];
-            }
-        }
-        _ => {}
+    match key.role {
+        PartRole::Item(_) | PartRole::NewItem => &schema["items"],
+        PartRole::MapValue(_) | PartRole::NewMapValue => &schema["additionalProperties"],
+        PartRole::Property | PartRole::MapKey(_) | PartRole::NewMapKey => schema,
     }
-    schema.clone()
 }
-fn operation_title(
-    section: &str,
-    field: &str,
-    operation: &Operation,
+
+pub(super) fn part_title(
+    path: &FieldPath,
+    key: &PartKey,
     schema: &Value,
     cx: &App,
 ) -> SharedString {
-    if let Operation::Path(path) | Operation::At(path, _) = operation {
+    if let Some(last) = key.nested.last() {
         schema["title"]
             .as_str()
             .map(|s| s.to_owned().into())
-            .unwrap_or_else(|| field_title(path.rsplit('/').next().unwrap_or(field)).into())
+            .unwrap_or_else(|| field_title(last).into())
     } else {
-        localized_field_title(section, field, cx)
+        localized_field_title(path.section, &path.field, cx)
     }
 }
-fn operation_help(
-    section: &str,
-    field: &str,
-    operation: &Operation,
+
+pub(super) fn part_help(
+    path: &FieldPath,
+    key: &PartKey,
+    field_schema: &Value,
     schema: &Value,
     cx: &App,
 ) -> Option<SharedString> {
-    if matches!(operation, Operation::Path(_)) {
+    if key.role == PartRole::Property {
         schema["description"].as_str().map(|s| s.to_owned().into())
     } else {
-        let root = yard_settings::described_sections(cx)
-            .into_iter()
-            .find(|s| s.key == section)?;
-        field_help(section, field, &root.schema["properties"][field], cx)
+        field_help(path.section, &path.field, field_schema, cx)
     }
 }
 
-fn outcome_kind(outcome: &WriteOutcome) -> &'static str {
-    match outcome {
-        WriteOutcome::Written => "written",
-        WriteOutcome::Unchanged => "unchanged",
-        WriteOutcome::Refused(_) => "refused",
-    }
+fn field_schema_for(path: &FieldPath, cx: &App) -> Value {
+    yard_settings::described_sections(cx)
+        .into_iter()
+        .find(|s| s.key == path.section)
+        .map(|s| s.schema["properties"][path.field.as_ref()].clone())
+        .unwrap_or(Value::Null)
 }
 
-fn at(pointer: &str, operation: Operation) -> Operation {
-    if pointer.is_empty() {
-        operation
-    } else {
-        Operation::At(pointer.to_owned(), Box::new(operation))
+fn json_pointer(path: &[Rc<str>]) -> String {
+    let mut out = String::new();
+    for segment in path {
+        out.push('/');
+        for ch in segment.chars() {
+            match ch {
+                '~' => out.push_str("~0"),
+                '/' => out.push_str("~1"),
+                _ => out.push(ch),
+            }
+        }
     }
+    out
 }
-fn operation_target(operation: &Operation) -> (&str, &Operation) {
-    if let Operation::At(pointer, operation) = operation {
-        (pointer, operation)
-    } else {
-        ("", operation)
-    }
-}
-fn selector_suffix(pointer: &str) -> String {
-    pointer
-        .split('/')
-        .skip(1)
-        .map(|part| format!(".{}", part.replace("~1", "/").replace("~0", "~")))
-        .collect()
-}
+
 // Resolve the pointer against the root read by the queued operation. A
 // second edit can be submitted before the first one has published.
 fn save_at(
-    section: &str,
-    field: &str,
-    pointer: &str,
+    path: &FieldPath,
+    nested: &[Rc<str>],
     cx: &mut App,
     edit: impl Fn(&mut Value) -> Result<(), WriteRefusal> + Send + 'static,
 ) -> gpui::Task<WriteOutcome> {
-    let pointer = pointer.to_owned();
-    yard_settings::update_value(cx, section, field, move |root| {
+    let pointer = json_pointer(nested);
+    yard_settings::update_value(cx, path.section, &path.field, move |root| {
         edit(
             root.pointer_mut(&pointer)
                 .ok_or(WriteRefusal::ConcurrentChange)?,

@@ -379,6 +379,7 @@ fn apply<T: Settings>(content: &Map<String, Value>, cx: &mut App) -> Result<(), 
     let defaults = field_defaults(cx, T::KEY);
     let value = effective_section::<T>(content, cx, defaults)?.unwrap_or_default();
     cx.set_global(Section(value));
+    cx.set_global(crate::schema::DescribedChanged);
     Ok(())
 }
 

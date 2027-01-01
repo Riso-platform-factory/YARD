@@ -1,4 +1,4 @@
-use crate::{Settings, WriteOutcome, WriteRefusal, get, observe, sections, write};
+use crate::{Settings, WriteOutcome, WriteRefusal, get, sections, write};
 use gpui::{App, Global, SharedString, Subscription, Task};
 use schemars::{Schema, generate::SchemaSettings, transform::transform_subschemas};
 use serde::Serialize;
@@ -24,8 +24,6 @@ pub struct DescribedSection {
     pub defaults: Value,
 }
 
-type ChangeListener = Rc<dyn Fn(&mut App)>;
-
 struct Description {
     key: &'static str,
     title: SharedString,
@@ -34,7 +32,6 @@ struct Description {
     read: fn(&App) -> Option<Value>,
     write: fn(&mut App, &str, write::Edit) -> Task<WriteOutcome>,
     reset: fn(&mut App, &str) -> Task<WriteOutcome>,
-    observe: fn(&mut App, ChangeListener) -> Subscription,
     invalid: fn(&App, &Value) -> Vec<String>,
     repair: fn(&mut App, Option<&str>, Value) -> Task<WriteOutcome>,
 }
@@ -43,6 +40,10 @@ struct Description {
 struct Descriptions(Vec<Description>);
 
 impl Global for Descriptions {}
+
+pub(crate) struct DescribedChanged;
+
+impl Global for DescribedChanged {}
 
 fn descriptions(cx: &App) -> &[Description] {
     cx.try_global::<Descriptions>()
@@ -114,28 +115,35 @@ pub fn describe_with_schema<T: Settings + Serialize + schemars::JsonSchema>(
         read: |cx| serde_json::to_value(get::<T>(cx)).ok(),
         write: write::write_edit::<T>,
         reset: reset::<T>,
-        observe: |cx, callback| observe::<T>(cx, move |cx| callback(cx)),
         invalid: invalid_for::<T>,
         repair: repair_for::<T>,
     });
+    cx.set_global(DescribedChanged);
     tracing::debug!("described");
 }
 
 /// Updates the schema of a described settings section with new runtime information.
+///
+/// The closure must return `true` only when it changed the schema.
 pub fn update_described_schema<T: Settings>(
     cx: &mut App,
     update: impl FnOnce(&mut Schema) -> bool,
 ) -> bool {
-    if sections::is_registered_type::<T>(cx)
-        && let Some(section) = cx
-            .default_global::<Descriptions>()
-            .0
-            .iter_mut()
-            .find(|section| section.key == T::KEY)
+    if !sections::is_registered_type::<T>(cx)
+        || !descriptions(cx).iter().any(|section| section.key == T::KEY)
     {
-        return update(&mut section.schema);
+        return false;
     }
-    false
+    let changed = cx
+        .global_mut::<Descriptions>()
+        .0
+        .iter_mut()
+        .find(|section| section.key == T::KEY)
+        .is_some_and(|section| update(&mut section.schema));
+    if changed {
+        cx.set_global(DescribedChanged);
+    }
+    changed
 }
 
 /// Builds the Draft 07 schema for the whole settings file.
@@ -347,20 +355,14 @@ pub fn described_sections(cx: &App) -> Vec<DescribedSection> {
     sections
 }
 
-/// Observes publication of settings in the currently described sections.
+/// Observes publication of settings in described sections, late descriptions,
+/// and schema updates. A listener that updates a schema must return `true`
+/// only when it changed something.
 pub fn observe_described_sections(
     cx: &mut App,
     on_change: impl Fn(&mut App) + 'static,
-) -> Vec<Subscription> {
-    let listeners: Vec<_> = descriptions(cx)
-        .iter()
-        .map(|section| section.observe)
-        .collect();
-    let on_change: ChangeListener = Rc::new(on_change);
-    listeners
-        .into_iter()
-        .map(|observe| observe(cx, on_change.clone()))
-        .collect()
+) -> Subscription {
+    cx.observe_global::<DescribedChanged>(on_change)
 }
 
 /// Returns the path of the settings file loaded by the application.

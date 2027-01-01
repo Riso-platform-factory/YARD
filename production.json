@@ -8,11 +8,11 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "37bbd0eb4c8b87d4",
+      "extensions/settings_editor/src/editor.rs": "402561836eea9454",
       "extensions/settings_editor/src/editor/fields.rs": "31b44e2aedc43db0",
       "extensions/settings_editor/src/editor/labels.rs": "86e410dd4036b36a",
       "extensions/settings_editor/src/editor/shortcuts.rs": "6feaef60831637cf",
-      "extensions/settings_editor/src/editor/structured.rs": "224a9816dacc91fc"
+      "extensions/settings_editor/src/editor/structured.rs": "15cee1a5324731f2"
     },
     "promoted": "2027-01-01"
   },
@@ -289,13 +289,13 @@
   },
   "yard_settings/schema": {
     "files": {
-      "crates/yard_settings/src/schema.rs": "9773096b9fbf8395"
+      "crates/yard_settings/src/schema.rs": "ac25ae11590de8c4"
     },
-    "promoted": "2026-12-30"
+    "promoted": "2027-01-01"
   },
   "yard_settings/sections": {
     "files": {
-      "crates/yard_settings/src/sections.rs": "63ee380f72a1d9ef"
+      "crates/yard_settings/src/sections.rs": "abfd24f9830a6f19"
     },
     "promoted": "2027-01-01"
   },

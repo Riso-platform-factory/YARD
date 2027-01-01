@@ -4,81 +4,18 @@
 //!   symbols folder, and log exactly one `WARN` saying no debug symbols were
 //!   published;
 //! - when Cargo reports a PDB, neither logs such a `WARN`.
-//!
-//! Kept alone in its own integration test file because `yard_log::start`
-//! installs a process-wide logger and `tracing` caches callsite interest.
 
 #[allow(dead_code)]
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use support::capture::{Record, capture};
 use support::{FakeRunner, tempdir, under_test};
 use tracing::Level;
 use xtask::{
     Interrupt, MsixProfile, WindowsArgs, WindowsFormat, WindowsHost, WindowsSecrets,
     bundle_windows, bundle_windows_msix,
 };
-
-#[derive(Debug)]
-struct Event {
-    level: Level,
-    message: String,
-}
-
-#[derive(Default)]
-struct MessageVisitor(Option<String>);
-impl tracing::field::Visit for MessageVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0 = Some(value.to_owned());
-        }
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            let debug = format!("{value:?}");
-            let value = debug
-                .strip_prefix('"')
-                .and_then(|inner| inner.strip_suffix('"'))
-                .unwrap_or(debug.as_str());
-            self.0 = Some(value.to_owned());
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Vec<Event>>>);
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut visitor = MessageVisitor::default();
-        event.record(&mut visitor);
-        self.0.lock().unwrap().push(Event {
-            level: *event.metadata().level(),
-            message: visitor.0.unwrap_or_default(),
-        });
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_WINDOWS_SYMBOLS_LOG_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-win-symbols-log",
-        "0.1.0",
-        "dev.yard.xtask-win-symbols-log",
-    ));
-}
 
 fn inno_host(temp: &Path) -> WindowsHost {
     let inno = temp.join("inno");
@@ -137,18 +74,17 @@ fn write_msix_config(folder: &Path) -> PathBuf {
     path
 }
 
-fn capture<T>(work: impl FnOnce() -> T) -> (T, Vec<Event>) {
-    let trace = Trace::default();
-    let value = tracing::subscriber::with_default(trace.clone(), work);
-    let events = Arc::try_unwrap(trace.0).unwrap().into_inner().unwrap();
-    (value, events)
-}
-
-fn symbol_warnings(events: &[Event]) -> Vec<&str> {
+fn symbol_warnings(events: &[Record]) -> Vec<&str> {
     events
         .iter()
-        .filter(|e| e.level == Level::WARN)
-        .map(|e| e.message.as_str())
+        .filter_map(|event| match event {
+            Record::Line {
+                level: Level::WARN,
+                message,
+                ..
+            } => Some(message.as_str()),
+            _ => None,
+        })
         .filter(|msg| {
             let lower = msg.to_ascii_lowercase();
             lower.contains("debug symbols") || lower.contains("pdb")
@@ -158,7 +94,6 @@ fn symbol_warnings(events: &[Event]) -> Vec<&str> {
 
 #[test]
 fn missing_pdb_logs_one_warn_and_present_pdb_logs_none() {
-    start_logs();
     let temp = tempdir();
     let pdb = temp.path().join("yard.pdb");
     std::fs::write(&pdb, b"pdb bytes").unwrap();

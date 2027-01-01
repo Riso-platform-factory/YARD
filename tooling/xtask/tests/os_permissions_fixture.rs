@@ -190,60 +190,6 @@ fn parse_quoted_strings_token(input: &str, line_no: usize) -> (String, &str) {
     panic!("line {line_no}: unterminated quoted string in {input:?}");
 }
 
-#[derive(Default)]
-struct TraceCapture {
-    span_names: Mutex<Vec<&'static str>>,
-    fields: Mutex<Vec<(String, String)>>,
-}
-
-#[derive(Default)]
-struct FieldRecorder(Vec<(String, String)>);
-
-impl tracing::field::Visit for FieldRecorder {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.push((field.name().into(), format!("{value:?}")));
-    }
-}
-
-#[derive(Clone, Default)]
-struct TraceCollector(Arc<TraceCapture>);
-
-impl tracing::Subscriber for TraceCollector {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut recorder = FieldRecorder::default();
-        attributes.record(&mut recorder);
-        self.0.fields.lock().unwrap().extend(recorder.0);
-        let mut names = self.0.span_names.lock().unwrap();
-        names.push(attributes.metadata().name());
-        tracing::span::Id::from_u64(names.len() as u64)
-    }
-
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut recorder = FieldRecorder::default();
-        values.record(&mut recorder);
-        self.0.fields.lock().unwrap().extend(recorder.0);
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut recorder = FieldRecorder::default();
-        event.record(&mut recorder);
-        self.0.fields.lock().unwrap().extend(recorder.0);
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 type ObservedCodesign = (usize, Recorded, Option<(PathBuf, String)>);
 
 #[derive(Default)]
@@ -415,10 +361,9 @@ fn cli_bundles_fixture_unsigned_with_permissions_entitlements_and_quiet_logs() {
     let out = temp.path().join("out");
     let mut runner = FakeRunner::new(temp.path());
     let observed = install_observer(&mut runner);
-    let trace = TraceCollector::default();
 
-    let bundled = tracing::subscriber::with_default(trace.clone(), || {
-        bundle_macos(
+    let (bundled, span_names, fields) = yard_log_capture::capture_logs(|trace| {
+        let bundled = bundle_macos(
             &MacosArgs {
                 package: Some("yard".into()),
                 config: Some(fixture.clone()),
@@ -429,8 +374,27 @@ fn cli_bundles_fixture_unsigned_with_permissions_entitlements_and_quiet_logs() {
             &Interrupt::default(),
             &mut runner,
         )
-    })
-    .unwrap();
+        .unwrap();
+        let groups = trace.groups();
+        let names = groups
+            .iter()
+            .map(|group| group.name.clone())
+            .collect::<Vec<_>>();
+        let fields = groups
+            .into_iter()
+            .flat_map(|group| std::iter::once(("group".into(), group.name)).chain(group.fields))
+            .chain(trace.lines().into_iter().flat_map(|line| {
+                std::iter::once(("message".into(), line.message)).chain(line.fields)
+            }))
+            .chain(
+                trace
+                    .records()
+                    .into_iter()
+                    .map(|record| ("diagnostic".into(), record.message)),
+            )
+            .collect::<Vec<(String, String)>>();
+        (bundled, names, fields)
+    });
 
     // `cargo build` built `yard` with `PRODUCT_CONFIG` pointing at the fixture.
     let build = runner
@@ -594,12 +558,11 @@ fn cli_bundles_fixture_unsigned_with_permissions_entitlements_and_quiet_logs() {
     );
 
     // Bundle logs captured the expected lifecycle groups and never leaked the fixture's texts.
-    let span_names = trace.0.span_names.lock().unwrap();
     assert!(
-        span_names.contains(&"build-config-read") && span_names.contains(&"bundle-macos"),
+        span_names.iter().any(|name| name == "build-config-read")
+            && span_names.iter().any(|name| name == "bundle-macos"),
         "expected build-config-read and bundle-macos spans to be captured: {span_names:?}"
     );
-    let fields = trace.0.fields.lock().unwrap();
     let sensitive_texts: Vec<&str> = product
         .permissions
         .usage_descriptions

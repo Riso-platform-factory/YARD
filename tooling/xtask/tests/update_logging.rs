@@ -5,155 +5,17 @@
 //! success, `refused: <reason>` at `INFO` with no `ERROR` on a refusal, a
 //! `WARN` naming the conflicting path on a conflict, and an `ERROR` in the
 //! diagnostic log on a failed check.
-//!
-//! This test captures `tracing` output and starts `yard_log`, which installs a
-//! process-wide `log` logger, so it is alone in its file and no other test in
-//! this binary reaches the same log lines.
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::BTreeMap;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
+use support::capture::Record;
 use support::update::{UpdateFixture, UpdateRunner, git_commit_all, write_file};
 use tracing::Level;
 use xtask::{UpdateArgs, Updated, update};
-
-/// A group that opened, or a line logged inside one.
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        name: &'static str,
-        fields: Vec<(String, String)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        message: String,
-        fields: Vec<(String, String)>,
-    },
-}
-
-/// The fields of a span or an event as `name=value` pairs. A `?`-formatted
-/// string's quotes are stripped so `name`, `%name`, and `?name` all read as
-/// the bare value.
-#[derive(Default)]
-struct Fields(Vec<(String, String)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.push((field.name().into(), value.into()));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-    /// Every field of every group and line, to verify credentials never leak.
-    text: Arc<Mutex<String>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        for (key, value) in &fields.0 {
-            self.text
-                .lock()
-                .unwrap()
-                .push_str(&format!("{key}={value}\n"));
-        }
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        for (key, value) in &fields.0 {
-            self.text
-                .lock()
-                .unwrap()
-                .push_str(&format!("{key}={value}\n"));
-        }
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: group_id,
-                fields: group_fields,
-                ..
-            } = record
-                && group_id == id
-            {
-                group_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        for (key, value) in &fields.0 {
-            self.text
-                .lock()
-                .unwrap()
-                .push_str(&format!("{key}={value}\n"));
-        }
-        let message = fields
-            .0
-            .iter()
-            .find(|(name, _)| name.as_str() == "message")
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            message,
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-/// Starts `yard_log` as `xtask::main` does, with the lifecycle trace's own
-/// output off, so diagnostic lines (`log`) reach the test's subscriber as they
-/// reach the lifecycle trace.
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_TEST_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-test",
-        "0.1.0",
-        "dev.yard.xtask-test",
-    ));
-}
 
 fn step_matches(message: &str, step: &str) -> bool {
     message == step
@@ -192,7 +54,6 @@ fn update_runs_inside_the_yard_update_group() {
         );
         return;
     }
-    start_logs();
 
     // 1. Successful update fixture.
     let ok_fixture = UpdateFixture::standard();
@@ -249,9 +110,8 @@ fn update_runs_inside_the_yard_update_group() {
     ];
     let malformed_fixture = UpdateFixture::standard();
 
-    let trace = Trace::default();
-    let (ok_result, refusal, conflict_result, failed_check, fetch_failures) =
-        tracing::subscriber::with_default(trace.clone(), || {
+    let ((ok_result, refusal, conflict_result, failed_check, fetch_failures), records) =
+        support::capture::capture(|| {
             let ok = update(&ok_fixture.dev, &ok_args, &mut UpdateRunner::new()).unwrap();
             let refusal = update(
                 &refused_fixture.dev,
@@ -287,13 +147,12 @@ fn update_runs_inside_the_yard_update_group() {
     assert_eq!(failed_check.step, "verify");
     assert!(!failed_check.is_refusal());
 
-    let records = trace.records.lock().unwrap();
     let groups: Vec<(tracing::span::Id, Vec<(String, String)>)> = records
         .iter()
         .filter_map(|record| match record {
-            Record::Group { id, name, fields } if *name == "yard-update" => {
-                Some((id.clone(), fields.clone()))
-            }
+            Record::Group {
+                id, name, fields, ..
+            } if *name == "yard-update" => Some((id.clone(), fields.clone())),
             _ => None,
         })
         .collect();
@@ -359,6 +218,7 @@ fn update_runs_inside_the_yard_update_group() {
                     level,
                     message,
                     fields,
+                    ..
                 } if group.as_ref() == Some(id) => Some((*level, message.clone(), fields.clone())),
                 _ => None,
             })
@@ -434,7 +294,7 @@ fn update_runs_inside_the_yard_update_group() {
     );
 
     // Credentials must never appear anywhere in captured spans or events.
-    let text = trace.text.lock().unwrap();
+    let text = support::capture::text(&records);
     assert!(
         !text.contains("secret") && !text.contains("user:se"),
         "credentials leaked into captured output:\n{}",

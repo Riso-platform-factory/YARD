@@ -3,125 +3,16 @@
 //! `yard-update{remote, ref}` emits a `DEBUG` `base` line naming how the base
 //! was found (`tree match`, `--base`, or `shared history`), a `DEBUG` `joined`
 //! line when joining, and `INFO` `refused: ...` with no `ERROR` on refusal.
-//!
-//! This test captures `tracing` output and starts `yard_log`, which installs a
-//! process-wide `log` logger, so it is alone in its file and no other test in
-//! this binary reaches the same log lines.
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
+use support::capture::Record;
 use support::update::{UpdateFixture, UpdateRunner, git, git_commit_all, write_file};
 use tracing::Level;
 use xtask::{UpdateArgs, Updated, update};
-
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        name: &'static str,
-        fields: Vec<(String, String)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        message: String,
-    },
-}
-
-#[derive(Default)]
-struct Fields(Vec<(String, String)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.push((field.name().into(), value.into()));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: group_id,
-                fields: group_fields,
-                ..
-            } = record
-                && group_id == id
-            {
-                group_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let message = fields
-            .0
-            .iter()
-            .find(|(name, _)| name.as_str() == "message")
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            message,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_TEST_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-test",
-        "0.1.0",
-        "dev.yard.xtask-test",
-    ));
-}
 
 fn step_matches(message: &str, step: &str) -> bool {
     message == step
@@ -145,8 +36,6 @@ fn find_steps_in_order(messages: &[&str], steps: &[&str], start: usize) -> usize
 
 #[test]
 fn template_update_logs_base_and_join_inside_yard_update_group() {
-    start_logs();
-
     // 1. Template repository matched by tree.
     let tree_fixture = UpdateFixture::from_template();
     let tree_args = UpdateArgs {
@@ -174,52 +63,48 @@ fn template_update_logs_base_and_join_inside_yard_update_group() {
         resume: false,
     };
 
-    let trace = Trace::default();
-    let (tree_ok, explicit_ok, refusal, second_ok) =
-        tracing::subscriber::with_default(trace.clone(), || {
-            let tree_ok = update(&tree_fixture.dev, &tree_args, &mut UpdateRunner::new()).unwrap();
-            let explicit_ok = update(
-                &explicit_fixture.dev,
-                &explicit_args,
-                &mut UpdateRunner::new(),
-            )
-            .unwrap();
-            let refusal = update(
-                &refused_fixture.dev,
-                &refused_args,
-                &mut UpdateRunner::new(),
-            )
-            .unwrap_err();
+    let ((tree_ok, explicit_ok, refusal, second_ok), records) = support::capture::capture(|| {
+        let tree_ok = update(&tree_fixture.dev, &tree_args, &mut UpdateRunner::new()).unwrap();
+        let explicit_ok = update(
+            &explicit_fixture.dev,
+            &explicit_args,
+            &mut UpdateRunner::new(),
+        )
+        .unwrap();
+        let refusal = update(
+            &refused_fixture.dev,
+            &refused_args,
+            &mut UpdateRunner::new(),
+        )
+        .unwrap_err();
 
-            // 4. Merge first update into main, advance YARD, and run an ordinary second update.
-            let Updated::Done { branch, .. } = &tree_ok else {
-                panic!("expected Updated::Done on first template update");
-            };
-            git(&tree_fixture.dev, &["checkout", "main"]);
-            git(&tree_fixture.dev, &["merge", branch]);
-            write_file(
-                &tree_fixture.yard.join("crates/engine/src/lib.rs"),
-                "pub fn version() -> &'static str {\n    \"3\"\n}\n",
-            );
-            git_commit_all(&tree_fixture.yard, "yard v3");
-            let second_ok =
-                update(&tree_fixture.dev, &tree_args, &mut UpdateRunner::new()).unwrap();
+        // 4. Merge first update into main, advance YARD, and run an ordinary second update.
+        let Updated::Done { branch, .. } = &tree_ok else {
+            panic!("expected Updated::Done on first template update");
+        };
+        git(&tree_fixture.dev, &["checkout", "main"]);
+        git(&tree_fixture.dev, &["merge", branch]);
+        write_file(
+            &tree_fixture.yard.join("crates/engine/src/lib.rs"),
+            "pub fn version() -> &'static str {\n    \"3\"\n}\n",
+        );
+        git_commit_all(&tree_fixture.yard, "yard v3");
+        let second_ok = update(&tree_fixture.dev, &tree_args, &mut UpdateRunner::new()).unwrap();
 
-            (tree_ok, explicit_ok, refusal, second_ok)
-        });
+        (tree_ok, explicit_ok, refusal, second_ok)
+    });
 
     assert!(matches!(tree_ok, Updated::Done { .. }));
     assert!(matches!(explicit_ok, Updated::Done { .. }));
     assert!(refusal.is_refusal());
     assert!(matches!(second_ok, Updated::Done { .. }));
 
-    let records = trace.records.lock().unwrap();
     let groups: Vec<(tracing::span::Id, Vec<(String, String)>)> = records
         .iter()
         .filter_map(|record| match record {
-            Record::Group { id, name, fields } if *name == "yard-update" => {
-                Some((id.clone(), fields.clone()))
-            }
+            Record::Group {
+                id, name, fields, ..
+            } if *name == "yard-update" => Some((id.clone(), fields.clone())),
             _ => None,
         })
         .collect();
@@ -240,6 +125,7 @@ fn template_update_logs_base_and_join_inside_yard_update_group() {
                     group,
                     level,
                     message,
+                    ..
                 } if group.as_ref() == Some(id) => Some((*level, message.clone())),
                 _ => None,
             })

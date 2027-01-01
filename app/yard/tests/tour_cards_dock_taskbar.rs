@@ -659,7 +659,7 @@ fn unset_draws_nothing_unknown_draws_one_refusal_card_and_warns() {
         capture_logs_on_all_threads(|trace| {
             let mut tour = BootedTour::open_with_env(spec, case, 16., 960., 780.);
             let render = RenderTrace::default();
-            tour.redraw_capturing(&render);
+            tour.redraw_capturing_in(trace, &render);
 
             assert_eq!(
                 render.snapshot().cards,

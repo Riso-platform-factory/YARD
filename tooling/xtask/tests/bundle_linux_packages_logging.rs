@@ -35,9 +35,6 @@
 //!   `` `release.linux.maintainer` ``, `` `release.linux.license` ``,
 //!   `` `release.linux.license_file` ``, `` `release.linux.description` ``,
 //!   `` `version` ``, and `` `release.linux.metainfo` ``.
-//!
-//! `yard_log::start` installs a process-wide `log` logger and opens the
-//! diagnostic log file, so this test is alone in its file.
 
 #[allow(dead_code)]
 mod support;
@@ -46,8 +43,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
+use support::capture::Record;
 use support::{FakeRunner, Recorded, tempdir, under_test};
 use tracing::Level;
 use xtask::{
@@ -76,128 +73,6 @@ const PLANTED_RPM_STDERR: &str = "RAW_CARGO_RPM_STDERR_7415";
 const PLANTED_LICENSE_DIR: &str = "planted_pkg_lic_dir_7416";
 const PLANTED_LICENSE_FILE: &str = "planted_pkg_lic_7417.txt";
 const PLANTED_LICENSE_TEXT: &str = "PLANTED_PKG_LICENSE_TEXT_7418\n";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldValue {
-    Str(String),
-    U64(u64),
-    I64(i64),
-    Bool(bool),
-    Debug(String),
-}
-
-impl FieldValue {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Str(v) | Self::Debug(v) => v.clone(),
-            Self::U64(v) => v.to_string(),
-            Self::I64(v) => v.to_string(),
-            Self::Bool(v) => v.to_string(),
-        }
-    }
-}
-
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        parent: Option<tracing::span::Id>,
-        name: &'static str,
-        fields: Vec<(String, FieldValue)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        fields: Vec<(String, FieldValue)>,
-    },
-}
-
-#[derive(Default)]
-struct Fields(Vec<(String, FieldValue)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0
-            .push((field.name().into(), FieldValue::Str(value.into())));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), FieldValue::U64(value)));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), FieldValue::I64(value)));
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.push((field.name().into(), FieldValue::Bool(value)));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0
-            .push((field.name().into(), FieldValue::Debug(value.into())));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = self.open.lock().unwrap().last().cloned();
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            parent,
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: span_id,
-                fields: span_fields,
-                ..
-            } = record
-                && span_id == id
-            {
-                span_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
 
 type ToolHook = Box<dyn FnMut(&Recorded)>;
 
@@ -370,14 +245,8 @@ fn capture_package(
     interrupt: &Interrupt,
     runner: &mut PackageLogRunner,
 ) -> (Result<LinuxPackageBundled, xtask::Failure>, Vec<Record>) {
-    let trace = Trace::default();
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        bundle_linux_package(args, host, interrupt, runner)
-    });
-    let records = Arc::try_unwrap(trace.records)
-        .expect("trace has no remaining clones")
-        .into_inner()
-        .unwrap();
+    let (result, records) =
+        support::capture::capture(|| bundle_linux_package(args, host, interrupt, runner));
     (result, records)
 }
 
@@ -405,7 +274,7 @@ fn in_subtree<'a>(
     false
 }
 
-fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, FieldValue)>) {
+fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, String)>) {
     let groups: Vec<_> = records
         .iter()
         .filter_map(|record| match record {
@@ -423,50 +292,41 @@ fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, Fi
     groups.into_iter().next().unwrap()
 }
 
-fn field_of(fields: &[(String, FieldValue)], key: &str) -> Option<String> {
+fn field_of(fields: &[(String, String)], key: &str) -> Option<String> {
     fields
         .iter()
         .find(|(k, _)| k == key)
-        .map(|(_, v)| v.as_text())
+        .map(|(_, v)| v.clone())
 }
 
-fn message_of(fields: &[(String, FieldValue)]) -> String {
+fn message_of(fields: &[(String, String)]) -> String {
     field_of(fields, "message").unwrap_or_default()
 }
 
 fn event_reports_tool_status(
-    fields: &[(String, FieldValue)],
+    fields: &[(String, String)],
     expected_tool: &str,
     expected_code: i64,
 ) -> bool {
     let expected_str = expected_code.to_string();
-    let mentions_tool = fields
-        .iter()
-        .any(|(_, v)| v.as_text().contains(expected_tool));
+    let mentions_tool = fields.iter().any(|(_, v)| v.contains(expected_tool));
     if !mentions_tool {
         return false;
     }
     fields.iter().any(|(k, v)| {
         let key = k.to_ascii_lowercase();
         let status_key = key.contains("status") || key.contains("exit") || key.contains("code");
-        match v {
-            FieldValue::U64(n) if status_key => expected_code >= 0 && *n == expected_code as u64,
-            FieldValue::I64(n) if status_key => *n == expected_code,
-            FieldValue::Str(text) | FieldValue::Debug(text) => {
-                if status_key {
-                    text == &expected_str
-                        || text.contains(&format!("exit status: {expected_str}"))
-                        || text.contains(&format!("exit code: {expected_str}"))
-                } else if key == "message" {
-                    text.contains(&format!("exit status: {expected_str}"))
-                        || text.contains(&format!("exit code: {expected_str}"))
-                        || text.contains(&format!("status {expected_str}"))
-                        || text.contains(&format!("status={expected_str}"))
-                } else {
-                    false
-                }
-            }
-            _ => false,
+        if status_key {
+            v == &expected_str
+                || v.contains(&format!("exit status: {expected_str}"))
+                || v.contains(&format!("exit code: {expected_str}"))
+        } else if key == "message" {
+            v.contains(&format!("exit status: {expected_str}"))
+                || v.contains(&format!("exit code: {expected_str}"))
+                || v.contains(&format!("status {expected_str}"))
+                || v.contains(&format!("status={expected_str}"))
+        } else {
+            false
         }
     })
 }
@@ -548,17 +408,13 @@ fn assert_redacted_trace(
         "{label}: every line must be inside a group: {records:?}"
     );
     for record in records {
-        let (kind, fields) = match record {
-            Record::Group { fields, .. } => ("span", fields.as_slice()),
-            Record::Line { fields, .. } => ("event", fields.as_slice()),
-        };
+        let (kind, fields) = record.privacy_fields();
         for (key, value) in fields {
             if key == "log.file" {
-                let text = value.as_text();
                 for marker in disallowed_markers {
                     assert!(
-                        !text.contains(marker),
-                        "{label}: {kind} field {key:?} leaked marker {marker:?}: {text:?}"
+                        !value.contains(marker),
+                        "{label}: {kind} field {key:?} leaked marker {marker:?}: {value:?}"
                     );
                 }
                 continue;
@@ -566,7 +422,7 @@ fn assert_redacted_trace(
             assert_redacted_text(
                 label,
                 &format!("{kind} field {key:?}"),
-                &value.as_text(),
+                value,
                 &[allowed_config_path],
                 disallowed_markers,
             );
@@ -620,24 +476,14 @@ fn host_with_both_tools(temp: &Path) -> LinuxHost {
 #[test]
 fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintainer_and_tool_output()
 {
-    let logs = tempdir();
-    // SAFETY: this test is alone in its binary and sets env vars before any
-    // thread reads them.
+    // SAFETY: this test is alone in its binary and sets variables before any worker starts.
     unsafe {
-        std::env::set_var("XTASK_LINUX_PKG_LOG_LIFECYCLE", "off");
         std::env::set_var(PLANTED_ENV_KEY, PLANTED_ENV_SECRET);
     }
-    yard_log::start(yard_product::Product::new(
-        "xtask-linux-pkg-log",
-        "0.1.0",
-        "dev.yard.xtask-linux-pkg-log",
-    ));
-    yard_log::open_files(logs.path());
-
+    let mut diagnostics = String::new();
     let fixture = tempdir();
     let fixture_root = fixture.path().display().to_string();
     let repo_root = xtask::repository().display().to_string();
-    let diag_path = logs.path().join("xtask-linux-pkg-log.log");
 
     let meta_dir = fixture.path().join(PLANTED_META_DIR);
     std::fs::create_dir_all(&meta_dir).unwrap();
@@ -802,24 +648,26 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         };
         let mut runner = PackageLogRunner::new(fixture.path());
         let (result, records) = capture_package(&args, &host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         result.unwrap_or_else(|err| panic!("{format_str} run should succeed: {err:?}"));
 
         let (group_id, group_fields) = bundle_linux_group(&records);
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == format_str),
+                .any(|(k, v)| k == "format" && v == format_str),
             "{format_str}: bundle-linux span must have format={format_str:?}: {group_fields:?}"
         );
 
         let parents = span_parents(&records);
-        let subtree_lines: Vec<(Level, &[(String, FieldValue)])> = records
+        let subtree_lines: Vec<(Level, &[(String, String)])> = records
             .iter()
             .filter_map(|r| match r {
                 Record::Line {
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, fields.as_slice()))
                 }
@@ -1004,6 +852,7 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         let mut runner = PackageLogRunner::new(fixture.path());
         let (result, records) =
             capture_package(&args, &test_host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         let err = result.expect_err(&format!("{label}: must be refused"));
         assert!(err.is_refusal(), "{label}: {err:?}");
 
@@ -1011,7 +860,7 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == format_str),
+                .any(|(k, v)| k == "format" && v == format_str),
             "{label}: bundle-linux span must carry format={format_str:?}: {group_fields:?}"
         );
         assert!(
@@ -1031,6 +880,7 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
                     group,
                     level: Level::INFO,
                     fields,
+                    ..
                 } if group.as_ref() == Some(&group_id)
                     && message_of(fields).starts_with("refused: ") =>
                 {
@@ -1074,13 +924,14 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
             ..LinuxArgs::default()
         };
         let (result, records) = capture_package(&args, &host, &interrupt, &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         assert!(result.is_err(), "{format_str}: interrupted run must fail");
 
         let (group_id, group_fields) = bundle_linux_group(&records);
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == format_str),
+                .any(|(k, v)| k == "format" && v == format_str),
             "{format_str}-interrupt: span format mismatch: {group_fields:?}"
         );
         assert!(
@@ -1099,6 +950,7 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
                     group,
                     level: Level::INFO,
                     fields,
+                    ..
                 } if group.as_ref() == Some(&group_id) => {
                     message_of(fields) == "stopped: interrupted"
                 }
@@ -1114,11 +966,9 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         );
     }
 
-    log::logger().flush();
-    let diag_before_failure = std::fs::read_to_string(&diag_path).unwrap_or_default();
     assert!(
-        !diag_before_failure.contains("ERROR"),
-        "no ERROR should appear in diagnostic log before a real failure:\n{diag_before_failure}"
+        !diagnostics.contains("ERROR"),
+        "no ERROR should appear in diagnostic log before a real failure:\n{diagnostics}"
     );
 
     // 4. Real tool failures (`cargo-deb` exit 2, `cargo-generate-rpm` exit 3):
@@ -1143,6 +993,7 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         let mut runner = PackageLogRunner::new(fixture.path());
         runner.tool_exit_code = exit_code;
         let (result, records) = capture_package(&args, &host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         let err = result.expect_err(&format!("{format_str} tool failure must fail"));
         assert!(!err.is_refusal(), "{format_str}: {err:?}");
 
@@ -1167,17 +1018,18 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == format_str),
+                .any(|(k, v)| k == "format" && v == format_str),
             "{format_str}-failure: span format mismatch: {group_fields:?}"
         );
         let parents = span_parents(&records);
-        let subtree_lines: Vec<(Level, &[(String, FieldValue)])> = records
+        let subtree_lines: Vec<(Level, &[(String, String)])> = records
             .iter()
             .filter_map(|r| match r {
                 Record::Line {
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, fields.as_slice()))
                 }
@@ -1203,14 +1055,15 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
             &disallowed_markers,
         );
 
-        log::logger().flush();
-        let diag = std::fs::read_to_string(&diag_path).unwrap();
-        let error_lines: Vec<&str> = diag.lines().filter(|l| l.contains("ERROR")).collect();
+        let error_lines: Vec<&str> = diagnostics
+            .lines()
+            .filter(|l| l.contains("ERROR"))
+            .collect();
         assert!(
             error_lines
                 .iter()
                 .any(|l| l.contains(tool_name) && l.contains(&exit_code.to_string())),
-            "{format_str}-failure: diagnostic log ERROR must record {tool_name} and exit status {exit_code}:\n{diag}"
+            "{format_str}-failure: diagnostic log ERROR must record {tool_name} and exit status {exit_code}:\n{diagnostics}"
         );
         for line in &error_lines {
             assert_redacted_text(
@@ -1223,10 +1076,10 @@ fn bundle_linux_packages_log_format_steps_tool_status_and_redact_paths_maintaine
         }
         for step_name in ["build", "metadata", "stage", "package", "publish"] {
             assert!(
-                !diag
+                !diagnostics
                     .lines()
                     .any(|line| line.ends_with(&format!(" {step_name}"))),
-                "tracing DEBUG step {step_name:?} must stay out of diagnostic log:\n{diag}"
+                "tracing DEBUG step {step_name:?} must stay out of diagnostic log:\n{diagnostics}"
             );
         }
     }

@@ -92,7 +92,11 @@
 //!   - At least one status line (`spellcheck-tour-group-0-status`) rendering a
 //!     `StatusLine` for the editor's spellcheck status.
 
+#[path = "tour_cards_support/capture.rs"]
+mod capture;
 mod tour_cards_support;
+
+use capture::{CaptureSnapshot, snapshot_capture as snapshot_from_trace};
 
 use gpui::{
     AnyWindowHandle, Bounds, Hsla, Modifiers, MouseButton, PaddedBool32, Pixels, Point,
@@ -101,15 +105,12 @@ use gpui::{
 use serde_json::json;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     env,
     ffi::{OsStr, OsString},
-    fmt, fs,
+    fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -197,309 +198,17 @@ const REDIRECTED_ENV_VARS: [&str; 12] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Cross-thread tracing + diagnostic capture (for the `yard-spellcheck` worker).
+// Cross-thread tracing + diagnostic capture built on `yard_test::capture_logs_on_all_threads`.
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    parent_id: Option<u64>,
-    name: &'static str,
-    level: Level,
-    fields: BTreeMap<String, String>,
+trait SpellcheckSnapshotExt {
+    fn filtered_warnings(&self) -> Vec<String>;
+    fn assert_no_errors(&self, context: &str);
+    fn assert_no_warnings(&self, context: &str);
+    fn assert_no_canaries(&self, canaries: &[&str], context: &str);
 }
 
-impl SpanRecord {
-    fn field(&self, key: &str) -> Option<&str> {
-        self.fields.get(key).map(|v| v.trim_matches('"'))
-    }
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    span_id: Option<u64>,
-    level: Level,
-    target: String,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    target: String,
-    message: String,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, SpanRecord>,
-    events: Vec<EventRecord>,
-    diagnostics: Vec<DiagnosticRecord>,
-    all_lines: Vec<String>,
-}
-
-static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured {
-    spans: BTreeMap::new(),
-    events: Vec::new(),
-    diagnostics: Vec::new(),
-    all_lines: Vec::new(),
-});
-static CAPTURE_INSTALLED: OnceLock<()> = OnceLock::new();
-
-thread_local! {
-    static ENTERED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
-        let formatted = format!("{value:?}");
-        let trimmed = formatted
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(&formatted);
-        self.0.insert(field.name().to_owned(), trimmed.to_owned());
-    }
-}
-
-fn is_suppressed_dependency(target: &str) -> bool {
-    let crate_name = target.split_once("::").map_or(target, |(name, _)| name);
-    matches!(
-        crate_name,
-        "rustls_platform_verifier" | "rustls_native_certs" | "notify"
-    )
-}
-
-fn map_log_level(level: log::Level) -> Level {
-    match level {
-        log::Level::Error => Level::ERROR,
-        log::Level::Warn => Level::WARN,
-        log::Level::Info => Level::INFO,
-        log::Level::Debug => Level::DEBUG,
-        log::Level::Trace => Level::TRACE,
-    }
-}
-
-struct AllThreadTrace;
-
-impl tracing::Subscriber for AllThreadTrace {
-    fn register_callsite(
-        &self,
-        metadata: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        if self.enabled(metadata) {
-            tracing::subscriber::Interest::always()
-        } else {
-            tracing::subscriber::Interest::never()
-        }
-    }
-
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        !is_suppressed_dependency(metadata.target())
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let id = NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed);
-        let meta = attributes.metadata();
-        if is_suppressed_dependency(meta.target()) {
-            return tracing::span::Id::from_u64(id);
-        }
-        let parent_id = attributes.parent().map(|p| p.into_u64()).or_else(|| {
-            if attributes.is_contextual() {
-                ENTERED.with(|stack| stack.borrow().last().copied())
-            } else {
-                None
-            }
-        });
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let line = format!("SPAN {} {} {:?}", meta.target(), meta.name(), fields.0);
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        guard.spans.insert(
-            id,
-            SpanRecord {
-                id,
-                parent_id,
-                name: meta.name(),
-                level: *meta.level(),
-                fields: fields.0,
-            },
-        );
-        guard.all_lines.push(line);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let raw_id = id.into_u64();
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(span) = guard.spans.get_mut(&raw_id) {
-            span.fields.extend(fields.0.clone());
-            guard
-                .all_lines
-                .push(format!("RECORD {raw_id} {:?}", fields.0));
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let meta = event.metadata();
-        if is_suppressed_dependency(meta.target()) {
-            return;
-        }
-        let span_id = event.parent().map(|p| p.into_u64()).or_else(|| {
-            if event.is_contextual() {
-                ENTERED.with(|stack| stack.borrow().last().copied())
-            } else {
-                None
-            }
-        });
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let line = format!(
-            "EVENT {:?} {} {} {:?}",
-            meta.level(),
-            meta.target(),
-            message,
-            fields.0
-        );
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        guard.events.push(EventRecord {
-            span_id,
-            level: *meta.level(),
-            target: meta.target().to_owned(),
-            message,
-            fields: fields.0,
-        });
-        guard.all_lines.push(line);
-    }
-
-    fn enter(&self, span: &tracing::span::Id) {
-        ENTERED.with(|stack| stack.borrow_mut().push(span.into_u64()));
-    }
-
-    fn exit(&self, span: &tracing::span::Id) {
-        ENTERED.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            if let Some(pos) = stack.iter().rposition(|&id| id == span.into_u64()) {
-                stack.remove(pos);
-            }
-        });
-    }
-}
-
-struct AllThreadDiagnostics;
-
-impl log::Log for AllThreadDiagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        !is_suppressed_dependency(metadata.target())
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let span_id = ENTERED.with(|stack| stack.borrow().last().copied());
-        let trace_level = map_log_level(record.level());
-        let log_line = format!("LOG {:?} {} {message}", record.level(), record.target());
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        guard.diagnostics.push(DiagnosticRecord {
-            level: record.level(),
-            target: record.target().to_owned(),
-            message: message.clone(),
-        });
-        guard.events.push(EventRecord {
-            span_id,
-            level: trace_level,
-            target: record.target().to_owned(),
-            message,
-            fields: BTreeMap::new(),
-        });
-        guard.all_lines.push(log_line);
-    }
-
-    fn flush(&self) {}
-}
-
-fn install_and_reset_capture() {
-    CAPTURE_INSTALLED.get_or_init(|| {
-        log::set_logger(&AllThreadDiagnostics).expect("install test logger");
-        log::set_max_level(log::LevelFilter::Trace);
-        tracing::subscriber::set_global_default(AllThreadTrace)
-            .expect("install test tracing subscriber");
-    });
-    tracing::callsite::rebuild_interest_cache();
-    let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Captured::default();
-}
-
-struct CaptureSnapshot {
-    spans: BTreeMap<u64, SpanRecord>,
-    events: Vec<EventRecord>,
-    diags: Vec<DiagnosticRecord>,
-    all_lines: Vec<String>,
-}
-
-fn take_capture() -> CaptureSnapshot {
-    let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-    let taken = std::mem::take(&mut *guard);
-    CaptureSnapshot {
-        spans: taken.spans,
-        events: taken.events,
-        diags: taken.diagnostics,
-        all_lines: taken.all_lines,
-    }
-}
-
-impl CaptureSnapshot {
-    fn spans_named(&self, name: &str) -> Vec<&SpanRecord> {
-        self.spans
-            .values()
-            .filter(|span| span.name == name)
-            .collect()
-    }
-
-    fn in_span(&self, mut current: Option<u64>, target_span: u64) -> bool {
-        while let Some(id) = current {
-            if id == target_span {
-                return true;
-            }
-            current = self.spans.get(&id).and_then(|span| span.parent_id);
-        }
-        false
-    }
-
-    fn events_in(&self, span_id: u64) -> Vec<&EventRecord> {
-        self.events
-            .iter()
-            .filter(|event| self.in_span(event.span_id, span_id))
-            .collect()
-    }
-
+impl SpellcheckSnapshotExt for CaptureSnapshot {
     fn filtered_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for event in &self.events {
@@ -570,7 +279,6 @@ struct SpellcheckTourGuard {
 impl SpellcheckTourGuard {
     fn acquire() -> Self {
         let lock = lock_tests();
-        install_and_reset_capture();
         clear_tour_env();
         Self { _lock: lock }
     }
@@ -1341,54 +1049,54 @@ fn unset_spellcheck_tour_does_nothing_makes_no_backend_calls_and_logs_no_warning
     empty_shell.cx.run_until_parked();
     drop(empty_shell);
 
-    install_and_reset_capture();
-    let backend = SpellcheckBackend::memory();
-    backend.set_languages(&["en-US", "vi-VN"]);
-    let mut tour = LiveTour::open(None, backend.clone());
+    let capture = yard_test::capture_logs_on_all_threads(|trace| {
+        let backend = SpellcheckBackend::memory();
+        backend.set_languages(&["en-US", "vi-VN"]);
+        let mut tour = LiveTour::open(None, backend.clone());
 
-    let fields_spec = spec("fields");
-    {
-        let mut visual = tour.visual();
-        for selector in [
-            fields_spec.card_selector(),
-            fields_spec.title_selector(),
-            fields_spec.group_selector(0),
-            SWITCH_SPELLING,
-            TEXT_AREA,
-            FIELD_ENGLISH,
-            FIELD_VIETNAMESE,
-            FIELD_PASSWORD,
-            STATUS_TEXT_AREA,
-            STATUS_ENGLISH,
-            STATUS_VIETNAMESE,
-            STATUS_PASSWORD,
-            MENU_EDITOR,
-        ] {
-            assert!(
-                visual.debug_bounds(selector).is_none(),
-                "unset {ENV} must not draw {selector:?}"
-            );
+        let fields_spec = spec("fields");
+        {
+            let mut visual = tour.visual();
+            for selector in [
+                fields_spec.card_selector(),
+                fields_spec.title_selector(),
+                fields_spec.group_selector(0),
+                SWITCH_SPELLING,
+                TEXT_AREA,
+                FIELD_ENGLISH,
+                FIELD_VIETNAMESE,
+                FIELD_PASSWORD,
+                STATUS_TEXT_AREA,
+                STATUS_ENGLISH,
+                STATUS_VIETNAMESE,
+                STATUS_PASSWORD,
+                MENU_EDITOR,
+            ] {
+                assert!(
+                    visual.debug_bounds(selector).is_none(),
+                    "unset {ENV} must not draw {selector:?}"
+                );
+            }
         }
-    }
-    assert_eq!(
-        tour.shaped_lines(),
-        baseline_text,
-        "unset {ENV} must draw nothing beyond the empty shell"
-    );
-    assert!(
-        tour.backend().calls().is_empty(),
-        "unset {ENV} must make zero spellcheck backend calls: {:?}",
-        tour.backend().calls()
-    );
-    assert!(
-        wavy_underlines(&mut tour.visual()).is_empty(),
-        "unset {ENV} must paint no wavy underlines"
-    );
+        assert_eq!(
+            tour.shaped_lines(),
+            baseline_text,
+            "unset {ENV} must draw nothing beyond the empty shell"
+        );
+        assert!(
+            tour.backend().calls().is_empty(),
+            "unset {ENV} must make zero spellcheck backend calls: {:?}",
+            tour.backend().calls()
+        );
+        assert!(
+            wavy_underlines(&mut tour.visual()).is_empty(),
+            "unset {ENV} must paint no wavy underlines"
+        );
 
-    tour.quit();
-    drop(backend);
-
-    let capture = take_capture();
+        tour.quit();
+        drop(backend);
+        snapshot_from_trace(trace)
+    });
     let spell_spans: Vec<_> = capture
         .spans
         .values()
@@ -1420,67 +1128,68 @@ fn unknown_spellcheck_tour_case_warns_draws_nothing_and_makes_no_backend_calls()
     empty_shell.cx.run_until_parked();
     drop(empty_shell);
 
-    install_and_reset_capture();
-    let backend = SpellcheckBackend::memory();
-    backend.set_languages(&["en-US", "vi-VN"]);
-    let mut tour = LiveTour::open(Some("unknown-spellcheck-case"), backend.clone());
+    let capture = yard_test::capture_logs_on_all_threads(|trace| {
+        let backend = SpellcheckBackend::memory();
+        backend.set_languages(&["en-US", "vi-VN"]);
+        let mut tour = LiveTour::open(Some("unknown-spellcheck-case"), backend.clone());
 
-    let fields_spec = spec("fields");
-    {
-        let mut visual = tour.visual();
-        for selector in [
-            fields_spec.card_selector(),
-            fields_spec.title_selector(),
-            fields_spec.group_selector(0),
-            SWITCH_SPELLING,
-            TEXT_AREA,
-            FIELD_ENGLISH,
-            FIELD_VIETNAMESE,
-            FIELD_PASSWORD,
-            MENU_EDITOR,
-        ] {
-            assert!(
-                visual.debug_bounds(selector).is_none(),
-                "unknown {ENV} case must not draw {selector:?}"
-            );
+        let fields_spec = spec("fields");
+        {
+            let mut visual = tour.visual();
+            for selector in [
+                fields_spec.card_selector(),
+                fields_spec.title_selector(),
+                fields_spec.group_selector(0),
+                SWITCH_SPELLING,
+                TEXT_AREA,
+                FIELD_ENGLISH,
+                FIELD_VIETNAMESE,
+                FIELD_PASSWORD,
+                MENU_EDITOR,
+            ] {
+                assert!(
+                    visual.debug_bounds(selector).is_none(),
+                    "unknown {ENV} case must not draw {selector:?}"
+                );
+            }
         }
-    }
-    tour_cards_support::assert_refused_text(
-        tour.shaped_lines(),
-        &baseline_text,
-        "spellcheck_tour",
-        true,
-    );
-    assert!(
-        tour.cx
-            .read(yard_shell::open_pages)
-            .contains(&"tour:spellcheck_tour".into())
-    );
-    tour.visual().update(yard_ui::debug_enable_production_a11y);
-    tour.redraw();
-    let frames = tour
-        .visual()
-        .update(yard_ui::debug_take_production_a11y_updates);
-    assert!(
-        frames
-            .last()
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.role() == gpui::Role::Tab
-                && n.label() == Some("Spellcheck")
-                && n.is_selected() == Some(true))
-    );
-    assert!(
-        tour.backend().calls().is_empty(),
-        "unknown {ENV} case must make zero spellcheck backend calls: {:?}",
-        tour.backend().calls()
-    );
+        tour_cards_support::assert_refused_text(
+            tour.shaped_lines(),
+            &baseline_text,
+            "spellcheck_tour",
+            true,
+        );
+        assert!(
+            tour.cx
+                .read(yard_shell::open_pages)
+                .contains(&"tour:spellcheck_tour".into())
+        );
+        tour.visual().update(yard_ui::debug_enable_production_a11y);
+        tour.redraw();
+        let frames = tour
+            .visual()
+            .update(yard_ui::debug_take_production_a11y_updates);
+        assert!(
+            frames
+                .last()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == gpui::Role::Tab
+                    && n.label() == Some("Spellcheck")
+                    && n.is_selected() == Some(true))
+        );
+        assert!(
+            tour.backend().calls().is_empty(),
+            "unknown {ENV} case must make zero spellcheck backend calls: {:?}",
+            tour.backend().calls()
+        );
 
-    tour.quit();
-    drop(backend);
+        tour.quit();
+        drop(backend);
 
-    let capture = take_capture();
+        snapshot_from_trace(trace)
+    });
     let warnings = capture.filtered_warnings();
     assert!(
         warnings.iter().any(|message| {
@@ -1547,202 +1256,204 @@ fn fields_case_underlines_misspellings_never_password_and_switch_toggles_marks()
         CANARY_SUG_PW,
     ];
 
-    let backend = SpellcheckBackend::memory();
-    backend.set_languages(&["en-US", "vi-VN"]);
-    backend.misspell("en-US", CANARY_AREA, &[CANARY_SUG_AREA]);
-    backend.misspell("en-US", CANARY_EN, &[CANARY_SUG_EN]);
-    backend.misspell("vi-VN", CANARY_VI, &[CANARY_SUG_VI]);
-    backend.misspell("en-US", CANARY_PW, &[CANARY_SUG_PW]);
-    backend.misspell("vi-VN", CANARY_PW, &[CANARY_SUG_PW]);
+    let capture = yard_test::capture_logs_on_all_threads(|trace| {
+        let backend = SpellcheckBackend::memory();
+        backend.set_languages(&["en-US", "vi-VN"]);
+        backend.misspell("en-US", CANARY_AREA, &[CANARY_SUG_AREA]);
+        backend.misspell("en-US", CANARY_EN, &[CANARY_SUG_EN]);
+        backend.misspell("vi-VN", CANARY_VI, &[CANARY_SUG_VI]);
+        backend.misspell("en-US", CANARY_PW, &[CANARY_SUG_PW]);
+        backend.misspell("vi-VN", CANARY_PW, &[CANARY_SUG_PW]);
 
-    let mut tour = LiveTour::open(Some("fields"), backend.clone());
-    let fields_spec = spec("fields");
+        let mut tour = LiveTour::open(Some("fields"), backend.clone());
+        let fields_spec = spec("fields");
 
-    // Verify card structure, controls, and four distinct per-field status lines.
-    let (area_rect, en_rect, vi_rect, pw_rect) = {
-        let mut visual = tour.visual();
-        let card = bounds(&mut visual, fields_spec.card_selector());
-        let title = bounds(&mut visual, fields_spec.title_selector());
-        assert!(contains_rect(card, title), "title must sit inside card");
+        // Verify card structure, controls, and four distinct per-field status lines.
+        let (area_rect, en_rect, vi_rect, pw_rect) = {
+            let mut visual = tour.visual();
+            let card = bounds(&mut visual, fields_spec.card_selector());
+            let title = bounds(&mut visual, fields_spec.title_selector());
+            assert!(contains_rect(card, title), "title must sit inside card");
 
-        let switch_rect = bounds(&mut visual, SWITCH_SPELLING);
-        let area_rect = bounds(&mut visual, TEXT_AREA);
-        let en_rect = bounds(&mut visual, FIELD_ENGLISH);
-        let vi_rect = bounds(&mut visual, FIELD_VIETNAMESE);
-        let pw_rect = bounds(&mut visual, FIELD_PASSWORD);
-        let status_rects = [
-            bounds(&mut visual, STATUS_TEXT_AREA),
-            bounds(&mut visual, STATUS_ENGLISH),
-            bounds(&mut visual, STATUS_VIETNAMESE),
-            bounds(&mut visual, STATUS_PASSWORD),
-        ];
-        for (name, rect) in [
-            (SWITCH_SPELLING, switch_rect),
-            (TEXT_AREA, area_rect),
-            (FIELD_ENGLISH, en_rect),
-            (FIELD_VIETNAMESE, vi_rect),
-            (FIELD_PASSWORD, pw_rect),
-            (STATUS_TEXT_AREA, status_rects[0]),
-            (STATUS_ENGLISH, status_rects[1]),
-            (STATUS_VIETNAMESE, status_rects[2]),
-            (STATUS_PASSWORD, status_rects[3]),
-        ] {
-            assert!(
-                contains_rect(card, rect),
-                "{name} ({rect:?}) must sit inside card ({card:?})"
-            );
-            assert!(
-                rect.size.width > px(0.) && rect.size.height > px(0.),
-                "{name} must have non-zero size: {rect:?}"
-            );
-        }
-        // The four per-field status lines must be distinct elements.
-        for i in 0..status_rects.len() {
-            for j in (i + 1)..status_rects.len() {
+            let switch_rect = bounds(&mut visual, SWITCH_SPELLING);
+            let area_rect = bounds(&mut visual, TEXT_AREA);
+            let en_rect = bounds(&mut visual, FIELD_ENGLISH);
+            let vi_rect = bounds(&mut visual, FIELD_VIETNAMESE);
+            let pw_rect = bounds(&mut visual, FIELD_PASSWORD);
+            let status_rects = [
+                bounds(&mut visual, STATUS_TEXT_AREA),
+                bounds(&mut visual, STATUS_ENGLISH),
+                bounds(&mut visual, STATUS_VIETNAMESE),
+                bounds(&mut visual, STATUS_PASSWORD),
+            ];
+            for (name, rect) in [
+                (SWITCH_SPELLING, switch_rect),
+                (TEXT_AREA, area_rect),
+                (FIELD_ENGLISH, en_rect),
+                (FIELD_VIETNAMESE, vi_rect),
+                (FIELD_PASSWORD, pw_rect),
+                (STATUS_TEXT_AREA, status_rects[0]),
+                (STATUS_ENGLISH, status_rects[1]),
+                (STATUS_VIETNAMESE, status_rects[2]),
+                (STATUS_PASSWORD, status_rects[3]),
+            ] {
                 assert!(
-                    (status_rects[i].top() - status_rects[j].top()).abs() > px(1.)
-                        || (status_rects[i].left() - status_rects[j].left()).abs() > px(1.),
-                    "per-field status lines #{i} and #{j} must be distinct: {:?}",
-                    status_rects
+                    contains_rect(card, rect),
+                    "{name} ({rect:?}) must sit inside card ({card:?})"
+                );
+                assert!(
+                    rect.size.width > px(0.) && rect.size.height > px(0.),
+                    "{name} must have non-zero size: {rect:?}"
                 );
             }
+            // The four per-field status lines must be distinct elements.
+            for i in 0..status_rects.len() {
+                for j in (i + 1)..status_rects.len() {
+                    assert!(
+                        (status_rects[i].top() - status_rects[j].top()).abs() > px(1.)
+                            || (status_rects[i].left() - status_rects[j].left()).abs() > px(1.),
+                        "per-field status lines #{i} and #{j} must be distinct: {:?}",
+                        status_rects
+                    );
+                }
+            }
+            (area_rect, en_rect, vi_rect, pw_rect)
+        };
+
+        // Wait for initial language resolution and initial sample checks on both en-US and vi-VN.
+        tour.advance_for_check();
+        wait_until("initial en-US and vi-VN checks and status lines", || {
+            tour.redraw();
+            let seen = checks(tour.backend());
+            let has_en = seen
+                .iter()
+                .any(|(lang, text)| lang == "en-US" && !text.trim().is_empty());
+            let has_vi = seen
+                .iter()
+                .any(|(lang, text)| lang == "vi-VN" && !text.trim().is_empty());
+            let status_lines = tour.shaped_12px_lines();
+            let en_status = status_lines.iter().filter(|l| l.contains("en-US")).count() >= 2;
+            let vi_status = status_lines.iter().any(|l| l.contains("vi-VN"));
+            let off_status = status_lines
+                .iter()
+                .any(|l| l.to_ascii_lowercase().contains("off"));
+            has_en && has_vi && en_status && vi_status && off_status
+        });
+
+        let lines = tour.shaped_lines();
+        assert!(
+            lines.iter().any(|line| line.contains(TITLE)),
+            "fields card must show title {TITLE:?}; shaped={lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("Spelling")),
+            "fields card must label the Spelling switch; shaped={lines:?}"
+        );
+        let initial_12px = tour.shaped_12px_lines();
+        assert!(
+            !initial_12px
+                .iter()
+                .any(|line| line.to_ascii_lowercase().contains("unavailable")),
+            "with both en-US and vi-VN installed, no status line should say unavailable: {initial_12px:?}"
+        );
+
+        // Type planted misspellings into all four fields (including password).
+        tour.focus_and_replace_text(TEXT_AREA, &format!("ok {CANARY_AREA} end"));
+        tour.focus_and_replace_text(FIELD_ENGLISH, &format!("ok {CANARY_EN} end"));
+        tour.focus_and_replace_text(FIELD_VIETNAMESE, &format!("xin {CANARY_VI} chao"));
+        tour.focus_and_replace_text(FIELD_PASSWORD, CANARY_PW);
+
+        // Before `SPELLCHECK_DELAY`, none of the freshly typed misspellings should be underlined yet.
+        assert!(
+            wavy_underlines(&mut tour.visual()).is_empty(),
+            "marks must wait for SPELLCHECK_DELAY after typing stops"
+        );
+
+        // After `SPELLCHECK_DELAY`, text area, English, and Vietnamese each show one warning-coloured
+        // wavy underline; password NEVER does.
+        tour.advance_for_check();
+        let expected_warning = warning_color(&mut tour.visual());
+        wait_until(
+            "wavy underlines in text area, English, and Vietnamese fields",
+            || {
+                tour.redraw();
+                let mut visual = tour.visual();
+                wavy_underlines_in(&mut visual, area_rect).len() == 1
+                    && wavy_underlines_in(&mut visual, en_rect).len() == 1
+                    && wavy_underlines_in(&mut visual, vi_rect).len() == 1
+            },
+        );
+
+        {
+            let mut visual = tour.visual();
+            for (name, rect) in [
+                ("text area", area_rect),
+                ("English field", en_rect),
+                ("Vietnamese field", vi_rect),
+            ] {
+                let marks = wavy_underlines_in(&mut visual, rect);
+                assert_eq!(
+                    marks.len(),
+                    1,
+                    "{name}: expected exactly 1 wavy underline, got {marks:?}"
+                );
+                assert_eq!(
+                    marks[0].color, expected_warning,
+                    "{name}: wavy underline must use the theme's warning colour"
+                );
+                assert!(
+                    marks[0].thickness > px(0.),
+                    "{name}: wavy underline must have positive thickness"
+                );
+            }
+            assert!(
+                wavy_underlines_in(&mut visual, pw_rect).is_empty(),
+                "password field must NEVER paint wavy underlines"
+            );
         }
-        (area_rect, en_rect, vi_rect, pw_rect)
-    };
+        assert!(
+            checks(tour.backend())
+                .iter()
+                .all(|(_, text)| !text.contains(CANARY_PW)),
+            "password field text must NEVER be sent to the spellcheck backend"
+        );
 
-    // Wait for initial language resolution and initial sample checks on both en-US and vi-VN.
-    tour.advance_for_check();
-    wait_until("initial en-US and vi-VN checks and status lines", || {
-        tour.redraw();
-        let seen = checks(tour.backend());
-        let has_en = seen
-            .iter()
-            .any(|(lang, text)| lang == "en-US" && !text.trim().is_empty());
-        let has_vi = seen
-            .iter()
-            .any(|(lang, text)| lang == "vi-VN" && !text.trim().is_empty());
-        let status_lines = tour.shaped_12px_lines();
-        let en_status = status_lines.iter().filter(|l| l.contains("en-US")).count() >= 2;
-        let vi_status = status_lines.iter().any(|l| l.contains("vi-VN"));
-        let off_status = status_lines
-            .iter()
-            .any(|l| l.to_ascii_lowercase().contains("off"));
-        has_en && has_vi && en_status && vi_status && off_status
-    });
+        // Turning **Spelling** off removes every underline and switches statuses to Off.
+        tour.click_selector(SWITCH_SPELLING);
+        wait_until("Spelling switch off removes every underline", || {
+            tour.redraw();
+            let status_lines = tour.shaped_12px_lines();
+            wavy_underlines(&mut tour.visual()).is_empty()
+                && !status_lines
+                    .iter()
+                    .any(|l| l.contains("en-US") || l.contains("vi-VN"))
+        });
+        assert!(
+            wavy_underlines(&mut tour.visual()).is_empty(),
+            "turning Spelling off must remove every wavy underline"
+        );
 
-    let lines = tour.shaped_lines();
-    assert!(
-        lines.iter().any(|line| line.contains(TITLE)),
-        "fields card must show title {TITLE:?}; shaped={lines:?}"
-    );
-    assert!(
-        lines.iter().any(|line| line.contains("Spelling")),
-        "fields card must label the Spelling switch; shaped={lines:?}"
-    );
-    let initial_12px = tour.shaped_12px_lines();
-    assert!(
-        !initial_12px
-            .iter()
-            .any(|line| line.to_ascii_lowercase().contains("unavailable")),
-        "with both en-US and vi-VN installed, no status line should say unavailable: {initial_12px:?}"
-    );
-
-    // Type planted misspellings into all four fields (including password).
-    tour.focus_and_replace_text(TEXT_AREA, &format!("ok {CANARY_AREA} end"));
-    tour.focus_and_replace_text(FIELD_ENGLISH, &format!("ok {CANARY_EN} end"));
-    tour.focus_and_replace_text(FIELD_VIETNAMESE, &format!("xin {CANARY_VI} chao"));
-    tour.focus_and_replace_text(FIELD_PASSWORD, CANARY_PW);
-
-    // Before `SPELLCHECK_DELAY`, none of the freshly typed misspellings should be underlined yet.
-    assert!(
-        wavy_underlines(&mut tour.visual()).is_empty(),
-        "marks must wait for SPELLCHECK_DELAY after typing stops"
-    );
-
-    // After `SPELLCHECK_DELAY`, text area, English, and Vietnamese each show one warning-coloured
-    // wavy underline; password NEVER does.
-    tour.advance_for_check();
-    let expected_warning = warning_color(&mut tour.visual());
-    wait_until(
-        "wavy underlines in text area, English, and Vietnamese fields",
-        || {
+        // Turning **Spelling** back on restores the underlines (and still never underlines password).
+        tour.click_selector(SWITCH_SPELLING);
+        tour.advance_for_check();
+        wait_until("Spelling switch on restores underlines", || {
             tour.redraw();
             let mut visual = tour.visual();
             wavy_underlines_in(&mut visual, area_rect).len() == 1
                 && wavy_underlines_in(&mut visual, en_rect).len() == 1
                 && wavy_underlines_in(&mut visual, vi_rect).len() == 1
-        },
-    );
-
-    {
-        let mut visual = tour.visual();
-        for (name, rect) in [
-            ("text area", area_rect),
-            ("English field", en_rect),
-            ("Vietnamese field", vi_rect),
-        ] {
-            let marks = wavy_underlines_in(&mut visual, rect);
-            assert_eq!(
-                marks.len(),
-                1,
-                "{name}: expected exactly 1 wavy underline, got {marks:?}"
-            );
-            assert_eq!(
-                marks[0].color, expected_warning,
-                "{name}: wavy underline must use the theme's warning colour"
-            );
-            assert!(
-                marks[0].thickness > px(0.),
-                "{name}: wavy underline must have positive thickness"
-            );
-        }
+        });
         assert!(
-            wavy_underlines_in(&mut visual, pw_rect).is_empty(),
-            "password field must NEVER paint wavy underlines"
+            wavy_underlines_in(&mut tour.visual(), pw_rect).is_empty(),
+            "password field must stay un-underlined after Spelling is turned back on"
         );
-    }
-    assert!(
-        checks(tour.backend())
-            .iter()
-            .all(|(_, text)| !text.contains(CANARY_PW)),
-        "password field text must NEVER be sent to the spellcheck backend"
-    );
 
-    // Turning **Spelling** off removes every underline and switches statuses to Off.
-    tour.click_selector(SWITCH_SPELLING);
-    wait_until("Spelling switch off removes every underline", || {
-        tour.redraw();
-        let status_lines = tour.shaped_12px_lines();
-        wavy_underlines(&mut tour.visual()).is_empty()
-            && !status_lines
-                .iter()
-                .any(|l| l.contains("en-US") || l.contains("vi-VN"))
+        assert_no_system_dictionary_call(tour.backend(), "fields-case");
+        tour.quit();
+        drop(backend);
+
+        snapshot_from_trace(trace)
     });
-    assert!(
-        wavy_underlines(&mut tour.visual()).is_empty(),
-        "turning Spelling off must remove every wavy underline"
-    );
-
-    // Turning **Spelling** back on restores the underlines (and still never underlines password).
-    tour.click_selector(SWITCH_SPELLING);
-    tour.advance_for_check();
-    wait_until("Spelling switch on restores underlines", || {
-        tour.redraw();
-        let mut visual = tour.visual();
-        wavy_underlines_in(&mut visual, area_rect).len() == 1
-            && wavy_underlines_in(&mut visual, en_rect).len() == 1
-            && wavy_underlines_in(&mut visual, vi_rect).len() == 1
-    });
-    assert!(
-        wavy_underlines_in(&mut tour.visual(), pw_rect).is_empty(),
-        "password field must stay un-underlined after Spelling is turned back on"
-    );
-
-    assert_no_system_dictionary_call(tour.backend(), "fields-case");
-    tour.quit();
-    drop(backend);
-
-    let capture = take_capture();
     assert_spellcheck_discover_and_check_logs(&capture, true, "fields-case");
     capture.assert_no_warnings("fields-case");
     capture.assert_no_errors("fields-case");
@@ -1757,56 +1468,58 @@ fn fields_case_vietnamese_unavailable_without_dictionary_never_checked_as_englis
     const CANARY_VI_NO_FALLBACK: &str = "zqnovifallback2b";
     const ALL_CANARIES: [&str; 2] = [CANARY_EN, CANARY_VI_NO_FALLBACK];
 
-    // Only English installed; plant the Vietnamese word on `en-US` too so any accidental
-    // English fallback would immediately check and underline it.
-    let backend = SpellcheckBackend::memory();
-    backend.set_languages(&["en-US"]);
-    backend.misspell("en-US", CANARY_EN, &["fixed"]);
-    backend.misspell("en-US", CANARY_VI_NO_FALLBACK, &["wrongfallback"]);
+    let capture = yard_test::capture_logs_on_all_threads(|trace| {
+        // Only English installed; plant the Vietnamese word on `en-US` too so any accidental
+        // English fallback would immediately check and underline it.
+        let backend = SpellcheckBackend::memory();
+        backend.set_languages(&["en-US"]);
+        backend.misspell("en-US", CANARY_EN, &["fixed"]);
+        backend.misspell("en-US", CANARY_VI_NO_FALLBACK, &["wrongfallback"]);
 
-    let mut tour = LiveTour::open(Some("fields"), backend.clone());
-    let (en_rect, vi_rect) = {
-        let mut visual = tour.visual();
-        (
-            bounds(&mut visual, FIELD_ENGLISH),
-            bounds(&mut visual, FIELD_VIETNAMESE),
-        )
-    };
+        let mut tour = LiveTour::open(Some("fields"), backend.clone());
+        let (en_rect, vi_rect) = {
+            let mut visual = tour.visual();
+            (
+                bounds(&mut visual, FIELD_ENGLISH),
+                bounds(&mut visual, FIELD_VIETNAMESE),
+            )
+        };
 
-    tour.focus_and_replace_text(FIELD_ENGLISH, &format!("ok {CANARY_EN}"));
-    tour.focus_and_replace_text(FIELD_VIETNAMESE, &format!("xin {CANARY_VI_NO_FALLBACK}"));
-    tour.advance_for_check();
+        tour.focus_and_replace_text(FIELD_ENGLISH, &format!("ok {CANARY_EN}"));
+        tour.focus_and_replace_text(FIELD_VIETNAMESE, &format!("xin {CANARY_VI_NO_FALLBACK}"));
+        tour.advance_for_check();
 
-    wait_until(
-        "English underlined and Vietnamese status unavailable",
-        || {
-            tour.redraw();
-            let status_lines = tour.shaped_12px_lines();
-            let has_en = status_lines.iter().any(|l| l.contains("en-US"));
-            let has_unavail = status_lines
+        wait_until(
+            "English underlined and Vietnamese status unavailable",
+            || {
+                tour.redraw();
+                let status_lines = tour.shaped_12px_lines();
+                let has_en = status_lines.iter().any(|l| l.contains("en-US"));
+                let has_unavail = status_lines
+                    .iter()
+                    .any(|l| l.to_ascii_lowercase().contains("unavailable"));
+                has_en && has_unavail && wavy_underlines_in(&mut tour.visual(), en_rect).len() == 1
+            },
+        );
+
+        assert!(
+            wavy_underlines_in(&mut tour.visual(), vi_rect).is_empty(),
+            "Vietnamese field must paint no underlines when no Vietnamese dictionary is installed"
+        );
+        let all_checks = checks(tour.backend());
+        assert!(
+            all_checks
                 .iter()
-                .any(|l| l.to_ascii_lowercase().contains("unavailable"));
-            has_en && has_unavail && wavy_underlines_in(&mut tour.visual(), en_rect).len() == 1
-        },
-    );
+                .all(|(_, text)| !text.contains(CANARY_VI_NO_FALLBACK)),
+            "Vietnamese field must NEVER be checked as English: {all_checks:?}"
+        );
+        assert_no_system_dictionary_call(tour.backend(), "fields-no-vietnamese");
 
-    assert!(
-        wavy_underlines_in(&mut tour.visual(), vi_rect).is_empty(),
-        "Vietnamese field must paint no underlines when no Vietnamese dictionary is installed"
-    );
-    let all_checks = checks(tour.backend());
-    assert!(
-        all_checks
-            .iter()
-            .all(|(_, text)| !text.contains(CANARY_VI_NO_FALLBACK)),
-        "Vietnamese field must NEVER be checked as English: {all_checks:?}"
-    );
-    assert_no_system_dictionary_call(tour.backend(), "fields-no-vietnamese");
+        tour.quit();
+        drop(backend);
 
-    tour.quit();
-    drop(backend);
-
-    let capture = take_capture();
+        snapshot_from_trace(trace)
+    });
     assert_spellcheck_discover_and_check_logs(&capture, true, "fields-no-vietnamese");
     let has_info_unavailable = capture
         .spans_named("spellcheck-discover")
@@ -1830,39 +1543,41 @@ fn fields_case_vietnamese_unavailable_without_dictionary_never_checked_as_englis
 fn fields_case_unsupported_system_reports_every_checked_field_unavailable() {
     let _guard = SpellcheckTourGuard::acquire();
 
-    let backend = SpellcheckBackend::memory();
-    backend.set_unavailable(Some(SpellcheckUnavailable::UnsupportedSystem));
+    let capture = yard_test::capture_logs_on_all_threads(|trace| {
+        let backend = SpellcheckBackend::memory();
+        backend.set_unavailable(Some(SpellcheckUnavailable::UnsupportedSystem));
 
-    let mut tour = LiveTour::open(Some("fields"), backend.clone());
-    tour.advance_for_check();
+        let mut tour = LiveTour::open(Some("fields"), backend.clone());
+        tour.advance_for_check();
 
-    wait_until("all three checked fields report unavailable", || {
-        tour.redraw();
-        let status_lines = tour.shaped_12px_lines();
-        let unavailable_count = status_lines
-            .iter()
-            .filter(|line| line.to_ascii_lowercase().contains("unavailable"))
-            .count();
-        let has_off = status_lines
-            .iter()
-            .any(|line| line.to_ascii_lowercase().contains("off"));
-        unavailable_count >= 3 && has_off
+        wait_until("all three checked fields report unavailable", || {
+            tour.redraw();
+            let status_lines = tour.shaped_12px_lines();
+            let unavailable_count = status_lines
+                .iter()
+                .filter(|line| line.to_ascii_lowercase().contains("unavailable"))
+                .count();
+            let has_off = status_lines
+                .iter()
+                .any(|line| line.to_ascii_lowercase().contains("off"));
+            unavailable_count >= 3 && has_off
+        });
+
+        assert!(
+            wavy_underlines(&mut tour.visual()).is_empty(),
+            "UnsupportedSystem must paint no wavy underlines"
+        );
+        assert!(
+            checks(tour.backend()).is_empty(),
+            "UnsupportedSystem must run no text checks"
+        );
+        assert_no_system_dictionary_call(tour.backend(), "fields-unsupported");
+
+        tour.quit();
+        drop(backend);
+
+        snapshot_from_trace(trace)
     });
-
-    assert!(
-        wavy_underlines(&mut tour.visual()).is_empty(),
-        "UnsupportedSystem must paint no wavy underlines"
-    );
-    assert!(
-        checks(tour.backend()).is_empty(),
-        "UnsupportedSystem must run no text checks"
-    );
-    assert_no_system_dictionary_call(tour.backend(), "fields-unsupported");
-
-    tour.quit();
-    drop(backend);
-
-    let capture = take_capture();
     assert_spellcheck_discover_and_check_logs(&capture, false, "fields-unsupported");
     capture.assert_no_warnings("fields-unsupported");
     capture.assert_no_errors("fields-unsupported");
@@ -1927,214 +1642,221 @@ fn menu_case_right_click_replace_undo_ignore_learn_restart_and_keyboard_menu() {
         backend
     };
 
-    let sandbox = Sandbox::new(Some("menu"));
-    let word_list = sandbox.word_list_path("en-US");
-    assert!(
-        !word_list.exists(),
-        "fresh YARD_HOME must start with no learned word list"
-    );
-
-    // ---- Session 1 ----
-    {
-        let backend = make_backend();
-        let mut session = sandbox.boot(backend.clone());
-        let menu_spec = spec("menu");
-        let editor_rect = {
-            let mut visual = session.visual();
-            let card = bounds(&mut visual, menu_spec.card_selector());
-            let title = bounds(&mut visual, menu_spec.title_selector());
-            let editor = bounds(&mut visual, MENU_EDITOR);
-            assert!(contains_rect(card, title));
-            assert!(contains_rect(card, editor));
-            editor
-        };
-
-        let sentence = format!("a {WORD_REPLACE} b {WORD_IGNORE} c {WORD_LEARN} d {WORD_KEYBOARD}");
-        session.focus_and_replace_text(MENU_EDITOR, &sentence);
-        session.advance_for_check();
-
-        let expected_warning = warning_color(&mut session.visual());
-        wait_until("4 wavy underlines in menu editor", || {
-            session.redraw();
-            wavy_underlines_in(&mut session.visual(), editor_rect).len() == 4
-        });
-        let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
+    let (sandbox, capture_1) = yard_test::capture_logs_on_all_threads(|trace| {
+        let sandbox = Sandbox::new(Some("menu"));
+        let word_list = sandbox.word_list_path("en-US");
         assert!(
-            underlines.iter().all(|u| u.color == expected_warning),
-            "every underline in menu editor must use the theme's warning colour"
+            !word_list.exists(),
+            "fresh YARD_HOME must start with no learned word list"
         );
 
-        // 1. Right-click first misspelled word while worker is paused -> loading row, then
-        //    in-place update capped at 5 suggestions -> replace -> single-step undo.
-        let resume = session.backend.pause_worker();
-        session.right_click(word_hit_point(&underlines[0], editor_rect));
-        let loading_items = session.wait_for_menu_items("loading spelling row", |items| {
-            items.first().is_some_and(|row| row.label == LOADING_LABEL)
-        });
-        assert!(
-            !loading_items[0].enabled,
-            "loading row must be disabled while suggestions load: {loading_items:?}"
-        );
-        let loading_labels: Vec<&str> = loading_items.iter().map(|r| r.label.as_str()).collect();
-        let mut expected_loading = vec![LOADING_LABEL, IGNORE_LABEL, LEARN_LABEL];
-        expected_loading.extend_from_slice(&EXPECTED_EN_DEFAULTS);
-        assert_eq!(loading_labels, expected_loading);
-
-        drop(resume);
-        let loaded_items = session.wait_for_menu_items("5 suggestions in place", |items| {
-            items.first().is_some_and(|row| row.label == SUG_1)
-        });
-        let loaded_labels: Vec<&str> = loaded_items.iter().map(|r| r.label.as_str()).collect();
-        let mut expected_loaded =
-            vec![SUG_1, SUG_2, SUG_3, SUG_4, SUG_5, IGNORE_LABEL, LEARN_LABEL];
-        expected_loaded.extend_from_slice(&EXPECTED_EN_DEFAULTS);
-        assert_eq!(
-            loaded_labels, expected_loaded,
-            "menu must cap suggestions at 5 (omitting {SUG_6_DROPPED:?}), followed by Ignore, Learn in this app, and usual items"
-        );
-        assert!(
-            loaded_items[..7].iter().all(|row| row.enabled),
-            "suggestions, Ignore, and Learn in this app must be enabled"
-        );
-
-        // Choose first suggestion -> replaces only that word.
-        session.click_menu_item(SUG_1);
-        session.assert_menu_closed("after clicking suggestion");
-        let after_replace = session.shaped_lines().join("\n");
-        assert!(
-            after_replace.contains(SUG_1) && !after_replace.contains(WORD_REPLACE),
-            "choosing {SUG_1:?} must replace {WORD_REPLACE:?}; shaped={after_replace:?}"
-        );
-        assert!(
-            after_replace.contains(WORD_IGNORE)
-                && after_replace.contains(WORD_LEARN)
-                && after_replace.contains(WORD_KEYBOARD),
-            "replacing one word must leave neighbouring words intact; shaped={after_replace:?}"
-        );
-        session.advance_for_check();
-        wait_until("3 wavy underlines after replacing first word", || {
-            session.redraw();
-            wavy_underlines_in(&mut session.visual(), editor_rect).len() == 3
-        });
-
-        // One undo restores the original misspelled word.
-        session.key(&format!("{PRIMARY}-z"));
-        let after_undo = session.shaped_lines().join("\n");
-        assert!(
-            after_undo.contains(WORD_REPLACE) && !after_undo.contains(SUG_1),
-            "one undo must restore {WORD_REPLACE:?}; shaped={after_undo:?}"
-        );
-        session.advance_for_check();
-        wait_until("4 wavy underlines restored after undo", || {
-            session.redraw();
-            wavy_underlines_in(&mut session.visual(), editor_rect).len() == 4
-        });
-
-        // 2. Right-click second misspelled word -> Ignore.
-        let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
-        session.right_click(word_hit_point(&underlines[1], editor_rect));
-        session.wait_for_menu_items("Ignore target suggestions", |items| {
-            items.first().is_some_and(|row| row.label == SUG_IGNORE)
-        });
-        session.click_menu_item(IGNORE_LABEL);
-        session.assert_menu_closed("after Ignore");
-        wait_until("3 wavy underlines after Ignore", || {
-            session.redraw();
-            wavy_underlines_in(&mut session.visual(), editor_rect).len() == 3
-        });
-        assert!(
-            !word_list.exists()
-                || !fs::read_to_string(&word_list)
-                    .unwrap_or_default()
-                    .contains(WORD_IGNORE),
-            "Ignore must not write {WORD_IGNORE:?} to the app's word list"
-        );
-
-        // 3. Right-click third misspelled word (now index 1 among remaining 3) -> Learn in this app.
-        let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
-        assert_eq!(underlines.len(), 3);
-        session.right_click(word_hit_point(&underlines[1], editor_rect));
-        session.wait_for_menu_items("Learn target suggestions", |items| {
-            items.first().is_some_and(|row| row.label == SUG_LEARN)
-        });
-        session.click_menu_item(LEARN_LABEL);
-        session.assert_menu_closed("after Learn in this app");
-        wait_until("Learn removes underline and writes word list", || {
-            session.redraw();
-            wavy_underlines_in(&mut session.visual(), editor_rect).len() == 2
-                && word_list.exists()
-                && fs::read_to_string(&word_list)
-                    .map(|s| s.contains(WORD_LEARN))
-                    .unwrap_or(false)
-        });
-        let saved_words = fs::read_to_string(&word_list).expect("read learned word list");
-        assert!(
-            saved_words.contains(WORD_LEARN),
-            "YARD_HOME word list must contain {WORD_LEARN:?}: {saved_words:?}"
-        );
-        assert!(
-            !saved_words.contains(WORD_IGNORE),
-            "YARD_HOME word list must not contain ignored word {WORD_IGNORE:?}: {saved_words:?}"
-        );
-
-        // 4. Keyboard menu (`shift-f10`, and `menu` on non-macOS) on the fourth word (now index 1).
-        let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
-        assert_eq!(underlines.len(), 2);
-        let kbd_point = word_hit_point(&underlines[1], editor_rect);
-
-        // First confirm the pointer menu labels for comparison.
-        session.right_click(kbd_point);
-        let pointer_items = session.wait_for_menu_items("pointer menu for kbd word", |items| {
-            items.first().is_some_and(|row| row.label == SUG_KBD_1)
-        });
-        let pointer_labels: Vec<String> = pointer_items.into_iter().map(|r| r.label).collect();
-        session.key("escape");
-        session.assert_menu_closed("after closing pointer menu");
-
-        // Place caret inside the misspelled word and open via `shift-f10`.
-        session.left_click(kbd_point);
-        session.key("shift-f10");
-        let keyboard_items = session.wait_for_menu_items("shift-f10 spelling menu", |items| {
-            items.first().is_some_and(|row| row.label == SUG_KBD_1)
-        });
-        let keyboard_labels: Vec<String> = keyboard_items.into_iter().map(|r| r.label).collect();
-        assert_eq!(
-            keyboard_labels, pointer_labels,
-            "keyboard menu (shift-f10) must match the pointer menu"
-        );
-
-        #[cfg(not(target_os = "macos"))]
+        // ---- Session 1 ----
         {
-            session.key("escape");
-            session.assert_menu_closed("after closing shift-f10 menu");
-            session.key("menu");
-            let menu_key_items = session.wait_for_menu_items("menu key spelling menu", |items| {
+            let backend = make_backend();
+            let mut session = sandbox.boot(backend.clone());
+            let menu_spec = spec("menu");
+            let editor_rect = {
+                let mut visual = session.visual();
+                let card = bounds(&mut visual, menu_spec.card_selector());
+                let title = bounds(&mut visual, menu_spec.title_selector());
+                let editor = bounds(&mut visual, MENU_EDITOR);
+                assert!(contains_rect(card, title));
+                assert!(contains_rect(card, editor));
+                editor
+            };
+
+            let sentence =
+                format!("a {WORD_REPLACE} b {WORD_IGNORE} c {WORD_LEARN} d {WORD_KEYBOARD}");
+            session.focus_and_replace_text(MENU_EDITOR, &sentence);
+            session.advance_for_check();
+
+            let expected_warning = warning_color(&mut session.visual());
+            wait_until("4 wavy underlines in menu editor", || {
+                session.redraw();
+                wavy_underlines_in(&mut session.visual(), editor_rect).len() == 4
+            });
+            let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
+            assert!(
+                underlines.iter().all(|u| u.color == expected_warning),
+                "every underline in menu editor must use the theme's warning colour"
+            );
+
+            // 1. Right-click first misspelled word while worker is paused -> loading row, then
+            //    in-place update capped at 5 suggestions -> replace -> single-step undo.
+            let resume = session.backend.pause_worker();
+            session.right_click(word_hit_point(&underlines[0], editor_rect));
+            let loading_items = session.wait_for_menu_items("loading spelling row", |items| {
+                items.first().is_some_and(|row| row.label == LOADING_LABEL)
+            });
+            assert!(
+                !loading_items[0].enabled,
+                "loading row must be disabled while suggestions load: {loading_items:?}"
+            );
+            let loading_labels: Vec<&str> =
+                loading_items.iter().map(|r| r.label.as_str()).collect();
+            let mut expected_loading = vec![LOADING_LABEL, IGNORE_LABEL, LEARN_LABEL];
+            expected_loading.extend_from_slice(&EXPECTED_EN_DEFAULTS);
+            assert_eq!(loading_labels, expected_loading);
+
+            drop(resume);
+            let loaded_items = session.wait_for_menu_items("5 suggestions in place", |items| {
+                items.first().is_some_and(|row| row.label == SUG_1)
+            });
+            let loaded_labels: Vec<&str> = loaded_items.iter().map(|r| r.label.as_str()).collect();
+            let mut expected_loaded =
+                vec![SUG_1, SUG_2, SUG_3, SUG_4, SUG_5, IGNORE_LABEL, LEARN_LABEL];
+            expected_loaded.extend_from_slice(&EXPECTED_EN_DEFAULTS);
+            assert_eq!(
+                loaded_labels, expected_loaded,
+                "menu must cap suggestions at 5 (omitting {SUG_6_DROPPED:?}), followed by Ignore, Learn in this app, and usual items"
+            );
+            assert!(
+                loaded_items[..7].iter().all(|row| row.enabled),
+                "suggestions, Ignore, and Learn in this app must be enabled"
+            );
+
+            // Choose first suggestion -> replaces only that word.
+            session.click_menu_item(SUG_1);
+            session.assert_menu_closed("after clicking suggestion");
+            let after_replace = session.shaped_lines().join("\n");
+            assert!(
+                after_replace.contains(SUG_1) && !after_replace.contains(WORD_REPLACE),
+                "choosing {SUG_1:?} must replace {WORD_REPLACE:?}; shaped={after_replace:?}"
+            );
+            assert!(
+                after_replace.contains(WORD_IGNORE)
+                    && after_replace.contains(WORD_LEARN)
+                    && after_replace.contains(WORD_KEYBOARD),
+                "replacing one word must leave neighbouring words intact; shaped={after_replace:?}"
+            );
+            session.advance_for_check();
+            wait_until("3 wavy underlines after replacing first word", || {
+                session.redraw();
+                wavy_underlines_in(&mut session.visual(), editor_rect).len() == 3
+            });
+
+            // One undo restores the original misspelled word.
+            session.key(&format!("{PRIMARY}-z"));
+            let after_undo = session.shaped_lines().join("\n");
+            assert!(
+                after_undo.contains(WORD_REPLACE) && !after_undo.contains(SUG_1),
+                "one undo must restore {WORD_REPLACE:?}; shaped={after_undo:?}"
+            );
+            session.advance_for_check();
+            wait_until("4 wavy underlines restored after undo", || {
+                session.redraw();
+                wavy_underlines_in(&mut session.visual(), editor_rect).len() == 4
+            });
+
+            // 2. Right-click second misspelled word -> Ignore.
+            let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
+            session.right_click(word_hit_point(&underlines[1], editor_rect));
+            session.wait_for_menu_items("Ignore target suggestions", |items| {
+                items.first().is_some_and(|row| row.label == SUG_IGNORE)
+            });
+            session.click_menu_item(IGNORE_LABEL);
+            session.assert_menu_closed("after Ignore");
+            wait_until("3 wavy underlines after Ignore", || {
+                session.redraw();
+                wavy_underlines_in(&mut session.visual(), editor_rect).len() == 3
+            });
+            assert!(
+                !word_list.exists()
+                    || !fs::read_to_string(&word_list)
+                        .unwrap_or_default()
+                        .contains(WORD_IGNORE),
+                "Ignore must not write {WORD_IGNORE:?} to the app's word list"
+            );
+
+            // 3. Right-click third misspelled word (now index 1 among remaining 3) -> Learn in this app.
+            let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
+            assert_eq!(underlines.len(), 3);
+            session.right_click(word_hit_point(&underlines[1], editor_rect));
+            session.wait_for_menu_items("Learn target suggestions", |items| {
+                items.first().is_some_and(|row| row.label == SUG_LEARN)
+            });
+            session.click_menu_item(LEARN_LABEL);
+            session.assert_menu_closed("after Learn in this app");
+            wait_until("Learn removes underline and writes word list", || {
+                session.redraw();
+                wavy_underlines_in(&mut session.visual(), editor_rect).len() == 2
+                    && word_list.exists()
+                    && fs::read_to_string(&word_list)
+                        .map(|s| s.contains(WORD_LEARN))
+                        .unwrap_or(false)
+            });
+            let saved_words = fs::read_to_string(&word_list).expect("read learned word list");
+            assert!(
+                saved_words.contains(WORD_LEARN),
+                "YARD_HOME word list must contain {WORD_LEARN:?}: {saved_words:?}"
+            );
+            assert!(
+                !saved_words.contains(WORD_IGNORE),
+                "YARD_HOME word list must not contain ignored word {WORD_IGNORE:?}: {saved_words:?}"
+            );
+
+            // 4. Keyboard menu (`shift-f10`, and `menu` on non-macOS) on the fourth word (now index 1).
+            let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
+            assert_eq!(underlines.len(), 2);
+            let kbd_point = word_hit_point(&underlines[1], editor_rect);
+
+            // First confirm the pointer menu labels for comparison.
+            session.right_click(kbd_point);
+            let pointer_items = session.wait_for_menu_items("pointer menu for kbd word", |items| {
                 items.first().is_some_and(|row| row.label == SUG_KBD_1)
             });
-            let menu_key_labels: Vec<String> =
-                menu_key_items.into_iter().map(|r| r.label).collect();
+            let pointer_labels: Vec<String> = pointer_items.into_iter().map(|r| r.label).collect();
+            session.key("escape");
+            session.assert_menu_closed("after closing pointer menu");
+
+            // Place caret inside the misspelled word and open via `shift-f10`.
+            session.left_click(kbd_point);
+            session.key("shift-f10");
+            let keyboard_items = session.wait_for_menu_items("shift-f10 spelling menu", |items| {
+                items.first().is_some_and(|row| row.label == SUG_KBD_1)
+            });
+            let keyboard_labels: Vec<String> =
+                keyboard_items.into_iter().map(|r| r.label).collect();
             assert_eq!(
-                menu_key_labels, pointer_labels,
-                "keyboard menu (menu key) must match the pointer menu"
+                keyboard_labels, pointer_labels,
+                "keyboard menu (shift-f10) must match the pointer menu"
             );
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                session.key("escape");
+                session.assert_menu_closed("after closing shift-f10 menu");
+                session.key("menu");
+                let menu_key_items = session
+                    .wait_for_menu_items("menu key spelling menu", |items| {
+                        items.first().is_some_and(|row| row.label == SUG_KBD_1)
+                    });
+                let menu_key_labels: Vec<String> =
+                    menu_key_items.into_iter().map(|r| r.label).collect();
+                assert_eq!(
+                    menu_key_labels, pointer_labels,
+                    "keyboard menu (menu key) must match the pointer menu"
+                );
+            }
+
+            session.run_menu_item_by_keyboard(SUG_KBD_1);
+            session.assert_menu_closed("after keyboard suggestion replacement");
+            let after_kbd_replace = session.shaped_lines().join("\n");
+            assert!(
+                after_kbd_replace.contains(SUG_KBD_1) && !after_kbd_replace.contains(WORD_KEYBOARD),
+                "activating {SUG_KBD_1:?} from keyboard menu must replace {WORD_KEYBOARD:?}; shaped={after_kbd_replace:?}"
+            );
+
+            assert_no_system_dictionary_call(&session.backend, "menu-session-1");
+            sandbox.assert_nothing_written_outside_home("menu-session-1");
+            session.quit();
+            drop(backend);
         }
 
-        session.run_menu_item_by_keyboard(SUG_KBD_1);
-        session.assert_menu_closed("after keyboard suggestion replacement");
-        let after_kbd_replace = session.shaped_lines().join("\n");
-        assert!(
-            after_kbd_replace.contains(SUG_KBD_1) && !after_kbd_replace.contains(WORD_KEYBOARD),
-            "activating {SUG_KBD_1:?} from keyboard menu must replace {WORD_KEYBOARD:?}; shaped={after_kbd_replace:?}"
-        );
-
-        assert_no_system_dictionary_call(&session.backend, "menu-session-1");
-        sandbox.assert_nothing_written_outside_home("menu-session-1");
-        session.quit();
-        drop(backend);
-    }
-
-    // Verify session 1 logging: discover, check, suggest, word(ignore), word(learn), no canaries.
-    let capture_1 = take_capture();
+        // Verify session 1 logging: discover, check, suggest, word(ignore), word(learn), no canaries.
+        let snap = snapshot_from_trace(trace);
+        (sandbox, snap)
+    });
     assert_spellcheck_discover_and_check_logs(&capture_1, true, "menu-session-1");
     let suggest_spans = capture_1.spans_named("spellcheck-suggest");
     assert!(
@@ -2170,54 +1892,55 @@ fn menu_case_right_click_replace_undo_ignore_learn_restart_and_keyboard_menu() {
     capture_1.assert_no_canaries(&ALL_CANARIES, "menu-session-1");
 
     // ---- Session 2: restart on the SAME `YARD_HOME` ----
-    install_and_reset_capture();
-    {
-        let backend = make_backend();
-        let mut session = sandbox.boot(backend.clone());
-        let editor_rect = bounds(&mut session.visual(), MENU_EDITOR);
+    let capture_2 = yard_test::capture_logs_on_all_threads(|trace| {
+        {
+            let backend = make_backend();
+            let mut session = sandbox.boot(backend.clone());
+            let editor_rect = bounds(&mut session.visual(), MENU_EDITOR);
 
-        // Enter both the learned word and the previously-ignored word.
-        let restart_text = format!("a {WORD_LEARN} b {WORD_IGNORE}");
-        session.focus_and_replace_text(MENU_EDITOR, &restart_text);
-        session.advance_for_check();
+            // Enter both the learned word and the previously-ignored word.
+            let restart_text = format!("a {WORD_LEARN} b {WORD_IGNORE}");
+            session.focus_and_replace_text(MENU_EDITOR, &restart_text);
+            session.advance_for_check();
 
-        wait_until(
-            "restarted session underlines only the non-learned word",
-            || {
-                session.redraw();
-                let saw_restart_check = checks(&session.backend)
-                    .iter()
-                    .any(|(lang, text)| lang == "en-US" && text.contains(WORD_LEARN));
-                saw_restart_check
-                    && wavy_underlines_in(&mut session.visual(), editor_rect).len() == 1
-            },
-        );
+            wait_until(
+                "restarted session underlines only the non-learned word",
+                || {
+                    session.redraw();
+                    let saw_restart_check = checks(&session.backend)
+                        .iter()
+                        .any(|(lang, text)| lang == "en-US" && text.contains(WORD_LEARN));
+                    saw_restart_check
+                        && wavy_underlines_in(&mut session.visual(), editor_rect).len() == 1
+                },
+            );
 
-        // Prove the single remaining underline is `WORD_IGNORE` (not `WORD_LEARN`).
-        let remaining = wavy_underlines_in(&mut session.visual(), editor_rect);
-        assert_eq!(
-            remaining.len(),
-            1,
-            "learned word {WORD_LEARN:?} must survive restart while ignored word {WORD_IGNORE:?} returns"
-        );
-        session.right_click(word_hit_point(&remaining[0], editor_rect));
-        let items = session.wait_for_menu_items("restarted underline suggestions", |items| {
-            items.first().is_some_and(|row| row.label == SUG_IGNORE)
-        });
-        assert_eq!(
-            items[0].label, SUG_IGNORE,
-            "the only remaining underline after restart must belong to {WORD_IGNORE:?}"
-        );
-        session.key("escape");
-        session.assert_menu_closed("after verifying restarted underline");
+            // Prove the single remaining underline is `WORD_IGNORE` (not `WORD_LEARN`).
+            let remaining = wavy_underlines_in(&mut session.visual(), editor_rect);
+            assert_eq!(
+                remaining.len(),
+                1,
+                "learned word {WORD_LEARN:?} must survive restart while ignored word {WORD_IGNORE:?} returns"
+            );
+            session.right_click(word_hit_point(&remaining[0], editor_rect));
+            let items = session.wait_for_menu_items("restarted underline suggestions", |items| {
+                items.first().is_some_and(|row| row.label == SUG_IGNORE)
+            });
+            assert_eq!(
+                items[0].label, SUG_IGNORE,
+                "the only remaining underline after restart must belong to {WORD_IGNORE:?}"
+            );
+            session.key("escape");
+            session.assert_menu_closed("after verifying restarted underline");
 
-        assert_no_system_dictionary_call(&session.backend, "menu-session-2");
-        sandbox.assert_nothing_written_outside_home("menu-session-2");
-        session.quit();
-        drop(backend);
-    }
+            assert_no_system_dictionary_call(&session.backend, "menu-session-2");
+            sandbox.assert_nothing_written_outside_home("menu-session-2");
+            session.quit();
+            drop(backend);
+        }
 
-    let capture_2 = take_capture();
+        snapshot_from_trace(trace)
+    });
     assert_spellcheck_discover_and_check_logs(&capture_2, true, "menu-session-2");
     capture_2.assert_no_warnings("menu-session-2");
     capture_2.assert_no_errors("menu-session-2");
@@ -2264,79 +1987,80 @@ fn menu_case_learning_initial_word_survives_restart_without_retyping() {
             .to_owned()
     };
 
-    install_and_reset_capture();
-    let sandbox = Sandbox::new(Some("menu"));
-    let word_list = sandbox.word_list_path("en-US");
+    let capture = yard_test::capture_logs_on_all_threads(|trace| {
+        let sandbox = Sandbox::new(Some("menu"));
+        let word_list = sandbox.word_list_path("en-US");
 
-    // Session 1: learn the tour's own initial word without typing anything.
-    {
-        let backend = SpellcheckBackend::memory();
-        backend.set_languages(&["en-US"]);
-        backend.misspell("en-US", &initial_word, &[PLANTED_SUGGESTION]);
-        let mut session = sandbox.boot(backend.clone());
-        let editor_rect = bounds(&mut session.visual(), MENU_EDITOR);
-        session.advance_for_check();
+        // Session 1: learn the tour's own initial word without typing anything.
+        {
+            let backend = SpellcheckBackend::memory();
+            backend.set_languages(&["en-US"]);
+            backend.misspell("en-US", &initial_word, &[PLANTED_SUGGESTION]);
+            let mut session = sandbox.boot(backend.clone());
+            let editor_rect = bounds(&mut session.visual(), MENU_EDITOR);
+            session.advance_for_check();
 
-        wait_until("initial word underlined on boot", || {
-            session.redraw();
-            !wavy_underlines_in(&mut session.visual(), editor_rect).is_empty()
-        });
-        let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
-        session.right_click(word_hit_point(&underlines[0], editor_rect));
-        session.wait_for_menu_items("initial word suggestion", |items| {
-            items
-                .first()
-                .is_some_and(|row| row.label == PLANTED_SUGGESTION)
-        });
-        session.click_menu_item(LEARN_LABEL);
-        session.assert_menu_closed("after learning initial word");
+            wait_until("initial word underlined on boot", || {
+                session.redraw();
+                !wavy_underlines_in(&mut session.visual(), editor_rect).is_empty()
+            });
+            let underlines = wavy_underlines_in(&mut session.visual(), editor_rect);
+            session.right_click(word_hit_point(&underlines[0], editor_rect));
+            session.wait_for_menu_items("initial word suggestion", |items| {
+                items
+                    .first()
+                    .is_some_and(|row| row.label == PLANTED_SUGGESTION)
+            });
+            session.click_menu_item(LEARN_LABEL);
+            session.assert_menu_closed("after learning initial word");
 
-        wait_until("initial word underline cleared and saved", || {
-            session.redraw();
-            wavy_underlines_in(&mut session.visual(), editor_rect).is_empty()
-                && word_list.exists()
-                && fs::read_to_string(&word_list)
-                    .map(|s| s.contains(&initial_word))
-                    .unwrap_or(false)
-        });
-        assert_no_system_dictionary_call(&session.backend, "menu-initial-session-1");
-        sandbox.assert_nothing_written_outside_home("menu-initial-session-1");
-        session.quit();
-        drop(backend);
-    }
-
-    // Session 2: restart on the SAME `YARD_HOME`; without typing anything, the learned initial
-    // word must no longer be underlined.
-    {
-        let backend = SpellcheckBackend::memory();
-        backend.set_languages(&["en-US"]);
-        backend.misspell("en-US", &initial_word, &[PLANTED_SUGGESTION]);
-        let mut session = sandbox.boot(backend.clone());
-        let editor_rect = bounds(&mut session.visual(), MENU_EDITOR);
-        session.advance_for_check();
-
-        wait_until("restarted initial text checked", || {
-            session.redraw();
-            checks(&session.backend)
-                .iter()
-                .any(|(lang, text)| lang == "en-US" && text.contains(&initial_word))
-        });
-        // Pump a few frames to be certain no delayed underline arrives.
-        for _ in 0..5 {
-            session.redraw();
-            thread::sleep(Duration::from_millis(2));
+            wait_until("initial word underline cleared and saved", || {
+                session.redraw();
+                wavy_underlines_in(&mut session.visual(), editor_rect).is_empty()
+                    && word_list.exists()
+                    && fs::read_to_string(&word_list)
+                        .map(|s| s.contains(&initial_word))
+                        .unwrap_or(false)
+            });
+            assert_no_system_dictionary_call(&session.backend, "menu-initial-session-1");
+            sandbox.assert_nothing_written_outside_home("menu-initial-session-1");
+            session.quit();
+            drop(backend);
         }
-        assert!(
-            wavy_underlines_in(&mut session.visual(), editor_rect).is_empty(),
-            "learned initial word {initial_word:?} must stay un-underlined after restarting on the same YARD_HOME"
-        );
-        assert_no_system_dictionary_call(&session.backend, "menu-initial-session-2");
-        sandbox.assert_nothing_written_outside_home("menu-initial-session-2");
-        session.quit();
-        drop(backend);
-    }
 
-    let capture = take_capture();
+        // Session 2: restart on the SAME `YARD_HOME`; without typing anything, the learned initial
+        // word must no longer be underlined.
+        {
+            let backend = SpellcheckBackend::memory();
+            backend.set_languages(&["en-US"]);
+            backend.misspell("en-US", &initial_word, &[PLANTED_SUGGESTION]);
+            let mut session = sandbox.boot(backend.clone());
+            let editor_rect = bounds(&mut session.visual(), MENU_EDITOR);
+            session.advance_for_check();
+
+            wait_until("restarted initial text checked", || {
+                session.redraw();
+                checks(&session.backend)
+                    .iter()
+                    .any(|(lang, text)| lang == "en-US" && text.contains(&initial_word))
+            });
+            // Pump a few frames to be certain no delayed underline arrives.
+            for _ in 0..5 {
+                session.redraw();
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(
+                wavy_underlines_in(&mut session.visual(), editor_rect).is_empty(),
+                "learned initial word {initial_word:?} must stay un-underlined after restarting on the same YARD_HOME"
+            );
+            assert_no_system_dictionary_call(&session.backend, "menu-initial-session-2");
+            sandbox.assert_nothing_written_outside_home("menu-initial-session-2");
+            session.quit();
+            drop(backend);
+        }
+
+        snapshot_from_trace(trace)
+    });
     capture.assert_no_warnings("menu-initial-restart");
     capture.assert_no_errors("menu-initial-restart");
     capture.assert_no_canaries(&[PLANTED_SUGGESTION], "menu-initial-restart");

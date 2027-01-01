@@ -11,12 +11,10 @@
 //!   `"rendering icon"` and field `id = %self.id` (target `yard_ui::icon::paint`).
 
 use gpui::{AnyWindowHandle, Bounds, TestAppContext, WindowBounds, point, px, size};
-use std::{
-    collections::BTreeSet,
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, path::Path};
 use yard_ui::IconName;
+
+yard_log_capture::install_before_main!();
 
 /// Fixed Zed icons expected on `ui_gallery`'s icon page.
 const EXPECTED_GALLERY_ZED_IDS: [&str; 10] = [
@@ -58,69 +56,18 @@ struct DrawnIcons {
     distinct: BTreeSet<String>,
 }
 
-#[derive(Clone, Default)]
-struct IconDrawTrace(Arc<Mutex<DrawnIcons>>);
-
-#[derive(Default)]
-struct IconEventVisitor {
-    message: Option<String>,
-    id: Option<String>,
-}
-
-impl tracing::field::Visit for IconEventVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        match field.name() {
-            "message" => self.message = Some(value.to_owned()),
-            "id" => self.id = Some(value.to_owned()),
-            _ => {}
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        match field.name() {
-            "message" => self.message = Some(format!("{value:?}")),
-            "id" => self.id = Some(format!("{value:?}")),
-            _ => {}
-        }
-    }
-}
-
-impl tracing::Subscriber for IconDrawTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_ui::icon")
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_ui::icon") {
-            return;
-        }
-        let mut visitor = IconEventVisitor::default();
-        event.record(&mut visitor);
-        if visitor.message.as_deref() == Some("rendering icon")
-            && let Some(id) = visitor.id
+fn collect_drawn_icons(trace: &yard_log_capture::Trace) -> DrawnIcons {
+    let mut drawn = DrawnIcons::default();
+    for line in trace.lines() {
+        if line.target.starts_with("yard_ui::icon")
+            && line.message == "rendering icon"
+            && let Some(id) = line.fields.get("id")
         {
-            let mut drawn = self.0.lock().unwrap();
             drawn.total += 1;
-            drawn.distinct.insert(id);
+            drawn.distinct.insert(id.clone());
         }
     }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+    drawn
 }
 
 #[gpui::test]
@@ -146,8 +93,7 @@ fn icon_page_shows_a_bounded_fixed_selection_not_every_icon(cx: &mut TestAppCont
     }
 
     cx.update(yard_ui::init);
-    let trace = IconDrawTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let drawn = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
@@ -184,9 +130,8 @@ fn icon_page_shows_a_bounded_fixed_selection_not_every_icon(cx: &mut TestAppCont
                 let _ = window.draw(cx);
             })
             .unwrap();
+        collect_drawn_icons(trace)
     });
-
-    let drawn = trace.0.lock().unwrap();
     assert!(
         !drawn.distinct.is_empty(),
         "UI_GALLERY=icon must draw at least one icon"
@@ -275,8 +220,7 @@ fn icon_page_draws_exact_fixed_selection_of_zed_and_lucide_icons(cx: &mut TestAp
     let expected: BTreeSet<String> = expected_zed.union(&expected_lucide).cloned().collect();
 
     cx.update(yard_ui::init);
-    let trace = IconDrawTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let drawn = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
@@ -313,9 +257,8 @@ fn icon_page_draws_exact_fixed_selection_of_zed_and_lucide_icons(cx: &mut TestAp
                 let _ = window.draw(cx);
             })
             .unwrap();
+        collect_drawn_icons(trace)
     });
-
-    let drawn = trace.0.lock().unwrap();
     assert_eq!(
         drawn.distinct, expected,
         "UI_GALLERY=icon must draw the exact fixed Zed + Lucide selection"

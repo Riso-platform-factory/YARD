@@ -313,100 +313,45 @@ impl RenderTrace {
     pub fn snapshot(&self) -> CapturedRender {
         self.0.lock().unwrap().clone()
     }
-}
 
-impl tracing::Subscriber for RenderTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        if !metadata.is_event() {
-            return false;
-        }
-        let target = metadata.target();
-        target == "yard_ui::text"
-            || target == "yard_ui::button"
-            || target == "yard_ui::divider"
-            || target == "yard_ui::dev::card"
-            || target == "yard_ui::card"
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        #[derive(Default)]
-        struct Fields {
-            message: String,
-            id: String,
-            size: String,
-            color: String,
-            style: String,
-            direction: String,
-        }
-
-        impl tracing::field::Visit for Fields {
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                match field.name() {
-                    "message" => self.message = value.to_owned(),
-                    "id" => self.id = value.to_owned(),
-                    "size" => self.size = value.to_owned(),
-                    "color" => self.color = value.to_owned(),
-                    "style" => self.style = value.to_owned(),
-                    "direction" => self.direction = value.to_owned(),
-                    _ => {}
-                }
-            }
-
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                let formatted = format!("{value:?}");
-                let trimmed = formatted.trim_matches('"').to_owned();
-                match field.name() {
-                    "message" => self.message = trimmed,
-                    "id" => self.id = trimmed,
-                    "size" => self.size = trimmed,
-                    "color" => self.color = trimmed,
-                    "style" => self.style = trimmed,
-                    "direction" => self.direction = trimmed,
-                    _ => {}
-                }
-            }
-        }
-
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let target = event.metadata().target();
+    pub fn record_from(&self, lines: &[yard_test::TraceLine]) {
         let mut captured = self.0.lock().unwrap();
-        match target {
-            "yard_ui::dev::card" | "yard_ui::card" => match fields.message.as_str() {
-                "rendering card" => captured.cards += 1,
-                "rendering status line" => captured.status_lines += 1,
+        let field = |line: &yard_test::TraceLine, name: &str| {
+            line.fields
+                .get(name)
+                .map(|value| value.trim_matches('"').to_owned())
+                .unwrap_or_default()
+        };
+        for line in lines {
+            let message = line.message.trim_matches('"');
+            match line.target.as_str() {
+                "yard_ui::dev::card" | "yard_ui::card" => match message {
+                    "rendering card" => captured.cards += 1,
+                    "rendering status line" => captured.status_lines += 1,
+                    _ => {}
+                },
+                "yard_ui::divider"
+                    if message == "rendering divider"
+                        && field(line, "direction") == "Horizontal" =>
+                {
+                    captured.dividers += 1;
+                }
+                "yard_ui::text" => match message {
+                    "rendering headline" => captured.headlines.push(field(line, "size")),
+                    "rendering label" => captured
+                        .labels
+                        .push((field(line, "size"), field(line, "color"))),
+                    _ => {}
+                },
+                "yard_ui::button" => {
+                    let id = field(line, "id");
+                    let style = field(line, "style");
+                    if !id.is_empty() && !style.is_empty() {
+                        captured.buttons.push((id, style));
+                    }
+                }
                 _ => {}
-            },
-            "yard_ui::divider"
-                if fields.message == "rendering divider" && fields.direction == "Horizontal" =>
-            {
-                captured.dividers += 1;
             }
-            "yard_ui::text" => match fields.message.as_str() {
-                "rendering headline" => captured.headlines.push(fields.size),
-                "rendering label" => captured.labels.push((fields.size, fields.color)),
-                _ => {}
-            },
-            "yard_ui::button" if !fields.id.is_empty() && !fields.style.is_empty() => {
-                captured.buttons.push((fields.id, fields.style));
-            }
-            _ => {}
         }
     }
 }
@@ -549,16 +494,26 @@ impl BootedTour {
     }
 
     pub fn redraw_capturing(&mut self, trace: &RenderTrace) -> Vec<(String, Pixels)> {
+        yard_test::capture_trace(|captured| self.redraw_capturing_in(captured, trace))
+    }
+
+    pub fn redraw_capturing_in(
+        &mut self,
+        captured: &yard_test::Trace,
+        trace: &RenderTrace,
+    ) -> Vec<(String, Pixels)> {
         self.text.lines.lock().unwrap().clear();
         self.text.sized.lock().unwrap().clear();
         self.cx
             .read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
         trace.clear();
+        let start = captured.lines().len();
         let window: AnyWindowHandle = self.app.window().into();
-        tracing::subscriber::with_default(trace.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
-            draw(window, &mut self.cx);
-        });
+        draw(window, &mut self.cx);
+        let lines = captured.lines();
+        if start < lines.len() {
+            trace.record_from(&lines[start..]);
+        }
         self.text.sized.lock().unwrap().clone()
     }
 

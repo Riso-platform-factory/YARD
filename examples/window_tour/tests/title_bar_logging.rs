@@ -1,124 +1,71 @@
 use gpui::{AnyWindowHandle, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeMap;
+use tracing::Level;
+use yard_log_capture::{TraceGroup, TraceLine};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+yard_log_capture::install_before_main!();
+
+fn field_matches(fields: &BTreeMap<String, String>, key: &str, expected: &str) -> bool {
+    fields
+        .get(key)
+        .is_some_and(|value| value.trim_matches('"') == expected)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell")
-            || target.starts_with("yard_ui")
-            || target.starts_with("window_tour")
-        {
-            let mut stack: Vec<String> = captured
-                .entered
+fn has_group(
+    groups: &[TraceGroup],
+    parent_name: Option<&str>,
+    name: &str,
+    fields: &[(&str, &str)],
+) -> bool {
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+    groups.iter().any(|group| {
+        group.name == name
+            && parent_name.is_none_or(|expected| {
+                group
+                    .parent
+                    .and_then(|id| by_id.get(&id))
+                    .is_some_and(|parent| parent.name == expected)
+            })
+            && fields
                 .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && !target.starts_with("yard_ui")
-            && !target.starts_with("window_tour")
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+                .all(|&(key, value)| field_matches(&group.fields, key, value))
+    })
 }
 
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn has_line(
+    lines: &[TraceLine],
+    groups: &[TraceGroup],
+    group_name: &str,
+    group_fields: &[(&str, &str)],
+    level: Level,
+    message: &str,
+    fields: &[(&str, &str)],
+) -> bool {
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+    lines.iter().any(|line| {
+        let in_group = line
+            .group
+            .and_then(|id| by_id.get(&id))
+            .is_some_and(|group| {
+                group.name == group_name
+                    && group_fields
+                        .iter()
+                        .all(|&(key, value)| field_matches(&group.fields, key, value))
+            });
+        in_group
+            && line.level == level
+            && line.message == message
+            && fields
+                .iter()
+                .all(|&(key, value)| field_matches(&line.fields, key, value))
+    })
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("window_tour") || metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
+fn is_observed_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_layout")
+        || target.starts_with("yard_ui")
+        || target.starts_with("window_tour")
 }
 
 fn run_child(case: Option<&str>) {
@@ -164,8 +111,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
 
     cx.update(yard_ui::init);
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, diagnostics) = yard_log_capture::capture_logs(|trace| {
         let ext = cx.update(|cx| {
             yard_shell::bind_default_keys(cx);
             let ext = yard_shell::Extension::new(cx, "window_tour").unwrap();
@@ -381,36 +327,62 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 }
             }
         }
+        let lines: Vec<TraceLine> = trace
+            .lines()
+            .into_iter()
+            .filter(|line| is_observed_target(&line.target))
+            .collect();
+        let diagnostics: Vec<String> = trace
+            .records()
+            .into_iter()
+            .filter(|record| {
+                record.target.starts_with("window_tour") || record.target.starts_with("yard_shell")
+            })
+            .map(|record| format!("{} {}", record.level, record.message))
+            .collect();
+        (trace.groups(), lines, diagnostics)
     });
-
-    let captured = trace.0.lock().unwrap();
-    let diagnostics = DIAGNOSTICS.lock().unwrap();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
 
     // Every extension creation places the shell's window-frame group first.
-    for frame_span in [
-        "root-place node=\"window\" component=\"yard.window\"",
-        "node-place node=\"title_bar\" component=\"yard.title_bar\" parent=\"window\" slot=\"title_bar\"",
-        "node-place node=\"body\" component=\"yard.body\" parent=\"window\" slot=\"body\"",
+    for (name, fields) in [
+        (
+            "root-place",
+            &[("node", "window"), ("component", "yard.window")][..],
+        ),
+        (
+            "node-place",
+            &[
+                ("node", "title_bar"),
+                ("component", "yard.title_bar"),
+                ("parent", "window"),
+                ("slot", "title_bar"),
+            ][..],
+        ),
+        (
+            "node-place",
+            &[
+                ("node", "body"),
+                ("component", "yard.body"),
+                ("parent", "window"),
+                ("slot", "body"),
+            ][..],
+        ),
     ] {
         assert!(
-            captured
-                .span_stacks
-                .contains(&vec!["window-frame".to_string(), frame_span.to_string()]),
-            "missing `window-frame > {frame_span}` in {:?}",
-            captured.span_stacks
+            has_group(&groups, Some("window-frame"), name, fields),
+            "missing `window-frame > {name} {fields:?}` in {groups:?}"
         );
     }
 
     match mode.as_str() {
         "unset" | "" => {
             assert!(
-                !captured
-                    .lines
-                    .iter()
-                    .any(|line| line.contains("message=node placed")
-                        && line.contains("extension=window_tour")),
-                "expected no window_tour placements when WINDOW_TOUR={mode:?}, got {:?}",
-                captured.lines
+                !lines.iter().any(|line| {
+                    line.message == "node placed"
+                        && field_matches(&line.fields, "extension", "window_tour")
+                }),
+                "expected no window_tour placements when WINDOW_TOUR={mode:?}, got {lines:?}"
             );
             assert!(
                 diagnostics.is_empty(),
@@ -418,15 +390,42 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
             );
         }
         "title-bar" => {
-            for expected in [
-                "item-register extension=\"window_tour\" id=\"title\" bar=\"title\" side=\"left\": DEBUG message=registered",
-                "item-register extension=\"window_tour\" id=\"ping\" bar=\"title\" side=\"right\": DEBUG message=registered",
-                "extension-action extension=\"window_tour\" action=\"window_tour::Ping\": INFO message=ping",
+            for (group, group_fields, level, message) in [
+                (
+                    "item-register",
+                    &[
+                        ("extension", "window_tour"),
+                        ("id", "title"),
+                        ("bar", "title"),
+                        ("side", "left"),
+                    ][..],
+                    Level::DEBUG,
+                    "registered",
+                ),
+                (
+                    "item-register",
+                    &[
+                        ("extension", "window_tour"),
+                        ("id", "ping"),
+                        ("bar", "title"),
+                        ("side", "right"),
+                    ][..],
+                    Level::DEBUG,
+                    "registered",
+                ),
+                (
+                    "extension-action",
+                    &[
+                        ("extension", "window_tour"),
+                        ("action", "window_tour::Ping"),
+                    ][..],
+                    Level::INFO,
+                    "ping",
+                ),
             ] {
                 assert!(
-                    captured.lines.iter().any(|line| line == expected),
-                    "missing `{expected}` in {:#?}",
-                    captured.lines
+                    has_line(&lines, &groups, group, group_fields, level, message, &[]),
+                    "missing `{group} {group_fields:?}: {level} {message}` in {lines:#?}"
                 );
             }
             assert!(
@@ -435,20 +434,47 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
             );
         }
         "status-bar" | "status-items" => {
-            let root_placed = captured
-                .lines
-                .iter()
-                .any(|line| line.contains("node=root component=window_tour.card"));
+            let root_placed = lines.iter().any(|line| {
+                field_matches(&line.fields, "node", "root")
+                    && field_matches(&line.fields, "component", "window_tour.card")
+            });
             assert!(!root_placed, "a page tour must not claim the root");
-            for expected in [
-                "item-register extension=\"window_tour\" id=\"title\" bar=\"status\" side=\"left\": DEBUG message=registered",
-                "item-register extension=\"window_tour\" id=\"ping\" bar=\"status\" side=\"right\": DEBUG message=registered",
-                "extension-action extension=\"window_tour\" action=\"window_tour::Ping\": INFO message=ping",
+            for (group, group_fields, level, message) in [
+                (
+                    "item-register",
+                    &[
+                        ("extension", "window_tour"),
+                        ("id", "title"),
+                        ("bar", "status"),
+                        ("side", "left"),
+                    ][..],
+                    Level::DEBUG,
+                    "registered",
+                ),
+                (
+                    "item-register",
+                    &[
+                        ("extension", "window_tour"),
+                        ("id", "ping"),
+                        ("bar", "status"),
+                        ("side", "right"),
+                    ][..],
+                    Level::DEBUG,
+                    "registered",
+                ),
+                (
+                    "extension-action",
+                    &[
+                        ("extension", "window_tour"),
+                        ("action", "window_tour::Ping"),
+                    ][..],
+                    Level::INFO,
+                    "ping",
+                ),
             ] {
                 assert!(
-                    captured.lines.iter().any(|line| line.contains(expected)),
-                    "missing {expected} in {:#?}",
-                    captured.lines
+                    has_line(&lines, &groups, group, group_fields, level, message, &[]),
+                    "missing `{group} {group_fields:?}: {level} {message}` in {lines:#?}"
                 );
             }
             assert!(
@@ -458,61 +484,57 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         }
         "modal-layer" => {
             assert!(
-                captured
-                    .lines
-                    .iter()
-                    .any(|line| line.contains("page=\"tour:window_tour\"")),
-                "missing tour page opening in {:#?}",
-                captured.lines
+                lines.iter().any(|line| {
+                    field_matches(&line.fields, "page", "tour:window_tour")
+                        || line
+                            .group
+                            .and_then(|id| by_id.get(&id))
+                            .is_some_and(|g| field_matches(&g.fields, "page", "tour:window_tour"))
+                }),
+                "missing tour page opening in {lines:#?}"
             );
-            for span in [
-                "modal-show modal=\"TourModal\"",
-                "modal-show modal=\"DimmedTourModal\"",
-                "modal-hide modal=\"TourModal\" reason=\"dismiss-event\"",
-                "modal-hide modal=\"DimmedTourModal\" reason=\"escape\"",
+            for (name, fields) in [
+                ("modal-show", &[("modal", "TourModal")][..]),
+                ("modal-show", &[("modal", "DimmedTourModal")][..]),
+                (
+                    "modal-hide",
+                    &[("modal", "TourModal"), ("reason", "dismiss-event")][..],
+                ),
+                (
+                    "modal-hide",
+                    &[("modal", "DimmedTourModal"), ("reason", "escape")][..],
+                ),
             ] {
                 assert!(
-                    captured
-                        .spans
-                        .values()
-                        .any(|recorded| recorded.contains(span)),
-                    "missing `{span}` in {:#?}",
-                    captured.spans
+                    has_group(&groups, None, name, fields),
+                    "missing `{name} {fields:?}` in {groups:#?}"
                 );
             }
             assert_eq!(
-                captured
-                    .lines
+                lines
                     .iter()
-                    .filter(|line| line.contains("INFO message=modal closed"))
+                    .filter(|line| line.level == Level::INFO && line.message == "modal closed")
                     .count(),
                 2,
-                "expected two `modal closed` lines (Done and Close) in {:#?}",
-                captured.lines
+                "expected two `modal closed` lines (Done and Close) in {lines:#?}"
             );
             assert!(
-                captured
-                    .lines
+                lines
                     .iter()
-                    .any(|line| line.contains("focus restored")),
-                "missing `focus restored` in {:#?}",
-                captured.lines
+                    .any(|line| line.message.contains("focus restored")),
+                "missing `focus restored` in {lines:#?}"
             );
             assert!(
-                captured
-                    .lines
+                lines
                     .iter()
-                    .any(|line| line.contains("dimmed=false")),
-                "missing non-dimmed draw trace in {:#?}",
-                captured.lines
+                    .any(|line| field_matches(&line.fields, "dimmed", "false")),
+                "missing non-dimmed draw trace in {lines:#?}"
             );
             assert!(
-                captured
-                    .lines
+                lines
                     .iter()
-                    .any(|line| line.contains("dimmed=true")),
-                "missing dimmed draw trace in {:#?}",
-                captured.lines
+                    .any(|line| field_matches(&line.fields, "dimmed", "true")),
+                "missing dimmed draw trace in {lines:#?}"
             );
             assert!(
                 diagnostics.is_empty(),
@@ -520,59 +542,66 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
             );
         }
         "toasts" => {
-            for span in [
-                "toast-show kind=\"info\"",
-                "toast-enqueue kind=\"warning\" waiting=1",
-                "toast-enqueue kind=\"error\" waiting=2",
-                "toast-show kind=\"warning\"",
-                "toast-show kind=\"error\"",
-                "toast-hide kind=\"info\" reason=\"dismiss-button\"",
-                "toast-hide kind=\"warning\" reason=\"dismiss-button\"",
-                "toast-action kind=\"error\"",
-                "toast-hide kind=\"error\" reason=\"action\"",
+            for (name, fields) in [
+                ("toast-show", &[("kind", "info")][..]),
+                (
+                    "toast-enqueue",
+                    &[("kind", "warning"), ("waiting", "1")][..],
+                ),
+                ("toast-enqueue", &[("kind", "error"), ("waiting", "2")][..]),
+                ("toast-show", &[("kind", "warning")][..]),
+                ("toast-show", &[("kind", "error")][..]),
+                (
+                    "toast-hide",
+                    &[("kind", "info"), ("reason", "dismiss-button")][..],
+                ),
+                (
+                    "toast-hide",
+                    &[("kind", "warning"), ("reason", "dismiss-button")][..],
+                ),
+                ("toast-action", &[("kind", "error")][..]),
+                ("toast-hide", &[("kind", "error"), ("reason", "action")][..]),
             ] {
                 assert!(
-                    captured
-                        .spans
-                        .values()
-                        .any(|recorded| recorded.contains(span)),
-                    "missing {span} in {:?}",
-                    captured.spans
+                    has_group(&groups, None, name, fields),
+                    "missing `{name} {fields:?}` in {groups:?}"
                 );
             }
-            let show_error = captured
-                .spans
+            let show_error = groups
                 .iter()
-                .find(|(_, recorded)| recorded.contains("toast-show kind=\"error\""))
-                .map(|(id, _)| *id)
+                .find(|g| g.name == "toast-show" && field_matches(&g.fields, "kind", "error"))
                 .expect("missing toast-show kind=\"error\"");
-            let show_warning = captured
-                .spans
+            let show_warning = groups
                 .iter()
-                .find(|(_, recorded)| recorded.contains("toast-show kind=\"warning\""))
-                .map(|(id, _)| *id)
+                .find(|g| g.name == "toast-show" && field_matches(&g.fields, "kind", "warning"))
                 .expect("missing toast-show kind=\"warning\"");
             assert!(
-                show_error < show_warning,
-                "expected toast-show kind=\"error\" before toast-show kind=\"warning\" in {:?}",
-                captured.spans
+                show_error.order < show_warning.order,
+                "expected toast-show kind=\"error\" before toast-show kind=\"warning\" in {groups:?}"
             );
             assert!(
-                captured
-                    .spans
-                    .values()
-                    .chain(&captured.lines)
-                    .all(|record| !record.contains("Retry")
-                        && !record.contains("reason=\"replaced\"")),
+                groups.iter().all(|g| {
+                    !g.fields.values().any(|v| v.contains("Retry"))
+                        && !field_matches(&g.fields, "reason", "replaced")
+                }) && lines.iter().all(|line| {
+                    !line.message.contains("Retry")
+                        && !line.fields.values().any(|v| v.contains("Retry"))
+                        && !field_matches(&line.fields, "reason", "replaced")
+                }),
                 "toast logs omit the action label and replacement reason"
             );
-            let retry: Vec<_> = captured
-                .lines
+            let retry: Vec<_> = lines
                 .iter()
-                .filter(|line| line.contains("INFO message=retry clicked"))
+                .filter(|line| line.level == Level::INFO && line.message == "retry clicked")
                 .collect();
             assert_eq!(retry.len(), 1);
-            assert!(retry[0].contains("toast-action"));
+            assert_eq!(
+                retry[0]
+                    .group
+                    .and_then(|id| by_id.get(&id))
+                    .map(|g| g.name.as_str()),
+                Some("toast-action")
+            );
             assert!(
                 diagnostics.is_empty(),
                 "unexpected diagnostics: {diagnostics:?}"
@@ -580,36 +609,74 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
         }
         "prompts" => {
             assert!(
-                captured
-                    .lines
-                    .iter()
-                    .any(|line| line.contains("page=\"tour:window_tour\"")),
-                "missing tour page opening in {:#?}",
-                captured.lines
+                lines.iter().any(|line| {
+                    field_matches(&line.fields, "page", "tour:window_tour")
+                        || line
+                            .group
+                            .and_then(|id| by_id.get(&id))
+                            .is_some_and(|g| field_matches(&g.fields, "page", "tour:window_tour"))
+                }),
+                "missing tour page opening in {lines:#?}"
             );
-            for span in [
-                "prompt level=\"warning\" buttons=3 default=0",
-                "prompt level=\"info\" buttons=1 default=0",
-                "prompt level=\"info\" buttons=2 default=0",
+            for fields in [
+                &[("level", "warning"), ("buttons", "3"), ("default", "0")][..],
+                &[("level", "info"), ("buttons", "1"), ("default", "0")][..],
+                &[("level", "info"), ("buttons", "2"), ("default", "0")][..],
             ] {
                 assert!(
-                    captured.spans.values().any(|recorded| recorded == span),
-                    "missing `{span}` in {:#?}",
-                    captured.spans
+                    groups.iter().any(|group| {
+                        group.name == "prompt"
+                            && group.fields.len() == fields.len()
+                            && fields
+                                .iter()
+                                .all(|&(key, value)| field_matches(&group.fields, key, value))
+                    }),
+                    "missing `prompt {fields:?}` in {groups:#?}"
                 );
             }
-            for expected in [
-                "prompt level=\"warning\" buttons=3 default=0: DEBUG message=answered answer=1",
-                "prompt level=\"warning\" buttons=3 default=0: INFO message=answered answer=1",
-                "prompt level=\"info\" buttons=1 default=0: DEBUG message=answered answer=0",
-                "prompt level=\"info\" buttons=1 default=0: INFO message=answered answer=0",
-                "prompt level=\"info\" buttons=2 default=0: DEBUG message=answered answer=1",
-                "prompt level=\"info\" buttons=2 default=0: INFO message=answered answer=1",
+            for (group_fields, level, answer) in [
+                (
+                    &[("level", "warning"), ("buttons", "3"), ("default", "0")][..],
+                    Level::DEBUG,
+                    "1",
+                ),
+                (
+                    &[("level", "warning"), ("buttons", "3"), ("default", "0")][..],
+                    Level::INFO,
+                    "1",
+                ),
+                (
+                    &[("level", "info"), ("buttons", "1"), ("default", "0")][..],
+                    Level::DEBUG,
+                    "0",
+                ),
+                (
+                    &[("level", "info"), ("buttons", "1"), ("default", "0")][..],
+                    Level::INFO,
+                    "0",
+                ),
+                (
+                    &[("level", "info"), ("buttons", "2"), ("default", "0")][..],
+                    Level::DEBUG,
+                    "1",
+                ),
+                (
+                    &[("level", "info"), ("buttons", "2"), ("default", "0")][..],
+                    Level::INFO,
+                    "1",
+                ),
             ] {
                 assert!(
-                    captured.lines.iter().any(|line| line == expected),
-                    "missing `{expected}` in {:#?}",
-                    captured.lines
+                    has_line(
+                        &lines,
+                        &groups,
+                        "prompt",
+                        group_fields,
+                        level,
+                        "answered",
+                        &[("answer", answer)],
+                    ),
+                    "missing `prompt {group_fields:?}: {level} answered answer={answer}` in {lines:#?}"
                 );
             }
             assert!(

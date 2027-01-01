@@ -4226,6 +4226,7 @@ dependencies = [
  "gpui",
  "log",
  "tracing",
+ "yard_log_capture",
  "yard_shell",
  "yard_ui",
 ]
@@ -4240,6 +4241,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "yard_layout",
+ "yard_log_capture",
  "yard_shell",
  "yard_ui",
 ]
@@ -4525,12 +4527,11 @@ dependencies = [
 name = "markdown_tour"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "tracing",
- "tracing-core",
  "yard_i18n",
+ "yard_log_capture",
  "yard_shell",
  "yard_ui",
 ]
@@ -6667,6 +6668,7 @@ dependencies = [
  "yard",
  "yard_app",
  "yard_log",
+ "yard_log_capture",
  "yard_paths",
  "yard_product",
  "yard_shell",
@@ -8018,10 +8020,10 @@ dependencies = [
 name = "ui_gallery"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "tracing",
+ "yard_log_capture",
  "yard_shell",
  "yard_ui",
 ]
@@ -8859,11 +8861,11 @@ dependencies = [
 name = "window_tour"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "tracing",
  "yard_i18n",
+ "yard_log_capture",
  "yard_shell",
  "yard_ui",
 ]
@@ -9358,6 +9360,7 @@ dependencies = [
  "windows",
  "yard_build_config",
  "yard_log",
+ "yard_log_capture",
  "yard_product",
  "zip",
 ]

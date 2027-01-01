@@ -2,119 +2,17 @@
 //! `bundle_linux` runs inside the group `bundle-linux{config, dev}`: a
 //! `debug` line per step, a refusal at `info` and never an `ERROR`, and a
 //! failed step at `error`.
-//!
-//! This test captures `tracing` output and starts `yard_log`, which installs
-//! a process-wide `log` logger, so it is alone in its file and no other test
-//! in this binary reaches the same log lines.
 
 #[allow(dead_code)]
 mod support;
 
-use std::sync::{Arc, Mutex};
+use support::capture::Record;
 use support::{FakeRunner, tempdir, under_test};
 use tracing::Level;
 use xtask::{Interrupt, LinuxArgs, bundle_linux};
 
-/// A group that opened, or a line logged inside one.
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        name: &'static str,
-        fields: Vec<(String, String)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: tracing::Level,
-        message: String,
-    },
-}
-
-/// The fields of a span or an event as `name=value` pairs. A `?`-formatted
-/// string's quotes are stripped so `name`, `%name`, and `?name` all read as
-/// the bare value.
-#[derive(Default)]
-struct Fields(Vec<(String, String)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.push((field.name().into(), value.into()));
-    }
-}
-
-/// The groups that opened and the lines logged, in order; each line keeps the
-/// group it was logged in, `None` when no group is open.
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let message = fields
-            .0
-            .into_iter()
-            .find(|(name, _)| name.as_str() == "message")
-            .map(|(_, value)| value)
-            .unwrap_or_default();
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            message,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-/// Starts `yard_log` as `xtask::main` does, with the lifecycle trace's own
-/// output off, so the diagnostic lines (`log`) reach the test's subscriber as
-/// they reach the lifecycle trace.
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_TEST_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-test",
-        "0.1.0",
-        "dev.yard.xtask-test",
-    ));
-}
-
 #[test]
 fn bundling_runs_inside_the_bundle_linux_group() {
-    start_logs();
     let temp = tempdir();
     let config = under_test("plain");
     let options = LinuxArgs {
@@ -131,8 +29,7 @@ fn bundling_runs_inside_the_bundle_linux_group() {
         dev: true,
         ..options.clone()
     };
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let ((), records) = support::capture::capture(|| {
         let interrupt = Interrupt::default();
         bundle_linux(
             &options,
@@ -160,14 +57,13 @@ fn bundling_runs_inside_the_bundle_linux_group() {
         )
         .unwrap_err();
     });
-    let records = trace.records.lock().unwrap();
 
     let groups: Vec<(tracing::span::Id, Vec<(String, String)>)> = records
         .iter()
         .filter_map(|record| match record {
-            Record::Group { id, name, fields } if *name == "bundle-linux" => {
-                Some((id.clone(), fields.clone()))
-            }
+            Record::Group {
+                id, name, fields, ..
+            } if *name == "bundle-linux" => Some((id.clone(), fields.clone())),
             _ => None,
         })
         .collect();
@@ -216,6 +112,7 @@ fn bundling_runs_inside_the_bundle_linux_group() {
                     group,
                     level,
                     message,
+                    ..
                 } if group.as_ref() == Some(id) => Some((*level, message.clone())),
                 _ => None,
             })

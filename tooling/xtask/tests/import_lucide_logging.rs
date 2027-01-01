@@ -4,9 +4,6 @@
 //! `zed_duplicates`, `zed_collisions`) with no `WARN` or `ERROR`, on a refusal
 //! it logs `INFO` inside the group with no `ERROR`, and it never logs SVG or
 //! JSON file contents.
-//!
-//! This test captures `tracing` output and starts `yard_log`, which installs a
-//! process-wide `log` logger, so it is alone in its own integration test file.
 
 #[allow(dead_code)]
 mod support;
@@ -14,164 +11,12 @@ mod support;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, Once};
 
+use support::capture::Record;
 use support::tempdir;
 use tracing::Level;
-use xtask::{ImportLucideError, import_lucide};
-
-/// A group that opened, or a line logged inside one.
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        name: &'static str,
-        fields: Vec<(String, String)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        message: String,
-        fields: Vec<(String, String)>,
-    },
-}
-
-/// A line's level, message, and fields, borrowed from a [`Record::Line`].
 type LineView<'a> = (&'a Level, &'a str, &'a [(String, String)]);
-
-/// The fields of a span or an event as `name=value` pairs.
-#[derive(Default)]
-struct Fields(Vec<(String, String)>);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.push((field.name().into(), value.into()));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-    /// Every field and message recorded across all spans and events, checked to
-    /// ensure SVG and JSON file contents never leak into the trace.
-    text: Arc<Mutex<String>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        for (key, value) in &fields.0 {
-            self.text
-                .lock()
-                .unwrap()
-                .push_str(&format!("{key}={value}\n"));
-        }
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        for (key, value) in &fields.0 {
-            self.text
-                .lock()
-                .unwrap()
-                .push_str(&format!("{key}={value}\n"));
-        }
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: group_id,
-                fields: group_fields,
-                ..
-            } = record
-                && group_id == id
-            {
-                group_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        for (key, value) in &fields.0 {
-            self.text
-                .lock()
-                .unwrap()
-                .push_str(&format!("{key}={value}\n"));
-        }
-        let message = fields
-            .0
-            .iter()
-            .find(|(name, _)| name.as_str() == "message")
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-static LOG_LOCK: Mutex<()> = Mutex::new(());
-static LOG_START: Once = Once::new();
-
-fn start_logs() {
-    // SAFETY: called once under `LOG_LOCK` before any test in this binary
-    // touches environment variables or spawns background work.
-    unsafe { std::env::set_var("XTASK_TEST_LIFECYCLE", "off") };
-    // Keep libtest's panic reporting. The application hook aborts on assertion failures.
-    let test_hook = std::panic::take_hook();
-    yard_log::start(yard_product::Product::new(
-        "xtask-test",
-        "0.1.0",
-        "dev.yard.xtask-test",
-    ));
-    std::panic::set_hook(test_hook);
-}
-
-fn lock_logs() -> MutexGuard<'static, ()> {
-    let guard = LOG_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    LOG_START.call_once(start_logs);
-    guard
-}
+use xtask::{ImportLucideError, import_lucide};
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -272,8 +117,6 @@ fn sentinel_svg(path_d: &str) -> String {
 
 #[test]
 fn import_lucide_logs_group_with_counts_and_never_logs_file_contents() {
-    let _guard = lock_logs();
-
     let temp = tempdir();
     let ok_zip = temp.path().join("ok.zip");
     let ok_out = temp.path().join("ok-out");
@@ -330,19 +173,17 @@ fn import_lucide_logs_group_with_counts_and_never_logs_file_contents() {
         ],
     );
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let ((), records) = support::capture::capture(|| {
         import_lucide(&ok_zip, &ok_out).expect("valid fixture archive imports");
         import_lucide(&bad_zip, &bad_out).expect_err("external href SVG is refused");
     });
 
-    let records = trace.records.lock().unwrap();
     let groups: Vec<(tracing::span::Id, Vec<(String, String)>)> = records
         .iter()
         .filter_map(|record| match record {
-            Record::Group { id, name, fields } if *name == "import-lucide" => {
-                Some((id.clone(), fields.clone()))
-            }
+            Record::Group {
+                id, name, fields, ..
+            } if *name == "import-lucide" => Some((id.clone(), fields.clone())),
             _ => None,
         })
         .collect();
@@ -365,6 +206,7 @@ fn import_lucide_logs_group_with_counts_and_never_logs_file_contents() {
                 level,
                 message,
                 fields,
+                ..
             } if group.as_ref() == Some(&groups[0].0) => {
                 Some((level, message.as_str(), fields.as_slice()))
             }
@@ -424,7 +266,7 @@ fn import_lucide_logs_group_with_counts_and_never_logs_file_contents() {
         "neither success nor input refusal may log an ERROR: {records:?}"
     );
 
-    let text = trace.text.lock().unwrap();
+    let text = support::capture::text(&records);
     for forbidden in [
         SVG_PATH_SENTINEL,
         REFUSED_PATH_SENTINEL,
@@ -444,8 +286,6 @@ fn import_lucide_logs_group_with_counts_and_never_logs_file_contents() {
 
 #[test]
 fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
-    let _guard = lock_logs();
-
     let temp = tempdir();
     let missing_archive = temp.path().join("missing-lucide-1.89.0.zip");
     let missing_out = temp.path().join("missing-out");
@@ -467,8 +307,7 @@ fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
         ],
     );
 
-    let trace = Trace::default();
-    let (missing_err, publish_err) = tracing::subscriber::with_default(trace.clone(), || {
+    let ((missing_err, publish_err), records) = support::capture::capture(|| {
         let missing_err = import_lucide(&missing_archive, &missing_out)
             .expect_err("missing archive fails with Io error");
         let publish_err = import_lucide(&valid_zip, &publish_out)
@@ -486,7 +325,6 @@ fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
     );
     assert!(!missing_out.exists());
 
-    let records = trace.records.lock().unwrap();
     let groups: Vec<tracing::span::Id> = records
         .iter()
         .filter_map(|record| match record {
@@ -544,7 +382,7 @@ fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
         "publish IO error diagnostic line must name failing path `{blocker_path}` and reason `{publish_reason}`: {publish_lines:?}"
     );
 
-    let text = trace.text.lock().unwrap();
+    let text = support::capture::text(&records);
     for forbidden in [
         SVG_PATH_SENTINEL,
         JSON_TAG_SENTINEL,
@@ -562,8 +400,6 @@ fn import_lucide_logs_io_error_with_failing_input_and_without_file_contents() {
 
 #[test]
 fn import_lucide_logs_unpinned_repository_refusal_as_info_without_error() {
-    let _guard = lock_logs();
-
     let temp = tempdir();
     let partial_zip = temp.path().join("lucide-icons-1.89.0.zip");
     let svg = sentinel_svg(SVG_PATH_SENTINEL);
@@ -579,8 +415,7 @@ fn import_lucide_logs_unpinned_repository_refusal_as_info_without_error() {
     );
 
     let repo_lucide = xtask::repository().join("crates/yard_ui/assets/lucide");
-    let trace = Trace::default();
-    let err = tracing::subscriber::with_default(trace.clone(), || {
+    let (err, records) = support::capture::capture(|| {
         import_lucide(&partial_zip, &repo_lucide)
             .expect_err("unpinned archive must be refused for repository destination")
     });
@@ -589,7 +424,6 @@ fn import_lucide_logs_unpinned_repository_refusal_as_info_without_error() {
         "expected ImportLucideError::UnpinnedArchive, got: {err:?}"
     );
 
-    let records = trace.records.lock().unwrap();
     let groups: Vec<tracing::span::Id> = records
         .iter()
         .filter_map(|record| match record {
@@ -629,7 +463,7 @@ fn import_lucide_logs_unpinned_repository_refusal_as_info_without_error() {
         "unpinned refusal must not log ERROR: {records:?}"
     );
 
-    let text = trace.text.lock().unwrap();
+    let text = support::capture::text(&records);
     for forbidden in [SVG_PATH_SENTINEL, JSON_TAG_SENTINEL, "<svg", "<path"] {
         assert!(
             !text.contains(forbidden),

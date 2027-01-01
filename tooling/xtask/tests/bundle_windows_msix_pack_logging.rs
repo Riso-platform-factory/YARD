@@ -20,18 +20,14 @@
 //! Seams required by this test:
 //! - `xtask::MsixBundled { pub msix: (PathBuf, String) }`
 //! - `xtask::bundle_windows_msix(options: &WindowsArgs, host: &WindowsHost, secrets: &WindowsSecrets, interrupt: &Interrupt, runner: &mut dyn Runner) -> Result<MsixBundled, Failure>`
-//!
-//! This test captures `tracing` output and starts `yard_log`, which installs a
-//! process-wide `log` logger, so it is alone in its file and no other test in
-//! this binary reaches the same log lines.
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
+use support::capture::Record;
 use support::{FakeRunner, THUMBPRINT, base64, tempdir, under_test};
 use tracing::Level;
 use xtask::{
@@ -50,139 +46,6 @@ const PLANTED_ICON_NAME: &str = "planted_pack_icon_7711.png";
 const PLANTED_MAKEAPPX_RAW: &str = "RAW_MAKEAPPX_LOG_TOKEN_4401";
 const PLANTED_SIGNTOOL_RAW: &str = "RAW_SIGNTOOL_LOG_TOKEN_4402";
 const PLANTED_VERIFY_RAW: &str = "RAW_VERIFY_LOG_TOKEN_4403";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldValue {
-    Str(String),
-    U64(u64),
-    I64(i64),
-    Bool(bool),
-    Debug(String),
-}
-
-impl FieldValue {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Str(v) | Self::Debug(v) => v.clone(),
-            Self::U64(v) => v.to_string(),
-            Self::I64(v) => v.to_string(),
-            Self::Bool(v) => v.to_string(),
-        }
-    }
-}
-
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        parent: Option<tracing::span::Id>,
-        name: &'static str,
-        fields: Vec<(String, FieldValue)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        fields: Vec<(String, FieldValue)>,
-    },
-}
-
-#[derive(Default)]
-struct Fields(Vec<(String, FieldValue)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0
-            .push((field.name().into(), FieldValue::Str(value.into())));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), FieldValue::U64(value)));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), FieldValue::I64(value)));
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.push((field.name().into(), FieldValue::Bool(value)));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0
-            .push((field.name().into(), FieldValue::Debug(value.into())));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = self.open.lock().unwrap().last().cloned();
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            parent,
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: span_id,
-                fields: span_fields,
-                ..
-            } = record
-                && span_id == id
-            {
-                span_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_MSIX_PACK_LOG_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-msix-pack-log",
-        "0.1.0",
-        "dev.yard.xtask-msix-pack-log",
-    ));
-}
 
 fn write_msix_config(
     dir: &Path,
@@ -286,14 +149,8 @@ fn capture_run(
     interrupt: &Interrupt,
     runner: &mut FakeRunner,
 ) -> (Result<MsixBundled, xtask::Failure>, Vec<Record>) {
-    let trace = Trace::default();
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        bundle_windows_msix(args, host, secrets, interrupt, runner)
-    });
-    let records = Arc::try_unwrap(trace.records)
-        .expect("trace has no remaining clones")
-        .into_inner()
-        .unwrap();
+    let (result, records) =
+        support::capture::capture(|| bundle_windows_msix(args, host, secrets, interrupt, runner));
     (result, records)
 }
 
@@ -321,7 +178,7 @@ fn in_subtree<'a>(
     false
 }
 
-fn bundle_windows_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, FieldValue)>) {
+fn bundle_windows_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, String)>) {
     let groups: Vec<_> = records
         .iter()
         .filter_map(|record| match record {
@@ -339,11 +196,11 @@ fn bundle_windows_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, 
     groups.into_iter().next().unwrap()
 }
 
-fn message_of(fields: &[(String, FieldValue)]) -> String {
+fn message_of(fields: &[(String, String)]) -> String {
     fields
         .iter()
         .find(|(k, _)| k == "message")
-        .map(|(_, v)| v.as_text())
+        .map(|(_, v)| v.clone())
         .unwrap_or_default()
 }
 
@@ -392,19 +249,15 @@ fn assert_redacted(
     ];
 
     for record in records {
-        let (kind, fields) = match record {
-            Record::Group { fields, .. } => ("span", fields.as_slice()),
-            Record::Line { fields, .. } => ("event", fields.as_slice()),
-        };
+        let (kind, fields) = record.privacy_fields();
         for (key, value) in fields {
-            let text = value.as_text();
             for marker in &secret_markers {
                 assert!(
-                    !key.contains(marker) && !text.contains(marker),
-                    "{label}: {kind} leaked sensitive/raw token {marker:?} in {key:?}={text:?}: {record:?}"
+                    !key.contains(marker) && !value.contains(marker),
+                    "{label}: {kind} leaked sensitive/raw token {marker:?} in {key:?}={value:?}: {record:?}"
                 );
             }
-            let scrubbed = text.replace(allowed_config_path, "");
+            let scrubbed = value.replace(allowed_config_path, "");
             if key != "log.file" {
                 assert!(
                     !scrubbed.contains('/')
@@ -417,13 +270,13 @@ fn assert_redacted(
                         && !scrubbed.contains(".pfx")
                         && !scrubbed.contains(".bundle-")
                         && !scrubbed.contains("AppxManifest"),
-                    "{label}: {kind} leaked disallowed path in {key:?}={text:?} (allowed only {allowed_config_path:?}): {record:?}"
+                    "{label}: {kind} leaked disallowed path in {key:?}={value:?} (allowed only {allowed_config_path:?}): {record:?}"
                 );
             }
             for marker in disallowed_path_markers {
                 assert!(
                     !key.contains(marker) && !scrubbed.contains(marker),
-                    "{label}: {kind} leaked path marker {marker:?} in {key:?}={text:?}: {record:?}"
+                    "{label}: {kind} leaked path marker {marker:?} in {key:?}={value:?}: {record:?}"
                 );
             }
         }
@@ -432,7 +285,6 @@ fn assert_redacted(
 
 #[test]
 fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_tool_output() {
-    start_logs();
     let temp = tempdir();
     let temp_root_str = temp.path().display().to_string();
 
@@ -496,7 +348,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "msix"),
+                .any(|(k, v)| k == "format" && v == "msix"),
             "store: bundle-windows must have format=\"msix\": {group_fields:?}"
         );
         let parents = span_parents(&records);
@@ -507,6 +359,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, message_of(fields)))
                 }
@@ -577,7 +430,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "msix"),
+                .any(|(k, v)| k == "format" && v == "msix"),
             "sideload: bundle-windows must have format=\"msix\": {group_fields:?}"
         );
         let parents = span_parents(&records);
@@ -588,6 +441,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, message_of(fields)))
                 }
@@ -713,7 +567,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "msix"),
+                .any(|(k, v)| k == "format" && v == "msix"),
             "{label}: bundle-windows must have format=\"msix\": {group_fields:?}"
         );
         assert!(
@@ -732,6 +586,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
                     group,
                     level: Level::INFO,
                     fields,
+                    ..
                 } if group.as_ref() == Some(&group_id) => {
                     message_of(fields).starts_with("refused: ")
                 }
@@ -785,6 +640,7 @@ fn bundle_windows_msix_pack_logs_ordered_steps_and_redacts_secrets_paths_and_too
                     group,
                     level: Level::INFO,
                     fields,
+                    ..
                 } if group.as_ref() == Some(&group_id) => {
                     message_of(fields) == "stopped: interrupted"
                 }

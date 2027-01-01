@@ -1,8 +1,8 @@
+mod support;
+
 use gpui::{AnyWindowHandle, Bounds, TestAppContext, WindowBounds, point, px, size};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+
+yard_log_capture::install_before_main!();
 
 const ALL_PAGES: &[(&str, &str)] = &[
     ("text", "TAB-text"),
@@ -35,110 +35,6 @@ fn tab_selector_for(page: &str) -> Option<&'static str> {
     ALL_PAGES
         .iter()
         .find_map(|&(name, tab)| (name == page).then_some(tab))
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("ui_gallery") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("ui_gallery")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
 }
 
 fn run_child(case: Option<&str>) {
@@ -184,10 +80,9 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
 
     cx.update(yard_ui::init);
 
-    let trace = Trace::default();
     let mut missing_tabs = Vec::new();
     let mut unexpected_tab_bar = false;
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (spans, lines, diagnostics) = yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
@@ -247,25 +142,15 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
         {
             unexpected_tab_bar = true;
         }
+        support::collect_trace(trace)
     });
-
-    let captured = trace.0.lock().unwrap();
-    let diagnostics = DIAGNOSTICS.lock().unwrap();
     match mode.as_str() {
         "unset" | "" => {
             assert!(
-                !captured
-                    .spans
-                    .values()
-                    .any(|span| span.starts_with("gallery-build")),
-                "unexpected gallery-build span: {:?}",
-                captured.spans
+                !spans.iter().any(|span| span.starts_with("gallery-build")),
+                "unexpected gallery-build span: {spans:?}"
             );
-            assert!(
-                captured.lines.is_empty(),
-                "unexpected lines: {:?}",
-                captured.lines
-            );
+            assert!(lines.is_empty(), "unexpected lines: {lines:?}");
             assert!(
                 diagnostics.is_empty(),
                 "unexpected diagnostics: {diagnostics:?}"
@@ -278,12 +163,10 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
             );
             let expected_span = format!("gallery-build pages={}", ALL_PAGES.len());
             assert!(
-                captured.spans.values().any(|span| span == &expected_span),
-                "expected {expected_span}, got {:?}",
-                captured.spans
+                spans.iter().any(|span| span == &expected_span),
+                "expected {expected_span}, got {spans:?}"
             );
-            let build_lines: Vec<_> = captured
-                .lines
+            let build_lines: Vec<_> = lines
                 .iter()
                 .filter(|line| !line.contains(": TRACE "))
                 .cloned()
@@ -294,18 +177,15 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
                 .collect();
             assert_eq!(
                 build_lines, expected_build_lines,
-                "unexpected non-trace lines: {:?}",
-                captured.lines
+                "unexpected non-trace lines: {lines:?}"
             );
             for (name, _) in ALL_PAGES {
                 let page = format!("page={name}");
                 assert!(
-                    captured
-                        .lines
+                    lines
                         .iter()
                         .any(|line| line.contains(": TRACE") && line.contains(&page)),
-                    "expected {page} render trace in {:?}",
-                    captured.lines
+                    "expected {page} render trace in {lines:?}"
                 );
             }
             assert!(
@@ -315,18 +195,10 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
         }
         "unknown" => {
             assert!(
-                !captured
-                    .spans
-                    .values()
-                    .any(|span| span.starts_with("gallery-build")),
-                "unexpected gallery-build span: {:?}",
-                captured.spans
+                !spans.iter().any(|span| span.starts_with("gallery-build")),
+                "unexpected gallery-build span: {spans:?}"
             );
-            assert!(
-                captured.lines.is_empty(),
-                "unexpected lines: {:?}",
-                captured.lines
-            );
+            assert!(lines.is_empty(), "unexpected lines: {lines:?}");
             assert_eq!(
                 diagnostics.len(),
                 1,
@@ -345,12 +217,10 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
             );
             let expected_span = "gallery-build pages=1";
             assert!(
-                captured.spans.values().any(|span| span == expected_span),
-                "UI_GALLERY={page}: expected {expected_span}, got {:?}",
-                captured.spans
+                spans.iter().any(|span| span == expected_span),
+                "UI_GALLERY={page}: expected {expected_span}, got {spans:?}"
             );
-            let build_lines: Vec<_> = captured
-                .lines
+            let build_lines: Vec<_> = lines
                 .iter()
                 .filter(|line| !line.contains(": TRACE "))
                 .cloned()
@@ -360,16 +230,13 @@ fn gallery_builds_its_pages_and_logs_per_case(cx: &mut TestAppContext) {
                 vec![format!(
                     "{expected_span}: DEBUG message=page placed page={page}"
                 )],
-                "UI_GALLERY={page}: unexpected non-trace lines: {:?}",
-                captured.lines
+                "UI_GALLERY={page}: unexpected non-trace lines: {lines:?}"
             );
             assert!(
-                captured
-                    .lines
+                lines
                     .iter()
                     .any(|line| line.contains(": TRACE") && line.contains(&format!("page={page}"))),
-                "UI_GALLERY={page}: expected render trace in {:?}",
-                captured.lines
+                "UI_GALLERY={page}: expected render trace in {lines:?}"
             );
             assert!(
                 diagnostics.is_empty(),

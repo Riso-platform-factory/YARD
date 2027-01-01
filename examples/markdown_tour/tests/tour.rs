@@ -11,20 +11,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Read,
     process::Stdio,
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
-use tracing_core::span::Current;
+use tracing::Level;
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell::Extension;
 
-type FieldMap = BTreeMap<String, String>;
-type TraceArc = Arc<Mutex<CapturedTrace>>;
+yard_log_capture::install_before_main!();
+
 type NodeMap<'a> = HashMap<gpui::accesskit::NodeId, &'a gpui::accesskit::Node>;
 
 const CARD: &str = "markdown-tour-card";
@@ -610,217 +604,21 @@ fn case_large_loads_100_kb_for_select_all_copy_and_scroll(cx: &mut TestAppContex
     );
 }
 
-#[derive(Default)]
-struct FieldRecorder(FieldMap);
-
-impl Visit for FieldRecorder {
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Debug)]
-struct CapturedSpan {
-    id: u64,
-    name: &'static str,
-    target: &'static str,
-    metadata: &'static Metadata<'static>,
-    explicit_parent: Option<u64>,
-    entered_parents: Vec<u64>,
-}
-
-#[derive(Clone, Debug)]
-struct CapturedEvent {
-    target: &'static str,
-    level: Level,
-    fields: FieldMap,
-    entered_parents: Vec<u64>,
-}
-
-#[derive(Default, Debug)]
-struct CapturedTrace {
-    spans: BTreeMap<u64, CapturedSpan>,
-    entered: Vec<u64>,
-    events: Vec<CapturedEvent>,
-    next_id: u64,
-}
-
-impl CapturedTrace {
-    fn clear(&mut self) {
-        self.spans.clear();
-        self.events.clear();
-    }
-
-    fn ancestors_of_parents(
-        &self,
-        entered_parents: &[u64],
-        explicit: Option<u64>,
-    ) -> BTreeSet<u64> {
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<u64> = entered_parents.to_vec();
-        if let Some(parent) = explicit {
-            stack.push(parent);
+fn ancestors_of_group(groups: &BTreeMap<u64, TraceGroup>, start: Option<u64>) -> BTreeSet<u64> {
+    let mut seen = BTreeSet::new();
+    let mut current = start;
+    while let Some(id) = current {
+        if !seen.insert(id) {
+            break;
         }
-        while let Some(id) = stack.pop() {
-            if seen.insert(id)
-                && let Some(span) = self.spans.get(&id)
-            {
-                stack.extend(span.entered_parents.iter().copied());
-                if let Some(p) = span.explicit_parent {
-                    stack.push(p);
-                }
-            }
-        }
-        seen
+        current = groups.get(&id).and_then(|group| group.parent);
     }
-}
-
-#[derive(Clone, Default)]
-struct TourTrace(TraceArc);
-
-impl TourTrace {
-    fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
-    fn with<R>(&self, f: impl FnOnce(&CapturedTrace) -> R) -> R {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        f(&guard)
-    }
-}
-
-impl Subscriber for TourTrace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        data.next_id += 1;
-        let id = data.next_id;
-        let explicit_parent = attributes.parent().map(Id::into_u64);
-        let entered_parents = data.entered.clone();
-        let metadata = attributes.metadata();
-        data.spans.insert(
-            id,
-            CapturedSpan {
-                id,
-                name: metadata.name(),
-                target: metadata.target(),
-                metadata,
-                explicit_parent,
-                entered_parents,
-            },
-        );
-        Id::from_u64(id)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut recorder = FieldRecorder::default();
-        event.record(&mut recorder);
-        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let entered_parents = data.entered.clone();
-        data.events.push(CapturedEvent {
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            fields: recorder.0,
-            entered_parents,
-        });
-    }
-
-    fn enter(&self, span: &Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(span.into_u64());
-    }
-
-    fn current_span(&self) -> Current {
-        let data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&id) = data.entered.last()
-            && let Some(span) = data.spans.get(&id)
-        {
-            return Current::new(Id::from_u64(id), span.metadata);
-        }
-        Current::none()
-    }
-
-    fn exit(&self, span: &Id) {
-        let popped = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .pop();
-        assert_eq!(popped, Some(span.into_u64()), "span exit order mismatch");
-    }
+    seen
 }
 
 fn is_allowed_external_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-}
-
-#[derive(Clone, Debug)]
-struct TourDiagnostic {
-    level: log::Level,
-    target: String,
-    message: String,
-}
-
-static TOUR_DIAGNOSTICS: Mutex<Vec<TourDiagnostic>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&TourDiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct TourDiagnosticLogger;
-
-impl log::Log for TourDiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        TOUR_DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(TourDiagnostic {
-                level: record.level(),
-                target: record.target().to_owned(),
-                message: record.args().to_string(),
-            });
-    }
-
-    fn flush(&self) {}
 }
 
 #[gpui::test]
@@ -832,13 +630,7 @@ fn unknown_case_logs_warn_and_draws_nothing(cx: &mut TestAppContext) {
         return;
     }
 
-    TOUR_DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-
-    let trace = TourTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut visual = open_markdown_tour(cx, size(px(1200.), px(900.)));
         assert!(
             visual.debug_bounds(CARD).is_none(),
@@ -858,37 +650,31 @@ fn unknown_case_logs_warn_and_draws_nothing(cx: &mut TestAppContext) {
             doc_count, 0,
             "unknown MARKDOWN_TOUR case must not publish a Markdown Document"
         );
-    });
 
-    trace.with(|captured| {
-        let warns: Vec<&CapturedEvent> = captured
-            .events
+        let lines = trace.lines();
+        let warns: Vec<&TraceLine> = lines
             .iter()
-            .filter(|event| event.level == Level::WARN && event.target.starts_with("markdown_tour"))
+            .filter(|line| line.level == Level::WARN && line.target.starts_with("markdown_tour"))
             .collect();
         assert!(
             !warns.is_empty(),
-            "unknown MARKDOWN_TOUR case must log a tracing WARN event from markdown_tour; events={:?}",
-            captured.events
+            "unknown MARKDOWN_TOUR case must log a tracing WARN event from markdown_tour; events={lines:?}"
+        );
+
+        let diags = trace.records();
+        let diag_warns: Vec<_> = diags
+            .iter()
+            .filter(|entry| {
+                entry.level == log::Level::Warn
+                    && entry.target.starts_with("markdown_tour")
+                    && !entry.message.is_empty()
+            })
+            .collect();
+        assert!(
+            !diag_warns.is_empty(),
+            "unknown MARKDOWN_TOUR case must log a diagnostic log::warn! from markdown_tour; diagnostics={diags:?}"
         );
     });
-
-    let diags = TOUR_DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let diag_warns: Vec<&TourDiagnostic> = diags
-        .iter()
-        .filter(|entry| {
-            entry.level == log::Level::Warn
-                && entry.target.starts_with("markdown_tour")
-                && !entry.message.is_empty()
-        })
-        .collect();
-    assert!(
-        !diag_warns.is_empty(),
-        "unknown MARKDOWN_TOUR case must log a diagnostic log::warn! from markdown_tour; diagnostics={diags:?}"
-    );
 }
 
 #[gpui::test]
@@ -897,8 +683,7 @@ fn closing_tab_while_stream_runs_stops_stream(cx: &mut TestAppContext) {
         return;
     }
 
-    let trace = TourTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let (mut visual, ext) = open_markdown_tour_with_ext(cx, size(px(1400.), px(1100.)));
         click(&mut visual, STREAM_START);
 
@@ -925,7 +710,7 @@ fn closing_tab_while_stream_runs_stops_stream(cx: &mut TestAppContext) {
         // Close the tour tab while the stream is still running.
         visual.update(|window, cx| ext.close_page(window, cx, "tour:markdown_tour"));
         settle_scheduled(&mut visual);
-        trace.clear();
+        let groups_start = trace.groups().len();
 
         // Advance past the full remaining stream duration while closed.
         for _ in 0..30 {
@@ -934,18 +719,16 @@ fn closing_tab_while_stream_runs_stops_stream(cx: &mut TestAppContext) {
         }
 
         // No stream appends or parses may have run while the tab was closed.
-        trace.with(|captured| {
-            let parses_while_closed: Vec<&CapturedSpan> = captured
-                .spans
-                .values()
-                .filter(|span| span.name == "markdown-parse")
-                .collect();
-            assert!(
-                parses_while_closed.is_empty(),
-                "closing the tour tab must stop streaming, but {} markdown-parse span(s) ran while closed",
-                parses_while_closed.len()
-            );
-        });
+        let groups = trace.groups();
+        let parses_while_closed: Vec<&TraceGroup> = groups[groups_start..]
+            .iter()
+            .filter(|group| group.name == "markdown-parse")
+            .collect();
+        assert!(
+            parses_while_closed.is_empty(),
+            "closing the tour tab must stop streaming, but {} markdown-parse span(s) ran while closed",
+            parses_while_closed.len()
+        );
 
         // Reopen the tab and confirm the streamed bytes did not grow while closed
         // and stay stopped without pressing Start again.
@@ -1070,9 +853,8 @@ fn case_1_has_refused_link(cx: &mut TestAppContext) {
         return;
     }
 
-    let trace = TourTrace::default();
     let window_height = px(2000.);
-    let refused_url = tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let (mut visual, ext) = open_markdown_tour_with_ext(cx, size(px(1400.), window_height));
         let opener_ext = ext.clone();
         visual.update(|_, cx| {
@@ -1101,40 +883,36 @@ fn case_1_has_refused_link(cx: &mut TestAppContext) {
             "refused link {refused_url:?} (`{sel}`) must be drawn and clickable: {link_bounds:?}"
         );
 
-        trace.clear();
+        let lines_start = trace.lines().len();
         click(&mut visual, sel);
         assert_eq!(
             visual.cx.opened_url(),
             None,
             "clicking refused link {refused_url:?} must never open a URL via GPUI"
         );
-        refused_url
-    });
 
-    trace.with(|captured| {
-        let errors: Vec<&CapturedEvent> = captured
-            .events
+        let lines = trace.lines();
+        let after = &lines[lines_start..];
+        let errors: Vec<&TraceLine> = after
             .iter()
-            .filter(|event| event.level == Level::ERROR)
+            .filter(|line| line.level == Level::ERROR)
             .collect();
         assert!(
             errors.is_empty(),
             "refusing link {refused_url:?} must not log ERROR: {errors:?}"
         );
-        let refusals: Vec<&CapturedEvent> = captured
-            .events
+        let refusals: Vec<&TraceLine> = after
             .iter()
-            .filter(|event| {
-                event.level == Level::INFO
-                    && event.fields.get("message").map(String::as_str) == Some("refused")
-                    && event.fields.get("reason").map(String::as_str)
+            .filter(|line| {
+                line.level == Level::INFO
+                    && line.message == "refused"
+                    && line.fields.get("reason").map(String::as_str)
                         != Some("no link opener registered")
             })
             .collect();
         assert!(
             !refusals.is_empty(),
-            "clicking refused link {refused_url:?} must log an INFO refusal event (not 'no link opener registered'); events={:?}",
-            captured.events
+            "clicking refused link {refused_url:?} must log an INFO refusal event (not 'no link opener registered'); events={after:?}"
         );
     });
 }
@@ -1184,41 +962,45 @@ fn stream_appends_run_inside_stream_lifecycle_group(cx: &mut TestAppContext) {
         return;
     }
 
-    let trace = TourTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let mut visual = open_markdown_tour(cx, size(px(1400.), px(1100.)));
-        trace.clear();
+        let groups_start = trace.groups().len();
+        let lines_start = trace.lines().len();
 
         click(&mut visual, STREAM_START);
         for _ in 0..40 {
             visual.executor().advance_clock(Duration::from_millis(50));
             settle_scheduled(&mut visual);
         }
-    });
 
-    trace.with(|captured| {
-        let stream_spans: BTreeSet<u64> = captured
-            .spans
-            .values()
-            .filter(|span| {
-                span.target.starts_with("markdown_tour") && span.name.contains("stream")
+        let all_groups = trace.groups();
+        let groups_by_id: BTreeMap<u64, TraceGroup> = all_groups
+            .iter()
+            .map(|group| (group.id, group.clone()))
+            .collect();
+        let groups = &all_groups[groups_start..];
+        let all_lines = trace.lines();
+        let lines = &all_lines[lines_start..];
+
+        let stream_spans: BTreeSet<u64> = groups
+            .iter()
+            .filter(|group| {
+                group.target.starts_with("markdown_tour") && group.name.contains("stream")
             })
-            .map(|span| span.id)
+            .map(|group| group.id)
             .collect();
         assert!(
             !stream_spans.is_empty(),
-            "streaming must open a stream lifecycle span (e.g. `markdown-tour-stream`); spans={:?}",
-            captured.spans
+            "streaming must open a stream lifecycle span (e.g. `markdown-tour-stream`); spans={groups:?}"
         );
 
-        let append_events: Vec<&CapturedEvent> = captured
-            .events
+        let append_events: Vec<&TraceLine> = lines
             .iter()
-            .filter(|event| {
-                event.level == Level::TRACE
-                    && event.target.starts_with("yard_ui::")
-                    && event.target.contains("::markdown")
-                    && event.fields.contains_key("bytes")
+            .filter(|line| {
+                line.level == Level::TRACE
+                    && line.target.starts_with("yard_ui::")
+                    && line.target.contains("::markdown")
+                    && line.fields.contains_key("bytes")
             })
             .collect();
         assert!(
@@ -1227,11 +1009,11 @@ fn stream_appends_run_inside_stream_lifecycle_group(cx: &mut TestAppContext) {
             append_events.len()
         );
 
-        let outside_group: Vec<&CapturedEvent> = append_events
+        let outside_group: Vec<&TraceLine> = append_events
             .iter()
             .copied()
-            .filter(|event| {
-                let ancestors = captured.ancestors_of_parents(&event.entered_parents, None);
+            .filter(|line| {
+                let ancestors = ancestors_of_group(&groups_by_id, line.group);
                 ancestors.is_disjoint(&stream_spans)
             })
             .collect();
@@ -1244,22 +1026,20 @@ fn stream_appends_run_inside_stream_lifecycle_group(cx: &mut TestAppContext) {
         );
 
         // Also check the incremental markdown-parse spans opened by stream appends.
-        let parse_spans: Vec<&CapturedSpan> = captured
-            .spans
-            .values()
-            .filter(|span| span.name == "markdown-parse")
+        let parse_spans: Vec<&TraceGroup> = groups
+            .iter()
+            .filter(|group| group.name == "markdown-parse")
             .collect();
         assert!(
             parse_spans.len() >= 5,
             "expected initial set_text + streamed markdown-parse spans, got {}",
             parse_spans.len()
         );
-        let parses_outside: Vec<&CapturedSpan> = parse_spans
+        let parses_outside: Vec<&TraceGroup> = parse_spans
             .iter()
             .copied()
-            .filter(|span| {
-                let ancestors =
-                    captured.ancestors_of_parents(&span.entered_parents, span.explicit_parent);
+            .filter(|group| {
+                let ancestors = ancestors_of_group(&groups_by_id, group.parent);
                 ancestors.is_disjoint(&stream_spans)
             })
             .collect();
@@ -1426,23 +1206,29 @@ fn stream_opens_one_markdown_tour_stream_group_not_nested(cx: &mut TestAppContex
         return;
     }
 
-    let trace = TourTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let mut visual = open_markdown_tour(cx, size(px(1400.), px(1100.)));
-        trace.clear();
+        let groups_start = trace.groups().len();
+        let lines_start = trace.lines().len();
 
         click(&mut visual, STREAM_START);
         for _ in 0..40 {
             visual.executor().advance_clock(Duration::from_millis(50));
             settle_scheduled(&mut visual);
         }
-    });
 
-    trace.with(|captured| {
-        let stream_spans: Vec<&CapturedSpan> = captured
-            .spans
-            .values()
-            .filter(|span| span.name == "markdown-tour-stream")
+        let all_groups = trace.groups();
+        let groups_by_id: BTreeMap<u64, TraceGroup> = all_groups
+            .iter()
+            .map(|group| (group.id, group.clone()))
+            .collect();
+        let groups = &all_groups[groups_start..];
+        let all_lines = trace.lines();
+        let lines = &all_lines[lines_start..];
+
+        let stream_spans: Vec<&TraceGroup> = groups
+            .iter()
+            .filter(|group| group.name == "markdown-tour-stream")
             .collect();
         assert_eq!(
             stream_spans.len(),
@@ -1450,32 +1236,26 @@ fn stream_opens_one_markdown_tour_stream_group_not_nested(cx: &mut TestAppContex
             "starting the stream must open exactly one `markdown-tour-stream` group, not two nested ones: {stream_spans:?}"
         );
         let stream_id = stream_spans[0].id;
-        let ancestors = captured.ancestors_of_parents(
-            &stream_spans[0].entered_parents,
-            stream_spans[0].explicit_parent,
-        );
+        let ancestors = ancestors_of_group(&groups_by_id, stream_spans[0].parent);
         assert!(
             !ancestors.contains(&stream_id),
             "`markdown-tour-stream` must not nest inside itself"
         );
 
-        let append_events: Vec<&CapturedEvent> = captured
-            .events
+        let append_events: Vec<&TraceLine> = lines
             .iter()
-            .filter(|event| {
-                event.level == Level::TRACE
-                    && event.target.starts_with("yard_ui::")
-                    && event.target.contains("::markdown")
-                    && event.fields.contains_key("bytes")
+            .filter(|line| {
+                line.level == Level::TRACE
+                    && line.target.starts_with("yard_ui::")
+                    && line.target.contains("::markdown")
+                    && line.fields.contains_key("bytes")
             })
             .collect();
         assert!(append_events.len() >= 4);
         assert!(
-            append_events.iter().all(|event| {
-                captured
-                    .ancestors_of_parents(&event.entered_parents, None)
-                    .contains(&stream_id)
-            }),
+            append_events
+                .iter()
+                .all(|line| { ancestors_of_group(&groups_by_id, line.group).contains(&stream_id) }),
             "every streamed append must run inside the single `markdown-tour-stream` group"
         );
     });

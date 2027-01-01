@@ -254,7 +254,7 @@ fn unknown_case_warns_and_draws_one_refusal_card() {
     capture_logs(|trace| {
         let mut tour = open(Some(UNKNOWN));
         let draw = RenderTrace::default();
-        tour.redraw_capturing(&draw);
+        tour.redraw_capturing_in(trace, &draw);
         assert_eq!(draw.snapshot().cards, 1);
         tour_cards_support::assert_refused_page(&mut tour, &baseline, "clipboard_dnd_tour", true);
         assert_idle_clipboard(&tour);
@@ -319,7 +319,7 @@ fn only_copy_writes_and_only_paste_reads() {
         let mut tour = open(Some("clipboard"));
         let mut visual = tour.visual();
         let draw = RenderTrace::default();
-        let rendered_text = tour.redraw_capturing(&draw);
+        let rendered_text = tour.redraw_capturing_in(trace, &draw);
         let buttons = draw.snapshot().buttons;
         for &(selector, label) in CLIPBOARD_BUTTONS {
             bounds(&mut visual, selector);

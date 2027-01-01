@@ -27,9 +27,6 @@
 //! - `xtask::LinuxHost { system, path }`
 //! - `xtask::FlatpakBundled` and `xtask::bundle_linux_flatpak`
 //! - `bundle-linux` span carrying `format` (`"flatpak"` / `"tarball"`).
-//!
-//! `yard_log::start` installs a process-wide `log` logger and opens the
-//! diagnostic log file, so this test is alone in its file.
 
 #[allow(dead_code)]
 mod support;
@@ -38,8 +35,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
+use support::capture::Record;
 use support::{FakeRunner, Recorded, tempdir, under_test};
 use tracing::Level;
 use xtask::{
@@ -70,130 +67,8 @@ fn fake_vendor_stdout(directory: &str) -> String {
     )
 }
 
-type FieldList = Vec<(String, FieldValue)>;
+type FieldList = Vec<(String, String)>;
 type SpanParents = HashMap<tracing::span::Id, Option<tracing::span::Id>>;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldValue {
-    Str(String),
-    U64(u64),
-    I64(i64),
-    Bool(bool),
-    Debug(String),
-}
-
-impl FieldValue {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Str(v) | Self::Debug(v) => v.clone(),
-            Self::U64(v) => v.to_string(),
-            Self::I64(v) => v.to_string(),
-            Self::Bool(v) => v.to_string(),
-        }
-    }
-}
-
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        parent: Option<tracing::span::Id>,
-        name: &'static str,
-        fields: Vec<(String, FieldValue)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        fields: Vec<(String, FieldValue)>,
-    },
-}
-
-#[derive(Default)]
-struct Fields(Vec<(String, FieldValue)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0
-            .push((field.name().into(), FieldValue::Str(value.into())));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), FieldValue::U64(value)));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), FieldValue::I64(value)));
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.push((field.name().into(), FieldValue::Bool(value)));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0
-            .push((field.name().into(), FieldValue::Debug(value.into())));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = self.open.lock().unwrap().last().cloned();
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            parent,
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: span_id,
-                fields: span_fields,
-                ..
-            } = record
-                && span_id == id
-            {
-                span_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
 
 struct FlatpakRunner {
     inner: FakeRunner,
@@ -482,14 +357,8 @@ fn capture_flatpak(
     interrupt: &Interrupt,
     runner: &mut FlatpakRunner,
 ) -> (Result<FlatpakBundled, xtask::Failure>, Vec<Record>) {
-    let trace = Trace::default();
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        bundle_linux_flatpak(args, host, interrupt, runner)
-    });
-    let records = Arc::try_unwrap(trace.records)
-        .expect("trace has no remaining clones")
-        .into_inner()
-        .unwrap();
+    let (result, records) =
+        support::capture::capture(|| bundle_linux_flatpak(args, host, interrupt, runner));
     (result, records)
 }
 
@@ -535,43 +404,34 @@ fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, FieldList) {
     groups.into_iter().next().unwrap()
 }
 
-fn message_of(fields: &[(String, FieldValue)]) -> String {
+fn message_of(fields: &[(String, String)]) -> String {
     fields
         .iter()
         .find(|(k, _)| k == "message")
-        .map(|(_, v)| v.as_text())
+        .map(|(_, v)| v.clone())
         .unwrap_or_default()
 }
 
-fn event_reports_vendor_status(fields: &[(String, FieldValue)], expected_code: i64) -> bool {
+fn event_reports_vendor_status(fields: &[(String, String)], expected_code: i64) -> bool {
     let expected_str = expected_code.to_string();
-    let mentions_tool = fields
-        .iter()
-        .any(|(_, v)| v.as_text().contains("cargo vendor"));
+    let mentions_tool = fields.iter().any(|(_, v)| v.contains("cargo vendor"));
     if !mentions_tool {
         return false;
     }
     fields.iter().any(|(k, v)| {
         let key = k.to_ascii_lowercase();
         let status_key = key.contains("status") || key.contains("exit") || key.contains("code");
-        match v {
-            FieldValue::U64(n) if status_key => expected_code >= 0 && *n == expected_code as u64,
-            FieldValue::I64(n) if status_key => *n == expected_code,
-            FieldValue::Str(text) | FieldValue::Debug(text) => {
-                if status_key {
-                    text == &expected_str
-                        || text.contains(&format!("exit status: {expected_str}"))
-                        || text.contains(&format!("exit code: {expected_str}"))
-                } else if key == "message" {
-                    text.contains(&format!("exit status: {expected_str}"))
-                        || text.contains(&format!("exit code: {expected_str}"))
-                        || text.contains(&format!("status {expected_str}"))
-                        || text.contains(&format!("status={expected_str}"))
-                } else {
-                    false
-                }
-            }
-            _ => false,
+        if status_key {
+            v == &expected_str
+                || v.contains(&format!("exit status: {expected_str}"))
+                || v.contains(&format!("exit code: {expected_str}"))
+        } else if key == "message" {
+            v.contains(&format!("exit status: {expected_str}"))
+                || v.contains(&format!("exit code: {expected_str}"))
+                || v.contains(&format!("status {expected_str}"))
+                || v.contains(&format!("status={expected_str}"))
+        } else {
+            false
         }
     })
 }
@@ -650,17 +510,13 @@ fn assert_redacted_trace(
         "{label}: every line must be inside a group: {records:?}"
     );
     for record in records {
-        let (kind, fields) = match record {
-            Record::Group { fields, .. } => ("span", fields.as_slice()),
-            Record::Line { fields, .. } => ("event", fields.as_slice()),
-        };
+        let (kind, fields) = record.privacy_fields();
         for (key, value) in fields {
             if key == "log.file" {
-                let text = value.as_text();
                 for marker in disallowed_markers {
                     assert!(
-                        !text.contains(marker),
-                        "{label}: {kind} field {key:?} leaked marker {marker:?}: {text:?}"
+                        !value.contains(marker),
+                        "{label}: {kind} field {key:?} leaked marker {marker:?}: {value:?}"
                     );
                 }
                 continue;
@@ -668,7 +524,7 @@ fn assert_redacted_trace(
             assert_redacted_text(
                 label,
                 &format!("{kind} field {key:?}"),
-                &value.as_text(),
+                value,
                 &[allowed_config_path],
                 disallowed_markers,
             );
@@ -724,26 +580,17 @@ struct RefusedCase {
 
 #[test]
 fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_tool_output() {
-    let logs = tempdir();
+    let mut diagnostics = String::new();
     let fixture = tempdir();
     let ambient_cargo_home = fixture.path().join(PLANTED_AMBIENT_CARGO_HOME);
-    // SAFETY: this test is alone in its binary and sets env vars before any
-    // thread reads them.
+    // SAFETY: this test is alone in its binary and sets variables before any worker starts.
     unsafe {
-        std::env::set_var("XTASK_FLATPAK_LOG_LIFECYCLE", "off");
         std::env::set_var(PLANTED_ENV_KEY, PLANTED_ENV_SECRET);
         std::env::set_var("CARGO_HOME", &ambient_cargo_home);
     }
-    yard_log::start(yard_product::Product::new(
-        "xtask-flatpak-log",
-        "0.1.0",
-        "dev.yard.xtask-flatpak-log",
-    ));
-    yard_log::open_files(logs.path());
 
     let fixture_root = fixture.path().display().to_string();
     let repo_root = xtask::repository().display().to_string();
-    let diag_path = logs.path().join("xtask-flatpak-log.log");
 
     let meta_dir = fixture.path().join(PLANTED_META_DIR);
     std::fs::create_dir_all(&meta_dir).unwrap();
@@ -811,6 +658,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         };
         let mut runner = FlatpakRunner::new(fixture.path());
         let (result, records) = capture_flatpak(&args, &host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         let bundled = result.expect("full Flatpak run should succeed");
         assert_eq!(
             bundled.sources,
@@ -827,18 +675,19 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "flatpak"),
+                .any(|(k, v)| k == "format" && v == "flatpak"),
             "bundle-linux span must have format=\"flatpak\": {group_fields:?}"
         );
 
         let parents = span_parents(&records);
-        let subtree_lines: Vec<(Level, &[(String, FieldValue)])> = records
+        let subtree_lines: Vec<(Level, &[(String, String)])> = records
             .iter()
             .filter_map(|r| match r {
                 Record::Line {
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, fields.as_slice()))
                 }
@@ -904,13 +753,14 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         let mut runner = FlatpakRunner::new(fixture.path());
         let (result, records) =
             capture_flatpak(&args, &no_tool_host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         result.expect("manifest-only Flatpak run should succeed");
 
         let (group_id, group_fields) = bundle_linux_group(&records);
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "flatpak"),
+                .any(|(k, v)| k == "format" && v == "flatpak"),
             "manifest-only: bundle-linux span must have format=\"flatpak\": {group_fields:?}"
         );
         let parents = span_parents(&records);
@@ -921,6 +771,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, message_of(fields)))
                 }
@@ -994,6 +845,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         let mut runner = FlatpakRunner::new(fixture.path());
         let (result, records) =
             capture_flatpak(&case.args, &case.host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         let err = result.expect_err(&format!("{} must be refused", case.label));
         assert!(err.is_refusal(), "{}: {err:?}", case.label);
         assert!(
@@ -1006,7 +858,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "flatpak"),
+                .any(|(k, v)| k == "format" && v == "flatpak"),
             "{}: bundle-linux span must have format=\"flatpak\": {group_fields:?}",
             case.label
         );
@@ -1027,6 +879,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
                     group,
                     level: Level::INFO,
                     fields,
+                    ..
                 } if group.as_ref() == Some(&group_id) => {
                     message_of(fields).starts_with("refused: ")
                 }
@@ -1055,13 +908,14 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             ..LinuxArgs::default()
         };
         let (result, records) = capture_flatpak(&args, &host, &interrupt, &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         assert!(result.is_err());
 
         let (group_id, group_fields) = bundle_linux_group(&records);
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "flatpak"),
+                .any(|(k, v)| k == "format" && v == "flatpak"),
             "interrupt: bundle-linux span must have format=\"flatpak\": {group_fields:?}"
         );
         assert!(
@@ -1080,6 +934,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
                     group,
                     level: Level::INFO,
                     fields,
+                    ..
                 } if group.as_ref() == Some(&group_id) => {
                     message_of(fields) == "stopped: interrupted"
                 }
@@ -1095,11 +950,9 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         );
     }
 
-    log::logger().flush();
-    let diag_before_failure = std::fs::read_to_string(&diag_path).unwrap_or_default();
     assert!(
-        !diag_before_failure.contains("ERROR"),
-        "no ERROR should appear in diagnostic log before a real failure:\n{diag_before_failure}"
+        !diagnostics.contains("ERROR"),
+        "no ERROR should appear in diagnostic log before a real failure:\n{diagnostics}"
     );
 
     // 5. Real failure: `cargo vendor` exits with status 101 (with planted raw stdout/stderr + env value).
@@ -1113,6 +966,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         let mut runner = FlatpakRunner::new(fixture.path());
         runner.vendor_exit_code = 101;
         let (result, records) = capture_flatpak(&args, &host, &Interrupt::default(), &mut runner);
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
         let err = result.expect_err("cargo vendor failure must fail");
         assert!(!err.is_refusal(), "{err:?}");
 
@@ -1135,17 +989,18 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "flatpak"),
+                .any(|(k, v)| k == "format" && v == "flatpak"),
             "failure: bundle-linux span must have format=\"flatpak\": {group_fields:?}"
         );
         let parents = span_parents(&records);
-        let subtree_lines: Vec<(Level, &[(String, FieldValue)])> = records
+        let subtree_lines: Vec<(Level, &[(String, String)])> = records
             .iter()
             .filter_map(|r| match r {
                 Record::Line {
                     group,
                     level,
                     fields,
+                    ..
                 } if in_subtree(&parents, group.as_ref(), &group_id) => {
                     Some((*level, fields.as_slice()))
                 }
@@ -1172,18 +1027,19 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             &disallowed_markers,
         );
 
-        log::logger().flush();
-        let diag = std::fs::read_to_string(&diag_path).unwrap();
-        let error_lines: Vec<&str> = diag.lines().filter(|l| l.contains("ERROR")).collect();
+        let error_lines: Vec<&str> = diagnostics
+            .lines()
+            .filter(|l| l.contains("ERROR"))
+            .collect();
         assert!(
             !error_lines.is_empty(),
-            "cargo vendor failure must write ERROR to diagnostic log:\n{diag}"
+            "cargo vendor failure must write ERROR to diagnostic log:\n{diagnostics}"
         );
         assert!(
             error_lines
                 .iter()
                 .any(|l| l.contains("cargo vendor") && l.contains("101")),
-            "diagnostic log ERROR must record tool name `cargo vendor` and exit status 101:\n{diag}"
+            "diagnostic log ERROR must record tool name `cargo vendor` and exit status 101:\n{diagnostics}"
         );
         for line in &error_lines {
             assert_redacted_text(
@@ -1196,10 +1052,10 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
         }
         for step_name in ["metadata", "sources", "manifest", "publish"] {
             assert!(
-                !diag
+                !diagnostics
                     .lines()
                     .any(|line| line.ends_with(&format!(" {step_name}"))),
-                "tracing DEBUG step {step_name:?} must stay out of diagnostic log:\n{diag}"
+                "tracing DEBUG step {step_name:?} must stay out of diagnostic log:\n{diagnostics}"
             );
         }
     }
@@ -1211,8 +1067,7 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             out: Some(fixture.path().join("out-tarball")),
             ..LinuxArgs::default()
         };
-        let trace = Trace::default();
-        let result = tracing::subscriber::with_default(trace.clone(), || {
+        let (result, records) = support::capture::capture(|| {
             bundle_linux(
                 &tarball_args,
                 "linux",
@@ -1221,15 +1076,11 @@ fn bundle_linux_flatpak_logs_format_steps_tool_status_and_redacts_paths_env_and_
             )
         });
         result.expect("default tarball run should succeed");
-        let records = Arc::try_unwrap(trace.records)
-            .expect("trace has no remaining clones")
-            .into_inner()
-            .unwrap();
         let (_, group_fields) = bundle_linux_group(&records);
         assert!(
             group_fields
                 .iter()
-                .any(|(k, v)| k == "format" && v.as_text() == "tarball"),
+                .any(|(k, v)| k == "format" && v == "tarball"),
             "default tarball run must log format=\"tarball\" on bundle-linux: {group_fields:?}"
         );
     }

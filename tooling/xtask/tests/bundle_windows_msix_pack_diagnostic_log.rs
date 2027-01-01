@@ -15,9 +15,6 @@
 //! Seams required by this test:
 //! - `xtask::MsixBundled { pub msix: (PathBuf, String) }`
 //! - `xtask::bundle_windows_msix(options: &WindowsArgs, host: &WindowsHost, secrets: &WindowsSecrets, interrupt: &Interrupt, runner: &mut dyn Runner) -> Result<MsixBundled, Failure>`
-//!
-//! `yard_log::start` installs a process-wide `log` logger and opens the
-//! diagnostic log file, so this test is alone in its file.
 
 #[allow(dead_code)]
 mod support;
@@ -25,6 +22,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use support::capture::Record;
 use support::{FakeRunner, THUMBPRINT, base64, tempdir, under_test};
 use tracing::Level;
 use xtask::{
@@ -44,125 +42,6 @@ const PLANTED_OUT_DIR: &str = "planted_pdiag_out_8812";
 const PLANTED_MAKEAPPX_RAW: &str = "RAW_PDIAG_MAKEAPPX_ERR_5501";
 const PLANTED_SIGNTOOL_RAW: &str = "RAW_PDIAG_SIGNTOOL_ERR_5502";
 const PLANTED_VERIFY_RAW: &str = "RAW_PDIAG_VERIFY_ERR_5503";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldValue {
-    Str(String),
-    U64(u64),
-    I64(i64),
-    Bool(bool),
-    Debug(String),
-}
-
-impl FieldValue {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Str(v) | Self::Debug(v) => v.clone(),
-            Self::U64(v) => v.to_string(),
-            Self::I64(v) => v.to_string(),
-            Self::Bool(v) => v.to_string(),
-        }
-    }
-}
-
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        name: &'static str,
-        fields: Vec<(String, FieldValue)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: Level,
-        fields: Vec<(String, FieldValue)>,
-    },
-}
-
-#[derive(Default)]
-struct Fields(Vec<(String, FieldValue)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0
-            .push((field.name().into(), FieldValue::Str(value.into())));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), FieldValue::U64(value)));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), FieldValue::I64(value)));
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.push((field.name().into(), FieldValue::Bool(value)));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0
-            .push((field.name().into(), FieldValue::Debug(value.into())));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: span_id,
-                fields: span_fields,
-                ..
-            } = record
-                && span_id == id
-            {
-                span_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
 
 fn write_config(dir: &Path, filename: &str) -> PathBuf {
     std::fs::copy(
@@ -309,11 +188,11 @@ fn assert_trace_failure_and_redaction(
     let group_id = records
         .iter()
         .find_map(|record| match record {
-            Record::Group { id, name, fields } if *name == "bundle-windows" => {
+            Record::Group {
+                id, name, fields, ..
+            } if *name == "bundle-windows" => {
                 assert!(
-                    fields
-                        .iter()
-                        .any(|(k, v)| k == "format" && v.as_text() == "msix"),
+                    fields.iter().any(|(k, v)| k == "format" && v == "msix"),
                     "{label}: bundle-windows group must have format=\"msix\": {fields:?}"
                 );
                 Some(id.clone())
@@ -335,17 +214,13 @@ fn assert_trace_failure_and_redaction(
     );
 
     for record in records {
-        let (kind, fields) = match record {
-            Record::Group { fields, .. } => ("span", fields.as_slice()),
-            Record::Line { fields, .. } => ("event", fields.as_slice()),
-        };
+        let (kind, fields) = record.privacy_fields();
         for (key, value) in fields {
             if key == "log.file" {
-                let text = value.as_text();
                 for marker in disallowed_markers {
                     assert!(
-                        !text.contains(marker),
-                        "{label}: {kind} field {key:?} leaked disallowed marker {marker:?}: {text:?}"
+                        !value.contains(marker),
+                        "{label}: {kind} field {key:?} leaked disallowed marker {marker:?}: {value:?}"
                     );
                 }
                 continue;
@@ -353,7 +228,7 @@ fn assert_trace_failure_and_redaction(
             assert_redacted_text(
                 label,
                 &format!("{kind} field {key:?}"),
-                &value.as_text(),
+                value,
                 &[allowed_config_path],
                 disallowed_markers,
             );
@@ -363,17 +238,7 @@ fn assert_trace_failure_and_redaction(
 
 #[test]
 fn real_msix_pack_and_sign_failures_log_redacted_errors_to_both_logs_and_leave_out_untouched() {
-    let logs = tempdir();
-    // SAFETY: this test is alone in its binary and sets the variable before
-    // `yard_log::start` reads it.
-    unsafe { std::env::set_var("XTASK_MSIX_PDIAG_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-msix-pdiag",
-        "0.1.0",
-        "dev.yard.xtask-msix-pdiag",
-    ));
-    yard_log::open_files(logs.path());
-
+    let mut diagnostics = String::new();
     let fixture = tempdir();
     let fixture_root = fixture.path().display().to_string();
     let cfg_path = write_config(fixture.path(), "planted_pdiag_cfg_9201.toml");
@@ -438,11 +303,10 @@ fn real_msix_pack_and_sign_failures_log_redacted_errors_to_both_logs_and_leave_o
             }
         }));
 
-        let trace = Trace::default();
-        let err = tracing::subscriber::with_default(trace.clone(), || {
+        let (err, records) = support::capture::capture(|| {
             bundle_windows_msix(&args, &host, &secrets, &Interrupt::default(), &mut runner)
-        })
-        .unwrap_err();
+                .unwrap_err()
+        });
 
         assert!(
             !err.is_refusal(),
@@ -483,15 +347,16 @@ fn real_msix_pack_and_sign_failures_log_redacted_errors_to_both_logs_and_leave_o
             );
         }
 
-        let records = trace.records.lock().unwrap();
         assert_trace_failure_and_redaction(label, &records, &cfg_str, &disallowed_markers);
 
-        log::logger().flush();
-        let diag = std::fs::read_to_string(logs.path().join("xtask-msix-pdiag.log")).unwrap();
-        let errors: Vec<&str> = diag.lines().filter(|line| line.contains("ERROR")).collect();
+        diagnostics.push_str(&support::capture::diagnostic_text(&records));
+        let errors: Vec<&str> = diagnostics
+            .lines()
+            .filter(|line| line.contains("ERROR"))
+            .collect();
         assert!(
             errors.len() > previous_error_count,
-            "{label}: failure must write an ERROR to the diagnostic log:\n{diag}"
+            "{label}: failure must write an ERROR to the diagnostic log:\n{diagnostics}"
         );
         for line in &errors[previous_error_count..] {
             assert_redacted_text(
@@ -505,15 +370,14 @@ fn real_msix_pack_and_sign_failures_log_redacted_errors_to_both_logs_and_leave_o
         previous_error_count = errors.len();
     }
 
-    let diag = std::fs::read_to_string(logs.path().join("xtask-msix-pdiag.log")).unwrap();
     for step_name in [
         "build", "manifest", "assets", "pack", "sign", "verify", "publish",
     ] {
         assert!(
-            !diag
+            !diagnostics
                 .lines()
                 .any(|line| line.ends_with(&format!(" {step_name}"))),
-            "tracing step {step_name:?} must stay out of the diagnostic log:\n{diag}"
+            "tracing step {step_name:?} must stay out of the diagnostic log:\n{diagnostics}"
         );
     }
 }

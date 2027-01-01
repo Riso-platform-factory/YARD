@@ -3,13 +3,13 @@
 //! page, and the deterministic open-surface baseline cases (`menu-open`,
 //! `popover-open`, `dropdown-open`).
 
+mod support;
+
 use gpui::{
     AnyWindowHandle, Bounds, TestAppContext, WindowBounds, accesskit::Role, point, px, size,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+
+yard_log_capture::install_before_main!();
 
 const ALL_PAGES: &[(&str, &str)] = &[
     ("text", "TAB-text"),
@@ -185,82 +185,6 @@ const NEW_PAGE_SELECTORS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("ui_gallery") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
 fn run_child(test_name: &str, case: &str) -> Result<(), String> {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
@@ -303,9 +227,8 @@ fn all_mode_places_24_tabs_and_every_new_page_variant(cx: &mut TestAppContext) {
     assert_eq!(mode, "all");
 
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let mut issues = Vec::new();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (spans, _, _) = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
@@ -374,15 +297,12 @@ fn all_mode_places_24_tabs_and_every_new_page_variant(cx: &mut TestAppContext) {
                 }
             }
         }
+        support::collect_trace(trace)
     });
 
-    let captured = trace.0.lock().unwrap();
     let expected_span = format!("gallery-build pages={}", ALL_PAGES.len());
-    if !captured.spans.values().any(|span| span == &expected_span) {
-        issues.push(format!(
-            "expected span `{expected_span}`, got {:?}",
-            captured.spans
-        ));
+    if !spans.iter().any(|span| span == &expected_span) {
+        issues.push(format!("expected span `{expected_span}`, got {spans:?}"));
     }
 
     assert!(
@@ -413,9 +333,8 @@ fn every_page_renders_alone_without_tab_bar(cx: &mut TestAppContext) {
     };
 
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let mut issues = Vec::new();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (spans, lines, _) = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
@@ -470,35 +389,25 @@ fn every_page_renders_alone_without_tab_bar(cx: &mut TestAppContext) {
                 Some(_) => {}
             }
         }
+        support::collect_trace(trace)
     });
 
-    let captured = trace.0.lock().unwrap();
-    if !captured
-        .spans
-        .values()
-        .any(|span| span == "gallery-build pages=1")
-    {
+    if !spans.iter().any(|span| span == "gallery-build pages=1") {
         issues.push(format!(
-            "{page}: expected span `gallery-build pages=1`, got {:?}",
-            captured.spans
+            "{page}: expected span `gallery-build pages=1`, got {spans:?}"
         ));
     }
     let expected_placed = format!("gallery-build pages=1: DEBUG message=page placed page={page}");
-    if !captured.lines.iter().any(|line| line == &expected_placed) {
-        issues.push(format!(
-            "{page}: expected `{expected_placed}` in {:?}",
-            captured.lines
-        ));
+    if !lines.iter().any(|line| line == &expected_placed) {
+        issues.push(format!("{page}: expected `{expected_placed}` in {lines:?}"));
     }
     let expected_render = format!("page={page}");
-    if !captured
-        .lines
+    if !lines
         .iter()
         .any(|line| line.contains(": TRACE") && line.contains(&expected_render))
     {
         issues.push(format!(
-            "{page}: expected TRACE render line with `{expected_render}` in {:?}",
-            captured.lines
+            "{page}: expected TRACE render line with `{expected_render}` in {lines:?}"
         ));
     }
 
@@ -532,9 +441,8 @@ fn open_surface_cases_place_their_surfaces_on_first_frame(cx: &mut TestAppContex
     };
 
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let mut issues = Vec::new();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (spans, _, _) = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "ui_gallery").unwrap();
             ui_gallery::init(cx, &ext);
@@ -705,17 +613,12 @@ fn open_surface_cases_place_their_surfaces_on_first_frame(cx: &mut TestAppContex
             }
             other => panic!("unexpected open-surface case {other}"),
         }
+        support::collect_trace(trace)
     });
 
-    let captured = trace.0.lock().unwrap();
-    if !captured
-        .spans
-        .values()
-        .any(|span| span == "gallery-build pages=1")
-    {
+    if !spans.iter().any(|span| span == "gallery-build pages=1") {
         issues.push(format!(
-            "{case}: expected span `gallery-build pages=1`, got {:?}",
-            captured.spans
+            "{case}: expected span `gallery-build pages=1`, got {spans:?}"
         ));
     }
 

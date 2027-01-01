@@ -5,6 +5,9 @@
 #[allow(dead_code)]
 pub mod update;
 
+#[allow(dead_code)]
+pub mod capture;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};

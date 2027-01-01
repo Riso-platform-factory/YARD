@@ -10,8 +10,8 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use tour_cards_support::focused_border_quads_in;
 use tour_cards_support::window_bars_support::{BODY, TextRecorder, bounds, draw, resize};
+use tour_cards_support::{RenderTrace, focused_border_quads_in};
 use yard_product::Product;
 use yard_test::{TestApp, press_key};
 use yard_ui::{
@@ -211,122 +211,6 @@ const FORM_CONTROLS_TOUR: TourSpec = TourSpec {
     control_texts: &["Wrap lines", "Toggle required error", "Name", "Font size"],
 };
 
-#[derive(Default)]
-struct CapturedRender {
-    cards: usize,
-    status_lines: usize,
-    headlines: Vec<String>,
-    labels: Vec<(String, String)>,
-    buttons: Vec<(String, String)>,
-}
-
-#[derive(Clone, Default)]
-struct RenderTrace(Arc<Mutex<CapturedRender>>);
-
-impl RenderTrace {
-    fn clear(&self) {
-        *self.0.lock().unwrap() = CapturedRender::default();
-    }
-
-    fn snapshot(&self) -> CapturedRender {
-        let guard = self.0.lock().unwrap();
-        CapturedRender {
-            cards: guard.cards,
-            status_lines: guard.status_lines,
-            headlines: guard.headlines.clone(),
-            labels: guard.labels.clone(),
-            buttons: guard.buttons.clone(),
-        }
-    }
-}
-
-impl tracing::Subscriber for RenderTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        if !metadata.is_event() {
-            return false;
-        }
-        let target = metadata.target();
-        target == "yard_ui::text"
-            || target == "yard_ui::button"
-            || target == "yard_ui::dev::card"
-            || target == "yard_ui::card"
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        #[derive(Default)]
-        struct Fields {
-            message: String,
-            id: String,
-            size: String,
-            color: String,
-            style: String,
-        }
-
-        impl tracing::field::Visit for Fields {
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                match field.name() {
-                    "message" => self.message = value.to_owned(),
-                    "id" => self.id = value.to_owned(),
-                    "size" => self.size = value.to_owned(),
-                    "color" => self.color = value.to_owned(),
-                    "style" => self.style = value.to_owned(),
-                    _ => {}
-                }
-            }
-
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                let formatted = format!("{value:?}");
-                let trimmed = formatted.trim_matches('"').to_owned();
-                match field.name() {
-                    "message" => self.message = trimmed,
-                    "id" => self.id = trimmed,
-                    "size" => self.size = trimmed,
-                    "color" => self.color = trimmed,
-                    "style" => self.style = trimmed,
-                    _ => {}
-                }
-            }
-        }
-
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let target = event.metadata().target();
-        let mut captured = self.0.lock().unwrap();
-        match target {
-            "yard_ui::dev::card" | "yard_ui::card" => match fields.message.as_str() {
-                "rendering card" => captured.cards += 1,
-                "rendering status line" => captured.status_lines += 1,
-                _ => {}
-            },
-            "yard_ui::text" => match fields.message.as_str() {
-                "rendering headline" => captured.headlines.push(fields.size),
-                "rendering label" => captured.labels.push((fields.size, fields.color)),
-                _ => {}
-            },
-            "yard_ui::button" if !fields.id.is_empty() && !fields.style.is_empty() => {
-                captured.buttons.push((fields.id, fields.style));
-            }
-            _ => {}
-        }
-    }
-}
-
 struct BootedTour {
     cx: TestAppContext,
     app: TestApp,
@@ -393,9 +277,9 @@ impl BootedTour {
             .read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
         trace.clear();
         let window: AnyWindowHandle = self.app.window().into();
-        tracing::subscriber::with_default(trace.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
+        yard_test::capture_trace(|captured| {
             draw(window, &mut self.cx);
+            trace.record_from(&captured.lines());
         });
         self.text.sized.lock().unwrap().clone()
     }

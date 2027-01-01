@@ -179,7 +179,7 @@ fn unset_and_unknown_cases_are_inert() {
         capture_logs_on_all_threads(|trace| {
             let mut tour = open(case);
             let render = RenderTrace::default();
-            tour.redraw_capturing(&render);
+            tour.redraw_capturing_in(trace, &render);
             assert_eq!(render.snapshot().cards, usize::from(case.is_some()));
             assert!(tour.visual().debug_bounds(spec().card_selector()).is_none());
             tour_cards_support::assert_refused_page(

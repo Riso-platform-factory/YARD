@@ -97,7 +97,7 @@ fn unknown_case_warns_and_draws_one_refusal_card() {
         capture_logs(|trace| {
             let mut tour = open("unknown-feedback-case");
             let draw = RenderTrace::default();
-            tour.redraw_capturing(&draw);
+            tour.redraw_capturing_in(trace, &draw);
             assert_eq!(draw.snapshot().cards, 1);
             tour_cards_support::assert_refused_page(&mut tour, &baseline, "feedback_tour", true);
             assert!(

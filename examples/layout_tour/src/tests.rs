@@ -1,51 +1,23 @@
 use super::*;
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
-#[derive(Clone, Default)]
-struct RenderedSizes(Arc<Mutex<Vec<String>>>);
-impl tracing::field::Visit for RenderedSizes {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "size" {
-            self.0.lock().unwrap().push(format!("{value:?}"));
-        }
-    }
-}
-impl tracing::Subscriber for RenderedSizes {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if event.metadata().target().starts_with("layout_tour") {
-            event.record(&mut self.clone());
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+yard_log_capture::install_before_main!();
+
+fn last_rendered_size(trace: &yard_log_capture::Trace) -> String {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| line.target.starts_with("layout_tour"))
+        .filter_map(|line| line.fields.get("size").cloned())
+        .next_back()
+        .expect("layout_tour rendered size line")
 }
 
-// Alone in this test binary so every card render uses this subscriber.
 #[gpui::test]
 fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = RenderedSizes::default();
     let notifications = Rc::new(Cell::new(0));
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let task = cx.update(|cx| {
             let ext = shell::Extension::new(cx, "layout_tour").unwrap();
             let notifications = notifications.clone();
@@ -110,8 +82,8 @@ fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext
                 })
                 .unwrap();
             assert_eq!(
-                trace.0.lock().unwrap().last().unwrap(),
-                &format!("{} × {}", body_size.width, body_size.height)
+                last_rendered_size(trace),
+                format!("{} × {}", body_size.width, body_size.height)
             );
             let notices = notifications.get();
             assert_eq!(

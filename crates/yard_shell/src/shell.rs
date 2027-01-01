@@ -10580,14 +10580,6 @@ pub fn reopen(cx: &mut App) {
     }
 }
 
-/// Snapshot of the feedback nodes published by the live region.
-#[doc(hidden)]
-pub fn debug_feedback_a11y_snapshot(window: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
-    let mut payload = yard_ui::debug_production_a11y_snapshot(window, cx);
-    payload.nodes.retain(|(_, node)| node.live().is_some());
-    payload
-}
-
 /// Names of compiled extensions, in registration order.
 pub fn extension_names(cx: &App) -> Vec<String> {
     cx.global::<Registry>().extensions.keys().cloned().collect()

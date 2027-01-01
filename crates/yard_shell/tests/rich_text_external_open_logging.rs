@@ -2,6 +2,9 @@
 // yard_shell (`external-open`) tracing spans/events plus diagnostic logs so no
 // other test can race on tracing's callsite cache. Run 20 times once the code exists.
 
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
     KeyUpEvent, Keystroke, Modifiers, ParentElement, Pixels, Render, Styled, TestAppContext,
@@ -286,16 +289,15 @@ fn rich_text_external_open_logs_groups_refusals_and_never_leaks_private_data(
         draw(&mut visual);
         key(&mut visual, "tab");
         key(&mut visual, "enter");
-        // 6. Accessibility Action::Click on refused file: link ("File") through the rendered tree.
+        // 6. Accessibility Action::Click on refused file: link ("File") through the drawn tree.
+        let drawn = a11y::draw_tree(&mut visual);
+        let file_id = drawn
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Link && node.label() == Some("File"))
+            .expect("drawn File link node")
+            .0;
         visual.update(|window, cx| {
-            let tree = RichText::rendered_a11y_tree("shell-log-links", window, cx)
-                .expect("rendered RichText with id exposes an accessibility tree");
-            let file_id = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| node.role() == Role::Link && node.label() == Some("File"))
-                .expect("rendered File link node")
-                .0;
             assert!(RichText::dispatch_a11y_action(
                 "shell-log-links",
                 file_id,

@@ -13,7 +13,7 @@ use gpui::{
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
     PathPromptOptions, Pixels, Render, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, WindowId,
-    accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
+    accesskit::{Live, Node, Role},
     canvas, div, px, quad,
 };
 use std::{
@@ -230,36 +230,6 @@ impl FileDropTarget {
         mount.status.publish(feedback);
         cx.notify();
         result
-    }
-
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(&self, window: &Window, cx: &App) -> TreeUpdate {
-        let mounted = self
-            .mounts
-            .get(&window.window_handle().window_id())
-            .and_then(Weak::upgrade);
-        let (revision, feedback) = mounted
-            .as_deref()
-            .map_or((0, Feedback::Idle), Mount::feedback);
-        let (group_id, files_id, folder_id) = (NodeId(0), NodeId(1), NodeId(2));
-        let status_id = NodeId(revision.wrapping_add(3));
-        let mut group = Node::new(Role::Group);
-        group.set_label(self.label.as_str());
-        let mut nodes = vec![(files_id, Choice::Files.a11y_node(cx))];
-        if self.policy.folders {
-            nodes.push((folder_id, Choice::Folder.a11y_node(cx)));
-        }
-        let mut status = Node::new(Role::Status);
-        write_status(&mut status, &feedback.message(cx));
-        nodes.push((status_id, status));
-        group.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
-        nodes.push((group_id, group));
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(group_id)),
-            tree_id: TreeId::ROOT,
-            focus: group_id,
-        }
     }
 
     fn chooser_button(
@@ -694,13 +664,6 @@ impl Choice {
             multiple: files,
             prompt: None,
         }
-    }
-
-    fn a11y_node(self, cx: &App) -> Node {
-        let mut button = Node::new(Role::Button);
-        button.set_label(self.label(cx).as_str());
-        button.add_action(Action::Click);
-        button
     }
 }
 

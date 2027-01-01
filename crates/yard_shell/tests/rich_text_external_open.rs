@@ -2,6 +2,9 @@
 // Lives alongside crates/yard_shell/tests/external_open.rs because yard_shell depends
 // on yard_ui and owns external-open.
 
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
     KeyUpEvent, Keystroke, Modifiers, ParentElement, Pixels, Render, Styled, TestAppContext,
@@ -254,22 +257,21 @@ fn on_link_replaces_default_checked_opener_and_keyboard_and_a11y_use_checked_ope
         "refused URL activated via keyboard must not reach GPUI"
     );
 
-    // Accessibility Action::Click through the rendered tree goes through the checked opener too.
-    let good_id = fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("a11y-checked", window, cx)
-            .expect("rendered RichText with id exposes an accessibility tree");
-        let bad_id = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Link && node.label() == Some("Bad"))
-            .expect("rendered Bad link node")
-            .0;
-        let good_id = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Link && node.label() == Some("Good"))
-            .expect("rendered Good link node")
-            .0;
+    // Accessibility Action::Click through the drawn tree goes through the checked opener too.
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    let bad_id = drawn
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Link && node.label() == Some("Bad"))
+        .expect("rendered Bad link node")
+        .0;
+    let good_id = drawn
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Link && node.label() == Some("Good"))
+        .expect("rendered Good link node")
+        .0;
+    fixture.visual.update(|window, cx| {
         assert!(RichText::dispatch_a11y_action(
             "a11y-checked",
             bad_id,
@@ -277,7 +279,6 @@ fn on_link_replaces_default_checked_opener_and_keyboard_and_a11y_use_checked_ope
             window,
             cx,
         ));
-        good_id
     });
     assert_eq!(
         fixture.visual.cx.opened_url().as_deref(),

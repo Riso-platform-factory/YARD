@@ -1,5 +1,8 @@
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod tour_cards_support;
 
 use gpui::{Role, VisualTestContext, accesskit::Live};
@@ -15,7 +18,7 @@ use yard_shell::{
     background_jobs_debug_visible_text, background_jobs_snapshot,
 };
 use yard_test::{Trace, capture_logs_on_all_threads};
-use yard_ui::feedback::{Spinner, debug_a11y_snapshot as feedback_a11y_snapshot};
+use yard_ui::feedback::Spinner;
 
 const ENV: &str = "BACKGROUND_JOBS_TOUR";
 const PREFIX: &str = "background-jobs-tour";
@@ -310,25 +313,23 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
             before,
             "reduced motion keeps the spinner still"
         );
-        visual.update(|window, cx| {
-            let tree = feedback_a11y_snapshot(window, cx);
-            let indicators: Vec<_> = tree
-                .nodes
-                .iter()
-                .filter(|(_, n)| n.role() == Role::ProgressIndicator)
-                .collect();
-            assert_eq!(indicators.len(), 1);
-            assert_eq!(indicators[0].1.label(), Some(known.title.as_ref()));
-            let value = indicators[0]
-                .1
-                .numeric_value()
-                .expect("known progress value");
-            let max = indicators[0]
-                .1
-                .max_numeric_value()
-                .expect("known progress total");
-            assert!(value > 0. && value < max);
-        });
+        let tree = a11y::draw_tree(&mut visual);
+        let indicators: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::ProgressIndicator)
+            .collect();
+        assert_eq!(indicators.len(), 1);
+        assert_eq!(indicators[0].1.label(), Some(known.title.as_ref()));
+        let value = indicators[0]
+            .1
+            .numeric_value()
+            .expect("known progress value");
+        let max = indicators[0]
+            .1
+            .max_numeric_value()
+            .expect("known progress total");
+        assert!(value > 0. && value < max);
 
         let mut published = BTreeMap::new();
         for _ in 0..180 {

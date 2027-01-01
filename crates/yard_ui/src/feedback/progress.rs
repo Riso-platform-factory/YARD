@@ -135,12 +135,14 @@ impl RenderOnce for ProgressBar {
             .child(header)
             .child(track);
         #[cfg(any(debug_assertions, feature = "test-support"))]
-        let bar = bar.child(super::debug::record(
-            Some(semantics.clone()),
-            percentage.map(|text| (format!("{}/percentage", self.id), text)),
-            None,
-            [],
-        ));
+        let bar = if let Some(text) = percentage {
+            bar.child(super::debug::record(
+                Some((format!("{}/percentage", self.id), text)),
+                None,
+            ))
+        } else {
+            bar
+        };
         semantics.attach(bar)
     }
 }
@@ -221,10 +223,8 @@ impl RenderOnce for Spinner {
         let spinner = spinner.relative().child(label);
         #[cfg(any(debug_assertions, feature = "test-support"))]
         let spinner = spinner.child(super::debug::record(
-            Some(semantics.clone()),
             Some((format!("{}/label", self.id), self.label)),
             None,
-            [],
         ));
         semantics.attach(spinner)
     }
@@ -251,7 +251,6 @@ impl RenderOnce for SpinIcon {
         #[cfg(any(debug_assertions, feature = "test-support"))]
         let circle = circle.child(super::debug::record(
             None,
-            None,
             Some(super::debug::Paint::Spinner(
                 self.id,
                 super::debug::SpinnerPaint {
@@ -261,7 +260,6 @@ impl RenderOnce for SpinIcon {
                     rotation_turns: self.rotation_turns,
                 },
             )),
-            [],
         ));
         circle
     }

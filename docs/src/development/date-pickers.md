@@ -48,7 +48,7 @@ The components log as other `yard_ui` controls do: opening, committing, and refu
 - **Time:** stepping, typing, the 12 and 24-hour clocks, noon and midnight, bounds, refusals, weekend with and without its date.
 - **Leaving:** a valid draft commits on `tab` and on a click elsewhere, for date and time; an invalid one is refused there without taking the focus back; moving between segments, opening the calendar, and leaving after a refused step commit nothing; an AM/PM changed with the keys commits on leaving.
 - **Range:** start, end, one-day range, restart, a blocked interior day and weekend, Apply, and every way of discarding.
-- **Accessibility:** roles, names, values, states, actions, the status; focus return. The picker keeps a record of its accessibility tree only for tests: the record and the test hooks `debug_a11y_snapshot` and `dispatch_a11y_action` exist only with `yard_ui`'s `test-support` feature, so an application's frames do no work for them.
+- **Accessibility:** roles, names, values, states, actions, the status; focus return. Tests read the tree that is drawn. The hook `dispatch_a11y_action` runs the action of a drawn node by its id; it and the map it uses exist only with `yard_ui`'s `test-support` feature, so an application's frames do no work for them.
 - **Look:** dark and light, narrow width, large UI font.
 
 ### The test extension

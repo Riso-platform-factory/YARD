@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     Bounds, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     Role, ScrollDelta, ScrollEvent, Styled, TestAppContext, TouchPhase, VisualTestContext, Window,
@@ -6,7 +9,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 use yard_ui::Button;
-use yard_ui::feedback::{Callout, Severity, debug_a11y_snapshot};
+use yard_ui::feedback::{Callout, Severity};
 
 fn forty_lines() -> String {
     (1..=40)
@@ -59,7 +62,7 @@ fn open(cx: &mut TestAppContext, view: impl Render + 'static) -> VisualTestConte
 }
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
-    visual.update(|window, cx| debug_a11y_snapshot(window, cx))
+    a11y::draw_tree(visual)
 }
 
 fn named<'a>(tree: &'a TreeUpdate, label: &str) -> &'a Node {

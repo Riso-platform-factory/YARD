@@ -225,7 +225,10 @@ fn date_picker_record_canvas_registry_and_debug_hooks_are_behind_test_support() 
         ("date_pickers/time.rs", time),
         ("date_pickers/range.rs", range),
     ] {
-        assert_item_gated(file, source, "pub fn debug_a11y_snapshot(");
+        assert!(
+            !source.contains("pub fn debug_a11y_snapshot("),
+            "{file}: remove `pub fn debug_a11y_snapshot(` now that tests read the drawn tree"
+        );
         assert_item_gated(file, source, "pub fn dispatch_a11y_action(");
     }
 }

@@ -208,7 +208,7 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
     // 3a. Refusal on disabled blackout day directly: picker-refuse{kind="range", reason="blackout"} at DEBUG.
     let ((), blackout_day_capture) = capture_step(&forbidden, "refuse-blackout-day", || {
         fixture.click_day(blackout);
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         if let Some((blackout_id, _)) = day_cell_for(&tree, "en", blackout) {
             fixture.dispatch_a11y(blackout_id, Action::Click, None);
         }
@@ -617,7 +617,7 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                     }
                     "keys" => {
                         assert!(active_day_matches(
-                            &fixture.a11y_snapshot(),
+                            &fixture.drawn_a11y_tree(),
                             "en",
                             start_blackout
                         ));
@@ -626,18 +626,18 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                             fixture.key("right");
                         }
                         assert!(active_day_matches(
-                            &fixture.a11y_snapshot(),
+                            &fixture.drawn_a11y_tree(),
                             "en",
                             end_blackout
                         ));
                         fixture.key("enter");
                     }
                     "a11y" => {
-                        let open_tree = fixture.a11y_snapshot();
+                        let open_tree = fixture.drawn_a11y_tree();
                         let (start_id, _) =
                             day_cell_for(&open_tree, "en", start_blackout).expect("start");
                         assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
-                        let after_start = fixture.a11y_snapshot();
+                        let after_start = fixture.drawn_a11y_tree();
                         let (end_id, _) =
                             day_cell_for(&after_start, "en", end_blackout).expect("end");
                         assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
@@ -693,7 +693,7 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                             fixture.key("right");
                         }
                         assert!(active_day_matches(
-                            &fixture.a11y_snapshot(),
+                            &fixture.drawn_a11y_tree(),
                             "en",
                             start_weekend
                         ));
@@ -702,18 +702,18 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                             fixture.key("right");
                         }
                         assert!(active_day_matches(
-                            &fixture.a11y_snapshot(),
+                            &fixture.drawn_a11y_tree(),
                             "en",
                             end_weekend
                         ));
                         fixture.key("enter");
                     }
                     "a11y" => {
-                        let open_tree = fixture.a11y_snapshot();
+                        let open_tree = fixture.drawn_a11y_tree();
                         let (start_id, _) =
                             day_cell_for(&open_tree, "en", start_weekend).expect("start");
                         assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
-                        let after_start = fixture.a11y_snapshot();
+                        let after_start = fixture.drawn_a11y_tree();
                         let (end_id, _) =
                             day_cell_for(&after_start, "en", end_weekend).expect("end");
                         assert!(fixture.dispatch_a11y(end_id, Action::Click, None));

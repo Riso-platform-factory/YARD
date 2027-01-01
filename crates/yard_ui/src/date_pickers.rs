@@ -14,7 +14,7 @@ pub use time::{TimeConstraints, TimePicker};
 
 #[cfg(any(test, feature = "test-support"))]
 use self::accessibility::PickerRegistry;
-use self::accessibility::{PICKER, Rendered, Semantic, TRIGGER};
+use self::accessibility::{Rendered, Semantic, track_actions};
 use self::{
     calendar::Calendar,
     constraints::Refusal,
@@ -422,7 +422,7 @@ impl RenderOnce for DatePicker {
         let trigger = picker.trigger_focus.clone();
         let first = picker.field_target();
         let clear = picker.clear_group.clone();
-        let field = Semantic::new(&picker.rendered, PICKER, PICKER, node)
+        let field = Semantic::root(&picker.rendered, node)
             .render(named(
                 div().on_children_prepainted(move |_, window, cx| {
                     if let Some(forward) = tab_exit.take() {
@@ -438,7 +438,6 @@ impl RenderOnce for DatePicker {
             .child(frame);
         let error = problem.map(|problem| {
             feedback::render_error(
-                &picker.rendered,
                 picker.selector("error"),
                 problem.message(cx),
                 picker.edit_refusal().is_some(),
@@ -516,13 +515,13 @@ impl PopoverTrigger for Trigger {
         let tooltip = tr(cx, "calendar");
         let colors = cx.theme().colors();
         let open = Rc::new(open);
-        let mut semantic = Semantic::new(rendered, TRIGGER, PICKER, node).focus(focus);
+        let mut semantic = Semantic::new(node);
         if !disabled {
             let open = open.clone();
             semantic = semantic.on_action(Action::Click, move |_, window, cx| open(window, cx));
         }
-        let button = semantic
-            .render(named(h_flex(), selector))
+        let (button, actions) = semantic.attach(named(h_flex(), selector));
+        let button = button
             .track_focus(&focus.clone().tab_stop(!disabled))
             .key_context("YardDateTrigger")
             .rounded_sm()
@@ -553,6 +552,7 @@ impl PopoverTrigger for Trigger {
                     })
                     .on_action(move |_: &PickerKey, window, cx| open(window, cx))
             });
+        let button = track_actions(rendered, actions, button);
         crate::button::with_focus_ring(button, focus, window, cx)
     }
 }

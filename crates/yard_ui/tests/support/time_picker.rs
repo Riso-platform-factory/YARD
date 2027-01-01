@@ -15,6 +15,9 @@
 //!   `{id}/segment/period`, `{id}/segment/period/am`, `{id}/segment/period/pm`,
 //!   `{id}/literal/{index}`, `{id}/clear`, `{id}/error`, `{id}/help`.
 
+#[allow(dead_code)]
+#[path = "a11y.rs"]
+mod a11y;
 use chrono::{NaiveDate, NaiveTime};
 use gpui::{
     Bounds, Context, DevicePixels, FocusHandle, Font, FontId, FontMetrics, FontRun, GlyphId,
@@ -529,11 +532,8 @@ impl Fixture {
         self.state.borrow().host_escapes
     }
 
-    pub fn a11y_snapshot(&mut self) -> TreeUpdate {
-        let id = self.id();
-        self.visual
-            .update(|window, cx| TimePicker::debug_a11y_snapshot(id, window, cx))
-            .expect("TimePicker accessibility snapshot")
+    pub fn drawn_a11y_tree(&mut self) -> TreeUpdate {
+        a11y::draw_tree(&mut self.visual)
     }
 
     pub fn dispatch_a11y(

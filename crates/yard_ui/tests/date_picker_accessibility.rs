@@ -44,7 +44,7 @@ fn trigger_and_non_modal_calendar_dialog_grid_headers_cells_and_focus_match_cont
     );
 
     // Closed trigger exposes label, formatted value, Dialog popup, and collapsed state.
-    let closed = fixture.a11y_snapshot();
+    let closed = fixture.drawn_a11y_tree();
     assert!(
         dialog_node(&closed).is_none(),
         "calendar dialog must not exist while closed"
@@ -70,7 +70,7 @@ fn trigger_and_non_modal_calendar_dialog_grid_headers_cells_and_focus_match_cont
 
     // Open calendar: trigger is expanded and calendar is a named, non-modal Dialog.
     fixture.open_calendar();
-    let open = fixture.a11y_snapshot();
+    let open = fixture.drawn_a11y_tree();
     let (_, expanded_trigger) = nodes_with_role(&open, Role::Button)
         .into_iter()
         .find(|(_, node)| node.has_popup() == Some(HasPopup::Dialog))
@@ -147,7 +147,7 @@ fn trigger_and_non_modal_calendar_dialog_grid_headers_cells_and_focus_match_cont
 
     // Moving right shifts tree.focus onto the disabled blackout cell.
     fixture.key("right");
-    let moved = fixture.a11y_snapshot();
+    let moved = fixture.drawn_a11y_tree();
     let (moved_focus_id, moved_focus_node) = focused_node(&moved).expect("focused day cell");
     assert_eq!(moved_focus_id, blackout_id);
     assert_eq!(
@@ -158,7 +158,7 @@ fn trigger_and_non_modal_calendar_dialog_grid_headers_cells_and_focus_match_cont
 
     // Advance to March and verify weekend cell is disabled with a reason.
     fixture.click("calendar/next-month");
-    let march = fixture.a11y_snapshot();
+    let march = fixture.drawn_a11y_tree();
     let (_, weekend_cell) = day_cell_for(&march, "en", weekend).expect("weekend GridCell");
     assert!(weekend_cell.is_disabled());
     assert!(
@@ -196,7 +196,7 @@ fn segments_are_spin_buttons_with_bounds_and_increment_decrement_set_actions(
     );
 
     // In en, segment order is Month (1..=12), Day (1..=31), Year (1..=9999).
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let spins = spin_buttons(&tree);
     assert_eq!(spins.len(), 3, "date picker must expose 3 spin buttons");
     let expected = [
@@ -287,7 +287,7 @@ fn polite_status_announces_first_keyboard_hint_and_month_changes_as_both_name_an
     );
     fixture.open_calendar();
 
-    let first_tree = fixture.a11y_snapshot();
+    let first_tree = fixture.drawn_a11y_tree();
     let statuses = status_nodes(&first_tree);
     assert!(
         !statuses.is_empty(),
@@ -312,7 +312,7 @@ fn polite_status_announces_first_keyboard_hint_and_month_changes_as_both_name_an
 
     // Navigating to the next month updates the polite status to announce the new month.
     fixture.key("pagedown");
-    let march_tree = fixture.a11y_snapshot();
+    let march_tree = fixture.drawn_a11y_tree();
     let (_, march_status) = status_nodes(&march_tree)
         .into_iter()
         .next()
@@ -345,7 +345,7 @@ fn accessible_day_click_commits_and_returns_focus_to_picker(cx: &mut TestAppCont
         },
     );
     fixture.open_calendar();
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (target_id, _) = day_cell_for(&tree, "en", ymd(2024, 2, 29)).expect("target GridCell");
     assert!(fixture.dispatch_a11y(target_id, Action::Click, None));
     assert_eq!(fixture.changes(), vec![Some(ymd(2024, 2, 29))]);
@@ -378,7 +378,7 @@ fn refused_segment_keeps_focus_exposes_reason_description_and_announces_politely
 
         fixture.click("segment/day");
         let day_focus = fixture.focused().expect("day segment focused");
-        let before = fixture.a11y_snapshot();
+        let before = fixture.drawn_a11y_tree();
         let (_, before_day) = focused_node(&before).expect("focused day spinbutton before edit");
         assert_eq!(before_day.role(), Role::SpinButton);
         assert_eq!(before_day.invalid(), None);
@@ -411,7 +411,7 @@ fn refused_segment_keeps_focus_exposes_reason_description_and_announces_politely
             "help={help:?}: refused segment must retain real window focus"
         );
 
-        let after = fixture.a11y_snapshot();
+        let after = fixture.drawn_a11y_tree();
         let (_, focused_day) = focused_node(&after).expect("focused day spinbutton after refusal");
         assert_eq!(focused_day.role(), Role::SpinButton);
         assert_eq!(
@@ -455,7 +455,7 @@ fn refused_segment_keeps_focus_exposes_reason_description_and_announces_politely
 
         // Redrawing does not duplicate the polite announcement.
         fixture.step_frames(2);
-        let redrawn = fixture.a11y_snapshot();
+        let redrawn = fixture.drawn_a11y_tree();
         let polite_after_redraw: Vec<_> = status_nodes(&redrawn)
             .into_iter()
             .filter(|(_, node)| node.live() == Some(Live::Polite))
@@ -468,7 +468,7 @@ fn refused_segment_keeps_focus_exposes_reason_description_and_announces_politely
 
         // Escape cancels the invalid draft and clears the refusal status and invalid state.
         fixture.key("escape");
-        let cleared = fixture.a11y_snapshot();
+        let cleared = fixture.drawn_a11y_tree();
         let (_, cleared_day) = focused_node(&cleared).expect("day segment after escape");
         assert_eq!(cleared_day.invalid(), None);
         assert!(
@@ -508,7 +508,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
         // When focus is outside the picker (on `before`), the rendered tree must not claim
         // a segment or trigger is focused.
         fixture.focus_before();
-        let unfocused = fixture.a11y_snapshot();
+        let unfocused = fixture.drawn_a11y_tree();
         assert!(
             !matches!(
                 focused_node(&unfocused).map(|(_, n)| n.role()),
@@ -521,7 +521,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
         // Stepping across segments updates both real FocusHandle and rendered tree focus.
         fixture.click("segment/month");
         let month_focus = fixture.focused().expect("month focus handle");
-        let month_tree = fixture.a11y_snapshot();
+        let month_tree = fixture.drawn_a11y_tree();
         let (_, month_node) = focused_node(&month_tree).expect("month a11y focus");
         assert_eq!(month_node.role(), Role::SpinButton);
         assert_eq!(month_node.label(), Some("Month"));
@@ -533,7 +533,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
         fixture.key("right");
         let day_focus = fixture.focused().expect("day focus handle");
         assert_ne!(day_focus, month_focus);
-        let day_tree = fixture.a11y_snapshot();
+        let day_tree = fixture.drawn_a11y_tree();
         assert_eq!(
             focused_node(&day_tree).and_then(|(_, n)| n.label()),
             Some("Day")
@@ -555,7 +555,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
 
         // Open calendar has real focus on the active day cell, with real bounds.
         let day27_focus = fixture.focused().expect("active day focus handle");
-        let open_tree = fixture.a11y_snapshot();
+        let open_tree = fixture.drawn_a11y_tree();
         let (day27_id, day27_node) = day_cell_for(&open_tree, "en", selected).expect("Feb 27 cell");
         assert_eq!(focused_node(&open_tree).map(|(id, _)| id), Some(day27_id));
         assert!(day27_node.bounds().is_some());
@@ -567,7 +567,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
             day28_focus, day27_focus,
             "arrow navigation must move real GPUI focus to the next day cell"
         );
-        let moved_tree = fixture.a11y_snapshot();
+        let moved_tree = fixture.drawn_a11y_tree();
         let (day28_id, day28_node) =
             day_cell_for(&moved_tree, "en", blackout).expect("Feb 28 cell");
         assert_eq!(focused_node(&moved_tree).map(|(id, _)| id), Some(day28_id));
@@ -588,7 +588,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
         fixture
             .visual
             .update(|window, cx| window.focus(&before_handle, cx));
-        let stolen_focus_tree = fixture.a11y_snapshot();
+        let stolen_focus_tree = fixture.drawn_a11y_tree();
         assert_ne!(
             focused_node(&stolen_focus_tree).map(|(_, node)| node.role()),
             Some(Role::GridCell),
@@ -598,7 +598,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
         // Reopen and exercise rendered actions on month arrows, day cell, and Clear button.
         fixture.step_frames(2);
         fixture.open_calendar();
-        let cal_tree = fixture.a11y_snapshot();
+        let cal_tree = fixture.drawn_a11y_tree();
         let (prev_id, prev_node) = nodes_with_role(&cal_tree, Role::Button)
             .into_iter()
             .find(|(_, node)| node.label() == Some("Previous month"))
@@ -608,18 +608,18 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
             .find(|(_, node)| node.label() == Some("Next month"))
             .expect("next-month button");
         assert!(prev_node.is_disabled());
-        assert!(!fixture.dispatch_a11y(prev_id, Action::Click, None));
         assert!(!next_node.is_disabled());
+        assert!(!fixture.dispatch_a11y(prev_id, Action::Click, None));
         assert!(fixture.dispatch_a11y(next_id, Action::Click, None));
 
-        let march_tree = fixture.a11y_snapshot();
+        let march_tree = fixture.drawn_a11y_tree();
         let (mar5_id, _) = day_cell_for(&march_tree, "en", ymd(2024, 3, 5)).expect("Mar 5 cell");
         assert!(fixture.dispatch_a11y(mar5_id, Action::Click, None));
         assert_eq!(fixture.changes(), vec![Some(ymd(2024, 3, 5))]);
         assert!(!fixture.calendar_is_open());
 
         fixture.clear_changes();
-        let closed_tree = fixture.a11y_snapshot();
+        let closed_tree = fixture.drawn_a11y_tree();
         let (clear_id, _) = nodes_with_role(&closed_tree, Role::Button)
             .into_iter()
             .find(|(_, node)| node.label() == Some("Clear"))
@@ -642,7 +642,7 @@ fn rendered_tree_tracks_real_focus_routes_actions_and_sets_grid_indexes_includin
         );
         fixture.open_calendar();
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, grid) = grid_node(&tree).expect("calendar grid");
         assert_eq!(
             grid.row_count(),

@@ -6,7 +6,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ShapedLine, SharedString, Size,
     Stateful, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
     Window, WindowId,
-    accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
+    accesskit::{Action, Node, NodeId, Role},
     div, point,
     prelude::FluentBuilder,
     px, size,
@@ -491,16 +491,6 @@ impl RichText {
         }
     }
 
-    /// Returns the accessibility subtree of the last rendered test frame.
-    #[doc(hidden)]
-    pub fn rendered_a11y_tree(
-        id: impl Into<ElementId>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<TreeUpdate> {
-        Some(RenderedA11y::lookup(id.into(), window, cx)?.tree.clone())
-    }
-
     /// Dispatches an action through the link handler from the last rendered test frame.
     #[doc(hidden)]
     pub fn dispatch_a11y_action(
@@ -517,49 +507,6 @@ impl RichText {
             .links
             .get(&node)
             .is_some_and(|link| link.dispatch(action, window, cx))
-    }
-
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(
-        &self,
-        width: Pixels,
-        window: &mut Window,
-        cx: &App,
-    ) -> Option<TreeUpdate> {
-        self.id.as_ref()?;
-        let layout = self.layout(width, window, cx);
-        let root_id = NodeId(1);
-        let mut root = Node::new(root_role(&layout));
-        if root.role() == Role::Label {
-            root.set_value(layout.text.as_str());
-        }
-        let mut nodes = vec![];
-        let plan = if root.role() == Role::Group {
-            accessible_pieces(&layout.text, &layout.links, |_| true)
-        } else {
-            Vec::new()
-        };
-        for (index, piece) in plan.iter().enumerate() {
-            let id = NodeId(index as u64 + 2);
-            let node = piece.node(&layout.text, &layout.links);
-            root.push_child(id);
-            nodes.push((id, node));
-        }
-        nodes.push((root_id, root));
-        Some(TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(root_id)),
-            tree_id: TreeId::ROOT,
-            focus: root_id,
-        })
-    }
-}
-
-fn root_role(layout: &RichTextLayout) -> Role {
-    if layout.links.is_empty() {
-        Role::Label
-    } else {
-        Role::Group
     }
 }
 
@@ -713,8 +660,8 @@ impl LinkA11y {
     }
 }
 
+#[derive(Default)]
 struct RenderedA11y {
-    tree: TreeUpdate,
     links: HashMap<NodeId, LinkA11y>,
 }
 
@@ -723,48 +670,6 @@ struct RenderedA11yTrees(HashMap<(WindowId, ElementId), Weak<RenderedA11y>>);
 impl Global for RenderedA11yTrees {}
 
 impl RenderedA11y {
-    fn new(
-        id: NodeId,
-        role: Role,
-        value: Option<&str>,
-        bounds: Bounds<Pixels>,
-        window: &Window,
-    ) -> Self {
-        let mut node = Node::new(role);
-        if let Some(value) = value {
-            node.set_value(value);
-        }
-        set_node_bounds(&mut node, bounds, window);
-        Self {
-            tree: TreeUpdate {
-                nodes: vec![(id, node)],
-                tree: Some(TreeInfo::new(id)),
-                tree_id: TreeId::ROOT,
-                focus: id,
-            },
-            links: HashMap::new(),
-        }
-    }
-
-    fn push_link(
-        &mut self,
-        id: NodeId,
-        label: &str,
-        a11y: &LinkA11y,
-        bounds: Bounds<Pixels>,
-        window: &Window,
-    ) {
-        let mut node = Node::new(Role::Link);
-        write_link_node(&mut node, label, &a11y.url);
-        set_node_bounds(&mut node, bounds, window);
-        if a11y.focus.is_focused(window) {
-            self.tree.focus = id;
-        }
-        self.tree.nodes[0].1.push_child(id);
-        self.tree.nodes.push((id, node));
-        self.links.insert(id, a11y.clone());
-    }
-
     fn lookup(id: ElementId, window: &Window, cx: &App) -> Option<Rc<Self>> {
         cx.try_global::<RenderedA11yTrees>()?
             .0
@@ -781,18 +686,6 @@ impl RenderedA11y {
         trees.retain(|_, tree| tree.strong_count() > 0);
         trees.insert((window.window_handle().window_id(), id), reference);
     }
-}
-
-fn set_node_bounds(node: &mut Node, bounds: Bounds<Pixels>, window: &Window) {
-    let scale = window.scale_factor();
-    let coordinate = |value| f64::from(f32::from(value) * scale);
-    let bottom_right = bounds.bottom_right();
-    node.set_bounds(gpui::accesskit::Rect {
-        x0: coordinate(bounds.origin.x),
-        y0: coordinate(bounds.origin.y),
-        x1: coordinate(bottom_right.x),
-        y1: coordinate(bottom_right.y),
-    });
 }
 
 fn node_id(id: &GlobalElementId) -> NodeId {
@@ -927,10 +820,7 @@ impl Element for RichText {
                 })
             });
 
-        let mut rendered = (self.id.is_some() && cx.is_test()).then(|| {
-            let id = window.with_global_id(overlay_id.clone(), |id, _| node_id(id));
-            RenderedA11y::new(id, role, root_value, bounds, window)
-        });
+        let mut rendered = (self.id.is_some() && cx.is_test()).then(RenderedA11y::default);
         for (piece_index, piece) in plan.iter().enumerate() {
             if let AccessiblePiece::Text(_) = piece {
                 if role != Role::Group {
@@ -938,15 +828,6 @@ impl Element for RichText {
                 }
                 let fragment_id = ElementId::from(format!("text/{piece_index}"));
                 let node = piece.node(value, &text.layout.links);
-                if let Some(rendered) = &mut rendered {
-                    let id = window.with_id(overlay_id.clone(), |window| {
-                        window.with_global_id(fragment_id.clone(), |id, _| node_id(id))
-                    });
-                    let mut node = node.clone();
-                    set_node_bounds(&mut node, bounds, window);
-                    rendered.tree.nodes[0].1.push_child(id);
-                    rendered.tree.nodes.push((id, node));
-                }
                 overlay = overlay.child(div().id(fragment_id).absolute().size_full().when(
                     self.id.is_some(),
                     |element| {
@@ -986,16 +867,7 @@ impl Element for RichText {
                     let id = window.with_id(overlay_id.clone(), |window| {
                         window.with_global_id(fragment_id.clone(), |id, _| node_id(id))
                     });
-                    rendered.push_link(
-                        id,
-                        label,
-                        a11y,
-                        Bounds {
-                            origin: bounds.origin + hitbox.origin,
-                            size: hitbox.size,
-                        },
-                        window,
-                    );
+                    rendered.links.insert(id, a11y.clone());
                 }
                 let fragment = div()
                     .id(fragment_id)

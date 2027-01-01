@@ -1,10 +1,13 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod support;
 
 use gpui::{
     InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
-    div, point, prelude::FluentBuilder, px, size,
+    accesskit::Role, div, point, prelude::FluentBuilder, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -214,12 +217,14 @@ fn links_without_explicit_id_are_focusable_and_open_on_enter(cx: &mut TestAppCon
     let mut fixture = Fixture::open(cx, 560., move |_, _| render().into_any_element());
 
     // Static accessibility exposure stays conditional on an explicit id.
-    fixture.visual.update(|window, cx| {
-        assert!(
-            make().debug_a11y_snapshot(px(560.), window, cx).is_none(),
-            "RichText with links but no explicit id must stay unexposed in static accessibility"
-        );
-    });
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    assert!(
+        drawn
+            .nodes
+            .iter()
+            .all(|(_, node)| !matches!(node.role(), Role::Link | Role::Group | Role::Label)),
+        "RichText with links but no explicit id must stay unexposed in static accessibility: {drawn:#?}"
+    );
 
     assert_eq!(fixture.focused(), Some(fixture.before.clone()));
 

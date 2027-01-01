@@ -446,17 +446,11 @@ fn move_button_ids(tree: &TreeUpdate) -> Vec<NodeId> {
         .collect()
 }
 
-fn is_expanded(
-    source: &Entity<ComponentDragSource<Card>>,
-    window: &Window,
-    cx: &gpui::App,
-) -> bool {
-    source
-        .read(cx)
-        .debug_a11y_snapshot(window, cx)
-        .nodes
+fn node_is_expanded(tree: &TreeUpdate, id: NodeId) -> bool {
+    tree.nodes
         .iter()
-        .any(|(_, node)| {
+        .find(|(candidate, _)| *candidate == id)
+        .is_some_and(|(_, node)| {
             node.role() == Role::Button
                 && node.label() == Some("Move to…")
                 && node.is_expanded() == Some(true)
@@ -601,17 +595,16 @@ fn standalone_two_component_drag_sources_replace_move_menu_via_a11y_and_keyboard
                 click_a11y(first_btn_id);
                 yield_turns(cx, 8).await;
                 draw_and_settle(cx).await;
-                cx.update(|cx| {
-                    handle
-                        .update(cx, |_, window, cx| {
-                            assert!(
-                                is_expanded(&first, window, cx),
-                                "precondition: first move menu must be open"
-                            );
-                            assert!(!is_expanded(&second, window, cx));
-                        })
-                        .unwrap();
-                });
+                let after_first = tree_for_app
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .expect("tree after first a11y open");
+                assert!(
+                    node_is_expanded(&after_first, first_btn_id),
+                    "precondition: first move menu must be open"
+                );
+                assert!(!node_is_expanded(&after_first, second_btn_id));
 
                 // 2. Open second source's move menu by accessibility action in one update.
                 click_a11y(second_btn_id);
@@ -627,9 +620,9 @@ fn standalone_two_component_drag_sources_replace_move_menu_via_a11y_and_keyboard
                     cx.update(|cx| {
                         handle
                             .update(cx, |_, window, cx| {
-                                if is_expanded(&first, window, cx) {
+                                if node_is_expanded(tree, first_btn_id) {
                                     err = Some(format!("{phase}: first move menu is still expanded"));
-                                } else if !is_expanded(&second, window, cx) {
+                                } else if !node_is_expanded(tree, second_btn_id) {
                                     err = Some(format!("{phase}: second move menu is not expanded"));
                                 } else if !tree_has_menu_item(tree, SECOND_TARGET_LABEL) {
                                     err = Some(format!(

@@ -249,9 +249,6 @@ impl RenderOnce for Callout {
             .dismiss
             .as_ref()
             .map(|_| yard_i18n::t(cx, "yard_ui.dismiss"));
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let (action, action_control) = self.action.map(super::debug::button).unzip();
-        #[cfg(not(any(debug_assertions, feature = "test-support")))]
         let action = self.action;
         let copy = self.copyable.then(|| {
             let text = match &self.body {
@@ -298,17 +295,12 @@ impl RenderOnce for Callout {
                 .child(CardScroll::focus_target(button))
         });
         let dismiss = self.dismiss.zip(dismiss_label).map(|(dismiss, label)| {
-            let button = IconButton::new(dismiss_id.clone(), IconName::Close)
+            IconButton::new(dismiss_id, IconName::Close)
                 .style(ButtonStyle::Transparent)
                 .aria_label(label.clone())
-                .tooltip(Tooltip::text(label.clone()))
-                .on_click(dismiss);
-            #[cfg(any(debug_assertions, feature = "test-support"))]
-            let button = super::debug::dismiss(button, dismiss_id, label);
-            button
+                .tooltip(Tooltip::text(label))
+                .on_click(dismiss)
         });
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let (dismiss, dismiss_control) = dismiss.unzip();
         let dismiss =
             dismiss.map(|button| part(&self.id, "dismiss").child(CardScroll::focus_target(button)));
         let mut surface = part(&self.id, "surface")
@@ -341,7 +333,6 @@ impl RenderOnce for Callout {
         }
         #[cfg(any(debug_assertions, feature = "test-support"))]
         let surface = surface.child(super::debug::record(
-            Some(semantics.clone()),
             None,
             Some(super::debug::Paint::Callout(
                 self.id,
@@ -352,7 +343,6 @@ impl RenderOnce for Callout {
                     border,
                 },
             )),
-            action_control.into_iter().chain(dismiss_control),
         ));
         semantics.attach(surface)
     }
@@ -414,10 +404,8 @@ impl RenderOnce for Badge {
             );
         #[cfg(any(debug_assertions, feature = "test-support"))]
         let badge = badge.child(super::debug::record(
-            Some(semantics.clone()),
             Some((format!("{}/count", self.id), visible)),
             None,
-            [],
         ));
         semantics.attach(badge)
     }
@@ -464,9 +452,6 @@ impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut semantics = Semantics::new(Role::Group, self.title.clone());
         semantics.description = self.body.clone();
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let (button, button_control) = self.button.map(super::debug::button).unzip();
-        #[cfg(not(any(debug_assertions, feature = "test-support")))]
         let button = self.button;
 
         let content = part(&self.id, "content")
@@ -503,13 +488,6 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .p(Space::S16.rems(cx))
             .child(content);
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let empty = empty.child(super::debug::record(
-            Some(semantics.clone()),
-            None,
-            None,
-            button_control,
-        ));
         semantics.attach(empty)
     }
 }

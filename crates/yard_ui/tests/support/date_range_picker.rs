@@ -22,6 +22,9 @@
 //!   `{id}/calendar/day/{YYYY-MM-DD}`, `{id}/calendar/apply`, `{id}/calendar/empty`,
 //!   `{id}/calendar/status`.
 
+#[allow(dead_code)]
+#[path = "a11y.rs"]
+pub mod a11y;
 use chrono::NaiveDate;
 use gpui::{
     Bounds, Context, DevicePixels, FocusHandle, Font, FontId, FontMetrics, FontRun, GlyphId,
@@ -646,11 +649,8 @@ impl Fixture {
         self.state.borrow().host_escapes
     }
 
-    pub fn a11y_snapshot(&mut self) -> TreeUpdate {
-        let id = self.id();
-        self.visual
-            .update(|window, cx| DateRangePicker::debug_a11y_snapshot(id, window, cx))
-            .expect("DateRangePicker accessibility snapshot")
+    pub fn drawn_a11y_tree(&mut self) -> TreeUpdate {
+        a11y::draw_tree(&mut self.visual)
     }
 
     pub fn dispatch_a11y(

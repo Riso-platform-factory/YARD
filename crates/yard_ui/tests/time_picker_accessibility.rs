@@ -33,7 +33,7 @@ fn segments_are_spin_buttons_with_value_bounds_and_increment_decrement_set_actio
             },
         );
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let groups = nodes_with_role(&tree, Role::Group);
         assert!(
             groups
@@ -140,7 +140,7 @@ fn segments_are_spin_buttons_with_value_bounds_and_increment_decrement_set_actio
         );
         fixture.set_locale(tag);
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         assert_eq!(spins.len(), 2, "{tag}: 2 spin buttons");
         assert_eq!(spins[0].1.numeric_value(), Some(13.), "{tag}: hour value");
@@ -203,7 +203,7 @@ fn am_pm_is_a_named_two_choice_control_only_in_12_hour_locales(cx: &mut TestAppC
     );
 
     // 1. In en (12h): named RadioGroup with 2 RadioButtons (AM, PM).
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let ((_, group), options) = period_choices(&tree).expect("en must expose AM/PM RadioGroup");
     assert_eq!(group.role(), Role::RadioGroup);
     assert!(
@@ -233,7 +233,7 @@ fn am_pm_is_a_named_two_choice_control_only_in_12_hour_locales(cx: &mut TestAppC
     // Accessible Click on PM switches 9:15 AM -> 9:15 PM (21:15).
     assert!(fixture.dispatch_a11y(pm_id, Action::Click, None));
     assert_eq!(fixture.changes(), vec![Some(hm(21, 15))]);
-    let after_pm = fixture.a11y_snapshot();
+    let after_pm = fixture.drawn_a11y_tree();
     let (_, after_options) = period_choices(&after_pm).expect("AM/PM after PM click");
     assert_eq!(after_options[0].1.is_selected(), Some(false));
     assert_eq!(after_options[0].1.toggled(), Some(Toggled::False));
@@ -262,7 +262,7 @@ fn am_pm_is_a_named_two_choice_control_only_in_12_hour_locales(cx: &mut TestAppC
 
     // 2. In ar-EG (12h): two-choice control uses localized Arabic AM/PM labels.
     fixture.set_locale("ar-EG");
-    let ar_tree = fixture.a11y_snapshot();
+    let ar_tree = fixture.drawn_a11y_tree();
     let (_, ar_options) = period_choices(&ar_tree).expect("ar-EG must expose AM/PM RadioGroup");
     let [ar_am, ar_pm] = day_period_labels_for("ar-EG");
     assert_eq!(ar_options[0].1.label(), Some(ar_am.as_str()));
@@ -271,7 +271,7 @@ fn am_pm_is_a_named_two_choice_control_only_in_12_hour_locales(cx: &mut TestAppC
     // 3. In vi and fa-IR (24h): no AM/PM RadioGroup or RadioButton exists.
     for tag in ["vi", "fa-IR"] {
         fixture.set_locale(tag);
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             radio_groups(&tree).is_empty(),
             "{tag}: 24-hour clock must not expose an AM/PM RadioGroup"
@@ -286,7 +286,7 @@ fn am_pm_is_a_named_two_choice_control_only_in_12_hour_locales(cx: &mut TestAppC
     fixture.set_locale("en");
     fixture.set_disabled(true);
     fixture.clear_changes();
-    let disabled_tree = fixture.a11y_snapshot();
+    let disabled_tree = fixture.drawn_a11y_tree();
     let (_, disabled_options) = period_choices(&disabled_tree).expect("disabled AM/PM choices");
     for (id, opt) in disabled_options {
         assert!(opt.is_disabled());
@@ -315,7 +315,7 @@ fn refused_edit_keeps_focus_exposes_reason_description_and_announces_politely_on
         // Focus minute segment and verify clean initial state.
         fixture.click("segment/minute");
         let minute_focus = fixture.focused().expect("minute segment focused");
-        let before = fixture.a11y_snapshot();
+        let before = fixture.drawn_a11y_tree();
         let (_, before_minute) = focused_node(&before).expect("focused minute spinbutton");
         assert_eq!(before_minute.role(), Role::SpinButton);
         assert_eq!(before_minute.invalid(), None);
@@ -343,7 +343,7 @@ fn refused_edit_keeps_focus_exposes_reason_description_and_announces_politely_on
             "help={help:?}: refused minute segment must keep real window focus"
         );
 
-        let after = fixture.a11y_snapshot();
+        let after = fixture.drawn_a11y_tree();
         let (_, focused_minute) = focused_node(&after).expect("focused minute after refusal");
         assert_eq!(focused_minute.role(), Role::SpinButton);
         assert_eq!(focused_minute.invalid(), Some(Invalid::True));
@@ -385,7 +385,7 @@ fn refused_edit_keeps_focus_exposes_reason_description_and_announces_politely_on
 
         // Redrawing does not duplicate the polite announcement.
         fixture.step_frames(2);
-        let redrawn = fixture.a11y_snapshot();
+        let redrawn = fixture.drawn_a11y_tree();
         let polite_after_redraw: Vec<_> = status_nodes(&redrawn)
             .into_iter()
             .filter(|(_, node)| node.live() == Some(Live::Polite))
@@ -398,7 +398,7 @@ fn refused_edit_keeps_focus_exposes_reason_description_and_announces_politely_on
 
         // Escape cancels the invalid draft and clears invalid, refusal description, and polite status.
         fixture.key("escape");
-        let cleared = fixture.a11y_snapshot();
+        let cleared = fixture.drawn_a11y_tree();
         let (_, cleared_minute) = focused_node(&cleared).expect("minute after Escape");
         assert_eq!(cleared_minute.invalid(), None);
         assert!(
@@ -425,7 +425,7 @@ fn refused_edit_keeps_focus_exposes_reason_description_and_announces_politely_on
             Some(period_focus),
             "help={help:?}: refused AM/PM edit must keep focus on period control"
         );
-        let period_refused = fixture.a11y_snapshot();
+        let period_refused = fixture.drawn_a11y_tree();
         let (_, focused_period) = focused_node(&period_refused).expect("focused period node");
         assert!(
             matches!(focused_period.role(), Role::RadioGroup | Role::RadioButton),
@@ -466,7 +466,7 @@ fn rendered_tree_tracks_real_focus_mounted_bounds_and_routes_clear_action(cx: &m
 
     // When focus is outside the picker (on `before`), rendered tree must not claim an inner node is focused.
     fixture.focus_before();
-    let unfocused = fixture.a11y_snapshot();
+    let unfocused = fixture.drawn_a11y_tree();
     assert!(
         !matches!(
             focused_node(&unfocused).map(|(_, n)| n.role()),
@@ -479,7 +479,7 @@ fn rendered_tree_tracks_real_focus_mounted_bounds_and_routes_clear_action(cx: &m
     // Stepping across hour -> minute -> period updates real FocusHandle and rendered tree focus with mounted bounds.
     fixture.click("segment/hour");
     let hour_focus = fixture.focused().expect("hour focus");
-    let hour_tree = fixture.a11y_snapshot();
+    let hour_tree = fixture.drawn_a11y_tree();
     let (hour_id, hour_node) = focused_node(&hour_tree).expect("hour a11y focus");
     assert_eq!(hour_node.role(), Role::SpinButton);
     assert!(hour_node.bounds().is_some());
@@ -487,7 +487,7 @@ fn rendered_tree_tracks_real_focus_mounted_bounds_and_routes_clear_action(cx: &m
     fixture.key("right");
     let minute_focus = fixture.focused().expect("minute focus");
     assert_ne!(minute_focus, hour_focus);
-    let minute_tree = fixture.a11y_snapshot();
+    let minute_tree = fixture.drawn_a11y_tree();
     let (minute_id, minute_node) = focused_node(&minute_tree).expect("minute a11y focus");
     assert_eq!(minute_node.role(), Role::SpinButton);
     assert_ne!(minute_id, hour_id);
@@ -496,7 +496,7 @@ fn rendered_tree_tracks_real_focus_mounted_bounds_and_routes_clear_action(cx: &m
     fixture.key("right");
     let period_focus = fixture.focused().expect("period focus");
     assert_ne!(period_focus, minute_focus);
-    let period_tree = fixture.a11y_snapshot();
+    let period_tree = fixture.drawn_a11y_tree();
     let (_, period_node) = focused_node(&period_tree).expect("period a11y focus");
     assert!(matches!(
         period_node.role(),
@@ -509,7 +509,7 @@ fn rendered_tree_tracks_real_focus_mounted_bounds_and_routes_clear_action(cx: &m
     fixture
         .visual
         .update(|window, cx| window.focus(&before, cx));
-    let stolen = fixture.a11y_snapshot();
+    let stolen = fixture.drawn_a11y_tree();
     assert!(!matches!(
         focused_node(&stolen).map(|(_, n)| n.role()),
         Some(Role::SpinButton | Role::RadioGroup | Role::RadioButton)
@@ -528,7 +528,6 @@ fn rendered_tree_tracks_real_focus_mounted_bounds_and_routes_clear_action(cx: &m
 
 fn assert_a11y_edge_refused(
     fixture: &mut Fixture,
-    expected_segment_id: gpui::accesskit::NodeId,
     expected_value: chrono::NaiveTime,
     expected_segment_num: f64,
     segment_index: usize,
@@ -548,9 +547,10 @@ fn assert_a11y_edge_refused(
         fixture.try_bounds(&err_sel).is_some(),
         "{context}: clock-edge a11y step must display an inline refusal message"
     );
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
+    let (expected_segment_id, expected_segment) = spin_buttons(&tree)[segment_index];
     assert_eq!(
-        spin_buttons(&tree)[segment_index].1.numeric_value(),
+        expected_segment.numeric_value(),
         Some(expected_segment_num),
         "{context}: segment value must stay unchanged"
     );
@@ -610,14 +610,14 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
         );
         fixture.set_locale("vi");
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         let (hour_id, _) = spins[0];
         let (minute_id, _) = spins[1];
 
         fixture.clear_changes();
         fixture.dispatch_a11y(minute_id, Action::Increment, None);
-        assert_a11y_edge_refused(&mut fixture, minute_id, hm(23, 59), 59., 1, "vi 23:59 min+");
+        assert_a11y_edge_refused(&mut fixture, hm(23, 59), 59., 1, "vi 23:59 min+");
         fixture.key("enter");
         assert!(
             fixture.changes().is_empty(),
@@ -626,7 +626,7 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
 
         fixture.clear_changes();
         fixture.dispatch_a11y(hour_id, Action::Increment, None);
-        assert_a11y_edge_refused(&mut fixture, hour_id, hm(23, 59), 23., 0, "vi 23:59 hour+");
+        assert_a11y_edge_refused(&mut fixture, hm(23, 59), 23., 0, "vi 23:59 hour+");
         fixture.key("enter");
         assert!(
             fixture.changes().is_empty(),
@@ -636,7 +636,7 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
         fixture.set_value(Some(hm(0, 0)));
         fixture.clear_changes();
         fixture.dispatch_a11y(minute_id, Action::Decrement, None);
-        assert_a11y_edge_refused(&mut fixture, minute_id, hm(0, 0), 0., 1, "vi 00:00 min-");
+        assert_a11y_edge_refused(&mut fixture, hm(0, 0), 0., 1, "vi 00:00 min-");
         fixture.key("enter");
         assert!(
             fixture.changes().is_empty(),
@@ -645,7 +645,7 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
 
         fixture.clear_changes();
         fixture.dispatch_a11y(hour_id, Action::Decrement, None);
-        assert_a11y_edge_refused(&mut fixture, hour_id, hm(0, 0), 0., 0, "vi 00:00 hour-");
+        assert_a11y_edge_refused(&mut fixture, hm(0, 0), 0., 0, "vi 00:00 hour-");
         fixture.key("enter");
         assert!(
             fixture.changes().is_empty(),
@@ -664,22 +664,15 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
             },
         );
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         let (hour_id, _) = spins[0];
         let (minute_id, _) = spins[1];
 
         fixture.clear_changes();
         fixture.dispatch_a11y(hour_id, Action::Increment, None);
-        assert_a11y_edge_refused(
-            &mut fixture,
-            hour_id,
-            hm(12, 59),
-            12.,
-            0,
-            "en 12:59PM hour+",
-        );
-        let after = fixture.a11y_snapshot();
+        assert_a11y_edge_refused(&mut fixture, hm(12, 59), 12., 0, "en 12:59PM hour+");
+        let after = fixture.drawn_a11y_tree();
         assert_eq!(
             period_choices(&after).unwrap().1[1].1.is_selected(),
             Some(true)
@@ -689,22 +682,15 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
 
         fixture.clear_changes();
         fixture.dispatch_a11y(minute_id, Action::Increment, None);
-        assert_a11y_edge_refused(
-            &mut fixture,
-            minute_id,
-            hm(12, 59),
-            59.,
-            1,
-            "en 12:59PM min+",
-        );
+        assert_a11y_edge_refused(&mut fixture, hm(12, 59), 59., 1, "en 12:59PM min+");
         fixture.key("enter");
         assert!(fixture.changes().is_empty());
 
         fixture.set_value(Some(hm(1, 0))); // 1:00 AM
         fixture.clear_changes();
         fixture.dispatch_a11y(hour_id, Action::Decrement, None);
-        assert_a11y_edge_refused(&mut fixture, hour_id, hm(1, 0), 1., 0, "en 1:00AM hour-");
-        let after = fixture.a11y_snapshot();
+        assert_a11y_edge_refused(&mut fixture, hm(1, 0), 1., 0, "en 1:00AM hour-");
+        let after = fixture.drawn_a11y_tree();
         assert_eq!(
             period_choices(&after).unwrap().1[0].1.is_selected(),
             Some(true)
@@ -714,7 +700,7 @@ fn clock_edge_a11y_increment_and_decrement_refuse_with_focus_description_and_pol
 
         fixture.clear_changes();
         fixture.dispatch_a11y(minute_id, Action::Decrement, None);
-        assert_a11y_edge_refused(&mut fixture, minute_id, hm(1, 0), 0., 1, "en 1:00AM min-");
+        assert_a11y_edge_refused(&mut fixture, hm(1, 0), 0., 1, "en 1:00AM min-");
         fixture.key("enter");
         assert!(fixture.changes().is_empty());
     }

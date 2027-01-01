@@ -202,7 +202,7 @@ fn time_picker_logs_commit_and_refuse_at_debug_navigation_at_trace_and_leaks_no_
     check_step("commit-enter", &commit_capture);
 
     // 3. Commit via accessibility Increment: picker-commit{kind = "time", via = ...} at DEBUG.
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (hour_id, _) = spin_buttons(&tree)[0];
     let ((), a11y_commit_capture) = capture_step(&forbidden, "commit-a11y", || {
         assert!(fixture.dispatch_a11y(hour_id, Action::Increment, None));
@@ -252,7 +252,7 @@ fn time_picker_logs_commit_and_refuse_at_debug_navigation_at_trace_and_leaks_no_
     fixture.key("escape");
 
     // 6. Refusal via accessibility AM click (16:28 -> 04:28 AM < 09:13 min) and out-of-bounds SetValue.
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let am_id = period_choices(&tree).expect("en AM/PM choices").1[0].0;
     let ((), a11y_refuse_capture) = capture_step(&forbidden, "refuse-a11y", || {
         fixture.dispatch_a11y(am_id, Action::Click, None);
@@ -392,7 +392,7 @@ fn clock_edge_refusals_log_picker_refuse_without_committing_or_leaking(cx: &mut 
     fixture.key("escape");
 
     // 3. Accessibility Increment at 23:59 and Decrement at 00:00 emit picker-refuse at DEBUG.
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let spins = spin_buttons(&tree);
     let (hour_id, _) = spins[0];
     let (minute_id, _) = spins[1];

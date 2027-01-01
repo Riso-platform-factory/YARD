@@ -217,7 +217,7 @@ fn segment_presence_visual_order_and_rendered_digits_follow_en_vi_fa_ir_and_ko()
             shaped.iter().any(|line| line == "۱۴") && shaped.iter().any(|line| line == "۰۵"),
             "fa-IR segments must render Persian digits (۱۴, ۰۵): {shaped:?}"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         for (_, spin) in spin_buttons(&tree) {
             let val = spin.value().expect("fa-IR spinbutton string value");
             assert!(
@@ -369,7 +369,7 @@ fn runtime_language_change_discards_draft_and_switches_clock_without_on_change(
             .is_none(),
         "switching to vi must remove AM/PM segment"
     );
-    let vi_tree = fixture.a11y_snapshot();
+    let vi_tree = fixture.drawn_a11y_tree();
     assert_eq!(spin_buttons(&vi_tree)[0].1.numeric_value(), Some(13.));
     assert_eq!(spin_buttons(&vi_tree)[1].1.numeric_value(), Some(15.));
     assert!(radio_groups(&vi_tree).is_empty());
@@ -377,7 +377,7 @@ fn runtime_language_change_discards_draft_and_switches_clock_without_on_change(
     // Switch to fa-IR (24h, Persian digits) then back to en (12h, AM/PM).
     fixture.set_locale("fa-IR");
     assert!(fixture.changes().is_empty());
-    let fa_tree = fixture.a11y_snapshot();
+    let fa_tree = fixture.drawn_a11y_tree();
     assert_eq!(spin_buttons(&fa_tree)[0].1.numeric_value(), Some(13.));
     assert!(radio_groups(&fa_tree).is_empty());
 
@@ -389,7 +389,7 @@ fn runtime_language_change_discards_draft_and_switches_clock_without_on_change(
             .is_some(),
         "switching back to en must restore AM/PM segment"
     );
-    let en_tree = fixture.a11y_snapshot();
+    let en_tree = fixture.drawn_a11y_tree();
     assert_eq!(spin_buttons(&en_tree)[0].1.numeric_value(), Some(1.));
     assert_eq!(spin_buttons(&en_tree)[1].1.numeric_value(), Some(15.));
     assert_eq!(
@@ -476,7 +476,7 @@ fn assert_hour_edge_refused(fixture: &mut Fixture, expected_hour: f64, context: 
         fixture.try_bounds(&err_sel).is_some(),
         "{context}: hour edge step must display an inline refusal message"
     );
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(
         spin_buttons(&tree)[0].1.numeric_value(),
         Some(expected_hour),
@@ -526,7 +526,7 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
         // Midnight shows hour 0 with AM, spin range 0..=11.
         recorder.clear_visual(&mut fixture.visual);
         fixture.draw();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         assert_eq!(spins.len(), 2);
         assert_eq!(spins[0].1.numeric_value(), Some(0.), "h11 midnight hour");
@@ -549,7 +549,7 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
         fixture.set_value(Some(hm(12, 5)));
         recorder.clear_visual(&mut fixture.visual);
         fixture.draw();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         assert_eq!(spins[0].1.numeric_value(), Some(0.), "h11 noon hour");
         assert_eq!(spins[0].1.value(), Some("0"), "h11 noon display");
@@ -616,7 +616,7 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
 
         // Edges refused in h11: hour 0 + Down (keyboard & a11y), hour 11 + Up (keyboard & a11y).
         fixture.set_value(Some(hm(0, 15)));
-        let hour_id = spin_buttons(&fixture.a11y_snapshot())[0].0;
+        let hour_id = spin_buttons(&fixture.drawn_a11y_tree())[0].0;
         fixture.click("segment/hour");
         fixture.clear_changes();
         fixture.key("down");
@@ -658,7 +658,7 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
             .visual
             .read(|cx| assert_eq!(hour_cycle(cx), HourCycle::H23));
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         assert_eq!(spins[0].1.numeric_value(), Some(0.), "h23 midnight hour");
         assert_eq!(spins[0].1.min_numeric_value(), Some(0.), "h23 hour min");
@@ -667,7 +667,9 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
 
         fixture.set_value(Some(hm(12, 5)));
         assert_eq!(
-            spin_buttons(&fixture.a11y_snapshot())[0].1.numeric_value(),
+            spin_buttons(&fixture.drawn_a11y_tree())[0]
+                .1
+                .numeric_value(),
             Some(12.)
         );
 
@@ -724,7 +726,7 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
             .visual
             .read(|cx| assert_eq!(hour_cycle(cx), HourCycle::H12));
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         assert_eq!(spins[0].1.numeric_value(), Some(12.), "h12 midnight hour");
         assert_eq!(spins[0].1.min_numeric_value(), Some(1.), "h12 hour min");
@@ -735,7 +737,7 @@ fn h11_h12_and_h23_hour_cycles_drive_display_spin_range_typing_and_edge_refusals
         );
 
         fixture.set_value(Some(hm(12, 5)));
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(12.));
         assert_eq!(
             period_choices(&tree).unwrap().1[1].1.is_selected(),

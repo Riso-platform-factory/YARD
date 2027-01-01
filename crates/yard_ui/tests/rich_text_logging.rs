@@ -1,6 +1,9 @@
 yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod support;
 
@@ -93,15 +96,14 @@ fn rich_text_link_open_logs_via_and_never_leaks_text_labels_or_urls(cx: &mut Tes
         fixture.key("tab");
         fixture.key("enter");
 
-        // 3. Accessibility Action::Click -> via="a11y" through the rendered tree.
+        // 3. Accessibility Action::Click -> via="a11y" through the drawn tree.
+        let drawn = a11y::draw_tree(&mut fixture.visual);
+        let (link_id, _) = drawn
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Link)
+            .expect("drawn RichText exposes its visible Link node");
         fixture.visual.update(|window, cx| {
-            let tree = RichText::rendered_a11y_tree("logged-custom", window, cx)
-                .expect("rendered RichText with id exposes an accessibility tree");
-            let (link_id, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| node.role() == Role::Link)
-                .expect("rendered RichText exposes its visible Link node");
             assert!(RichText::dispatch_a11y_action(
                 "logged-custom",
                 *link_id,

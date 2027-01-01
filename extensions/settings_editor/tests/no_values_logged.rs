@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 #[path = "support/contracts.rs"]
 mod support;
 use gpui::TestAppContext;
@@ -111,9 +114,7 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
             );
             f.edit("field:sample.greeting", "TYPED_PRIVATE_2a7");
             f.edit("field:sample.greeting", "REFUSED_PRIVATE_31a");
-            let tree = f
-                .visual
-                .update(|w, cx| yard_shell::debug_feedback_a11y_snapshot(w, cx));
+            let tree = a11y::draw_tree(&mut f.visual);
             announcements.extend(
                 tree.nodes
                     .iter()
@@ -123,9 +124,7 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
             );
             f.click("TOAST-DISMISS");
             f.click("reset:sample.greeting");
-            let tree = f
-                .visual
-                .update(|w, cx| yard_shell::debug_feedback_a11y_snapshot(w, cx));
+            let tree = a11y::draw_tree(&mut f.visual);
             announcements.extend(
                 tree.nodes
                     .iter()
@@ -142,9 +141,7 @@ fn settings_inputs_and_announcements_add_no_logging_or_private_text_over_twenty_
             repair.click("settings-nav:app:sample");
             repair.click("repair-section:sample");
             repair.click("repair-confirm");
-            let tree = repair
-                .visual
-                .update(|w, cx| yard_shell::debug_feedback_a11y_snapshot(w, cx));
+            let tree = a11y::draw_tree(&mut repair.visual);
             announcements.extend(
                 tree.nodes
                     .iter()

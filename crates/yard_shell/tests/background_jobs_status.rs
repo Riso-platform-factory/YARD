@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use futures::channel::oneshot;
 use gpui::{
     AppContext, Bounds, FocusHandle, IntoElement, Pixels, Role, Styled, TestAppContext,
@@ -8,7 +11,7 @@ use yard_shell::{
     Bar, Click, Extension, Item, Job, JobContext, JobResult, JobSpec, JobState, Progress, Side,
     background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text,
 };
-use yard_ui::feedback::{Spinner, debug_a11y_snapshot as feedback_a11y_snapshot};
+use yard_ui::feedback::Spinner;
 
 yard_test::install_before_main!();
 
@@ -229,17 +232,18 @@ fn status_counts_jobs_and_keeps_finished_label_until_cleared(cx: &mut TestAppCon
         );
         let tree = background_jobs_debug_a11y_snapshot(window, app);
         assert!(
-            feedback_a11y_snapshot(window, app)
-                .nodes
-                .iter()
-                .all(|(_, n)| n.role() != Role::ProgressIndicator)
-        );
-        assert!(
             tree.nodes
                 .iter()
                 .any(|(_, n)| n.role() == Role::Button && n.label() == Some(NAME))
         );
     });
+    let drawn = a11y::draw_tree(&mut visual);
+    assert!(
+        drawn
+            .nodes
+            .iter()
+            .all(|(_, n)| n.role() != Role::ProgressIndicator)
+    );
     finish(done_first, JobResult::Cancelled);
     finish(done_second, JobResult::Ok(()));
     frame(cx, &mut visual, 0);
@@ -261,12 +265,26 @@ fn status_counts_jobs_and_keeps_finished_label_until_cleared(cx: &mut TestAppCon
 
 fn assert_empty_state(visual: &mut VisualTestContext) {
     bounds(visual, EMPTY);
-    visual.update(|window, app| {
-        let tree = feedback_a11y_snapshot(window, app);
-        assert!(tree.nodes.iter().any(|(_, node)| {
-            node.role() == Role::Group && node.label().is_some_and(|label| !label.is_empty())
-        }));
-    });
+    let popup = bounds(visual, POPUP);
+    let scale = visual.update(|window, _| window.scale_factor());
+    let tree = a11y::draw_tree(visual);
+    assert!(
+        tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Group
+                && node.label() == Some("No background jobs")
+                && node.bounds().is_some_and(|rect| {
+                    let x0 = px((rect.x0 / f64::from(scale)) as f32);
+                    let y0 = px((rect.y0 / f64::from(scale)) as f32);
+                    let x1 = px((rect.x1 / f64::from(scale)) as f32);
+                    let y1 = px((rect.y1 / f64::from(scale)) as f32);
+                    x0 >= popup.left() - px(1.)
+                        && x1 <= popup.right() + px(1.)
+                        && y0 >= popup.top() - px(1.)
+                        && y1 <= popup.bottom() + px(1.)
+                })
+        }),
+        "expected empty state Group named \"No background jobs\" inside popup {popup:?}"
+    );
 }
 
 struct FocusCard;
@@ -373,19 +391,17 @@ fn selector(part: &str, job: &Job<()>) -> &'static str {
 }
 
 fn assert_progress(visual: &mut VisualTestContext, value: f64) {
-    visual.update(|window, app| {
-        let tree = feedback_a11y_snapshot(window, app);
-        let mut indicators = tree
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.role() == Role::ProgressIndicator);
-        let (_, node) = indicators.next().expect("known progress has a ProgressBar");
-        assert!(indicators.next().is_none());
-        assert_eq!(node.label(), Some("Index files"));
-        assert_eq!(node.numeric_value(), Some(value));
-        assert_eq!(node.min_numeric_value(), Some(0.));
-        assert_eq!(node.max_numeric_value(), Some(40.));
-    });
+    let tree = a11y::draw_tree(visual);
+    let mut indicators = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::ProgressIndicator);
+    let (_, node) = indicators.next().expect("known progress has a ProgressBar");
+    assert!(indicators.next().is_none());
+    assert_eq!(node.label(), Some("Index files"));
+    assert_eq!(node.numeric_value(), Some(value));
+    assert_eq!(node.min_numeric_value(), Some(0.));
+    assert_eq!(node.max_numeric_value(), Some(40.));
 }
 
 #[gpui::test]
@@ -405,6 +421,13 @@ fn rows_group_active_before_recent_results_and_cancel_moves_focus(cx: &mut TestA
     click(&mut visual, ITEM);
     let scroll = bounds(&mut visual, SCROLL);
     assert!(bounds(&mut visual, POPUP).size.height < px(600.));
+    let drawn = a11y::draw_tree(&mut visual);
+    assert!(
+        drawn
+            .nodes
+            .iter()
+            .all(|(_, n)| n.role() != Role::ProgressIndicator)
+    );
     visual.update(|window, app| {
         let tree = background_jobs_debug_a11y_snapshot(window, app);
         let rows: Vec<_> = tree
@@ -437,12 +460,6 @@ fn rows_group_active_before_recent_results_and_cancel_moves_focus(cx: &mut TestA
             expected
         );
         assert!(rows[3..].iter().all(|(_, state)| *state == "Succeeded"));
-        assert!(
-            feedback_a11y_snapshot(window, app)
-                .nodes
-                .iter()
-                .all(|(_, n)| n.role() != Role::ProgressIndicator)
-        );
         for job in [&first, &second, &waiting] {
             assert!(Spinner::debug_paint(selector("spinner", job), window, app).is_some());
             let row_state =

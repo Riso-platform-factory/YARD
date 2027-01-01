@@ -1,9 +1,12 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Role, Styled, TestAppContext,
     VisualTestContext, Window, div, px, size,
 };
 use std::time::Duration;
-use yard_ui::feedback::{Progress, ProgressBar, Spinner, debug_a11y_snapshot, debug_visible_text};
+use yard_ui::feedback::{Progress, ProgressBar, Spinner, debug_visible_text};
 use yard_ui::{IconSize, ProductIconTheme, Space, icon_id, reduced_motion};
 
 fn draw(cx: &mut VisualTestContext) {
@@ -103,7 +106,7 @@ fn determinate_fill_and_accesskit_range_follow_clamped_value(cx: &mut TestAppCon
             near(fill.origin.x, track.origin.x);
             near(fill.size.width, track.size.width * (expected / 40.) as f32);
         }
-        let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+        let tree = a11y::draw_tree(&mut visual);
         let indicators: Vec<_> = tree
             .nodes
             .iter()
@@ -134,7 +137,7 @@ fn determinate_fill_and_accesskit_range_follow_clamped_value(cx: &mut TestAppCon
         draw(&mut visual);
         assert!(visual.debug_bounds("bar/segment").is_some());
         assert!(visual.debug_bounds("bar/percentage").is_none());
-        let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+        let tree = a11y::draw_tree(&mut visual);
         let (_, node) = tree
             .nodes
             .iter()
@@ -283,7 +286,7 @@ fn startup_reduced_motion_spinner_sizes_and_product_icon_override(cx: &mut TestA
             }
         });
         assert!(visual.debug_bounds("spinner/label").is_some());
-        let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+        let tree = a11y::draw_tree(&mut visual);
         let indicators: Vec<_> = tree
             .nodes
             .iter()

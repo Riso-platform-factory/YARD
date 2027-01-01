@@ -1,14 +1,16 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::accessibility::record_button_click;
 use super::{
     Refusal,
-    accessibility::{CLEAR, EDIT_STATUS, PICKER, Rendered, Semantic},
+    accessibility::{Rendered, Semantic},
     compact_label, named,
     segments::Segmented,
 };
 use crate::TextColor;
 use gpui::{
-    App, Div, Entity, FocusHandle, InteractiveElement, ParentElement, SharedString, Stateful,
-    Window,
-    accesskit::{Action, Invalid, Live, Node, Role},
+    App, Div, ElementId, Entity, FocusHandle, InteractiveElement, ParentElement, SharedString,
+    Stateful, Window,
+    accesskit::{Invalid, Live, Node, Role},
     div,
     prelude::FluentBuilder,
 };
@@ -58,19 +60,14 @@ pub(super) fn decorate(
     }
 }
 
-pub(super) fn render_error(
-    rendered: &Rc<RefCell<Rendered>>,
-    selector: String,
-    text: SharedString,
-    announce: bool,
-) -> Stateful<Div> {
+pub(super) fn render_error(selector: String, text: SharedString, announce: bool) -> Stateful<Div> {
     let element = named(div(), selector).child(compact_label(text.clone()).color(TextColor::Error));
     if announce {
         let mut node = Node::new(Role::Status);
         node.set_live(Live::Polite);
         node.set_label(text.to_string());
         node.set_value(text.to_string());
-        Semantic::new(rendered, EDIT_STATUS, PICKER, node).render(element)
+        Semantic::new(node).render(element)
     } else {
         element
     }
@@ -138,24 +135,31 @@ pub(super) fn render_clear(
     clear: impl Fn(&mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = rendered;
     let label = Kind::Date.translate(cx, "clear");
-    let mut node = Node::new(Role::Button);
-    node.set_label(label.to_string());
-    if disabled {
-        node.set_disabled();
-    }
-    let mut semantic = Semantic::new(rendered, CLEAR, PICKER, node);
-    if !disabled {
-        let clear = clear.clone();
-        semantic = semantic.on_action(Action::Click, move |_, window, cx| clear(window, cx));
-    }
-    semantic
-        .record(named(div(), selector))
+    let button_id: ElementId = format!("{}-clear", kind.as_str()).into();
+    let button = crate::Button::new(button_id.clone(), label)
+        .style(crate::ButtonStyle::Transparent)
+        .disabled(disabled)
+        .on_click({
+            #[cfg(any(test, feature = "test-support"))]
+            let clear = clear.clone();
+            clear
+        });
+    let wrapper = named(div(), selector)
         .when_some(group, |element, group| element.track_focus(group))
-        .child(
-            crate::Button::new(format!("{}-clear", kind.as_str()), label)
-                .style(crate::ButtonStyle::Transparent)
-                .disabled(disabled)
-                .on_click(clear),
-        )
+        .child(button);
+    #[cfg(any(test, feature = "test-support"))]
+    let wrapper = record_button_click(
+        rendered,
+        vec![
+            std::any::type_name::<crate::Button>().into(),
+            std::any::type_name::<crate::button::ButtonControl>().into(),
+            button_id,
+        ],
+        (!disabled).then_some(clear),
+        wrapper,
+    );
+    wrapper
 }

@@ -1,3 +1,4 @@
+use support::a11y;
 #[path = "support/file_drop.rs"]
 mod support;
 
@@ -10,40 +11,32 @@ use gpui::{
 };
 use std::fs;
 use support::{
-    CHOOSE, Host, LABEL, SUFFIX_REASON, Target, draw, drop_point, enter, init, status_text, submit,
+    CHOOSE, Host, LABEL, SUFFIX_REASON, Target, draw, drop_point, enter, init, status_text,
+    status_text_for, submit,
 };
 use yard_ui::drag_drop::FileDropTarget;
 
 const FOLDER_REASON: &str = "Folders are not accepted";
 
-fn status(target: &Target, visual: &mut VisualTestContext, expected: &str) {
-    let update = visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
-    let (_, group) = update
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::Group && node.label() == Some(LABEL))
-        .expect("labelled file target group");
-    let node = |id| -> &Node {
-        &update
-            .nodes
-            .iter()
-            .find(|(key, _)| *key == id)
-            .expect("accessible child")
-            .1
-    };
+fn status(_target: &Target, visual: &mut VisualTestContext, expected: &str) {
+    let update = a11y::draw_tree(visual);
+    let (group_id, group) = a11y::find_in(&update, a11y::root_id(&update), Role::Group, LABEL);
+    let node = |id| -> &Node { a11y::node(&update, id) };
+    let direct_children: Vec<_> = group.children().iter().map(|id| node(*id)).collect();
     assert!(
-        group
-            .children()
+        direct_children
             .iter()
-            .map(|id| node(*id))
-            .any(|child| { child.role() == Role::Button && child.label() == Some("Choose files") })
+            .any(|child| child.role() == Role::Button && child.label() == Some("Choose files"))
     );
     assert!(
-        group.children().iter().map(|id| node(*id)).any(|child| {
-            child.role() == Role::Status
-                && child.label() == Some(expected)
-                && child.live() == Some(Live::Polite)
-        }),
+        a11y::descendants(&update, group_id)
+            .iter()
+            .any(|(id, child)| {
+                a11y::parent_of(&update, *id) == Some(group_id)
+                    && child.role() == Role::Status
+                    && child.label() == Some(expected)
+                    && child.live() == Some(Live::Polite)
+            }),
         "expected polite status {expected:?}: {update:?}"
     );
 }
@@ -254,7 +247,7 @@ fn polite_drop_status_exposes_its_text_as_name_and_value(cx: &mut TestAppContext
     enter(&mut visual, &[path]);
     submit(&mut visual);
 
-    let update = visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+    let update = a11y::draw_tree(&mut visual);
     let (_, node) = update
         .nodes
         .iter()
@@ -286,7 +279,10 @@ fn only_inner_target_shows_hover_when_nested_policies_conflict(cx: &mut TestAppC
     visual.simulate_event(FileDropEvent::Pending { position });
     draw(&mut visual);
 
-    assert_eq!(status_text(&inner, &mut visual), SUFFIX_REASON);
+    assert_eq!(
+        status_text_for("Nested artwork", &mut visual),
+        SUFFIX_REASON
+    );
     assert_eq!(status_text(&outer, &mut visual), idle);
     let outer_button = drop_point(&mut visual, CHOOSE);
     visual.update(|window, cx| {
@@ -315,7 +311,10 @@ fn only_inner_target_shows_hover_when_nested_policies_conflict(cx: &mut TestAppC
     draw(&mut visual);
     assert!(inner.batches.borrow().is_empty());
     assert!(outer.batches.borrow().is_empty());
-    assert_eq!(status_text(&inner, &mut visual), SUFFIX_REASON);
+    assert_eq!(
+        status_text_for("Nested artwork", &mut visual),
+        SUFFIX_REASON
+    );
     assert_eq!(status_text(&outer, &mut visual), idle);
 }
 
@@ -344,8 +343,7 @@ fn repeated_file_results(cx: &mut TestAppContext, filename: &str, expected: &str
             visual.simulate_event(FileDropEvent::Ended);
         }
         draw(&mut visual);
-        let update =
-            visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+        let update = a11y::draw_tree(&mut visual);
         let (id, node) = update
             .nodes
             .iter()
@@ -386,28 +384,22 @@ fn file_drop_feedback_has_exactly_one_live_region_and_readable_text(cx: &mut Tes
     enter(&mut visual, &[path]);
     submit(&mut visual);
 
-    let (parent_snapshot, text_nodes) = visual.update(|window, cx| {
-        (
-            target.entity.read(cx).debug_a11y_snapshot(window, cx),
-            yard_ui::debug_text_a11y_nodes(window),
-        )
-    });
-    // TestPlatform cannot activate AccessKit. The existing target snapshot covers
-    // the parent status writer; the paint seam additionally captures real child
-    // text nodes, which the target snapshot does not include.
-    let parent_live: Vec<_> = parent_snapshot
+    let drawn = a11y::draw_tree(&mut visual);
+    let live_nodes: Vec<_> = drawn
         .nodes
         .iter()
         .filter(|(_, node)| node.live().is_some())
         .collect();
-    assert_eq!(parent_live.len(), 1);
-    let parent = &parent_live[0].1;
-    assert_eq!(parent.live(), Some(Live::Polite));
-    assert_eq!(parent.label(), Some("Files accepted"));
-    assert_eq!(parent.value(), Some("Files accepted"));
-    assert_eq!(
-        parent_live.len() + text_nodes.iter().filter(|node| node.live.is_some()).count(),
-        1,
-        "the parent owns the announcement; readable child text must not add a live region: {text_nodes:?}",
+    assert_eq!(live_nodes.len(), 1);
+    let (_, status) = live_nodes[0];
+    assert_eq!(status.role(), Role::Status);
+    assert_eq!(status.live(), Some(Live::Polite));
+    assert_eq!(status.label(), Some("Files accepted"));
+    assert_eq!(status.value(), Some("Files accepted"));
+    assert!(
+        a11y::descendants(&drawn, live_nodes[0].0)
+            .iter()
+            .all(|(_, child)| child.live().is_none()),
+        "the status node owns the announcement; child text must not add a live region"
     );
 }

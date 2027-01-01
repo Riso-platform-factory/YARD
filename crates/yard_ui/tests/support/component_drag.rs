@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "a11y.rs"]
+pub mod a11y;
 use gpui::{
     AnyView, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription,
@@ -105,6 +108,7 @@ pub struct Fixture {
     pub final_checks: Rc<Cell<usize>>,
     pub source_visible: Rc<Cell<bool>>,
     pub inner_visible: Rc<Cell<bool>>,
+    #[allow(dead_code)]
     pub inner: Option<Entity<ComponentDropTarget>>,
     pub inner_checks: Rc<Cell<usize>>,
     pub file_deliveries: Rc<Cell<usize>>,
@@ -255,14 +259,7 @@ impl Fixture {
     }
 
     pub fn source_snapshot(&mut self) -> TreeUpdate {
-        self.visual.update(|window, cx| {
-            let board = window.root::<Board>().unwrap().unwrap();
-            board
-                .read(cx)
-                .source
-                .read(cx)
-                .debug_a11y_snapshot(window, cx)
-        })
+        a11y::draw_tree(&mut self.visual)
     }
 
     pub fn focus_in_destination(&mut self) -> bool {

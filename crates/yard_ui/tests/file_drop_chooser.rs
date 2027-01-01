@@ -1,3 +1,4 @@
+use support::a11y;
 #[path = "support/file_drop.rs"]
 mod support;
 
@@ -158,7 +159,7 @@ fn folder_enabled_target_has_separate_file_and_folder_choosers(cx: &mut TestAppC
     let file_button = drop_point(&mut visual, CHOOSE);
     let folder_button = drop_point(&mut visual, "artwork/choose-folder");
     assert_ne!(file_button, folder_button);
-    let update = visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+    let update = a11y::draw_tree(&mut visual);
     for label in ["Choose files", "Choose folder"] {
         assert!(
             update.nodes.iter().any(|(_, node)| {

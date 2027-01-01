@@ -1,11 +1,10 @@
 use super::segments::Segmented;
 
+#[cfg(any(test, feature = "test-support"))]
+use super::accessibility::record_button_click;
 use super::{
     DateConstraints, DateRange, PickerKey, State,
-    accessibility::{
-        APPLY, DIALOG, GRID, HEADER_ROW, HEADING, NEXT, PICKER, PREV, Rendered, STATUS, Semantic,
-        blank_id, day_id, header_id, row_id,
-    },
+    accessibility::{Rendered, Semantic, track_actions},
     compact_label,
     constraints::{FIRST_DATE, LAST_DATE, Refusal},
     feedback::{self, Kind},
@@ -560,15 +559,6 @@ impl Calendar {
         node
     }
 
-    fn arrow_node(&self, state: &CalendarView<'_>, shift: i32, cx: &App) -> Node {
-        let mut node = Node::new(Role::Button);
-        node.set_label(tr(cx, arrow_key(shift)).to_string());
-        if self.month_target(state, shift).is_none() {
-            node.set_disabled();
-        }
-        node
-    }
-
     pub(super) fn header_node(day: Weekday, cx: &App) -> Node {
         let mut node = Node::new(Role::ColumnHeader);
         node.set_label(format_weekday(cx, day, WeekdayLength::Long).to_string());
@@ -614,27 +604,16 @@ impl Calendar {
         } else {
             IconName::ChevronRight
         };
-        let node = self.arrow_node(picker, shift, cx);
+        let disabled = self.month_target(picker, shift).is_none();
         let label = tr(cx, arrow_key(shift));
-        let disabled = node.is_disabled();
         let weak = cx.weak_entity();
         let move_month = move |window: &mut Window, cx: &mut App| {
             // Fails only when the view or window has gone.
             weak.update(cx, |calendar, cx| calendar.move_month(shift, window, cx))
                 .ok();
         };
-        let mut semantic = Semantic::new(
-            picker.rendered,
-            if prev { PREV } else { NEXT },
-            DIALOG,
-            node,
-        );
-        if !disabled {
-            let move_month = move_month.clone();
-            semantic =
-                semantic.on_action(Action::Click, move |_, window, cx| move_month(window, cx));
-        }
-        let button = IconButton::new(arrow_key(shift), icon)
+        let button_id: ElementId = arrow_key(shift).into();
+        let button = IconButton::new(button_id.clone(), icon)
             .style(ButtonStyle::Transparent)
             .aria_label(label.clone())
             .tooltip(Tooltip::text_with_private_selector(
@@ -643,15 +622,26 @@ impl Calendar {
             ))
             .disabled(disabled)
             .with_parent_focus()
-            .on_click(move_month);
-        semantic
-            .record(named(div(), picker.selector(suffix)))
+            .on_click({
+                #[cfg(any(test, feature = "test-support"))]
+                let move_month = move_month.clone();
+                move_month
+            });
+        let wrapper = named(div(), picker.selector(suffix))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 div()
                     .debug_selector(move || format!("ICON-{icon:?}"))
                     .child(button),
-            )
+            );
+        #[cfg(any(test, feature = "test-support"))]
+        let wrapper = record_button_click(
+            picker.rendered,
+            vec![std::any::type_name::<IconButton>().into(), button_id],
+            (!disabled).then_some(move_month),
+            wrapper,
+        );
+        wrapper
     }
 
     fn day(
@@ -709,8 +699,7 @@ impl Calendar {
             TextColor::Default
         };
         let click = cx.weak_entity();
-        let mut semantic =
-            Semantic::new(state.rendered, day_id(date), row_id(index / COLUMNS), node).focus(focus);
+        let mut semantic = Semantic::new(node);
         if !disabled {
             let click = click.clone();
             semantic = semantic.on_action(Action::Click, move |_, window, cx| {
@@ -722,11 +711,11 @@ impl Calendar {
                     .ok();
             });
         }
-        let control = semantic
-            .render(named(
-                h_flex(),
-                state.selector(&format!("calendar/day/{date}")),
-            ))
+        let (control, actions) = semantic.attach(named(
+            h_flex(),
+            state.selector(&format!("calendar/day/{date}")),
+        ));
+        let control = control
             .track_focus(&focus.clone().tab_stop(date == self.active))
             .w(width)
             .h(Space::S32.rems(cx))
@@ -793,6 +782,7 @@ impl Calendar {
                     .ok();
             })
             .child(Label::new(localize_digits(&date.day().to_string(), state.digits)).color(color));
+        let control = track_actions(state.rendered, actions, control);
         // Pointer movement can highlight a second cell while the keyboard focus
         // remains on the active date. Only an activation changes its modality.
         div().relative().flex_none().child(control).when(
@@ -808,10 +798,12 @@ impl Calendar {
     ) -> impl IntoElement + use<> {
         let picker = picker.read(cx);
         let enabled = self.applicable(picker).is_some();
+        #[cfg(any(test, feature = "test-support"))]
         let rendered = picker.rendered.clone();
         let selector = picker.selector("calendar/apply");
         let label = tr(cx, "range_apply");
-        let button = Button::new("range-apply", label.clone())
+        let button_id: ElementId = "range-apply".into();
+        let button = Button::new(button_id.clone(), label.clone())
             .style(ButtonStyle::Filled)
             .disabled(!enabled)
             .on_click({
@@ -826,11 +818,6 @@ impl Calendar {
             });
         let focus = button.control_focus(window, cx);
         self.apply_focus = Some(focus.clone());
-        let mut node = Node::new(Role::Button);
-        node.set_label(label.to_string());
-        if !enabled {
-            node.set_disabled();
-        }
         let weak = cx.weak_entity();
         let activate = move |window: &mut Window, cx: &mut App| {
             // Fails only when the view or window has gone.
@@ -839,11 +826,8 @@ impl Calendar {
             })
             .ok();
         };
-        let mut semantic = Semantic::new(&rendered, APPLY, DIALOG, node).focus(&focus);
-        if enabled {
-            let activate = activate.clone();
-            semantic = semantic.on_action(Action::Click, move |_, window, cx| activate(window, cx));
-        }
+        #[cfg(any(test, feature = "test-support"))]
+        let a11y_activate = activate.clone();
         let button = button.render_control(window, cx, move |button, _, _| {
             if enabled {
                 button.on_a11y_action(Action::Click, move |_, window, cx| activate(window, cx))
@@ -851,14 +835,24 @@ impl Calendar {
                 button
             }
         });
-        semantic
-            .record(named(h_flex(), selector))
+        let wrapper = named(h_flex(), selector)
             .when(!enabled, |element| {
                 element.capture_any_mouse_down(|_, window, _| window.prevent_default())
             })
             .self_end()
             .flex_none()
-            .child(button)
+            .child(button);
+        #[cfg(any(test, feature = "test-support"))]
+        let wrapper = record_button_click(
+            &rendered,
+            vec![
+                std::any::type_name::<crate::button::ButtonControl>().into(),
+                button_id,
+            ],
+            enabled.then_some(a11y_activate),
+            wrapper,
+        );
+        wrapper
     }
 }
 
@@ -893,7 +887,7 @@ impl Render for Calendar {
             .gap(Space::S4.rems(cx))
             .child(self.arrow(-1, state, cx))
             .child(
-                Semantic::new(state.rendered, HEADING, DIALOG, heading_node)
+                Semantic::new(heading_node)
                     .render(named(div(), state.selector("calendar/heading")))
                     .child(Label::new(heading)),
             )
@@ -902,7 +896,7 @@ impl Render for Calendar {
         row.set_row_index(0);
         let weekdays = state.weekdays();
         let labels = Self::weekday_labels(weekdays, width, window, cx);
-        let heading_row = Semantic::new(state.rendered, HEADER_ROW, GRID, row)
+        let heading_row = Semantic::new(row)
             .render(h_flex().id("date-weekdays"))
             .flex_none()
             .children(weekdays.into_iter().zip(labels).enumerate().map(
@@ -910,7 +904,7 @@ impl Render for Calendar {
                     let mut node = Self::header_node(weekday, cx);
                     node.set_column_index(index);
                     node.set_row_index(0);
-                    Semantic::new(state.rendered, header_id(index), HEADER_ROW, node)
+                    Semantic::new(node)
                         .render(named(
                             h_flex(),
                             state.selector(&format!("calendar/weekday/{index}")),
@@ -925,7 +919,7 @@ impl Render for Calendar {
         let weeks = self.rows(state).enumerate().map(|(row, dates)| {
             let mut node = Node::new(Role::Row);
             node.set_row_index(row + 1);
-            Semantic::new(state.rendered, row_id(row), GRID, node)
+            Semantic::new(node)
                 .render(h_flex().id(("date-week", row)))
                 .flex_none()
                 .children(dates.into_iter().enumerate().map(|(column, date)| {
@@ -936,16 +930,11 @@ impl Render for Calendar {
                         node.set_row_index(row + 1);
                         node.set_column_index(column);
                         node.set_disabled();
-                        Semantic::new(
-                            state.rendered,
-                            blank_id(row * COLUMNS + column),
-                            row_id(row),
-                            node,
-                        )
-                        .render(div().id(("date-grid-blank", column)))
-                        .w(width)
-                        .h(Space::S32.rems(cx))
-                        .into_any_element()
+                        Semantic::new(node)
+                            .render(div().id(("date-grid-blank", column)))
+                            .w(width)
+                            .h(Space::S32.rems(cx))
+                            .into_any_element()
                     }
                 }))
         });
@@ -988,7 +977,7 @@ impl Render for Calendar {
         let compact_footer = apply.is_some() && window.viewport_size().height <= stacked_height;
         let status_text: SharedString = status.label().unwrap_or_default().to_owned().into();
         let empty = state.first_allowed.is_none();
-        let status = Semantic::new(state.rendered, STATUS, DIALOG, status)
+        let status = Semantic::new(status)
             .render(named(div(), state.selector("calendar/status")))
             .child(
                 compact_label(status_text)
@@ -1010,7 +999,7 @@ impl Render for Calendar {
                 .children(apply)
                 .into_any_element()
         };
-        Semantic::new(state.rendered, DIALOG, PICKER, self.dialog_node(cx))
+        Semantic::new(self.dialog_node(cx))
             .render(named(v_flex(), state.selector("calendar")))
             .key_context("YardDateCalendar")
             .on_action(
@@ -1024,7 +1013,7 @@ impl Render for Calendar {
             .min_h_0()
             .child(header.flex_none())
             .child(
-                Semantic::new(state.rendered, GRID, DIALOG, grid)
+                Semantic::new(grid)
                     .render(named(v_flex(), state.selector("calendar/grid")))
                     .min_h_0()
                     .child(heading_row)

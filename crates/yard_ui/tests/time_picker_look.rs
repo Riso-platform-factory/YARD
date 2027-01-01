@@ -169,7 +169,7 @@ fn the_period_is_drawn_as_a_toggle_button_group(cx: &mut TestAppContext) {
         },
     );
 
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let ((_, group), options) = period_choices(&tree).expect("en exposes the AM/PM group");
     assert_eq!(group.role(), Role::RadioGroup);
     assert_eq!(group.orientation(), Some(Orientation::Horizontal));

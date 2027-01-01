@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod support;
 
@@ -6,7 +9,7 @@ use accesskit_consumer::{Tree, common_filter};
 use gpui::{
     IntoElement, TestAppContext,
     accesskit::{Action, Node, NodeId, Role, TreeUpdate},
-    div, point, px,
+    point, px,
 };
 use std::{cell::RefCell, rc::Rc};
 use support::{Fixture, accessible_text};
@@ -25,65 +28,73 @@ fn find_node(update: &TreeUpdate, id: NodeId) -> &Node {
 fn link_free_rich_text_with_id_is_a_label_with_plain_text_and_without_id_has_no_node(
     cx: &mut TestAppContext,
 ) {
-    let mut fixture = Fixture::open(cx, 400., |_, _| div().into_any_element());
-
-    fixture.visual.update(|window, cx| {
-        let without_id = RichText::new().text("Anonymous ").bold("text");
-        assert!(
-            without_id
-                .debug_a11y_snapshot(px(400.), window, cx)
-                .is_none(),
-            "RichText without an id must not emit an accessibility node"
-        );
-        let linked_without_id = RichText::new()
+    let mut anon_app = cx.new_app();
+    let mut anon = Fixture::open(&mut anon_app, 400., |_, _| {
+        RichText::new()
             .text("Anonymous ")
-            .link("link", "https://example.com/anon");
-        assert!(
-            linked_without_id
-                .debug_a11y_snapshot(px(400.), window, cx)
-                .is_none(),
-            "RichText with links but no explicit id must not emit static accessibility nodes"
-        );
+            .bold("text")
+            .into_any_element()
+    });
+    let anon_tree = a11y::draw_tree(&mut anon.visual);
+    assert!(
+        anon_tree
+            .nodes
+            .iter()
+            .all(|(_, node)| !matches!(node.role(), Role::Label | Role::Group | Role::Link)),
+        "RichText without an id must not emit an accessibility node: {anon_tree:#?}"
+    );
 
-        let labelled = RichText::new()
+    let mut anon_linked_app = cx.new_app();
+    let mut anon_linked = Fixture::open(&mut anon_linked_app, 400., |_, _| {
+        RichText::new()
+            .text("Anonymous ")
+            .link("link", "https://example.com/anon")
+            .into_any_element()
+    });
+    let anon_linked_tree = a11y::draw_tree(&mut anon_linked.visual);
+    assert!(
+        anon_linked_tree
+            .nodes
+            .iter()
+            .all(|(_, node)| !matches!(node.role(), Role::Label | Role::Group | Role::Link)),
+        "RichText with links but no explicit id must not emit static accessibility nodes: {anon_linked_tree:#?}"
+    );
+
+    let mut fixture = Fixture::open(cx, 400., |_, _| {
+        RichText::new()
             .id("status-note")
             .text("Run ")
             .code("cargo test")
-            .text("\r\nand check results.");
-        let update = labelled
-            .debug_a11y_snapshot(px(400.), window, cx)
-            .expect("RichText with id produces a TreeUpdate");
-
-        let root_id = update.tree.as_ref().expect("tree root").root;
-        let root = find_node(&update, root_id);
-        assert_eq!(root.role(), Role::Label);
-        assert_eq!(root.value(), Some("Run cargo test\nand check results."));
-        assert!(
-            update
-                .nodes
-                .iter()
-                .all(|(_, node)| node.role() != Role::Link),
-            "link-free RichText must emit no Link nodes"
-        );
-
-        let tree = Tree::new(update, true);
-        let consumer_root = tree.state().root();
-        assert_eq!(consumer_root.role(), Role::Label);
-        assert_eq!(
-            consumer_root.value().as_deref(),
-            Some("Run cargo test\nand check results.")
-        );
+            .text("\r\nand check results.")
+            .into_any_element()
     });
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    let (root_id, root) = a11y::find_by_role(&drawn, Role::Label);
+    assert_eq!(root.role(), Role::Label);
+    assert_eq!(root.value(), Some("Run cargo test\nand check results."));
+    assert!(
+        drawn
+            .nodes
+            .iter()
+            .all(|(_, node)| node.role() != Role::Link),
+        "link-free RichText must emit no Link nodes"
+    );
+
+    let tree = Tree::new(a11y::subtree(&drawn, root_id), true);
+    let consumer_root = tree.state().root();
+    assert_eq!(consumer_root.role(), Role::Label);
+    assert_eq!(
+        consumer_root.value().as_deref(),
+        Some("Run cargo test\nand check results.")
+    );
 }
 
 #[gpui::test]
 fn rich_text_with_links_is_a_group_with_link_children_carrying_name_url_and_actions(
     cx: &mut TestAppContext,
 ) {
-    let mut fixture = Fixture::open(cx, 480., |_, _| div().into_any_element());
-
-    fixture.visual.update(|window, cx| {
-        let rich = RichText::new()
+    let mut fixture = Fixture::open(cx, 480., |_, _| {
+        RichText::new()
             .id("release-links")
             .text("Read the ")
             .span(
@@ -93,107 +104,105 @@ fn rich_text_with_links_is_a_group_with_link_children_carrying_name_url_and_acti
             )
             .text(" or email ")
             .link("support", "mailto:support@example.com")
-            .text(".");
-
-        let update = rich
-            .debug_a11y_snapshot(px(480.), window, cx)
-            .expect("RichText with id and links produces a TreeUpdate");
-
-        let root_id = update.tree.as_ref().expect("tree root").root;
-        let root = find_node(&update, root_id);
-        assert_eq!(root.role(), Role::Group);
-
-        // The group holds the plain text in its children, in source order: a
-        // `Label` for each piece of text around the links, and the links. It
-        // has no name and no value of its own, which would repeat their words.
-        let expected_text = "Read the upgrade guide or email support.";
-        assert_eq!(
-            root.label(),
-            None,
-            "the group must not be named with words its children hold"
-        );
-        assert_eq!(
-            root.value(),
-            None,
-            "the group must not hold as its value the words its children hold"
-        );
-        let pieces: Vec<(Role, &str)> = root
-            .children()
-            .iter()
-            .map(|id| {
-                let child = find_node(&update, *id);
-                let text = match child.role() {
-                    Role::Label => child.value(),
-                    _ => child.label(),
-                };
-                (child.role(), text.unwrap_or_default())
-            })
-            .collect();
-        assert_eq!(
-            pieces,
-            vec![
-                (Role::Label, "Read the "),
-                (Role::Link, "upgrade guide"),
-                (Role::Label, " or email "),
-                (Role::Link, "support"),
-                (Role::Label, "."),
-            ],
-            "the group's children must hold its text in source order: {update:#?}"
-        );
-        assert_eq!(accessible_text(&update), expected_text);
-
-        let link_nodes: Vec<&Node> = root
-            .children()
-            .iter()
-            .map(|id| find_node(&update, *id))
-            .filter(|node| node.role() == Role::Link)
-            .collect();
-        assert_eq!(link_nodes.len(), 2);
-
-        let expected_links = [
-            ("upgrade guide", "https://example.com/guide"),
-            ("support", "mailto:support@example.com"),
-        ];
-        for (node, (name, url)) in link_nodes.iter().zip(expected_links) {
-            assert_eq!(node.label(), Some(name));
-            assert_eq!(node.url(), Some(url));
-            assert!(
-                node.supports_action(Action::Click),
-                "Link `{name}` must support Action::Click"
-            );
-            assert!(
-                node.supports_action(Action::Focus),
-                "Link `{name}` must support Action::Focus"
-            );
-        }
-
-        // Verify AccessKit's consumer filter keeps every Link child visible and actionable.
-        let tree = Tree::new(update, true);
-        let consumer_root = tree.state().root();
-        assert_eq!(consumer_root.role(), Role::Group);
-        let consumer_links: Vec<_> = consumer_root
-            .filtered_children(&common_filter)
-            .filter(|node| node.role() == Role::Link)
-            .collect();
-        assert_eq!(consumer_links.len(), 2);
-        for (node, (name, url)) in consumer_links.iter().zip(expected_links) {
-            assert_eq!(node.label().as_deref(), Some(name));
-            assert_eq!(node.url(), Some(url));
-            assert!(node.is_clickable(&common_filter));
-            assert!(node.supports_action(Action::Click, &common_filter));
-            assert!(node.supports_action(Action::Focus, &common_filter));
-        }
+            .text(".")
+            .into_any_element()
     });
+
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    let (root_id, _) = a11y::find_by_role(&drawn, Role::Group);
+    let update = a11y::subtree(&drawn, root_id);
+    let root_id = update.tree.as_ref().expect("tree root").root;
+    let root = find_node(&update, root_id);
+    assert_eq!(root.role(), Role::Group);
+
+    // The group holds the plain text in its children, in source order: a
+    // `Label` for each piece of text around the links, and the links. It
+    // has no name and no value of its own, which would repeat their words.
+    let expected_text = "Read the upgrade guide or email support.";
+    assert_eq!(
+        root.label(),
+        None,
+        "the group must not be named with words its children hold"
+    );
+    assert_eq!(
+        root.value(),
+        None,
+        "the group must not hold as its value the words its children hold"
+    );
+    let pieces: Vec<(Role, &str)> = root
+        .children()
+        .iter()
+        .map(|id| {
+            let child = find_node(&update, *id);
+            let text = match child.role() {
+                Role::Label => child.value(),
+                _ => child.label(),
+            };
+            (child.role(), text.unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(
+        pieces,
+        vec![
+            (Role::Label, "Read the "),
+            (Role::Link, "upgrade guide"),
+            (Role::Label, " or email "),
+            (Role::Link, "support"),
+            (Role::Label, "."),
+        ],
+        "the group's children must hold its text in source order: {update:#?}"
+    );
+    assert_eq!(accessible_text(&update), expected_text);
+
+    let link_nodes: Vec<&Node> = root
+        .children()
+        .iter()
+        .map(|id| find_node(&update, *id))
+        .filter(|node| node.role() == Role::Link)
+        .collect();
+    assert_eq!(link_nodes.len(), 2);
+
+    let expected_links = [
+        ("upgrade guide", "https://example.com/guide"),
+        ("support", "mailto:support@example.com"),
+    ];
+    for (node, (name, url)) in link_nodes.iter().zip(expected_links) {
+        assert_eq!(node.label(), Some(name));
+        assert_eq!(node.url(), Some(url));
+        assert!(
+            node.supports_action(Action::Click),
+            "Link `{name}` must support Action::Click"
+        );
+        assert!(
+            node.supports_action(Action::Focus),
+            "Link `{name}` must support Action::Focus"
+        );
+    }
+
+    // Verify AccessKit's consumer filter keeps every Link child visible and actionable.
+    let tree = Tree::new(update, true);
+    let consumer_root = tree.state().root();
+    assert_eq!(consumer_root.role(), Role::Group);
+    let consumer_links: Vec<_> = consumer_root
+        .filtered_children(&common_filter)
+        .filter(|node| node.role() == Role::Link)
+        .collect();
+    assert_eq!(consumer_links.len(), 2);
+    for (node, (name, url)) in consumer_links.iter().zip(expected_links) {
+        assert_eq!(node.label().as_deref(), Some(name));
+        assert_eq!(node.url(), Some(url));
+        assert!(node.is_clickable(&common_filter));
+        assert!(node.supports_action(Action::Click, &common_filter));
+        assert!(node.supports_action(Action::Focus, &common_filter));
+    }
 }
 
 #[gpui::test]
 fn truncated_rich_text_accessibility_clips_cut_link_label_and_drops_links_past_cut(
     cx: &mut TestAppContext,
 ) {
-    let mut fixture = Fixture::open(cx, 480., |_, _| div().into_any_element());
-
-    fixture.visual.update(|window, cx| {
-        let rich = RichText::new()
+    let make = || {
+        RichText::new()
             .id("clipped-a11y")
             .text("See ")
             .link(
@@ -202,35 +211,38 @@ fn truncated_rich_text_accessibility_clips_cut_link_label_and_drops_links_past_c
             )
             .text(" and ")
             .link("second", "https://example.com/second")
-            .truncate();
+            .truncate()
+    };
+    let mut fixture = Fixture::open(cx, 130., move |_, _| make().into_any_element());
 
-        let layout = rich.layout(px(130.), window, cx);
-        assert!(layout.truncated);
-        assert_eq!(layout.links.len(), 1);
+    let layout = fixture
+        .visual
+        .update(|window, cx| make().layout(px(130.), window, cx));
+    assert!(layout.truncated);
+    assert_eq!(layout.links.len(), 1);
 
-        let update = rich
-            .debug_a11y_snapshot(px(130.), window, cx)
-            .expect("truncated RichText with id produces a TreeUpdate");
-        let root_id = update.tree.as_ref().expect("tree root").root;
-        let root = find_node(&update, root_id);
-        assert_eq!(root.role(), Role::Group);
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    let (root_id, _) = a11y::find_by_role(&drawn, Role::Group);
+    let update = a11y::subtree(&drawn, root_id);
+    let root_id = update.tree.as_ref().expect("tree root").root;
+    let root = find_node(&update, root_id);
+    assert_eq!(root.role(), Role::Group);
 
-        let link_nodes: Vec<&Node> = root
-            .children()
-            .iter()
-            .map(|id| find_node(&update, *id))
-            .filter(|node| node.role() == Role::Link)
-            .collect();
-        assert_eq!(
-            link_nodes.len(),
-            1,
-            "second link past the cut must be absent from the accessibility tree"
-        );
-        assert_eq!(link_nodes[0].label(), Some(layout.links[0].label.as_ref()));
-        assert_eq!(link_nodes[0].url(), Some("https://example.com/first"));
-        assert!(link_nodes[0].supports_action(Action::Click));
-        assert!(link_nodes[0].supports_action(Action::Focus));
-    });
+    let link_nodes: Vec<&Node> = root
+        .children()
+        .iter()
+        .map(|id| find_node(&update, *id))
+        .filter(|node| node.role() == Role::Link)
+        .collect();
+    assert_eq!(
+        link_nodes.len(),
+        1,
+        "second link past the cut must be absent from the accessibility tree"
+    );
+    assert_eq!(link_nodes[0].label(), Some(layout.links[0].label.as_ref()));
+    assert_eq!(link_nodes[0].url(), Some("https://example.com/first"));
+    assert!(link_nodes[0].supports_action(Action::Click));
+    assert!(link_nodes[0].supports_action(Action::Focus));
 }
 
 #[gpui::test]
@@ -257,9 +269,8 @@ fn clipped_multiline_rich_text_drops_hidden_line_link_from_hitboxes_tab_order_an
         second_bounds.top() >= first_bounds.bottom() - px(0.5),
         "second link {second_bounds:?} must sit on a line below first link {first_bounds:?}"
     );
-    let second_node_id = fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("clipped-multiline", window, cx)
-            .expect("unclipped RichText with id exposes a rendered accessibility tree");
+    let second_node_id = {
+        let tree = a11y::draw_tree(&mut fixture.visual);
         let links: Vec<(NodeId, &Node)> = tree
             .nodes
             .iter()
@@ -272,7 +283,7 @@ fn clipped_multiline_rich_text_drops_hidden_line_link_from_hitboxes_tab_order_an
             .find(|(_, node)| node.label() == Some("Second line"))
             .expect("second link node exists before clipping")
             .0
-    });
+    };
 
     // Shrink the container to one visible line.
     let one_line = first_bounds.size.height;
@@ -324,26 +335,25 @@ fn clipped_multiline_rich_text_drops_hidden_line_link_from_hitboxes_tab_order_an
     );
 
     // 3. Hidden line 2's link has no AccessKit node and cannot be activated.
+    let tree = a11y::draw_tree(&mut fixture.visual);
+    let links: Vec<(NodeId, &Node)> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Link)
+        .map(|(id, node)| (*id, node))
+        .collect();
+    assert_eq!(
+        links.len(),
+        1,
+        "hidden line's link must have no AccessKit node: {tree:#?}"
+    );
+    assert_eq!(links[0].1.label(), Some("First line"));
+    assert_eq!(links[0].1.url(), Some("https://example.com/line1"));
+    assert!(
+        tree.nodes.iter().all(|(id, _)| *id != second_node_id),
+        "clipped link's previous NodeId must not remain in the rendered tree"
+    );
     fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("clipped-multiline", window, cx)
-            .expect("clipped RichText with id still exposes its visible accessibility tree");
-        let links: Vec<(NodeId, &Node)> = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == Role::Link)
-            .map(|(id, node)| (*id, node))
-            .collect();
-        assert_eq!(
-            links.len(),
-            1,
-            "hidden line's link must have no AccessKit node: {tree:#?}"
-        );
-        assert_eq!(links[0].1.label(), Some("First line"));
-        assert_eq!(links[0].1.url(), Some("https://example.com/line1"));
-        assert!(
-            tree.nodes.iter().all(|(id, _)| *id != second_node_id),
-            "clipped link's previous NodeId must not remain in the rendered tree"
-        );
         assert!(
             !RichText::dispatch_a11y_action(
                 "clipped-multiline",
@@ -376,10 +386,9 @@ fn accesskit_click_activates_rendered_links_and_cannot_activate_truncated_link(
             .into_any_element()
     });
 
-    // At 720 px, both links are visible in the rendered accessibility tree and respond to Action::Click.
-    let (one_id, two_id) = fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("a11y-click", window, cx)
-            .expect("rendered RichText with id exposes an accessibility tree");
+    // At 720 px, both links are visible in the drawn accessibility tree and respond to Action::Click.
+    let (one_id, two_id) = {
+        let tree = a11y::draw_tree(&mut fixture.visual);
         let links: Vec<(NodeId, &Node)> = tree
             .nodes
             .iter()
@@ -397,17 +406,19 @@ fn accesskit_click_activates_rendered_links_and_cannot_activate_truncated_link(
             .expect("link Two node");
         assert!(one_node.supports_action(Action::Click));
         assert!(two_node.supports_action(Action::Click));
-
+        (*one_id, *two_id)
+    };
+    fixture.visual.update(|window, cx| {
         assert!(RichText::dispatch_a11y_action(
             "a11y-click",
-            *two_id,
+            two_id,
             Action::Click,
             window,
             cx,
         ));
         assert!(RichText::dispatch_a11y_action(
             "a11y-click",
-            *one_id,
+            one_id,
             Action::Click,
             window,
             cx,
@@ -419,7 +430,6 @@ fn accesskit_click_activates_rendered_links_and_cannot_activate_truncated_link(
             window,
             cx,
         ));
-        (*one_id, *two_id)
     });
     assert_eq!(
         &*opened.borrow(),
@@ -428,23 +438,21 @@ fn accesskit_click_activates_rendered_links_and_cannot_activate_truncated_link(
 
     // Narrow the container so `.truncate()` removes link "Two".
     fixture.set_width(px(140.));
+    let tree = a11y::draw_tree(&mut fixture.visual);
+    let links: Vec<(NodeId, &Node)> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Link)
+        .map(|(id, node)| (*id, node))
+        .collect();
+    assert_eq!(
+        links.len(),
+        1,
+        "link removed by truncation must be absent from the drawn accessibility tree"
+    );
+    assert_eq!(links[0].1.label(), Some("One"));
+    assert_eq!(links[0].1.url(), Some("https://example.com/one"));
     fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("a11y-click", window, cx)
-            .expect("truncated RichText with id still exposes its rendered accessibility tree");
-        let links: Vec<(NodeId, &Node)> = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == Role::Link)
-            .map(|(id, node)| (*id, node))
-            .collect();
-        assert_eq!(
-            links.len(),
-            1,
-            "link removed by truncation must be absent from the rendered accessibility tree"
-        );
-        assert_eq!(links[0].1.label(), Some("One"));
-        assert_eq!(links[0].1.url(), Some("https://example.com/one"));
-
         assert!(
             !RichText::dispatch_a11y_action("a11y-click", two_id, Action::Click, window, cx),
             "link removed by truncation must not be activatable via AccessKit Action::Click"
@@ -488,9 +496,8 @@ fn height_clipped_to_one_row_plus_one_pixel_excludes_partial_second_row_link(
         second_bounds.top() >= first_bounds.bottom() - px(0.5),
         "second link {second_bounds:?} must sit below first link {first_bounds:?}"
     );
-    let second_node_id = fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("partial-row-links", window, cx)
-            .expect("unclipped RichText with id exposes a rendered accessibility tree");
+    let second_node_id = {
+        let tree = a11y::draw_tree(&mut fixture.visual);
         let links: Vec<(NodeId, &Node)> = tree
             .nodes
             .iter()
@@ -503,7 +510,7 @@ fn height_clipped_to_one_row_plus_one_pixel_excludes_partial_second_row_link(
             .find(|(_, node)| node.label() == Some("Second row"))
             .expect("second link node exists before clipping")
             .0
-    });
+    };
 
     // Constrain height to one full row plus one pixel: row 2 peeks in by 1 px, so it is not whole.
     let one_row_plus_one = first_bounds.size.height + px(1.);
@@ -558,34 +565,35 @@ fn height_clipped_to_one_row_plus_one_pixel_excludes_partial_second_row_link(
     );
 
     // 3. Partial row 2 has no accessible text, no AccessKit Link node, and cannot be activated.
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    let (group_id, _) = a11y::find_by_role(&drawn, Role::Group);
+    let tree = a11y::subtree(&drawn, group_id);
+    let root_id = tree.tree.as_ref().expect("tree root").root;
+    let root = find_node(&tree, root_id);
+    assert_eq!(root.role(), Role::Group);
+    assert_eq!(
+        accessible_text(&tree),
+        "First row",
+        "partial second row must be excluded from accessible text"
+    );
+    let links: Vec<(NodeId, &Node)> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Link)
+        .map(|(id, node)| (*id, node))
+        .collect();
+    assert_eq!(
+        links.len(),
+        1,
+        "second row cut to 1 px must have no AccessKit Link node: {tree:#?}"
+    );
+    assert_eq!(links[0].1.label(), Some("First row"));
+    assert_eq!(links[0].1.url(), Some("https://example.com/row1"));
+    assert!(
+        tree.nodes.iter().all(|(id, _)| *id != second_node_id),
+        "partial second row's previous NodeId must not remain in the rendered tree"
+    );
     fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("partial-row-links", window, cx)
-            .expect("clipped RichText with id still exposes its rendered accessibility tree");
-        let root_id = tree.tree.as_ref().expect("tree root").root;
-        let root = find_node(&tree, root_id);
-        assert_eq!(root.role(), Role::Group);
-        assert_eq!(
-            accessible_text(&tree),
-            "First row",
-            "partial second row must be excluded from accessible text"
-        );
-        let links: Vec<(NodeId, &Node)> = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == Role::Link)
-            .map(|(id, node)| (*id, node))
-            .collect();
-        assert_eq!(
-            links.len(),
-            1,
-            "second row cut to 1 px must have no AccessKit Link node: {tree:#?}"
-        );
-        assert_eq!(links[0].1.label(), Some("First row"));
-        assert_eq!(links[0].1.url(), Some("https://example.com/row1"));
-        assert!(
-            tree.nodes.iter().all(|(id, _)| *id != second_node_id),
-            "partial second row's previous NodeId must not remain in the rendered tree"
-        );
         assert!(
             !RichText::dispatch_a11y_action(
                 "partial-row-links",
@@ -669,9 +677,8 @@ fn wrapped_link_in_one_row_plus_one_pixel_container_exposes_only_row_one_text_as
         frag_1.top() >= frag_0.bottom() - px(0.5),
         "second fragment {frag_1:?} must sit on row 2 below first fragment {frag_0:?}"
     );
-    fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("wrapped-row-clip", window, cx)
-            .expect("unclipped wrapped RichText with id exposes an accessibility tree");
+    {
+        let tree = a11y::draw_tree(&mut fixture.visual);
         let links: Vec<&Node> = tree
             .nodes
             .iter()
@@ -680,7 +687,7 @@ fn wrapped_link_in_one_row_plus_one_pixel_container_exposes_only_row_one_text_as
             .collect();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].label(), Some("firsthalf-secondhalf"));
-    });
+    }
 
     // Constrain height to one full row plus one pixel.
     let one_row_plus_one = frag_0.size.height + px(1.);
@@ -733,35 +740,37 @@ fn wrapped_link_in_one_row_plus_one_pixel_container_exposes_only_row_one_text_as
     );
 
     // The wrapped link exposes only its row-1 text as its accessible name (and the group holds row 1 only).
+    let drawn = a11y::draw_tree(&mut fixture.visual);
+    let (group_id, _) = a11y::find_by_role(&drawn, Role::Group);
+    let tree = a11y::subtree(&drawn, group_id);
+    let root_id = tree.tree.as_ref().expect("tree root").root;
+    let root = find_node(&tree, root_id);
+    assert_eq!(root.role(), Role::Group);
+    assert_eq!(
+        accessible_text(&tree),
+        "See firsthalf-",
+        "the accessible text must contain only whole row 1"
+    );
+    let links: Vec<(NodeId, &Node)> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Link)
+        .map(|(id, node)| (*id, node))
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].1.label(),
+        Some("firsthalf-"),
+        "wrapped link clipped to row 1 + 1 px must expose only its row-1 text as its accessible name"
+    );
+    assert_eq!(links[0].1.url(), Some("https://example.com/wrapped"));
+    assert!(links[0].1.supports_action(Action::Click));
+    assert!(links[0].1.supports_action(Action::Focus));
+    let link_id = links[0].0;
     fixture.visual.update(|window, cx| {
-        let tree = RichText::rendered_a11y_tree("wrapped-row-clip", window, cx)
-            .expect("clipped wrapped RichText with id still exposes its rendered accessibility tree");
-        let root_id = tree.tree.as_ref().expect("tree root").root;
-        let root = find_node(&tree, root_id);
-        assert_eq!(root.role(), Role::Group);
-        assert_eq!(
-            accessible_text(&tree),
-            "See firsthalf-",
-            "the accessible text must contain only whole row 1"
-        );
-        let links: Vec<(NodeId, &Node)> = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == Role::Link)
-            .map(|(id, node)| (*id, node))
-            .collect();
-        assert_eq!(links.len(), 1);
-        assert_eq!(
-            links[0].1.label(),
-            Some("firsthalf-"),
-            "wrapped link clipped to row 1 + 1 px must expose only its row-1 text as its accessible name"
-        );
-        assert_eq!(links[0].1.url(), Some("https://example.com/wrapped"));
-        assert!(links[0].1.supports_action(Action::Click));
-        assert!(links[0].1.supports_action(Action::Focus));
         assert!(RichText::dispatch_a11y_action(
             "wrapped-row-clip",
-            links[0].0,
+            link_id,
             Action::Click,
             window,
             cx,

@@ -1,108 +1,54 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::{DatePicker, State};
-use chrono::{Datelike, NaiveDate};
 use gpui::{
-    App, Div, FocusHandle, Stateful, StatefulInteractiveElement, Window,
-    accesskit::{Action, ActionData, Node, NodeId},
+    App, Div, IntoElement, Stateful, StatefulInteractiveElement, Window,
+    accesskit::{Action, ActionData, Node},
 };
 #[cfg(any(test, feature = "test-support"))]
 use gpui::{
-    Context, ElementId, Entity, Global, ParentElement, Styled, Subscription, WeakEntity, WindowId,
-    accesskit::{Rect, TreeId, TreeInfo, TreeUpdate},
+    Bounds, Context, Element, ElementId, Entity, Global, GlobalElementId, InspectorElementId,
+    LayoutId, ParentElement, Pixels, Styled, Subscription, WeakEntity, WindowId,
+    accesskit::{NodeId, Role},
     canvas,
 };
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
 use std::{cell::RefCell, rc::Rc};
 
-pub(super) const PICKER: NodeId = NodeId(1);
-pub(super) const TRIGGER: NodeId = NodeId(2);
-pub(super) const CLEAR: NodeId = NodeId(3);
-pub(super) const DIALOG: NodeId = NodeId(4);
-pub(super) const GRID: NodeId = NodeId(5);
-pub(super) const PREV: NodeId = NodeId(6);
-pub(super) const NEXT: NodeId = NodeId(7);
-pub(super) const STATUS: NodeId = NodeId(8);
-pub(super) const HEADER_ROW: NodeId = NodeId(9);
-pub(super) const HEADING: NodeId = NodeId(10);
-pub(super) const EDIT_STATUS: NodeId = NodeId(11);
-pub(super) const APPLY: NodeId = NodeId(12);
-
-pub(super) fn segment_id(index: usize) -> NodeId {
-    NodeId(20 + index as u64)
-}
-pub(super) fn header_id(index: usize) -> NodeId {
-    NodeId(30 + index as u64)
-}
-pub(super) fn row_id(index: usize) -> NodeId {
-    NodeId(40 + index as u64)
-}
-pub(super) fn blank_id(index: usize) -> NodeId {
-    NodeId(50 + index as u64)
-}
-pub(super) fn day_id(date: NaiveDate) -> NodeId {
-    NodeId(100 + date.num_days_from_ce() as u64)
-}
-
-type Handler = Rc<dyn Fn(Option<&ActionData>, &mut Window, &mut App)>;
+pub(super) type Handler = Rc<dyn Fn(Option<&ActionData>, &mut Window, &mut App)>;
 
 #[derive(Default)]
 pub(super) struct Rendered {
     #[cfg(any(test, feature = "test-support"))]
-    nodes: Vec<RenderedNode>,
-}
-
-struct RenderedNode {
-    #[cfg(any(test, feature = "test-support"))]
-    id: NodeId,
-    #[cfg(any(test, feature = "test-support"))]
-    parent: NodeId,
-    node: Node,
-    #[cfg(any(test, feature = "test-support"))]
-    focus: Option<FocusHandle>,
-    handlers: Vec<(Action, Handler)>,
+    actions: HashMap<NodeId, Vec<(Action, Handler)>>,
 }
 
 pub(super) struct Semantic {
     #[cfg(any(test, feature = "test-support"))]
-    rendered: Rc<RefCell<Rendered>>,
-    entry: RenderedNode,
+    rendered: Option<Rc<RefCell<Rendered>>>,
+    node: Node,
+    handlers: Vec<(Action, Handler)>,
 }
 
 impl Semantic {
-    pub(super) fn new(
-        rendered: &Rc<RefCell<Rendered>>,
-        id: NodeId,
-        parent: NodeId,
-        node: Node,
-    ) -> Self {
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = (rendered, id, parent);
+    pub(super) fn new(node: Node) -> Self {
         Self {
             #[cfg(any(test, feature = "test-support"))]
-            rendered: rendered.clone(),
-            entry: RenderedNode {
-                #[cfg(any(test, feature = "test-support"))]
-                id,
-                #[cfg(any(test, feature = "test-support"))]
-                parent,
-                node,
-                #[cfg(any(test, feature = "test-support"))]
-                focus: None,
-                handlers: Vec::new(),
-            },
+            rendered: None,
+            node,
+            handlers: Vec::new(),
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn focus(mut self, focus: &FocusHandle) -> Self {
-        self.entry.focus = Some(focus.clone());
-        self
-    }
-
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(super) fn focus(self, _: &FocusHandle) -> Self {
-        self
+    pub(super) fn root(rendered: &Rc<RefCell<Rendered>>, node: Node) -> Self {
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = rendered;
+        Self {
+            #[cfg(any(test, feature = "test-support"))]
+            rendered: Some(rendered.clone()),
+            node,
+            handlers: Vec::new(),
+        }
     }
 
     pub(super) fn on_action(
@@ -110,13 +56,18 @@ impl Semantic {
         action: Action,
         handler: impl Fn(Option<&ActionData>, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.entry.node.add_action(action);
-        self.entry.handlers.push((action, Rc::new(handler)));
+        self.node.add_action(action);
+        self.handlers.push((action, Rc::new(handler)));
         self
     }
 
     pub(super) fn render(self, element: Stateful<Div>) -> Stateful<Div> {
-        let mut node = self.entry.node.clone();
+        let (element, _) = self.attach(element);
+        element
+    }
+
+    pub(super) fn attach(self, element: Stateful<Div>) -> (Stateful<Div>, Vec<(Action, Handler)>) {
+        let mut node = self.node;
         let mut element = element
             .role(node.role())
             .a11y_synthetic_children(move |builder| {
@@ -130,43 +81,26 @@ impl Semantic {
                 }
                 *native = node;
             });
-        for (action, handler) in &self.entry.handlers {
+        for (action, handler) in &self.handlers {
             let handler = handler.clone();
             element =
                 element.on_a11y_action(*action, move |data, window, cx| handler(data, window, cx));
         }
-        self.record(element)
+        #[cfg(any(test, feature = "test-support"))]
+        let element = match self.rendered {
+            Some(rendered) => Self::record(rendered, element),
+            None => element,
+        };
+        (element, self.handlers)
     }
 
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(super) fn record(self, element: Stateful<Div>) -> Stateful<Div> {
-        element
-    }
-
-    // These bounds and actions come from the mounted element even when the test
-    // platform cannot activate the native accessibility adapter.
+    // Clears stale drawn-node action handlers whenever the picker root prepaints.
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn record(self, element: Stateful<Div>) -> Stateful<Div> {
+    fn record(rendered: Rc<RefCell<Rendered>>, element: Stateful<Div>) -> Stateful<Div> {
         element.relative().child(
             canvas(
-                move |bounds, _, _| {
-                    let mut entry = self.entry;
-                    entry.node.set_bounds(Rect {
-                        x0: f64::from(bounds.left().as_f32()),
-                        y0: f64::from(bounds.top().as_f32()),
-                        x1: f64::from(bounds.right().as_f32()),
-                        y1: f64::from(bounds.bottom().as_f32()),
-                    });
-                    let mut rendered = self.rendered.borrow_mut();
-                    if entry.id == PICKER {
-                        rendered.nodes.clear();
-                    }
-                    if let Some(previous) = rendered.nodes.iter_mut().find(|old| old.id == entry.id)
-                    {
-                        *previous = entry;
-                    } else {
-                        rendered.nodes.push(entry);
-                    }
+                move |_, _, _| {
+                    rendered.borrow_mut().clear();
                 },
                 |_, (), _, _| {},
             )
@@ -177,19 +111,149 @@ impl Semantic {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl DatePicker {
-    /// Returns the picker accessibility elements mounted by the last frame.
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(
-        id: impl Into<ElementId>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<TreeUpdate> {
-        let rendered = rendered(id.into(), window, cx)?;
-        let snapshot = rendered.borrow().snapshot(window);
-        Some(snapshot)
+pub(super) fn track_actions(
+    rendered: &Rc<RefCell<Rendered>>,
+    handlers: Vec<(Action, Handler)>,
+    element: Stateful<Div>,
+) -> impl IntoElement + use<> {
+    RecordedElement {
+        element,
+        rendered: rendered.clone(),
+        handlers,
+    }
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+pub(super) fn track_actions(
+    _: &Rc<RefCell<Rendered>>,
+    _: Vec<(Action, Handler)>,
+    element: Stateful<Div>,
+) -> impl IntoElement + use<> {
+    element
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn resolve_node_id(path: &[ElementId], window: &mut Window) -> NodeId {
+    match path {
+        [] => unreachable!("button path is non-empty"),
+        [last] => window.with_global_id(last.clone(), |id, _| {
+            crate::a11y_producer::node_id(Some(id))
+        }),
+        [first, rest @ ..] => window.with_id(first.clone(), |window| resolve_node_id(rest, window)),
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn record_button_click(
+    rendered: &Rc<RefCell<Rendered>>,
+    path: Vec<ElementId>,
+    handler: Option<impl Fn(&mut Window, &mut App) + 'static>,
+    wrapper: Stateful<Div>,
+) -> Stateful<Div> {
+    let rendered = rendered.clone();
+    let handler = handler.map(|handler| {
+        Rc::new(
+            move |_: Option<&ActionData>, window: &mut Window, cx: &mut App| handler(window, cx),
+        ) as Handler
+    });
+    wrapper.relative().child(
+        canvas(
+            move |_, window, _| {
+                let id = resolve_node_id(&path, window);
+                rendered.borrow_mut().set_actions(
+                    id,
+                    handler.into_iter().map(|h| (Action::Click, h)).collect(),
+                );
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct RecordedElement<E> {
+    element: E,
+    rendered: Rc<RefCell<Rendered>>,
+    handlers: Vec<(Action, Handler)>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<E: Element> Element for RecordedElement<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.element.id()
     }
 
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.element.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.element.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        if let Some(id) = id {
+            self.rendered.borrow_mut().set_actions(
+                crate::a11y_producer::node_id(Some(id)),
+                self.handlers.clone(),
+            );
+        }
+        self.element
+            .prepaint(id, inspector_id, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.element.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut Node) {
+        self.element.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.element.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl DatePicker {
     /// Uses the same callback registered on the element for accessibility.
     #[doc(hidden)]
     pub fn dispatch_a11y_action(
@@ -209,36 +273,15 @@ impl DatePicker {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Rendered {
-    pub(super) fn snapshot(&self, window: &Window) -> TreeUpdate {
-        let mut nodes: Vec<_> = self
-            .nodes
-            .iter()
-            .map(|entry| (entry.id, entry.node.clone()))
-            .collect();
-        let focus = self
-            .nodes
-            .iter()
-            .find(|entry| {
-                entry
-                    .focus
-                    .as_ref()
-                    .is_some_and(|focus| focus.is_focused(window))
-            })
-            .map_or(PICKER, |entry| entry.id);
-        for (id, node) in &mut nodes {
-            node.set_children(
-                self.nodes
-                    .iter()
-                    .filter(|entry| entry.id != *id && entry.parent == *id)
-                    .map(|entry| entry.id)
-                    .collect::<Vec<_>>(),
-            );
-        }
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(PICKER)),
-            tree_id: TreeId::ROOT,
-            focus,
+    pub(super) fn clear(&mut self) {
+        self.actions.clear();
+    }
+
+    pub(super) fn set_actions(&mut self, id: NodeId, handlers: Vec<(Action, Handler)>) {
+        if handlers.is_empty() {
+            self.actions.remove(&id);
+        } else {
+            self.actions.insert(id, handlers);
         }
     }
 
@@ -252,10 +295,9 @@ impl Rendered {
     ) -> bool {
         let handler = rendered
             .borrow()
-            .nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| entry.handlers.iter().find(|(kind, _)| *kind == action))
+            .actions
+            .get(&node)
+            .and_then(|handlers| handlers.iter().find(|(kind, _)| *kind == action))
             .map(|(_, handler)| handler.clone());
         if let Some(handler) = handler {
             handler(data.as_ref(), window, cx);

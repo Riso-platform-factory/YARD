@@ -545,8 +545,10 @@ fn default_drop_chooser_distinguishes_portal_unavailable_from_failed_and_logs_wi
                 let status = |cx: &mut gpui::AsyncApp| {
                     cx.update(|cx| {
                         any_window
-                            .update(cx, |_, window, cx| {
-                                let update = target.read(cx).debug_a11y_snapshot(window, cx);
+                            .update(cx, |_, window, _| {
+                                let update = window
+                                    .last_a11y_tree_update()
+                                    .expect("AccessKit tree update");
                                 let (_, node) = update
                                     .nodes
                                     .iter()

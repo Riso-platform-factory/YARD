@@ -1,3 +1,4 @@
+use support::a11y;
 #[path = "support/component_drag.rs"]
 mod support;
 
@@ -55,27 +56,21 @@ fn hover_tokens_at(fixture: &mut Fixture, target: Point<Pixels>) -> (bool, bool)
 }
 
 fn polite_status(fixture: &mut Fixture) -> String {
-    let snapshot = fixture
-        .visual
-        .update(|window, cx| fixture.target.read(cx).debug_a11y_snapshot(window, cx));
-    assert!(
-        snapshot
-            .nodes
-            .iter()
-            .any(|(_, node)| { node.role() == Role::Group && node.label() == Some(TARGET_LABEL) })
-    );
-    polite_status_node(snapshot).1
+    let snapshot = a11y::draw_tree(&mut fixture.visual);
+    polite_status_in(&snapshot, TARGET_LABEL).1
 }
 
-fn polite_status_node(snapshot: TreeUpdate) -> (NodeId, String) {
-    let (id, status) = snapshot
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::Status)
-        .expect("target status");
+fn polite_status_in(snapshot: &TreeUpdate, group_label: &str) -> (NodeId, String) {
+    let (group_id, _) = a11y::find_in(snapshot, a11y::root_id(snapshot), Role::Group, group_label);
+    let (id, status) = a11y::descendants(snapshot, group_id)
+        .into_iter()
+        .find(|(id, node)| {
+            node.role() == Role::Status && a11y::parent_of(snapshot, *id) == Some(group_id)
+        })
+        .unwrap_or_else(|| panic!("target status under {group_label:?}"));
     assert_eq!(status.live(), Some(Live::Polite));
     assert_eq!(status.value(), status.label());
-    (*id, status.value().unwrap_or_default().to_owned())
+    (id, status.value().unwrap_or_default().to_owned())
 }
 
 #[gpui::test]
@@ -245,19 +240,13 @@ fn nested_matching_target_has_exclusive_hover_and_final_refusal(cx: &mut TestApp
     assert_eq!(fixture.inner_checks.get(), 0);
 
     fixture.release(inner);
-    let inner_status = polite_status_node(fixture.visual.update(|window, cx| {
-        fixture
-            .inner
-            .as_ref()
-            .unwrap()
-            .read(cx)
-            .debug_a11y_snapshot(window, cx)
-    }));
+    let tree = a11y::draw_tree(&mut fixture.visual);
+    let inner_status = polite_status_in(&tree, "Column");
     assert_eq!(inner_status.1, REFUSAL);
     assert_eq!(fixture.inner_checks.get(), 1);
     assert_eq!(fixture.final_checks.get(), 0);
     assert!(fixture.deliveries.borrow().is_empty());
-    assert!(polite_status(&mut fixture).is_empty());
+    assert!(polite_status_in(&tree, TARGET_LABEL).1.is_empty());
     assert_eq!(
         outer_highlight,
         (false, false),
@@ -519,9 +508,8 @@ fn repeated_component_results(fixture: &mut Fixture, allowed: bool) {
         fixture.start();
         fixture.move_drag(target);
         fixture.release(target);
-        results.push(polite_status_node(fixture.visual.update(|window, cx| {
-            fixture.target.read(cx).debug_a11y_snapshot(window, cx)
-        })));
+        let tree = a11y::draw_tree(&mut fixture.visual);
+        results.push(polite_status_in(&tree, TARGET_LABEL));
     }
     assert_eq!(fixture.final_checks.get(), 2);
     assert_eq!(

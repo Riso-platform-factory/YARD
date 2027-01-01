@@ -32,6 +32,9 @@
 //! the recorded tree.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod support;
 
@@ -39,7 +42,6 @@ use accesskit_consumer::{NodeRef as ConsumerNode, Tree, common_filter};
 use gpui::{
     IntoElement, TestAppContext,
     accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
-    px,
 };
 use support::{Fixture, a11y_node, accessible_text};
 use yard_ui::RichText;
@@ -109,29 +111,19 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// The trees of every case that tests can read: the one recorded while the
-/// element renders, and the debug snapshot.
+/// The drawn accessibility subtree of each case.
 fn readable_trees(cx: &mut TestAppContext, case: &'static Case) -> Vec<NamedTree> {
     let mut app = cx.new_app();
     let mut fixture = Fixture::open(&mut app, 480., move |_, _| {
         case.rich_text().into_any_element()
     });
     fixture.draw();
-    fixture.visual.update(|window, cx| {
-        vec![
-            (
-                format!("{}, the tree recorded at render", case.id),
-                RichText::rendered_a11y_tree(case.id, window, cx)
-                    .expect("a rendered RichText with an id records its tree"),
-            ),
-            (
-                format!("{}, debug_a11y_snapshot", case.id),
-                case.rich_text()
-                    .debug_a11y_snapshot(px(480.), window, cx)
-                    .expect("a RichText with an id has a snapshot"),
-            ),
-        ]
-    })
+    let tree = a11y::draw_tree(&mut fixture.visual);
+    let (group_id, _) = a11y::find_by_role(&tree, Role::Group);
+    vec![(
+        format!("{}, the drawn tree", case.id),
+        a11y::subtree(&tree, group_id),
+    )]
 }
 
 /// The tree as a window publishes it: under a `Window` root, where the

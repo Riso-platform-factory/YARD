@@ -48,13 +48,13 @@ fn cell_style(quads: &[Quad]) -> CellStyle {
 }
 
 fn apply_is_enabled(fixture: &mut Fixture) -> bool {
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, node) = apply_button(&tree).expect("open range calendar must expose Apply button");
     !node.is_disabled()
 }
 
 fn calendar_status_text(fixture: &mut Fixture) -> String {
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     status_nodes(&tree)
         .into_iter()
         .next()
@@ -82,7 +82,7 @@ fn range_calendar_opens_on_current_value_start_else_today_else_first_allowed_day
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             active_day_matches(&tree, "en", current.start()),
             "must open on current value's start date 2024-02-26"
@@ -105,7 +105,7 @@ fn range_calendar_opens_on_current_value_start_else_today_else_first_allowed_day
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             active_day_matches(&tree, "en", today),
             "must open on today when value is None and today is allowed"
@@ -129,7 +129,7 @@ fn range_calendar_opens_on_current_value_start_else_today_else_first_allowed_day
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             active_day_matches(&tree, "en", ymd(2024, 3, 5)),
             "today={today:?}: must open on first allowed day 2024-03-05"
@@ -518,7 +518,7 @@ fn range_containing_disabled_day_or_excluded_weekend_is_refused_with_reason_and_
         !apply_is_enabled(&mut fixture),
         "relaxing constraints after a refusal must keep Apply disabled until an end is explicitly chosen"
     );
-    let relaxed_tree = fixture.a11y_snapshot();
+    let relaxed_tree = fixture.drawn_a11y_tree();
     assert_eq!(
         day_cell_for(&relaxed_tree, "en", ymd(2024, 2, 12))
             .expect("Feb 12 cell")
@@ -602,7 +602,7 @@ fn escape_click_away_tab_and_locale_change_discard_draft_without_on_change(
 
     // Reopening shows the committed value (opens on Feb 10), not the discarded Feb 20..=22 draft.
     fixture.open_calendar();
-    let reopen_tree = fixture.a11y_snapshot();
+    let reopen_tree = fixture.drawn_a11y_tree();
     assert!(active_day_matches(&reopen_tree, "en", committed.start()));
     let (_, discarded_start) = day_cell_for(&reopen_tree, "en", ymd(2024, 2, 20)).unwrap();
     assert_eq!(
@@ -663,7 +663,7 @@ fn escape_click_away_tab_and_locale_change_discard_draft_without_on_change(
         "first Tab with enabled Apply must not skip Apply to `after`"
     );
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, _) = apply_button(&tree).expect("Apply button while open");
         assert_eq!(
             focused_node(&tree).map(|(id, _)| id),
@@ -678,13 +678,13 @@ fn escape_click_away_tab_and_locale_change_discard_draft_without_on_change(
         "Shift-Tab from Apply must keep calendar open and return to active day"
     );
     assert!(
-        active_day_matches(&fixture.a11y_snapshot(), "en", ymd(2024, 2, 22)),
+        active_day_matches(&fixture.drawn_a11y_tree(), "en", ymd(2024, 2, 22)),
         "Shift-Tab from Apply must return focus to the active day Feb 22"
     );
 
     fixture.key("tab");
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, _) = apply_button(&tree).expect("Apply button on second visit");
         assert_eq!(
             focused_node(&tree).map(|(id, _)| id),
@@ -750,7 +750,7 @@ fn month_navigation_keeps_draft_and_bounds_and_calendar_keys_match_part_a(cx: &m
         fixture.open_calendar();
 
         let button_disabled = |fixture: &mut Fixture, fragment: &str| {
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             button_by_label_fragment(&tree, fragment)
                 .map(|(_, node)| node.is_disabled())
                 .unwrap_or_else(|| panic!("missing calendar button matching {fragment:?}"))
@@ -799,7 +799,7 @@ fn month_navigation_keeps_draft_and_bounds_and_calendar_keys_match_part_a(cx: &m
             apply_is_enabled(&mut fixture),
             "navigating back to start month must keep drafted range and Apply enabled"
         );
-        let feb_tree = fixture.a11y_snapshot();
+        let feb_tree = fixture.drawn_a11y_tree();
         let (_, feb27) = day_cell_for(&feb_tree, "en", ymd(2024, 2, 27)).expect("Feb 27 cell");
         assert_eq!(feb27.is_selected(), Some(true));
 
@@ -847,7 +847,7 @@ fn month_navigation_keeps_draft_and_bounds_and_calendar_keys_match_part_a(cx: &m
         fixture.open_calendar();
 
         let assert_active = |fixture: &mut Fixture, expected: chrono::NaiveDate, step: &str| {
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert!(
                 active_day_matches(&tree, "en", expected),
                 "{step}: expected active day {expected}, got {:?}",
@@ -909,7 +909,7 @@ fn month_navigation_keeps_draft_and_bounds_and_calendar_keys_match_part_a(cx: &m
         fixture.open_calendar();
         for key in ["left", "up", "pageup", "shift-pageup"] {
             fixture.key(key);
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert!(
                 active_day_matches(&tree, "en", min_date),
                 "{key} at 0001-01-01 must clamp cleanly"
@@ -934,7 +934,7 @@ fn month_navigation_keeps_draft_and_bounds_and_calendar_keys_match_part_a(cx: &m
         fixture.open_calendar();
         for key in ["right", "down", "pagedown", "shift-pagedown"] {
             fixture.key(key);
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert!(
                 active_day_matches(&tree, "en", max_date),
                 "{key} at 9999-12-31 must clamp cleanly"
@@ -974,7 +974,7 @@ fn invalid_constraints_out_of_domain_range_and_empty_domain_report_invalid_witho
             fixture.try_bounds(&fixture.selector("error")).is_some(),
             "reversed bounds must show an inline error reason"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, group) = nodes_with_role(&tree, Role::Group)
             .into_iter()
             .next()
@@ -1012,7 +1012,7 @@ fn invalid_constraints_out_of_domain_range_and_empty_domain_report_invalid_witho
             fixture.try_bounds(&fixture.selector("error")).is_some(),
             "reversed DateRange must show an inline error reason"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, group) = nodes_with_role(&tree, Role::Group)
             .into_iter()
             .next()
@@ -1044,7 +1044,7 @@ fn invalid_constraints_out_of_domain_range_and_empty_domain_report_invalid_witho
             fixture.try_bounds(&fixture.selector("error")).is_some(),
             "ordered DateRange outside bounds must show an inline error reason"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, group) = nodes_with_role(&tree, Role::Group)
             .into_iter()
             .next()
@@ -1154,7 +1154,7 @@ fn controlled_value_clear_and_disabled_picker_follow_contract(cx: &mut TestAppCo
 
     // Reopening shows the app-owned range (Feb 10..=12), not the ignored proposal (Feb 20..=22).
     fixture.open_calendar();
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert!(active_day_matches(&tree, "en", owned.start()));
     let (_, owned_start) = day_cell_for(&tree, "en", ymd(2024, 2, 10)).expect("owned start");
     let (_, owned_end) = day_cell_for(&tree, "en", ymd(2024, 2, 12)).expect("owned end");
@@ -1171,7 +1171,7 @@ fn controlled_value_clear_and_disabled_picker_follow_contract(cx: &mut TestAppCo
     fixture.set_value(Some(external));
     assert!(fixture.changes().is_empty());
     fixture.open_calendar();
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert!(active_day_matches(&tree, "en", external.start()));
     let (_, ext_start) = day_cell_for(&tree, "en", external.start()).expect("external start");
     let (_, ext_end) = day_cell_for(&tree, "en", external.end()).expect("external end");
@@ -1234,7 +1234,7 @@ fn controlled_value_clear_and_disabled_picker_follow_contract(cx: &mut TestAppCo
     if fixture.try_bounds(&clear_sel).is_some() {
         fixture.click("clear");
     }
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (trigger_id, trigger) = nodes_with_role(&tree, Role::Button)
         .into_iter()
         .find(|(_, node)| node.has_popup() == Some(HasPopup::Dialog))
@@ -1282,7 +1282,7 @@ fn relaxing_blackout_after_refusal_and_move_keeps_start_disables_apply_and_requi
     fixture.key("left"); // Feb 14
     fixture.key("left"); // Feb 13
     assert!(
-        active_day_matches(&fixture.a11y_snapshot(), "en", ymd(2024, 2, 13)),
+        active_day_matches(&fixture.drawn_a11y_tree(), "en", ymd(2024, 2, 13)),
         "focus must sit on Feb 13 before relaxing constraints"
     );
 
@@ -1299,7 +1299,7 @@ fn relaxing_blackout_after_refusal_and_move_keeps_start_disables_apply_and_requi
     );
 
     // Start stays on Feb 12, no chosen end (neither Feb 15 nor Feb 13 is selected).
-    let relaxed = fixture.a11y_snapshot();
+    let relaxed = fixture.drawn_a11y_tree();
     assert!(active_day_matches(&relaxed, "en", ymd(2024, 2, 13)));
     let (_, feb12) = day_cell_for(&relaxed, "en", ymd(2024, 2, 12)).expect("Feb 12");
     let (_, feb13) = day_cell_for(&relaxed, "en", ymd(2024, 2, 13)).expect("Feb 13");
@@ -1376,7 +1376,7 @@ fn tab_focuses_enabled_apply_shift_tab_returns_to_day_keyboard_apply_commits_onc
     assert!(fixture.calendar_is_open());
     assert!(!fixture.is_focused(&after));
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, _) = apply_button(&tree).expect("Apply button");
         assert_eq!(
             focused_node(&tree).map(|(id, _)| id),
@@ -1388,13 +1388,13 @@ fn tab_focuses_enabled_apply_shift_tab_returns_to_day_keyboard_apply_commits_onc
     fixture.key("shift-tab");
     assert!(fixture.calendar_is_open());
     assert!(
-        active_day_matches(&fixture.a11y_snapshot(), "en", ymd(2024, 2, 13)),
+        active_day_matches(&fixture.drawn_a11y_tree(), "en", ymd(2024, 2, 13)),
         "Shift-Tab from Apply must return focus to the active day Feb 13"
     );
 
     fixture.key("tab");
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, _) = apply_button(&tree).expect("Apply button");
         assert_eq!(focused_node(&tree).map(|(id, _)| id), Some(apply_id));
     }
@@ -1414,7 +1414,7 @@ fn tab_focuses_enabled_apply_shift_tab_returns_to_day_keyboard_apply_commits_onc
     fixture.key("enter"); // end = Feb 13
     fixture.key("tab"); // focus Apply
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, _) = apply_button(&tree).expect("Apply button");
         assert_eq!(focused_node(&tree).map(|(id, _)| id), Some(apply_id));
     }
@@ -1503,7 +1503,7 @@ fn reversed_date_range_and_ordered_out_of_bounds_range_are_distinguished_from_re
             fixture.try_bounds(&fixture.selector("error")).is_some(),
             "{locale}: invalid case must render inline error"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, group) = nodes_with_role(&tree, Role::Group)
             .into_iter()
             .next()
@@ -1605,7 +1605,7 @@ fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext)
     assert!(!apply_is_enabled(&mut fixture));
     assert!(fixture.changes().is_empty());
     let start_marker = {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
         assert_eq!(cell.is_selected(), Some(true));
         date_role_marker("en", feb7, cell.label().unwrap())
@@ -1644,7 +1644,7 @@ fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext)
         "pointer: choosing Feb 15 after refusal must prompt to choose an end ({choose_end:?}), got {after_restart_status:?}"
     );
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, feb7_cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
         let (_, feb11_cell) = day_cell_for(&tree, "en", feb11).expect("Feb 11 cell");
         let (_, feb15_cell) = day_cell_for(&tree, "en", feb15).expect("Feb 15 cell");
@@ -1688,7 +1688,7 @@ fn choice_after_refused_end_starts_new_range_by_pointer(cx: &mut TestAppContext)
         "pointer: status must describe the valid 15-17 range, got {ready_status:?}"
     );
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             day_cell_for(&tree, "en", feb15).unwrap().1.is_selected(),
             Some(true)
@@ -1742,13 +1742,13 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     let blackout_reason = "The range includes an unavailable date.";
 
     fixture.open_calendar();
-    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb7));
+    assert!(active_day_matches(&fixture.drawn_a11y_tree(), "en", feb7));
 
     // Choose Feb 7 as start.
     fixture.key("enter");
     assert!(!apply_is_enabled(&mut fixture));
     let start_marker = {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
         assert_eq!(cell.is_selected(), Some(true));
         date_role_marker("en", feb7, cell.label().unwrap())
@@ -1758,7 +1758,7 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     for _ in 0..4 {
         fixture.key("right");
     }
-    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb11));
+    assert!(active_day_matches(&fixture.drawn_a11y_tree(), "en", feb11));
     fixture.key("enter");
     assert!(!apply_is_enabled(&mut fixture));
     assert!(fixture.changes().is_empty());
@@ -1773,7 +1773,7 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     for _ in 0..4 {
         fixture.key("right");
     }
-    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb15));
+    assert!(active_day_matches(&fixture.drawn_a11y_tree(), "en", feb15));
     fixture.key("enter");
     assert!(fixture.calendar_is_open());
     assert!(fixture.changes().is_empty());
@@ -1791,7 +1791,7 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
         "keys: choosing Feb 15 after refusal must prompt to choose an end ({choose_end:?}), got {after_restart_status:?}"
     );
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, feb7_cell) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
         let (_, feb15_cell) = day_cell_for(&tree, "en", feb15).expect("Feb 15 cell");
         assert_eq!(feb7_cell.is_selected(), Some(false));
@@ -1806,7 +1806,7 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     // Navigate right to Feb 17 and press Enter -> valid 15..=17 range, Apply enables.
     fixture.key("right"); // Feb 16
     fixture.key("right"); // Feb 17
-    assert!(active_day_matches(&fixture.a11y_snapshot(), "en", feb17));
+    assert!(active_day_matches(&fixture.drawn_a11y_tree(), "en", feb17));
     fixture.key("enter");
     assert!(
         apply_is_enabled(&mut fixture),
@@ -1817,7 +1817,7 @@ fn choice_after_refused_end_starts_new_range_by_keys(cx: &mut TestAppContext) {
     // Tab to Apply and press Enter -> commits 15..=17 once.
     fixture.key("tab");
     {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, _) = apply_button(&tree).expect("enabled Apply");
         assert_eq!(
             focused_node(&tree).map(|(id, _)| id),

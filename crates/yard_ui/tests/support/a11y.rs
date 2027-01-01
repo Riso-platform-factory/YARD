@@ -1,6 +1,6 @@
 use gpui::{
     VisualTestContext,
-    accesskit::{Node, NodeId, Role, TreeUpdate},
+    accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
 };
 
 pub fn draw_tree(visual: &mut VisualTestContext) -> TreeUpdate {
@@ -87,4 +87,24 @@ pub fn focused_node(tree: &TreeUpdate) -> (NodeId, &Node) {
 pub fn active_descendant(tree: &TreeUpdate, container: NodeId) -> Option<(NodeId, &Node)> {
     let id = node(tree, container).active_descendant()?;
     Some((id, node(tree, id)))
+}
+
+pub fn subtree(tree: &TreeUpdate, root: NodeId) -> TreeUpdate {
+    let mut nodes = vec![(root, node(tree, root).clone())];
+    nodes.extend(
+        descendants(tree, root)
+            .into_iter()
+            .map(|(id, n)| (id, n.clone())),
+    );
+    let focus = if nodes.iter().any(|(id, _)| *id == tree.focus) {
+        tree.focus
+    } else {
+        root
+    };
+    TreeUpdate {
+        nodes,
+        tree: Some(TreeInfo::new(root)),
+        tree_id: TreeId::ROOT,
+        focus,
+    }
 }

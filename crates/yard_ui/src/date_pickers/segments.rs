@@ -1,6 +1,6 @@
 use super::{
     PickerKey, Refusal,
-    accessibility::{PICKER, Rendered, Semantic, segment_id},
+    accessibility::{Rendered, Semantic, track_actions},
     feedback::{self, Kind, decorate},
     named,
 };
@@ -488,8 +488,7 @@ pub(super) trait Segmented: Sized + 'static {
         let node = self.segment_node(segment, cx);
         let disabled = self.disabled();
         let weak = state.downgrade();
-        let mut semantic =
-            Semantic::new(self.rendered(), segment_id(segment.index()), PICKER, node).focus(focus);
+        let mut semantic = Semantic::new(node);
         if !disabled {
             for action in [Action::Increment, Action::Decrement, Action::SetValue] {
                 let weak = weak.clone();
@@ -502,11 +501,11 @@ pub(super) trait Segmented: Sized + 'static {
                 });
             }
         }
-        let control = semantic
-            .render(named(
-                h_flex(),
-                self.selector(&format!("segment/{}", segment.key)),
-            ))
+        let (control, actions) = semantic.attach(named(
+            h_flex(),
+            self.selector(&format!("segment/{}", segment.key)),
+        ));
+        let control = control
             .track_focus(&focus.clone().tab_stop(first && !disabled))
             .justify_center()
             .min_w(if segment.width == 4 {
@@ -575,6 +574,7 @@ pub(super) trait Segmented: Sized + 'static {
                         }
                     })
             });
+        let control = track_actions(self.rendered(), actions, control);
         crate::button::with_focus_ring(control, focus, window, cx)
     }
 }

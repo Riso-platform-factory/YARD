@@ -33,7 +33,7 @@ fn calendar_opens_on_value_else_today_else_first_allowed_day(cx: &mut TestAppCon
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             active_day_label(&tree).as_deref(),
             Some(format_full_date_for("en", ymd(2024, 2, 29)).as_str()),
@@ -56,7 +56,7 @@ fn calendar_opens_on_value_else_today_else_first_allowed_day(cx: &mut TestAppCon
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             active_day_label(&tree).as_deref(),
             Some(format_full_date_for("en", ymd(2024, 2, 27)).as_str()),
@@ -83,7 +83,7 @@ fn calendar_opens_on_value_else_today_else_first_allowed_day(cx: &mut TestAppCon
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             active_day_label(&tree).as_deref(),
             Some(format_full_date_for("en", ymd(2024, 3, 5)).as_str()),
@@ -107,7 +107,7 @@ fn calendar_keyboard_navigation_covers_arrows_disabled_days_home_end_and_page_cl
     fixture.open_calendar();
 
     let assert_active = |fixture: &mut Fixture, expected: chrono::NaiveDate, step: &str| {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             active_day_label(&tree).as_deref(),
             Some(format_full_date_for("en", expected).as_str()),
@@ -206,7 +206,7 @@ fn prev_and_next_month_buttons_navigate_and_stop_at_bounds(cx: &mut TestAppConte
     fixture.open_calendar();
 
     let button_disabled = |fixture: &mut Fixture, name_fragment: &str| {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         nodes_with_role(&tree, Role::Button)
             .into_iter()
             .find(|(_, node)| {
@@ -273,7 +273,7 @@ fn disabled_dates_and_weekends_explain_themselves_and_refuse_commit(cx: &mut Tes
 
     // Move onto explicit blackout day via right arrow.
     fixture.key("right");
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (blackout_id, blackout_cell) = day_cell_for(&tree, "en", blackout).expect("blackout cell");
     assert_eq!(focused_node(&tree).map(|(id, _)| id), Some(blackout_id));
     assert!(blackout_cell.is_disabled());
@@ -299,7 +299,7 @@ fn disabled_dates_and_weekends_explain_themselves_and_refuse_commit(cx: &mut Tes
     fixture.key("right"); // Feb 29
     fixture.key("right"); // Mar 1
     fixture.key("right"); // Mar 2 (Sat)
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (weekend_id, weekend_cell) = day_cell_for(&tree, "en", weekend).expect("weekend cell");
     assert_eq!(focused_node(&tree).map(|(id, _)| id), Some(weekend_id));
     assert!(weekend_cell.is_disabled());
@@ -454,7 +454,7 @@ fn reversed_bounds_out_of_domain_value_and_empty_domain_report_invalid_and_never
             fixture.try_bounds(&err_selector).is_some(),
             "reversed bounds must render an inline error reason"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             tree.nodes
                 .iter()
@@ -545,7 +545,7 @@ fn years_1_and_9999_clamp_cleanly_at_calendar_extremes(cx: &mut TestAppContext) 
         fixture.open_calendar();
         for key in ["left", "up", "pageup", "shift-pageup"] {
             fixture.key(key);
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert_eq!(
                 active_day_label(&tree).as_deref(),
                 Some(format_full_date_for("en", min_date).as_str()),
@@ -577,7 +577,7 @@ fn years_1_and_9999_clamp_cleanly_at_calendar_extremes(cx: &mut TestAppContext) 
         fixture.open_calendar();
         for key in ["right", "down", "pagedown", "shift-pagedown"] {
             fixture.key(key);
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert_eq!(
                 active_day_label(&tree).as_deref(),
                 Some(format_full_date_for("en", max_date).as_str()),
@@ -656,7 +656,7 @@ fn segments_step_type_refuse_impossible_dates_cancel_on_escape_and_commit_on_blu
         "blurring a valid segment draft must commit it once"
     );
     assert_eq!(fixture.value(), Some(ymd(2024, 2, 15)));
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let day_spin = spin_buttons(&tree)
         .into_iter()
         .find(|(_, node)| node.numeric_value() == Some(15.));
@@ -759,7 +759,7 @@ fn invalid_date_draft_on_blur_keeps_focus_outside_and_shows_reason(cx: &mut Test
             fixture.try_bounds(&err_selector).is_some(),
             "refusing an invalid draft on blur must show the inline error"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, day_node) = spin_buttons(&tree)
             .into_iter()
             .find(|(_, node)| node.label() == Some(day_label.as_str()))
@@ -813,7 +813,7 @@ fn invalid_date_draft_on_blur_keeps_focus_outside_and_shows_reason(cx: &mut Test
             fixture.try_bounds(&err_selector).is_some(),
             "refusing an out-of-bounds draft on blur must show the inline error"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, day_node) = spin_buttons(&tree)
             .into_iter()
             .find(|(_, node)| node.label() == Some(day_label.as_str()))
@@ -860,7 +860,7 @@ fn moving_between_date_segments_commits_nothing(cx: &mut TestAppContext) {
         "clicking another segment in the same field must commit nothing"
     );
     assert_eq!(fixture.value(), Some(ymd(2024, 2, 28)));
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, day_node) = spin_buttons(&tree)
         .into_iter()
         .find(|(_, node)| node.label() == Some(day_label.as_str()))
@@ -873,7 +873,7 @@ fn moving_between_date_segments_commits_nothing(cx: &mut TestAppContext) {
 
     fixture.key("escape");
     assert!(fixture.changes().is_empty());
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, day_node) = spin_buttons(&tree)
         .into_iter()
         .find(|(_, node)| node.label() == Some(day_label.as_str()))
@@ -911,7 +911,7 @@ fn opening_calendar_discards_date_draft_and_escape_commits_nothing(cx: &mut Test
         fixture.changes().is_empty(),
         "closing the calendar with Escape must commit nothing"
     );
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, day_node) = spin_buttons(&tree)
         .into_iter()
         .find(|(_, node)| node.label() == Some(day_label.as_str()))
@@ -973,7 +973,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_picker_refuses_a
 
     // Reopening shows the app-owned value (Feb 27), not the ignored choice (Feb 29).
     fixture.open_calendar();
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, owned_cell) = day_cell_for(&tree, "en", owned).expect("owned day cell");
     let (_, ignored_cell) = day_cell_for(&tree, "en", ymd(2024, 2, 29)).expect("ignored day cell");
     assert_eq!(owned_cell.is_selected(), Some(true));
@@ -986,7 +986,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_picker_refuses_a
     fixture.set_value(Some(external));
     assert!(fixture.changes().is_empty());
     fixture.open_calendar();
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, external_cell) = day_cell_for(&tree, "en", external).expect("external day cell");
     assert_eq!(external_cell.is_selected(), Some(true));
     fixture.key("escape");
@@ -1007,7 +1007,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_picker_refuses_a
     if fixture.try_bounds(&clear_selector).is_some() {
         fixture.click("clear");
     }
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     for (id, node) in spin_buttons(&tree) {
         assert!(
             node.is_disabled(),
@@ -1105,7 +1105,7 @@ fn single_tab_and_shift_tab_from_open_calendar_leave_to_adjacent_control_at_form
         for (key, expected) in [("tab", tab_target), ("shift-tab", shift_tab_target)] {
             fixture.open_calendar();
             let day_focus = fixture.focused().expect("open calendar focuses active day");
-            let open_tree = fixture.a11y_snapshot();
+            let open_tree = fixture.drawn_a11y_tree();
             assert_eq!(
                 focused_node(&open_tree).map(|(_, node)| node.role()),
                 Some(Role::GridCell),
@@ -1164,7 +1164,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
         assert!(fixture.calendar_is_open());
         assert!(fixture.changes().is_empty());
 
-        let refused_tree = fixture.a11y_snapshot();
+        let refused_tree = fixture.drawn_a11y_tree();
         let (_, refused_cell) = day_cell_for(&refused_tree, "en", day).expect("blackout day");
         assert!(refused_cell.is_disabled());
         assert_eq!(refused_cell.description(), Some(blackout_msg.as_str()));
@@ -1188,7 +1188,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             fixture.changes().is_empty(),
             "relaxing constraints must never fire on_change"
         );
-        let relaxed_tree = fixture.a11y_snapshot();
+        let relaxed_tree = fixture.drawn_a11y_tree();
         let (_, relaxed_cell) = day_cell_for(&relaxed_tree, "en", day).expect("relaxed day");
         assert!(
             !relaxed_cell.is_disabled(),
@@ -1214,7 +1214,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             fixture.changes().is_empty(),
             "tightening constraints must never fire on_change"
         );
-        let tightened_tree = fixture.a11y_snapshot();
+        let tightened_tree = fixture.drawn_a11y_tree();
         let (_, tightened_cell) = day_cell_for(&tightened_tree, "en", day).expect("bounded day");
         assert!(tightened_cell.is_disabled());
         assert_eq!(tightened_cell.description(), Some(bounds_msg.as_str()));
@@ -1233,7 +1233,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
         let other = ymd(2024, 2, 28);
         fixture.set_constraints(DateConstraints::new().disabled_dates([other]));
         fixture.click_day(other);
-        let direct_refused = fixture.a11y_snapshot();
+        let direct_refused = fixture.drawn_a11y_tree();
         let direct_status = status_nodes(&direct_refused)
             .into_iter()
             .next()
@@ -1244,7 +1244,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             "clicking blacked-out day must report blackout reason, got {direct_status:?}"
         );
         fixture.set_constraints(DateConstraints::new().min(ymd(2024, 3, 1)));
-        let switched = fixture.a11y_snapshot();
+        let switched = fixture.drawn_a11y_tree();
         let switched_status = status_nodes(&switched)
             .into_iter()
             .next()
@@ -1292,7 +1292,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             fixture.try_bounds(&err_selector).is_some(),
             "refused blacked-out segment must show inline error"
         );
-        let refused_tree = fixture.a11y_snapshot();
+        let refused_tree = fixture.drawn_a11y_tree();
         let (_, focused_day) = focused_node(&refused_tree).expect("focused day segment");
         assert_eq!(focused_day.role(), Role::SpinButton);
         assert!(
@@ -1310,7 +1310,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             fixture.changes().is_empty(),
             "tightening constraints on a refused segment must not emit on_change"
         );
-        let tightened_draft = fixture.a11y_snapshot();
+        let tightened_draft = fixture.drawn_a11y_tree();
         let (_, tightened_day) = focused_node(&tightened_draft).expect("day keeps focus");
         assert!(
             tightened_day
@@ -1331,7 +1331,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             fixture.try_bounds(&err_selector).is_none(),
             "relaxing constraints must clear the inline segment error"
         );
-        let relaxed_tree = fixture.a11y_snapshot();
+        let relaxed_tree = fixture.drawn_a11y_tree();
         let (_, relaxed_day) = focused_node(&relaxed_tree).expect("day remains focused");
         assert_eq!(relaxed_day.invalid(), None);
         assert!(
@@ -1353,7 +1353,7 @@ fn constraint_changes_recompute_refusal_feedback_for_open_calendar_and_segment_w
             fixture.try_bounds(&err_selector).is_some(),
             "tightening constraints below min must show inline bounds error"
         );
-        let re_tightened = fixture.a11y_snapshot();
+        let re_tightened = fixture.drawn_a11y_tree();
         let (_, re_tightened_day) = focused_node(&re_tightened).expect("focused day segment");
         assert_eq!(re_tightened_day.invalid(), Some(Invalid::True));
         assert!(

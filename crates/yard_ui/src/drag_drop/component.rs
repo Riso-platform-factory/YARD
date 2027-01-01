@@ -1,4 +1,4 @@
-use super::{DropRouteSlot, DropStatus, polite_status, write_status};
+use super::{DropRouteSlot, DropStatus, polite_status};
 use crate::{
     Button, Label, Menu, MenuButton, OverlayCloseReason, Space, close_window_overlay, color,
     menu::{MenuOpen, bounds_probe},
@@ -10,10 +10,7 @@ use gpui::{
     AnyView, App, AppContext, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, WeakFocusHandle, Window,
-    WindowId,
-    accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
-    canvas, div,
-    prelude::FluentBuilder as _,
+    WindowId, accesskit::Role, canvas, div, prelude::FluentBuilder as _,
 };
 use std::{
     any::TypeId,
@@ -157,33 +154,6 @@ impl<T: 'static> ComponentDragSource<T> {
             menu = menu.header(yard_i18n::t(cx, "yard_ui.no_items"));
         }
         menu
-    }
-
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(&self, window: &Window, cx: &App) -> TreeUpdate {
-        let root_id = NodeId(0);
-        let button_id = NodeId(u64::MAX);
-        let mut group = Node::new(Role::Group);
-        let mut button = self.move_button(cx).a11y_node(window, cx);
-        let expanded = button.is_expanded().unwrap_or(false);
-        button.add_action(Action::Click);
-        let mut children = vec![button_id];
-        let mut focus = button_id;
-        let mut nodes = vec![(button_id, button)];
-        if expanded && let Some((menu_id, menu, rows)) = Menu::a11y_nodes(window, cx) {
-            focus = menu_id;
-            children.push(menu_id);
-            nodes.push((menu_id, menu));
-            nodes.extend(rows);
-        }
-        group.set_children(children);
-        nodes.push((root_id, group));
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(root_id)),
-            tree_id: TreeId::ROOT,
-            focus,
-        }
     }
 }
 
@@ -564,28 +534,6 @@ impl ComponentDropTarget {
         mount.status.publish(status);
         cx.notify();
         result
-    }
-
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(&self, window: &Window, _: &App) -> TreeUpdate {
-        let (revision, status) = self
-            .mount(window.window_handle().window_id())
-            .map_or_else(<(u64, SharedString)>::default, |mount| {
-                mount.status.latest()
-            });
-        let group_id = NodeId(0);
-        let status_id = NodeId(revision.wrapping_add(1));
-        let mut group = Node::new(Role::Group);
-        group.set_label(self.label.as_str());
-        group.set_children(vec![status_id]);
-        let mut node = Node::new(Role::Status);
-        write_status(&mut node, &status);
-        TreeUpdate {
-            nodes: vec![(group_id, group), (status_id, node)],
-            tree: Some(TreeInfo::new(group_id)),
-            tree_id: TreeId::ROOT,
-            focus: group_id,
-        }
     }
 }
 

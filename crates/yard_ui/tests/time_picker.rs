@@ -103,7 +103,7 @@ fn segments_step_navigate_type_commit_and_cancel_in_12h_and_24h_clocks(cx: &mut 
             0,
             "Escape cancelling a segment draft must not leak to the outer host"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(10.));
 
         // Leaving after Escape still commits nothing.
@@ -127,7 +127,7 @@ fn segments_step_navigate_type_commit_and_cancel_in_12h_and_24h_clocks(cx: &mut 
             "blurring a valid uncommitted draft must commit it once"
         );
         assert_eq!(fixture.value(), Some(hm(22, 45)));
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(45.));
     }
 
@@ -177,7 +177,7 @@ fn noon_midnight_and_12_and_24_hour_conversions_are_exact(cx: &mut TestAppContex
     );
 
     // Midnight (00:00) in en (12h) is 12:00 AM.
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let spins = spin_buttons(&tree);
     assert_eq!(spins.len(), 2);
     assert_eq!(spins[0].1.numeric_value(), Some(12.), "00:00 -> 12 AM hour");
@@ -189,7 +189,7 @@ fn noon_midnight_and_12_and_24_hour_conversions_are_exact(cx: &mut TestAppContex
     // Midnight (00:00) in vi and fa-IR (24h) is 00:00 with no AM/PM control.
     for tag in ["vi", "fa-IR"] {
         fixture.set_locale(tag);
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let spins = spin_buttons(&tree);
         assert_eq!(spins.len(), 2, "{tag}: 2 spin buttons");
         assert_eq!(
@@ -211,7 +211,7 @@ fn noon_midnight_and_12_and_24_hour_conversions_are_exact(cx: &mut TestAppContex
     // Noon (12:00) in en (12h) is 12:00 PM; in vi (24h) is 12:00.
     fixture.set_locale("en");
     fixture.set_value(Some(hm(12, 0)));
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let spins = spin_buttons(&tree);
     assert_eq!(spins[0].1.numeric_value(), Some(12.), "12:00 -> 12 PM hour");
     assert_eq!(spins[1].1.numeric_value(), Some(0.), "12:00 -> 00 minute");
@@ -238,7 +238,7 @@ fn noon_midnight_and_12_and_24_hour_conversions_are_exact(cx: &mut TestAppContex
 
     // Typing 12:00 AM from 13:15 commits 00:00; typing 12:00 PM commits 12:00.
     fixture.set_value(Some(hm(13, 15)));
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(
         spin_buttons(&tree)[0].1.numeric_value(),
         Some(1.),
@@ -289,7 +289,7 @@ fn noon_midnight_and_12_and_24_hour_conversions_are_exact(cx: &mut TestAppContex
     ] {
         fixture.set_locale("en");
         fixture.set_value(Some(civil));
-        let en_tree = fixture.a11y_snapshot();
+        let en_tree = fixture.drawn_a11y_tree();
         let en_spins = spin_buttons(&en_tree);
         assert_eq!(en_spins[0].1.numeric_value(), Some(expected_12h_hour));
         assert_eq!(
@@ -301,7 +301,7 @@ fn noon_midnight_and_12_and_24_hour_conversions_are_exact(cx: &mut TestAppContex
         assert_eq!(en_choices[1].1.is_selected(), Some(is_pm));
 
         fixture.set_locale("vi");
-        let vi_tree = fixture.a11y_snapshot();
+        let vi_tree = fixture.drawn_a11y_tree();
         let vi_spins = spin_buttons(&vi_tree);
         assert_eq!(vi_spins[0].1.numeric_value(), Some(f64::from(civil.hour())));
         assert_eq!(
@@ -347,7 +347,7 @@ fn minutes_only_exposes_no_seconds_segment_and_commits_zero_seconds(cx: &mut Tes
             fixture.try_bounds(&second_sel).is_none(),
             "{tag}: TimePicker is minutes-only and must never draw a seconds segment"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             spin_buttons(&tree).len(),
             2,
@@ -387,7 +387,7 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
 
         fixture.click("segment/hour");
         fixture.key("up");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             spin_buttons(&tree)[0].1.numeric_value(),
             Some(23.),
@@ -396,7 +396,7 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
 
         fixture.click("segment/minute");
         fixture.key("up");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(23.));
         assert_eq!(
             spin_buttons(&tree)[1].1.numeric_value(),
@@ -407,7 +407,7 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
         fixture.set_value(Some(hm(0, 0)));
         fixture.click("segment/hour");
         fixture.key("down");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             spin_buttons(&tree)[0].1.numeric_value(),
             Some(0.),
@@ -416,7 +416,7 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
 
         fixture.click("segment/minute");
         fixture.key("down");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(0.));
         assert_eq!(
             spin_buttons(&tree)[1].1.numeric_value(),
@@ -427,7 +427,7 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
         fixture.set_value(Some(hm(10, 0)));
         fixture.click("segment/minute");
         fixture.key("down");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(10.));
         assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(0.));
     }
@@ -444,7 +444,7 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
         );
         fixture.click("segment/hour");
         fixture.key("up");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             spin_buttons(&tree)[0].1.numeric_value(),
             Some(12.),
@@ -458,13 +458,13 @@ fn stepping_at_clock_extremes_never_wraps_or_rolls_over(cx: &mut TestAppContext)
 
         fixture.click("segment/minute");
         fixture.key("up");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(59.));
 
         fixture.set_value(Some(hm(1, 0))); // 1:00 AM
         fixture.click("segment/hour");
         fixture.key("down");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             spin_buttons(&tree)[0].1.numeric_value(),
             Some(1.),
@@ -661,7 +661,7 @@ fn reversed_bounds_and_out_of_bounds_value_report_invalid_without_mutating(
             fixture.try_bounds(&err_sel).is_some(),
             "reversed bounds must render an inline error reason"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             tree.nodes
                 .iter()
@@ -713,7 +713,7 @@ fn reversed_bounds_and_out_of_bounds_value_report_invalid_without_mutating(
             fixture.try_bounds(&err_sel).is_some(),
             "out-of-bounds value must display an invalid reason"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             tree.nodes
                 .iter()
@@ -771,7 +771,7 @@ fn no_weekends_applies_only_with_its_date_and_has_no_effect_without_one(cx: &mut
             fixture.try_bounds(&err_sel).is_none(),
             "{tag}: no_weekends(true) without a date must have no effect"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert!(
             tree.nodes.iter().all(|(_, node)| node.invalid().is_none()),
             "{tag}: no_weekends(true) without a date must not mark picker invalid"
@@ -816,7 +816,7 @@ fn no_weekends_applies_only_with_its_date_and_has_no_effect_without_one(cx: &mut
                 fixture.try_bounds(&err_sel).is_some(),
                 "{tag}/{weekend}: weekend context date with no_weekends(true) must show an explanation"
             );
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert!(
                 tree.nodes
                     .iter()
@@ -941,7 +941,7 @@ fn constraint_changes_recompute_refusal_feedback_without_emitting_on_change(
     fixture.key("enter");
     assert!(fixture.changes().is_empty());
     assert!(fixture.try_bounds(&err_sel).is_some());
-    let bounds_tree = fixture.a11y_snapshot();
+    let bounds_tree = fixture.drawn_a11y_tree();
     let (_, bounds_hour) = focused_node(&bounds_tree).expect("hour keeps focus on refusal");
     assert_eq!(bounds_hour.role(), Role::SpinButton);
     assert_eq!(bounds_hour.invalid(), Some(Invalid::True));
@@ -961,7 +961,7 @@ fn constraint_changes_recompute_refusal_feedback_without_emitting_on_change(
         fixture.changes().is_empty(),
         "changing constraints must never fire on_change"
     );
-    let weekend_tree = fixture.a11y_snapshot();
+    let weekend_tree = fixture.drawn_a11y_tree();
     let (_, weekend_hour) = focused_node(&weekend_tree).expect("hour keeps focus");
     let weekend_reason = weekend_hour
         .description()
@@ -982,7 +982,7 @@ fn constraint_changes_recompute_refusal_feedback_without_emitting_on_change(
         fixture.try_bounds(&err_sel).is_none(),
         "relaxing constraints must clear the inline refusal message"
     );
-    let relaxed_tree = fixture.a11y_snapshot();
+    let relaxed_tree = fixture.drawn_a11y_tree();
     let (_, relaxed_hour) = focused_node(&relaxed_tree).expect("hour stays focused");
     assert_eq!(relaxed_hour.invalid(), None);
 
@@ -991,7 +991,7 @@ fn constraint_changes_recompute_refusal_feedback_without_emitting_on_change(
     assert!(fixture.changes().is_empty());
     assert_eq!(fixture.value(), Some(initial));
     assert!(fixture.try_bounds(&err_sel).is_some());
-    let tightened_tree = fixture.a11y_snapshot();
+    let tightened_tree = fixture.drawn_a11y_tree();
     let (_, tightened_hour) = focused_node(&tightened_tree).expect("hour focused");
     assert_eq!(tightened_hour.invalid(), Some(Invalid::True));
 }
@@ -1015,7 +1015,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_refuses_all_inpu
     fixture.key("enter");
     assert_eq!(fixture.changes(), vec![Some(hm(10, 15))]);
     assert_eq!(fixture.value(), Some(owned));
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(
         spin_buttons(&tree)[0].1.numeric_value(),
         Some(9.),
@@ -1026,7 +1026,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_refuses_all_inpu
     fixture.clear_changes();
     fixture.click("segment/period/pm");
     assert_eq!(fixture.changes(), vec![Some(hm(21, 15))]);
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(
         period_choices(&tree).unwrap().1[0].1.is_selected(),
         Some(true),
@@ -1039,7 +1039,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_refuses_all_inpu
     fixture.type_text("40");
     fixture.set_value(Some(hm(14, 25)));
     assert!(fixture.changes().is_empty());
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let spins = spin_buttons(&tree);
     assert_eq!(spins[0].1.numeric_value(), Some(2.));
     assert_eq!(spins[1].1.numeric_value(), Some(25.));
@@ -1077,7 +1077,7 @@ fn controlled_value_only_changes_through_on_change_and_disabled_refuses_all_inpu
     if fixture.try_bounds(&clear_sel).is_some() {
         fixture.click("clear");
     }
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     for (id, node) in spin_buttons(&tree) {
         assert!(
             node.is_disabled(),
@@ -1126,7 +1126,7 @@ fn assert_keyboard_step_refused(
         "{context}: refused segment must keep real window focus"
     );
 
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(
         spin_buttons(&tree)[segment_index].1.numeric_value(),
         Some(expected_segment_num),
@@ -1225,7 +1225,7 @@ fn clock_edge_steps_and_invalid_typed_step_refuse_without_committing(cx: &mut Te
             "vi typed 99 + up + enter: must be refused, never converted to 59 and committed"
         );
         assert_eq!(fixture.value(), Some(hm(23, 59)));
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(
             spin_buttons(&tree)[1].1.numeric_value(),
             Some(99.),
@@ -1299,7 +1299,7 @@ fn clock_edge_steps_and_invalid_typed_step_refuse_without_committing(cx: &mut Te
             fixture.clear_changes();
             fixture.key(key);
             assert_keyboard_step_refused(&mut fixture, &hour_focus, value, 0, expected_hour, label);
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             let (_, choices) = period_choices(&tree).expect("en AM/PM choices");
             assert_eq!(choices[0].1.is_selected(), Some(!is_pm), "{label}");
             assert_eq!(choices[1].1.is_selected(), Some(is_pm), "{label}");
@@ -1343,7 +1343,7 @@ fn keyboard_clear_focuses_first_segment_and_tabs_to_next_control(cx: &mut TestAp
             .unwrap_or_else(|| panic!("{tag}: Tab from before must focus first time segment"));
         assert!(!fixture.is_focused(&before), "{tag}");
         assert!(!fixture.is_focused(&after), "{tag}");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (_, first_node) = focused_node(&tree)
             .unwrap_or_else(|| panic!("{tag}: first segment must be focused in a11y tree"));
         assert_eq!(first_node.role(), expected_first_role, "{tag}");
@@ -1375,7 +1375,7 @@ fn keyboard_clear_focuses_first_segment_and_tabs_to_next_control(cx: &mut TestAp
             Some(first_segment.clone()),
             "{tag}: keyboard Clear must transfer focus to the first time segment"
         );
-        let after_clear_tree = fixture.a11y_snapshot();
+        let after_clear_tree = fixture.drawn_a11y_tree();
         let (_, cleared_focus_node) = focused_node(&after_clear_tree)
             .unwrap_or_else(|| panic!("{tag}: first segment must be focused after Clear"));
         assert_eq!(cleared_focus_node.role(), expected_first_role, "{tag}");
@@ -1409,7 +1409,7 @@ fn single_digit_partial_entry_displays_and_commits_valid_hour_and_minute() {
             fixture.changes().is_empty(),
             "vi: typing a single hour digit must remain in draft until Enter"
         );
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.value(), Some("7"));
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(7.));
         let shaped = recorder.snapshot();
@@ -1425,7 +1425,7 @@ fn single_digit_partial_entry_displays_and_commits_valid_hour_and_minute() {
         recorder.clear_visual(&mut fixture.visual);
         fixture.type_text("5");
         assert!(fixture.changes().is_empty());
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[1].1.value(), Some("5"));
         assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(5.));
         let shaped = recorder.snapshot();
@@ -1450,7 +1450,7 @@ fn single_digit_partial_entry_displays_and_commits_valid_hour_and_minute() {
         fixture.click("segment/hour");
         recorder.clear_visual(&mut fixture.visual);
         fixture.type_text("9");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.value(), Some("9"));
         assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(9.));
         let shaped = recorder.snapshot();
@@ -1465,7 +1465,7 @@ fn single_digit_partial_entry_displays_and_commits_valid_hour_and_minute() {
         fixture.click("segment/minute");
         recorder.clear_visual(&mut fixture.visual);
         fixture.type_text("4");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[1].1.value(), Some("4"));
         assert_eq!(spin_buttons(&tree)[1].1.numeric_value(), Some(4.));
         let shaped = recorder.snapshot();
@@ -1490,11 +1490,11 @@ fn single_digit_partial_entry_displays_and_commits_valid_hour_and_minute() {
 
         fixture.click("segment/hour");
         fixture.type_text("8");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[0].1.value(), Some("8"));
         fixture.key("right");
         fixture.type_text("5");
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         assert_eq!(spin_buttons(&tree)[1].1.value(), Some("5"));
         fixture.key("enter");
         assert_eq!(fixture.changes(), vec![Some(hm(8, 5))]);
@@ -1684,7 +1684,7 @@ fn invalid_time_draft_on_blur_keeps_focus_outside_and_shows_reason(cx: &mut Test
         fixture.try_bounds(&err_sel).is_some(),
         "refusing an invalid time draft on blur must show the inline error"
     );
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, hour_node) = spin_buttons(&tree)
         .into_iter()
         .find(|(_, node)| node.label() == Some(hour_label.as_str()))
@@ -1728,12 +1728,12 @@ fn moving_between_time_segments_commits_nothing(cx: &mut TestAppContext) {
         "clicking another time segment must commit nothing"
     );
     assert_eq!(fixture.value(), Some(hm(10, 15)));
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(11.));
 
     fixture.key("escape");
     assert!(fixture.changes().is_empty());
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     assert_eq!(spin_buttons(&tree)[0].1.numeric_value(), Some(10.));
 }
 

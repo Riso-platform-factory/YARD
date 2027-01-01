@@ -1,5 +1,8 @@
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod tour_cards_support;
 
 use gpui::{
@@ -16,7 +19,7 @@ use tour_cards_support::{
 use yard_test::{Trace, capture_logs};
 use yard_ui::{
     IconId, IconName,
-    feedback::{Callout, Spinner, debug_a11y_snapshot, debug_visible_text},
+    feedback::{Callout, Spinner, debug_visible_text},
 };
 
 const ENV: &str = "FEEDBACK_TOUR";
@@ -179,7 +182,7 @@ fn advance_fills_the_bar_and_reduced_motion_freezes_all_indicators() {
     assert_eq!(fill(&mut visual), width);
     assert_eq!(percentage(&mut visual), 100);
 
-    let snapshot = visual.update(|window, cx| debug_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_tree(&mut visual);
     let indicators: Vec<_> = snapshot
         .nodes
         .iter()
@@ -283,7 +286,7 @@ fn messages_draws_each_severity_and_count_and_runs_the_controls() {
                     .as_ref(),
                 display
             );
-            let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+            let tree = a11y::draw_tree(&mut visual);
             assert!(
                 tree.nodes.iter().any(|(_, node)| {
                     node.role() == Role::Label
@@ -296,12 +299,26 @@ fn messages_draws_each_severity_and_count_and_runs_the_controls() {
                 "badge should announce {full}"
             );
         }
-        let tree = visual.update(|w, cx| debug_a11y_snapshot(w, cx));
+        let tree = a11y::draw_tree(&mut visual);
+        let card = bounds(&mut visual, "feedback-tour-card");
+        let scale = visual.update(|w, _| w.scale_factor());
         let groups: Vec<_> = tree
             .nodes
             .iter()
             .map(|(_, n)| n)
-            .filter(|node| node.role() == Role::Group)
+            .filter(|node| {
+                node.role() == Role::Group
+                    && node.bounds().is_some_and(|rect| {
+                        let x0 = px((rect.x0 / f64::from(scale)) as f32);
+                        let y0 = px((rect.y0 / f64::from(scale)) as f32);
+                        let x1 = px((rect.x1 / f64::from(scale)) as f32);
+                        let y1 = px((rect.y1 / f64::from(scale)) as f32);
+                        x0 >= card.left() - px(1.)
+                            && x1 <= card.right() + px(1.)
+                            && y0 >= card.top() - px(1.)
+                            && y1 <= card.bottom() + px(1.)
+                    })
+            })
             .collect();
         assert_eq!(groups.len(), 6, "four callouts and two empty states");
         for title in EMPTY_TITLES {

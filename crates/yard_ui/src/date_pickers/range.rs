@@ -2,7 +2,7 @@
 use super::accessibility::PickerRegistry;
 use super::{
     DateConstraints, Refusal, State as DateState, Trigger,
-    accessibility::{PICKER, Rendered, Semantic},
+    accessibility::{Rendered, Semantic},
     calendar::{Calendar, Owner},
     compact_label, feedback,
     feedback::Kind,
@@ -22,7 +22,7 @@ use gpui::{
 #[cfg(any(test, feature = "test-support"))]
 use gpui::{
     Subscription,
-    accesskit::{Action, ActionData, NodeId, TreeUpdate},
+    accesskit::{Action, ActionData, NodeId},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -122,17 +122,6 @@ impl DateRangePicker {
     ) -> Self {
         self.props.on_change = Some(Rc::new(on_change));
         self
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(
-        id: impl Into<ElementId>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<TreeUpdate> {
-        let picker = PickerRegistry::<State>::get(id.into(), window, cx)?;
-        Some(picker.read(cx).rendered.borrow().snapshot(window))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -330,7 +319,7 @@ impl RenderOnce for DateRangePicker {
                 .child(popover)
                 .children(clear),
         );
-        let field = Semantic::new(&picker.rendered, PICKER, PICKER, node)
+        let field = Semantic::root(&picker.rendered, node)
             .render(named(
                 div()
                     .max_w_full()
@@ -354,12 +343,7 @@ impl RenderOnce for DateRangePicker {
             ))
             .child(frame);
         let error = problem.map(|problem| {
-            feedback::render_error(
-                &picker.rendered,
-                picker.selector("error"),
-                problem.message(cx),
-                false,
-            )
+            feedback::render_error(picker.selector("error"), problem.message(cx), false)
         });
         v_flex()
             .items_start()

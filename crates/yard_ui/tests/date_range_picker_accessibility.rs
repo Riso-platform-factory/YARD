@@ -1,6 +1,7 @@
 //! Accessibility contract tests for `DateRangePicker`
 //! (`docs/src/development/date-pickers.md`, part C).
 
+use support::a11y;
 #[allow(dead_code)]
 #[path = "support/date_range_picker.rs"]
 mod support;
@@ -21,7 +22,7 @@ use yard_i18n::{
 };
 use yard_ui::{
     Button, ButtonStyle, DateConstraints,
-    feedback::{Callout, Severity, debug_a11y_snapshot as feedback_a11y_snapshot},
+    feedback::{Callout, Severity},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +41,7 @@ fn cell_a11y_state(node: &Node) -> CellA11yState {
 }
 
 fn polite_status_text(fixture: &mut Fixture) -> String {
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (_, status) = status_nodes(&tree)
         .into_iter()
         .next()
@@ -86,7 +87,7 @@ fn trigger_dialog_grid_headers_and_range_cell_states_and_names_match_contract(
     );
 
     // Closed trigger exposes label, formatted range value, Dialog popup, and collapsed state.
-    let closed = fixture.a11y_snapshot();
+    let closed = fixture.drawn_a11y_tree();
     assert!(
         dialog_node(&closed).is_none(),
         "calendar dialog must not exist while closed"
@@ -113,7 +114,7 @@ fn trigger_dialog_grid_headers_and_range_cell_states_and_names_match_contract(
 
     // Open calendar: trigger is expanded, dialog is named & non-modal, grid has rows & full weekday headers.
     fixture.open_calendar();
-    let open = fixture.a11y_snapshot();
+    let open = fixture.drawn_a11y_tree();
     let (_, expanded_trigger) = nodes_with_role(&open, Role::Button)
         .into_iter()
         .find(|(_, node)| node.has_popup() == Some(HasPopup::Dialog))
@@ -278,7 +279,7 @@ fn trigger_dialog_grid_headers_and_range_cell_states_and_names_match_contract(
     // One-day range: single selected cell is selected and distinct from outside cells.
     fixture.click_day(ymd(2024, 2, 12));
     fixture.click_day(ymd(2024, 2, 12));
-    let one_day_tree = fixture.a11y_snapshot();
+    let one_day_tree = fixture.drawn_a11y_tree();
     let (_, one_day_cell) = day_cell_for(&one_day_tree, "en", ymd(2024, 2, 12)).expect("one-day");
     assert_eq!(one_day_cell.is_selected(), Some(true));
     assert!(
@@ -394,7 +395,7 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     );
 
     // Open calendar via trigger's rendered a11y Click action.
-    let closed = fixture.a11y_snapshot();
+    let closed = fixture.drawn_a11y_tree();
     let (trigger_id, _) = nodes_with_role(&closed, Role::Button)
         .into_iter()
         .find(|(_, node)| node.has_popup() == Some(HasPopup::Dialog))
@@ -403,7 +404,7 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     assert!(fixture.calendar_is_open());
 
     // Initially empty: Apply is disabled and refuses a11y Click.
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (apply_id, apply_node) = apply_button(&tree).expect("Apply button");
     assert!(apply_node.is_disabled(), "Apply must start disabled");
     assert!(
@@ -416,7 +417,7 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     // Choose start (Feb 15) via a11y Click: Apply remains disabled with no Click action.
     let (feb15_id, _) = day_cell_for(&tree, "en", ymd(2024, 2, 15)).expect("Feb 15 cell");
     assert!(fixture.dispatch_a11y(feb15_id, Action::Click, None));
-    let after_start = fixture.a11y_snapshot();
+    let after_start = fixture.drawn_a11y_tree();
     let (_, apply_after_start) = apply_button(&after_start).expect("Apply after start");
     assert!(
         apply_after_start.is_disabled(),
@@ -430,7 +431,7 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     // Choose earlier day (Feb 12) via a11y Click -> restarts start = Feb 12; Apply remains disabled.
     let (feb12_id, _) = day_cell_for(&after_start, "en", ymd(2024, 2, 12)).expect("Feb 12 cell");
     assert!(fixture.dispatch_a11y(feb12_id, Action::Click, None));
-    let after_restart = fixture.a11y_snapshot();
+    let after_restart = fixture.drawn_a11y_tree();
     let (_, apply_after_restart) = apply_button(&after_restart).expect("Apply after restart");
     assert!(
         apply_after_restart.is_disabled(),
@@ -444,7 +445,7 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     // Choose blocked end (Feb 15, crosses blackout Feb 14) -> Apply remains disabled.
     let (feb15_id, _) = day_cell_for(&after_restart, "en", ymd(2024, 2, 15)).expect("Feb 15 cell");
     assert!(fixture.dispatch_a11y(feb15_id, Action::Click, None));
-    let after_refuse = fixture.a11y_snapshot();
+    let after_refuse = fixture.drawn_a11y_tree();
     let (apply_id, apply_refused) = apply_button(&after_refuse).expect("Apply after refusal");
     assert!(apply_refused.is_disabled());
     assert!(
@@ -457,12 +458,12 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
     // Restart on Feb 12. Choosing Feb 13 as the end then enables Apply.
     let (feb12_id, _) = day_cell_for(&after_refuse, "en", ymd(2024, 2, 12)).expect("Feb 12 cell");
     assert!(fixture.dispatch_a11y(feb12_id, Action::Click, None));
-    let new_start = fixture.a11y_snapshot();
+    let new_start = fixture.drawn_a11y_tree();
     let (_, apply_after_start) = apply_button(&new_start).expect("Apply after new start");
     assert!(apply_after_start.is_disabled());
     let (feb13_id, _) = day_cell_for(&new_start, "en", ymd(2024, 2, 13)).expect("Feb 13 cell");
     assert!(fixture.dispatch_a11y(feb13_id, Action::Click, None));
-    let ready = fixture.a11y_snapshot();
+    let ready = fixture.drawn_a11y_tree();
     let (apply_id, apply_ready) = apply_button(&ready).expect("enabled Apply");
     assert!(
         !apply_ready.is_disabled(),
@@ -486,7 +487,7 @@ fn apply_button_exposes_enabled_state_and_commits_via_accessibility_with_focus_r
 
     // Clear via rendered a11y Action::Click emits None once.
     fixture.clear_changes();
-    let closed_after_apply = fixture.a11y_snapshot();
+    let closed_after_apply = fixture.drawn_a11y_tree();
     let (clear_id, _) =
         button_by_label_fragment(&closed_after_apply, "clear").expect("Clear button");
     assert!(fixture.dispatch_a11y(clear_id, Action::Click, None));
@@ -513,7 +514,7 @@ fn rendered_tree_tracks_real_focus_grid_indexes_help_and_invalid_state(cx: &mut 
 
         // Unfocused picker must not report trigger or day cell as focused.
         fixture.focus_before();
-        let unfocused = fixture.a11y_snapshot();
+        let unfocused = fixture.drawn_a11y_tree();
         assert!(
             !matches!(
                 focused_node(&unfocused).map(|(_, n)| n.role()),
@@ -536,7 +537,7 @@ fn rendered_tree_tracks_real_focus_grid_indexes_help_and_invalid_state(cx: &mut 
         // Open calendar: active day has real focus and layout bounds; arrow moves real focus handle.
         fixture.open_calendar();
         let day12_focus = fixture.focused().expect("active day focus");
-        let open_tree = fixture.a11y_snapshot();
+        let open_tree = fixture.drawn_a11y_tree();
         let (_, day12_node) = day_cell_for(&open_tree, "en", ymd(2024, 2, 12)).expect("Feb 12");
         assert!(day12_node.bounds().is_some());
         assert!(active_day_matches(&open_tree, "en", ymd(2024, 2, 12)));
@@ -544,7 +545,7 @@ fn rendered_tree_tracks_real_focus_grid_indexes_help_and_invalid_state(cx: &mut 
         fixture.key("right");
         let day13_focus = fixture.focused().expect("next day focus");
         assert_ne!(day13_focus, day12_focus);
-        let moved_tree = fixture.a11y_snapshot();
+        let moved_tree = fixture.drawn_a11y_tree();
         assert!(active_day_matches(&moved_tree, "en", ymd(2024, 2, 13)));
 
         // Moving real window focus outside immediately updates snapshot focus away from GridCell.
@@ -552,7 +553,7 @@ fn rendered_tree_tracks_real_focus_grid_indexes_help_and_invalid_state(cx: &mut 
         fixture
             .visual
             .update(|window, cx| window.focus(&before, cx));
-        let stolen = fixture.a11y_snapshot();
+        let stolen = fixture.drawn_a11y_tree();
         assert_ne!(
             focused_node(&stolen).map(|(_, node)| node.role()),
             Some(Role::GridCell),
@@ -566,7 +567,7 @@ fn rendered_tree_tracks_real_focus_grid_indexes_help_and_invalid_state(cx: &mut 
                 .min(ymd(2024, 4, 1))
                 .max(ymd(2024, 3, 1)),
         );
-        let invalid_tree = fixture.a11y_snapshot();
+        let invalid_tree = fixture.drawn_a11y_tree();
         let (_, invalid_group) = nodes_with_role(&invalid_tree, Role::Group)
             .into_iter()
             .next()
@@ -592,7 +593,7 @@ fn rendered_tree_tracks_real_focus_grid_indexes_help_and_invalid_state(cx: &mut 
             },
         );
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         for day in 1..=31 {
             let date = ymd(1, 1, day);
             let expected_col = date.weekday().num_days_from_sunday() as usize;
@@ -618,7 +619,7 @@ fn apply_button_accessibility_tracks_empty_start_only_valid_and_invalidated_draf
     );
 
     let assert_apply_disabled = |fixture: &mut Fixture, phase: &str| {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, apply) = apply_button(&tree).expect("Apply button node");
         assert_eq!(apply.role(), Role::Button, "{phase}: Apply role");
         assert_eq!(apply.label(), Some("Apply"), "{phase}: Apply label");
@@ -641,7 +642,7 @@ fn apply_button_accessibility_tracks_empty_start_only_valid_and_invalidated_draf
     };
 
     let assert_apply_enabled = |fixture: &mut Fixture, phase: &str| {
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let (apply_id, apply) = apply_button(&tree).expect("Apply button node");
         assert_eq!(apply.role(), Role::Button, "{phase}: Apply role");
         assert_eq!(apply.label(), Some("Apply"), "{phase}: Apply label");
@@ -724,7 +725,7 @@ fn preview_by_keys_and_hover_names_candidates_apart_from_chosen_range_and_never_
 
         // Capture chosen-range role markers first for comparison.
         fixture.open_calendar();
-        let chosen_tree = fixture.a11y_snapshot();
+        let chosen_tree = fixture.drawn_a11y_tree();
         let (_, chosen_start) = day_cell_for(&chosen_tree, locale, valid_start).expect("start");
         let (_, chosen_mid) = day_cell_for(&chosen_tree, locale, valid_mid).expect("interior");
         let (_, chosen_end) = day_cell_for(&chosen_tree, locale, valid_end).expect("end");
@@ -882,18 +883,18 @@ fn preview_by_keys_and_hover_names_candidates_apart_from_chosen_range_and_never_
         fixture.key("right"); // Feb 21
         fixture.key("right"); // Feb 22
         assert!(active_day_matches(
-            &fixture.a11y_snapshot(),
+            &fixture.drawn_a11y_tree(),
             locale,
             valid_end
         ));
-        assert_valid_preview(&fixture.a11y_snapshot(), "keys-valid");
+        assert_valid_preview(&fixture.drawn_a11y_tree(), "keys-valid");
 
         // 2. Hover preview toward a valid end (move focus back to Feb 19, hover Feb 22).
         fixture.key("left"); // Feb 21
         fixture.key("left"); // Feb 20
         fixture.key("left"); // Feb 19
         fixture.hover_day(valid_end);
-        assert_valid_preview(&fixture.a11y_snapshot(), "hover-valid");
+        assert_valid_preview(&fixture.drawn_a11y_tree(), "hover-valid");
         fixture.leave_hover();
 
         // 3. Keyboard preview across blackout Feb 14 (start = Feb 12, active = Feb 15).
@@ -902,18 +903,18 @@ fn preview_by_keys_and_hover_names_candidates_apart_from_chosen_range_and_never_
         fixture.key("right"); // Feb 14 (blackout)
         fixture.key("right"); // Feb 15
         assert!(active_day_matches(
-            &fixture.a11y_snapshot(),
+            &fixture.drawn_a11y_tree(),
             locale,
             blocked_end
         ));
-        assert_blocked_preview(&fixture.a11y_snapshot(), "keys-blocked");
+        assert_blocked_preview(&fixture.drawn_a11y_tree(), "keys-blocked");
 
         // 4. Hover preview across blackout Feb 14 (move focus back to Feb 12, hover Feb 15).
         fixture.key("left"); // Feb 14
         fixture.key("left"); // Feb 13
         fixture.key("left"); // Feb 12
         fixture.hover_day(blocked_end);
-        assert_blocked_preview(&fixture.a11y_snapshot(), "hover-blocked");
+        assert_blocked_preview(&fixture.drawn_a11y_tree(), "hover-blocked");
         fixture.leave_hover();
     }
 }
@@ -1177,7 +1178,7 @@ fn mounted_button_control_exposes_disabled_without_click_and_enabled_with_click(
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let tree = visual.update(|window, cx| feedback_a11y_snapshot(window, cx));
+        let tree = a11y::draw_tree(&mut visual);
         let (_, node) = apply_button(&tree).expect("mounted Apply button node");
         (
             node.role(),
@@ -1236,7 +1237,7 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
     let blackout_reason = "The range includes an unavailable date.";
 
     // Open calendar via accessibility Click on the trigger button.
-    let closed = fixture.a11y_snapshot();
+    let closed = fixture.drawn_a11y_tree();
     let (trigger_id, _) = nodes_with_role(&closed, Role::Button)
         .into_iter()
         .find(|(_, node)| node.has_popup() == Some(HasPopup::Dialog))
@@ -1245,10 +1246,10 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
     assert!(fixture.calendar_is_open());
 
     // 1. Choose Feb 7 via a11y Click -> start only, Apply disabled.
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let (feb7_id, _) = day_cell_for(&tree, "en", feb7).expect("Feb 7 cell");
     assert!(fixture.dispatch_a11y(feb7_id, Action::Click, None));
-    let after_start = fixture.a11y_snapshot();
+    let after_start = fixture.drawn_a11y_tree();
     let (_, feb7_node) = day_cell_for(&after_start, "en", feb7).expect("Feb 7 after start");
     assert_eq!(feb7_node.is_selected(), Some(true));
     let start_marker = date_role_marker("en", feb7, feb7_node.label().unwrap());
@@ -1260,7 +1261,7 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
     // 2. Choose Feb 11 across disabled Feb 10 via a11y Click -> refused, Apply disabled.
     let (feb11_id, _) = day_cell_for(&after_start, "en", feb11).expect("Feb 11 cell");
     assert!(fixture.dispatch_a11y(feb11_id, Action::Click, None));
-    let after_refuse = fixture.a11y_snapshot();
+    let after_refuse = fixture.drawn_a11y_tree();
     let (apply_id, apply_refused) = apply_button(&after_refuse).expect("Apply after refusal");
     assert!(apply_refused.is_disabled());
     assert!(!apply_refused.supports_action(Action::Click));
@@ -1273,7 +1274,7 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
     );
 
     // 3. Choose Feb 15 via a11y Click -> becomes the new start (no refusal, draft is a start only).
-    let before_restart = fixture.a11y_snapshot();
+    let before_restart = fixture.drawn_a11y_tree();
     let (feb15_id, _) = day_cell_for(&before_restart, "en", feb15).expect("Feb 15 cell");
     assert!(fixture.dispatch_a11y(feb15_id, Action::Click, None));
     assert!(fixture.calendar_is_open());
@@ -1289,7 +1290,7 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
         "a11y: choosing Feb 15 after refusal must prompt to choose an end ({choose_end:?}), got {after_restart_status:?}"
     );
 
-    let after_restart = fixture.a11y_snapshot();
+    let after_restart = fixture.drawn_a11y_tree();
     let (apply_id, apply_after_restart) =
         apply_button(&after_restart).expect("Apply after new start");
     assert!(
@@ -1324,7 +1325,7 @@ fn choice_after_refused_end_starts_new_range_via_accessibility_click(cx: &mut Te
         mentions_date("en", &ready_status, feb15) && mentions_date("en", &ready_status, feb17),
         "a11y: status must announce the valid 15-17 range, got {ready_status:?}"
     );
-    let ready = fixture.a11y_snapshot();
+    let ready = fixture.drawn_a11y_tree();
     assert_eq!(
         day_cell_for(&ready, "en", feb15).unwrap().1.is_selected(),
         Some(true)
@@ -1417,7 +1418,7 @@ fn interior_blackout_refusal_names_range_in_status_and_cell_description_in_en_an
 
             fixture.open_calendar();
             {
-                let open_tree = fixture.a11y_snapshot();
+                let open_tree = fixture.drawn_a11y_tree();
                 let (_, end_before) = day_cell_for(&open_tree, locale, end).expect("end cell");
                 assert!(
                     !end_before.is_disabled(),
@@ -1436,19 +1437,23 @@ fn interior_blackout_refusal_names_range_in_status_and_cell_description_in_en_an
                     fixture.click_day(end);
                 }
                 "keys" => {
-                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, start));
+                    assert!(active_day_matches(
+                        &fixture.drawn_a11y_tree(),
+                        locale,
+                        start
+                    ));
                     fixture.key("enter");
                     for _ in 0..3 {
                         fixture.key("right");
                     }
-                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                    assert!(active_day_matches(&fixture.drawn_a11y_tree(), locale, end));
                     fixture.key("enter");
                 }
                 "a11y" => {
-                    let open_tree = fixture.a11y_snapshot();
+                    let open_tree = fixture.drawn_a11y_tree();
                     let (start_id, _) = day_cell_for(&open_tree, locale, start).expect("start");
                     assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
-                    let after_start = fixture.a11y_snapshot();
+                    let after_start = fixture.drawn_a11y_tree();
                     let (end_id, _) = day_cell_for(&after_start, locale, end).expect("end");
                     assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
                 }
@@ -1474,7 +1479,7 @@ fn interior_blackout_refusal_names_range_in_status_and_cell_description_in_en_an
                 "{locale}/{via}: live status must not blame the allowed end day ({day_msg:?}), got {status:?}"
             );
 
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
             assert!(
                 apply.is_disabled(),
@@ -1553,19 +1558,23 @@ fn interior_weekend_refusal_names_range_in_status_and_cell_description_in_en_and
                     fixture.click_day(end);
                 }
                 "keys" => {
-                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, start));
+                    assert!(active_day_matches(
+                        &fixture.drawn_a11y_tree(),
+                        locale,
+                        start
+                    ));
                     fixture.key("enter");
                     for _ in 0..3 {
                         fixture.key("right");
                     }
-                    assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                    assert!(active_day_matches(&fixture.drawn_a11y_tree(), locale, end));
                     fixture.key("enter");
                 }
                 "a11y" => {
-                    let open_tree = fixture.a11y_snapshot();
+                    let open_tree = fixture.drawn_a11y_tree();
                     let (start_id, _) = day_cell_for(&open_tree, locale, start).expect("start");
                     assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
-                    let after_start = fixture.a11y_snapshot();
+                    let after_start = fixture.drawn_a11y_tree();
                     let (end_id, _) = day_cell_for(&after_start, locale, end).expect("end");
                     assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
                 }
@@ -1591,7 +1600,7 @@ fn interior_weekend_refusal_names_range_in_status_and_cell_description_in_en_and
                 "{locale}/{via}: live status must not blame the allowed weekday end ({day_msg:?}), got {status:?}"
             );
 
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
             assert!(
                 apply.is_disabled(),
@@ -1686,7 +1695,7 @@ fn disabled_or_weekend_chosen_end_keeps_day_own_message_in_en_and_vi(cx: &mut Te
                         for _ in 0..steps {
                             fixture.key("right");
                         }
-                        assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                        assert!(active_day_matches(&fixture.drawn_a11y_tree(), locale, end));
                         fixture.key("enter");
                     }
                     _ => unreachable!(),
@@ -1705,7 +1714,7 @@ fn disabled_or_weekend_chosen_end_keeps_day_own_message_in_en_and_vi(cx: &mut Te
                     "{locale}/{case}/{via}: disabled end must not use interior range reason ({range_blackout:?}), got {status:?}"
                 );
 
-                let tree = fixture.a11y_snapshot();
+                let tree = fixture.drawn_a11y_tree();
                 let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
                 assert!(apply.is_disabled());
                 let (_, end_cell) = day_cell_for(&tree, locale, end).expect("disabled end cell");
@@ -1751,7 +1760,7 @@ fn disabled_or_weekend_chosen_end_keeps_day_own_message_in_en_and_vi(cx: &mut Te
                         for _ in 0..steps {
                             fixture.key("right");
                         }
-                        assert!(active_day_matches(&fixture.a11y_snapshot(), locale, end));
+                        assert!(active_day_matches(&fixture.drawn_a11y_tree(), locale, end));
                         fixture.key("enter");
                     }
                     _ => unreachable!(),
@@ -1770,7 +1779,7 @@ fn disabled_or_weekend_chosen_end_keeps_day_own_message_in_en_and_vi(cx: &mut Te
                     "{locale}/{case}/{via}: weekend end must not use interior range weekend reason ({range_weekend:?}), got {status:?}"
                 );
 
-                let tree = fixture.a11y_snapshot();
+                let tree = fixture.drawn_a11y_tree();
                 let (_, apply) = apply_button_for(&tree, locale).expect("Apply button");
                 assert!(apply.is_disabled());
                 let (_, end_cell) = day_cell_for(&tree, locale, end).expect("weekend end cell");
@@ -1838,7 +1847,7 @@ fn opening_invalid_controlled_range_spanning_disabled_day_or_weekend_shows_range
                 !open_status.contains(day_blackout),
                 "{locale}: opening invalid controlled range spanning disabled day must not show day reason ({day_blackout:?}), got {open_status:?}"
             );
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert!(
                 apply_button_for(&tree, locale)
                     .expect("Apply button")
@@ -1886,7 +1895,7 @@ fn opening_invalid_controlled_range_spanning_disabled_day_or_weekend_shows_range
                 !open_status.contains(day_weekend),
                 "{locale}: opening invalid controlled range spanning weekend must not show day weekend reason ({day_weekend:?}), got {open_status:?}"
             );
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert!(
                 apply_button_for(&tree, locale)
                     .expect("Apply button")

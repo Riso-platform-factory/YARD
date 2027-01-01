@@ -70,6 +70,9 @@
 //!     - Status line (`date-pickers-tour-group-<n>-status`) displays the applied range formatted
 //!       with `yard_i18n::format_date` (e.g. `DateLength::Medium` or `DateLength::Short`).
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod tour_cards_support;
 
 use gpui::{
@@ -96,9 +99,7 @@ use tour_cards_support::{
 use tracing::Level;
 use yard_i18n::{format_year_month_for, locale, set_system_locale_for_tests};
 use yard_test::{TestApp, Trace, TraceGroup, capture_logs};
-use yard_ui::{
-    A11yPreferences, DatePicker, DateRangePicker, TimePicker, set_system_a11y_preferences_for_test,
-};
+use yard_ui::{A11yPreferences, set_system_a11y_preferences_for_test};
 
 const ENV: &str = "DATE_PICKERS_TOUR";
 const EXT_NAME: &str = "date_pickers_tour";
@@ -411,22 +412,67 @@ fn assert_has_group_status(visual: &mut VisualTestContext, context: &str) {
     );
 }
 
+fn picker_subtree(tour: &mut BootedTour, picker_id: &'static str) -> TreeUpdate {
+    let mut visual = tour.visual();
+    let field = bounds(&mut visual, picker_sel(picker_id, "field"));
+    let scale = visual.update(|window, _| window.scale_factor());
+    let drawn = a11y::draw_tree(&mut visual);
+    let field_center = (
+        f64::from((field.center().x * scale).as_f32()),
+        f64::from((field.center().y * scale).as_f32()),
+    );
+    let (group_id, _) = drawn
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.role() == Role::Group
+                && node.label().is_some()
+                && node.bounds().is_some_and(|rect| {
+                    field_center.0 >= rect.x0
+                        && field_center.0 <= rect.x1
+                        && field_center.1 >= rect.y0
+                        && field_center.1 <= rect.y1
+                })
+        })
+        .min_by(|(_, a), (_, b)| {
+            let area = |n: &Node| {
+                let r = n.bounds().unwrap();
+                (r.x1 - r.x0) * (r.y1 - r.y0)
+            };
+            area(a).total_cmp(&area(b))
+        })
+        .unwrap_or_else(|| panic!("expected drawn Group node for picker {picker_id:?}"));
+    let mut sub = a11y::subtree(&drawn, *group_id);
+    if !sub.nodes.iter().any(|(_, n)| n.role() == Role::Dialog)
+        && let Some((dialog_id, _)) = drawn.nodes.iter().find(|(_, n)| n.role() == Role::Dialog)
+    {
+        let dialog_sub = a11y::subtree(&drawn, *dialog_id);
+        let focus_in_dialog = dialog_sub.nodes.iter().any(|(id, _)| *id == drawn.focus);
+        if let Some((_, root)) = sub.nodes.iter_mut().find(|(id, _)| *id == *group_id) {
+            root.push_child(*dialog_id);
+        }
+        for entry in dialog_sub.nodes {
+            if !sub.nodes.iter().any(|(id, _)| *id == entry.0) {
+                sub.nodes.push(entry);
+            }
+        }
+        if focus_in_dialog {
+            sub.focus = drawn.focus;
+        }
+    }
+    sub
+}
+
 fn date_snapshot(tour: &mut BootedTour, picker_id: &'static str) -> TreeUpdate {
-    tour.visual()
-        .update(|window, cx| DatePicker::debug_a11y_snapshot(picker_id, window, cx))
-        .unwrap_or_else(|| panic!("expected DatePicker a11y snapshot for {picker_id:?}"))
+    picker_subtree(tour, picker_id)
 }
 
 fn time_snapshot(tour: &mut BootedTour, picker_id: &'static str) -> TreeUpdate {
-    tour.visual()
-        .update(|window, cx| TimePicker::debug_a11y_snapshot(picker_id, window, cx))
-        .unwrap_or_else(|| panic!("expected TimePicker a11y snapshot for {picker_id:?}"))
+    picker_subtree(tour, picker_id)
 }
 
 fn range_snapshot(tour: &mut BootedTour, picker_id: &'static str) -> TreeUpdate {
-    tour.visual()
-        .update(|window, cx| DateRangePicker::debug_a11y_snapshot(picker_id, window, cx))
-        .unwrap_or_else(|| panic!("expected DateRangePicker a11y snapshot for {picker_id:?}"))
+    picker_subtree(tour, picker_id)
 }
 
 fn picker_label(tree: &TreeUpdate) -> String {

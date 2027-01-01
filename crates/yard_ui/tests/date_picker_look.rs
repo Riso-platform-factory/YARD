@@ -426,7 +426,7 @@ fn short_window_scrolls_only_grid_keeps_header_and_status_visible_and_reveals_ac
         ];
         for (key, expected) in steps {
             fixture.key(key);
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             assert_eq!(
                 active_day_label(&tree).as_deref(),
                 Some(format_full_date_for("en", expected).as_str()),
@@ -674,7 +674,7 @@ fn weekday_headers_use_short_names_in_vietnamese_keep_english_and_fit_columns_wi
                 .into_iter()
                 .map(|day| format_weekday_for(tag, day, WeekdayLength::Long).to_string())
                 .collect();
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             let actual_a11y: Vec<_> = column_headers(&tree)
                 .into_iter()
                 .map(|(_, node)| node.label().unwrap_or_default().to_owned())

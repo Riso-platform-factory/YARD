@@ -1,5 +1,8 @@
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod tour_cards_support;
 
 use gpui::{
@@ -18,7 +21,7 @@ use yard_shell::{
     ClipboardAdapter, ClipboardKind, ClipboardRefusal, Extension, set_clipboard_adapter,
 };
 use yard_test::{Trace, capture_logs, capture_logs_on_all_threads};
-use yard_ui::drag_drop::{ComponentDropTarget, FileDropTarget, FilesDropped};
+use yard_ui::drag_drop::{FileDropTarget, FilesDropped};
 
 const ENV: &str = "CLIPBOARD_TOUR";
 const UNSET_CLIPBOARD: &str = "private-clipboard-seed-4029";
@@ -74,11 +77,6 @@ struct FileDrops {
 
 impl Global for FileDrops {}
 
-#[derive(Default)]
-struct ComponentTargets(Vec<WeakEntity<ComponentDropTarget>>);
-
-impl Global for ComponentTargets {}
-
 impl ClipboardAdapter for ClipboardProbe {
     fn supports_write(&self, kind: ClipboardKind) -> bool {
         self.write_checks.set(self.write_checks.get() + 1);
@@ -118,13 +116,6 @@ fn install_probe(cx: &mut App, _: &Extension) {
                 .push((id, event.paths.clone()));
         })
         .detach();
-    })
-    .detach();
-    cx.observe_new::<ComponentDropTarget>(|_, _, cx| {
-        let target = cx.entity();
-        cx.default_global::<ComponentTargets>()
-            .0
-            .push(target.downgrade());
     })
     .detach();
 }
@@ -453,32 +444,35 @@ fn choose(tour: &mut BootedTour, selector: &'static str, path: PathBuf, folder: 
     tour.redraw();
 }
 
-fn polite_status(snapshot: &TreeUpdate) -> (NodeId, String) {
-    let (id, node) = snapshot
-        .nodes
+fn file_target(tour: &BootedTour, label: &str) -> (EntityId, gpui::accesskit::NodeId, TreeUpdate) {
+    let index = DROP_TARGETS
         .iter()
-        .find(|(_, node)| node.role() == Role::Status)
+        .position(|(_, candidate, _)| *candidate == label)
+        .unwrap_or_else(|| panic!("unknown drop target label {label:?}"));
+    let mut visual = tour.visual();
+    let entity_id = visual.update(|_, cx| {
+        cx.global::<FileDrops>()
+            .targets
+            .get(index)
+            .and_then(WeakEntity::upgrade)
+            .unwrap_or_else(|| panic!("missing file drop target {index} ({label:?})"))
+            .entity_id()
+    });
+    let tree = a11y::draw_tree(&mut visual);
+    let (group_id, _) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Group, label);
+    (entity_id, group_id, tree)
+}
+
+fn polite_status_in(tree: &TreeUpdate, group_id: NodeId) -> (NodeId, String) {
+    let (id, node) = a11y::descendants(tree, group_id)
+        .into_iter()
+        .find(|(id, node)| {
+            node.role() == Role::Status && a11y::parent_of(tree, *id) == Some(group_id)
+        })
         .expect("target status");
     assert_eq!(node.live(), Some(Live::Polite));
     assert_eq!(node.label(), node.value());
-    (*id, node.value().unwrap().to_owned())
-}
-
-fn file_target(tour: &BootedTour, label: &str) -> (EntityId, TreeUpdate) {
-    tour.visual().update(|window, cx| {
-        cx.global::<FileDrops>()
-            .targets
-            .iter()
-            .filter_map(WeakEntity::upgrade)
-            .find_map(|target| {
-                let tree = target.read(cx).debug_a11y_snapshot(window, cx);
-                tree.nodes
-                    .iter()
-                    .any(|(_, node)| node.role() == Role::Group && node.label() == Some(label))
-                    .then_some((target.entity_id(), tree))
-            })
-            .unwrap_or_else(|| panic!("missing accessible drop group {label:?}"))
-    })
+    (id, node.value().unwrap().to_owned())
 }
 
 #[test]
@@ -505,10 +499,9 @@ fn drops_route_to_the_target_and_validate_whole_batches() {
             assert_text(&mut tour, label);
             bounds(&mut tour.visual(), selector);
             bounds(&mut tour.visual(), choose_files);
-            let (_, snapshot) = file_target(&tour, label);
-            let buttons: Vec<_> = snapshot
-                .nodes
-                .iter()
+            let (_, group_id, snapshot) = file_target(&tour, label);
+            let buttons: Vec<_> = a11y::descendants(&snapshot, group_id)
+                .into_iter()
                 .filter_map(|(_, node)| {
                     (node.role() == Role::Button && node.supports_action(Action::Click))
                         .then_some(node.label())
@@ -563,13 +556,16 @@ fn drops_route_to_the_target_and_validate_whole_batches() {
             ),
         ] {
             let (_, label, choice) = DROP_TARGETS[index];
-            let (id, before) = file_target(&tour, label);
+            let (id, before_group, before) = file_target(&tour, label);
             file_drop(&mut tour, choice, &paths, hover);
             assert_text(&mut tour, result);
-            let (_, after) = file_target(&tour, label);
-            assert_ne!(polite_status(&before).0, polite_status(&after).0);
+            let (_, after_group, after) = file_target(&tour, label);
+            assert_ne!(
+                polite_status_in(&before, before_group).0,
+                polite_status_in(&after, after_group).0
+            );
             assert_eq!(
-                polite_status(&after).1,
+                polite_status_in(&after, after_group).1,
                 if accepted { "Files accepted" } else { result }
             );
             if accepted {
@@ -593,18 +589,18 @@ fn drops_route_to_the_target_and_validate_whole_batches() {
             (DROP_TARGETS[1].2, DROP_TARGETS[1].1, &jpg, false),
             (CHOOSE_FOLDER, DROP_TARGETS[2].1, &folder, true),
         ] {
-            let (id, _) = file_target(&tour, label);
+            let (id, _, _) = file_target(&tour, label);
             for _ in 0..2 {
-                let (_, before) = file_target(&tour, label);
+                let (_, before_group, before) = file_target(&tour, label);
                 choose(&mut tour, selector, path.clone(), folder);
                 assert_text(&mut tour, "1 file");
                 expected_batches.push((id, vec![path.clone()]));
                 tour.cx
                     .read(|cx| assert_eq!(cx.global::<FileDrops>().batches, expected_batches));
-                let (_, after) = file_target(&tour, label);
-                let (status_id, status) = polite_status(&after);
+                let (_, after_group, after) = file_target(&tour, label);
+                let (status_id, status) = polite_status_in(&after, after_group);
                 assert_eq!(status, "Files accepted");
-                assert_ne!(status_id, polite_status(&before).0);
+                assert_ne!(status_id, polite_status_in(&before, before_group).0);
             }
         }
         assert_results(trace, "file-drop", 9);
@@ -662,18 +658,21 @@ fn drag_to(tour: &mut BootedTour, destination: &'static str) -> Point<Pixels> {
 }
 
 fn component_status(tour: &BootedTour, message: &str) -> (NodeId, String) {
-    tour.visual().update(|window, cx| {
-        cx.global::<ComponentTargets>()
-            .0
-            .iter()
-            .filter_map(WeakEntity::upgrade)
-            .find_map(|target| {
-                let tree = target.read(cx).debug_a11y_snapshot(window, cx);
-                let status = polite_status(&tree);
-                status.1.to_lowercase().contains(message).then_some(status)
-            })
-            .unwrap_or_else(|| panic!("missing polite drag status containing {message:?}"))
-    })
+    let mut visual = tour.visual();
+    let tree = a11y::draw_tree(&mut visual);
+    let (id, node) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Status
+                && node.live() == Some(Live::Polite)
+                && node
+                    .value()
+                    .is_some_and(|v| v.to_lowercase().contains(message))
+        })
+        .unwrap_or_else(|| panic!("missing polite drag status containing {message:?}"));
+    assert_eq!(node.label(), node.value());
+    (*id, node.value().unwrap().to_owned())
 }
 
 fn assert_drag_ended(tour: &mut BootedTour) {

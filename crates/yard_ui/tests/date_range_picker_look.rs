@@ -81,7 +81,11 @@ fn start_end_interior_hover_preview_disabled_today_and_focus_are_distinct_in_dar
         // Move keyboard focus off `start` (Feb 12) down one week onto `focused` (Feb 19)
         // so start, interior, end, today, disabled, resting, and focus are all separate cells.
         fixture.key("down");
-        assert!(active_day_matches(&fixture.a11y_snapshot(), "en", focused));
+        assert!(active_day_matches(
+            &fixture.drawn_a11y_tree(),
+            "en",
+            focused
+        ));
 
         let cal_style = cell_style(&fixture.painted_quads_in(&fixture.selector("calendar")));
         theme_surface_fills.push(cal_style.fills.clone());
@@ -492,7 +496,11 @@ fn short_window_scrolls_only_grid_keeps_header_apply_and_status_visible_and_reve
             ("right", ymd(2024, 3, 31)),
         ] {
             fixture.key(key);
-            assert!(active_day_matches(&fixture.a11y_snapshot(), "en", expected));
+            assert!(active_day_matches(
+                &fixture.drawn_a11y_tree(),
+                "en",
+                expected
+            ));
             assert_day_revealed(
                 &mut fixture,
                 expected,
@@ -730,7 +738,7 @@ fn preview_by_keys_and_hover_paints_apart_from_chosen_range_for_valid_and_blocke
         fixture.key("right"); // Feb 21
         fixture.key("right"); // Feb 22
         assert!(active_day_matches(
-            &fixture.a11y_snapshot(),
+            &fixture.drawn_a11y_tree(),
             "en",
             valid_end
         ));
@@ -753,7 +761,7 @@ fn preview_by_keys_and_hover_paints_apart_from_chosen_range_for_valid_and_blocke
         fixture.key("right"); // Feb 21
         fixture.key("right"); // Feb 22
         assert!(active_day_matches(
-            &fixture.a11y_snapshot(),
+            &fixture.drawn_a11y_tree(),
             "en",
             valid_end
         ));
@@ -832,7 +840,7 @@ fn preview_by_keys_and_hover_paints_apart_from_chosen_range_for_valid_and_blocke
         fixture.key("right"); // Feb 14 (blackout)
         fixture.key("right"); // Feb 15
         assert!(active_day_matches(
-            &fixture.a11y_snapshot(),
+            &fixture.drawn_a11y_tree(),
             "en",
             blocked_end
         ));
@@ -964,7 +972,7 @@ fn weekday_headers_use_short_names_in_vietnamese_keep_english_and_fit_columns_wi
                 .into_iter()
                 .map(|day| format_weekday_for(tag, day, WeekdayLength::Long).to_string())
                 .collect();
-            let tree = fixture.a11y_snapshot();
+            let tree = fixture.drawn_a11y_tree();
             let actual_a11y: Vec<_> = column_headers(&tree)
                 .into_iter()
                 .map(|(_, node)| node.label().unwrap_or_default().to_owned())

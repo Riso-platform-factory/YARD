@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     Bounds, Context, IntoElement, ParentElement, Pixels, Render, Role, Styled, TestAppContext,
     VisualTestContext, Window,
@@ -7,8 +10,7 @@ use gpui::{
 use std::{cell::Cell, rc::Rc};
 use theme::ActiveTheme;
 use yard_ui::feedback::{
-    Badge, Callout, EmptyState, Progress, ProgressBar, Severity, Spinner, debug_a11y_snapshot,
-    debug_visible_text,
+    Badge, Callout, EmptyState, Progress, ProgressBar, Severity, Spinner, debug_visible_text,
 };
 use yard_ui::{Button, IconName};
 
@@ -33,7 +35,7 @@ fn draw(cx: &mut VisualTestContext, font: f32) {
 }
 
 fn snapshot(cx: &mut VisualTestContext) -> TreeUpdate {
-    cx.update(|w, cx| debug_a11y_snapshot(w, cx))
+    a11y::draw_tree(cx)
 }
 
 fn named<'a>(tree: &'a TreeUpdate, label: &str) -> &'a Node {
@@ -501,7 +503,7 @@ fn empty_state_is_centered_and_bounded_with_or_without_optional_content(cx: &mut
             );
         }
         let tree = snapshot(&mut visual);
-        let group = named(&tree, "No files");
+        let (_, group) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Group, "No files");
         assert_eq!(group.role(), Role::Group);
         assert_eq!(group.description(), options.then_some(BODY));
         assert!(!group.supports_action(Action::Click));

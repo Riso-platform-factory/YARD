@@ -5,6 +5,9 @@
 //! GPUI input/pointer events, `settings.json`, `<data>/data.sqlite`, and a
 //! recording `PlatformTextSystem`.
 
+#[allow(dead_code)]
+#[path = "../../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, Bounds, DevicePixels, FocusHandle, Font, FontId, FontMetrics, FontRun,
     GlyphId, LineLayout, Modifiers, MouseButton, NoopTextSystem, Pixels, PlatformTextSystem,
@@ -423,13 +426,10 @@ impl RunningApp {
         self.draw();
     }
 
-    /// Snapshots the accessibility nodes recorded by `yard_ui::feedback` components in the window.
+    /// Snapshots the drawn accessibility tree of the window.
     pub fn a11y_feedback_snapshot(&mut self) -> gpui::accesskit::TreeUpdate {
-        AnyWindowHandle::from(self.window)
-            .update(&mut self.cx, |_, window, cx| {
-                yard_ui::feedback::debug_a11y_snapshot(window, cx)
-            })
-            .expect("snapshot feedback accessibility tree")
+        let mut visual = self.visual();
+        a11y::draw_tree(&mut visual)
     }
 
     pub fn focus_input(&mut self) {

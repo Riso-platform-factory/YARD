@@ -199,7 +199,7 @@ fn date_picker_logs_open_commit_refuse_at_debug_navigation_at_trace_and_leaks_no
     let ((), refuse_capture) = capture_step(|| {
         fixture.click_day(blackout);
         fixture.click_day(weekend);
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         if let Some((blackout_id, _)) = day_cell_for(&tree, "en", blackout) {
             fixture.dispatch_a11y(blackout_id, Action::Click, None);
         }

@@ -1,3 +1,4 @@
+use support::a11y;
 #[path = "support/file_drop.rs"]
 #[expect(
     dead_code,
@@ -51,11 +52,11 @@ fn set_language(cx: &mut TestAppContext, tag: &str) {
 }
 
 fn polite_status_node_id(
-    target: &Target,
+    _target: &Target,
     visual: &mut VisualTestContext,
     expected: &str,
 ) -> gpui::accesskit::NodeId {
-    let update = visual.update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx));
+    let update = a11y::draw_tree(visual);
     let (id, node) = update
         .nodes
         .iter()

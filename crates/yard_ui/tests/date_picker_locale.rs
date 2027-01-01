@@ -280,7 +280,7 @@ fn segment_order_headers_first_weekday_and_week_keys_follow_en_vi_and_fa_ir(
 
         // Open calendar and verify heading, column header full weekday names, and Home/End.
         fixture.open_calendar();
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let expected_weekdays: Vec<_> = week_info_for(tag)
             .unwrap()
             .weekdays_in_order()
@@ -301,7 +301,7 @@ fn segment_order_headers_first_weekday_and_week_keys_follow_en_vi_and_fa_ir(
         );
 
         fixture.key("home");
-        let after_home = fixture.a11y_snapshot();
+        let after_home = fixture.drawn_a11y_tree();
         assert_eq!(
             active_day_label(&after_home).as_deref(),
             Some(format_full_date_for(tag, week_start).as_str()),
@@ -309,7 +309,7 @@ fn segment_order_headers_first_weekday_and_week_keys_follow_en_vi_and_fa_ir(
         );
 
         fixture.key("end");
-        let after_end = fixture.a11y_snapshot();
+        let after_end = fixture.drawn_a11y_tree();
         assert_eq!(
             active_day_label(&after_end).as_deref(),
             Some(format_full_date_for(tag, week_end).as_str()),
@@ -342,7 +342,7 @@ fn weekend_policy_excludes_sat_sun_in_en_and_vi_and_only_friday_in_fa_ir(cx: &mu
         fixture.set_locale(tag);
         fixture.open_calendar();
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         for &date in &expected_disabled {
             let (_, cell) = day_cell_for(&tree, tag, date)
                 .unwrap_or_else(|| panic!("{tag}: missing day cell for {date}"));
@@ -434,7 +434,7 @@ fn typing_locale_digits_and_ascii_digits_into_segments_commits_in_fa_ir_en_and_v
     );
 
     // Verify spin buttons expose localized numeric values.
-    let tree = fa_fixture.a11y_snapshot();
+    let tree = fa_fixture.drawn_a11y_tree();
     assert_eq!(spin_buttons(&tree).len(), 3);
 
     // English and Vietnamese segments accept ASCII digits in their locale order.
@@ -487,7 +487,7 @@ fn language_change_closes_open_calendar_and_reopens_with_new_locale(cx: &mut Tes
 
     // Reopening uses the new language's column order (Monday first in vi).
     fixture.open_calendar();
-    let tree = fixture.a11y_snapshot();
+    let tree = fixture.drawn_a11y_tree();
     let headers = column_headers(&tree);
     assert_eq!(headers.len(), 7);
     assert_eq!(
@@ -537,7 +537,7 @@ fn week_info_provider_failure_disables_weekend_dependent_selection_but_keeps_pla
     });
     plain.step_frames(2);
     plain.open_calendar();
-    let tree = plain.a11y_snapshot();
+    let tree = plain.drawn_a11y_tree();
     assert!(
         tree.nodes.iter().any(|(_, node)| node.role() == Role::Grid),
         "picker without weekend policy must still render a fallback calendar"
@@ -685,7 +685,7 @@ fn date_field_parts_and_renderer_preserve_icu_literals_rtl_marks_and_persian_dig
         shaped.iter().any(|line| line == fa_heading.as_str()),
         "fa-IR open calendar must pass Persian-digit heading {fa_heading:?} to the renderer, shaped={shaped:?}"
     );
-    let tree = fa_fixture.a11y_snapshot();
+    let tree = fa_fixture.drawn_a11y_tree();
     let (_, leap_cell) = day_cell_for(&tree, "fa-IR", leap).expect("fa-IR Feb 29 cell");
     assert_eq!(
         leap_cell.label(),
@@ -758,7 +758,7 @@ fn vietnamese_calendar_renders_short_weekday_headers_while_english_keeps_abbrevi
             );
         }
 
-        let tree = fixture.a11y_snapshot();
+        let tree = fixture.drawn_a11y_tree();
         let actual_a11y: Vec<_> = column_headers(&tree)
             .into_iter()
             .map(|(_, node)| node.label().unwrap_or_default().to_owned())

@@ -1,6 +1,6 @@
 use super::{
-    LinkA11y, OnLink, RenderedA11y, RichText, RichTextLink, activate, moved_past, node_id,
-    style_link, write_link_node,
+    LinkA11y, OnLink, RichText, RichTextLink, activate, moved_past, node_id, style_link,
+    write_link_node,
 };
 use crate::{
     Menu, Space,
@@ -21,7 +21,9 @@ use gpui::{
     InspectorElementId, InteractiveElement, IntoElement, KeyboardButton, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
     SharedString, Stateful, StatefulInteractiveElement, Style, Styled, TextAlign, Window,
-    accesskit::{Action, ActionData, NodeId, Role, TextSelection, TreeUpdate},
+    accesskit::{
+        Action, ActionData, Node, NodeId, Role, TextSelection, TreeId, TreeInfo, TreeUpdate,
+    },
     div, fill,
     prelude::FluentBuilder,
     relative, size,
@@ -471,8 +473,8 @@ impl SelectableRichText {
             .frame
             .as_ref()
             .map_or_else(Bounds::default, |frame| frame.bounds);
-        let mut rendered = RenderedA11y::new(root, Role::Document, None, bounds, window);
-        let (_, document) = &mut rendered.tree.nodes[0];
+        let mut document = Node::new(Role::Document);
+        set_node_bounds(&mut document, bounds, window);
         document.set_read_only();
         if let Some(label) = &self.label {
             document.set_label(label.as_str());
@@ -481,30 +483,41 @@ impl SelectableRichText {
         if self.menu_enabled {
             document.add_action(Action::ShowContextMenu);
         }
+        let mut nodes = vec![(root, document)];
+        let mut focus = root;
         if let Some(frame) = &self.frame {
-            if let Some((nodes, selection)) = self.a11y.borrow_mut().nodes(|key| {
+            if let Some((runs, selection)) = self.a11y.borrow_mut().nodes(|key| {
                 let mut hash = DefaultHasher::new();
                 root.0.hash(&mut hash);
                 (self.revision, key).hash(&mut hash);
                 NodeId(hash.finish())
             }) {
-                document.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+                nodes[0]
+                    .1
+                    .set_children(runs.iter().map(|(id, _)| *id).collect::<Vec<_>>());
                 if let Some(selection) = selection {
-                    document.set_text_selection(selection);
+                    nodes[0].1.set_text_selection(selection);
                 }
-                rendered.tree.nodes.extend(nodes);
+                nodes.extend(runs);
             }
             for link in &frame.links {
-                rendered.push_link(
-                    link.id,
-                    &link.label,
-                    &self.link_action(link.index),
-                    link.fragments[0].bounds,
-                    window,
-                );
+                let a11y = self.link_action(link.index);
+                let mut node = Node::new(Role::Link);
+                write_link_node(&mut node, &link.label, &a11y.url);
+                set_node_bounds(&mut node, link.fragments[0].bounds, window);
+                if a11y.focus.is_focused(window) {
+                    focus = link.id;
+                }
+                nodes[0].1.push_child(link.id);
+                nodes.push((link.id, node));
             }
         }
-        rendered.tree
+        TreeUpdate {
+            nodes,
+            tree: Some(TreeInfo::new(root)),
+            tree_id: TreeId::ROOT,
+            focus,
+        }
     }
 
     #[doc(hidden)]
@@ -1041,4 +1054,16 @@ impl Element for SelectableElement {
             }
         });
     }
+}
+
+fn set_node_bounds(node: &mut Node, bounds: Bounds<Pixels>, window: &Window) {
+    let scale = window.scale_factor();
+    let coordinate = |value| f64::from(f32::from(value) * scale);
+    let bottom_right = bounds.bottom_right();
+    node.set_bounds(gpui::accesskit::Rect {
+        x0: coordinate(bounds.origin.x),
+        y0: coordinate(bounds.origin.y),
+        x1: coordinate(bottom_right.x),
+        y1: coordinate(bottom_right.y),
+    });
 }

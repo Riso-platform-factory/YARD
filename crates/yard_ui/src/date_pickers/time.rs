@@ -2,7 +2,7 @@
 use super::accessibility::PickerRegistry;
 use super::{
     PickerKey, Refusal,
-    accessibility::{PICKER, Rendered, Semantic, segment_id},
+    accessibility::{Rendered, Semantic, track_actions},
     compact_label,
     feedback::{self, Kind},
     named,
@@ -11,11 +11,11 @@ use super::{
 use crate::{Label, Space, TextColor, TextField, ToggleButtonGroup, h_flex, v_flex};
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 #[cfg(any(test, feature = "test-support"))]
-use gpui::accesskit::{ActionData, TreeUpdate};
+use gpui::accesskit::{ActionData, NodeId};
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, RenderOnce, SharedString, Styled, Subscription, Window,
-    accesskit::{Action, Node, NodeId, Role},
+    accesskit::{Action, Node, Role},
     div,
     prelude::FluentBuilder,
 };
@@ -150,18 +150,6 @@ impl TimePicker {
         self
     }
 
-    /// Returns the accessibility elements mounted by the last frame.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(
-        id: impl Into<ElementId>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<TreeUpdate> {
-        let state = PickerRegistry::<State>::get(id.into(), window, cx)?;
-        Some(state.read(cx).rendered.borrow().snapshot(window))
-    }
-
     /// Uses the callback registered on the element for accessibility.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -277,7 +265,6 @@ impl State {
         cx: &App,
     ) -> impl IntoElement {
         let focus = self.segment_focus(PERIOD);
-        let parent = segment_id(PERIOD.index());
         let rendered = self.rendered.clone();
         let disabled = self.disabled();
         let weak = state.downgrade();
@@ -308,21 +295,20 @@ impl State {
                 })
                 .ok();
             },
-            move |index, node, button, click| {
-                let mut semantic =
-                    Semantic::new(&rendered, NodeId(23 + index as u64), parent, node);
+            move |_index, node, button, click| {
+                let mut semantic = Semantic::new(node);
                 if let Some(click) = click {
                     semantic =
                         semantic.on_action(Action::Click, move |_, window, cx| click(window, cx));
                 }
-                semantic.render(button)
+                let (button, actions) = semantic.attach(button);
+                track_actions(&rendered, actions, button).into_any_element()
             },
             cx,
         );
         self.segment_feedback(&mut node, PERIOD, cx);
         let weak = state.downgrade();
-        let control = Semantic::new(&self.rendered, parent, PICKER, node)
-            .focus(focus)
+        let control = Semantic::new(node)
             .render(control)
             .when(!disabled, |control| {
                 control
@@ -521,7 +507,7 @@ impl RenderOnce for TimePicker {
             .items_center()
             .child(picker.render_segments(&state, window, cx))
             .children(clear);
-        let field = Semantic::new(&picker.rendered, PICKER, PICKER, node)
+        let field = Semantic::root(&picker.rendered, node)
             .render(named(div(), picker.selector("field")))
             .child(
                 TextField::frame(picker.field_focus.contains_focused(window, cx), cx)
@@ -529,7 +515,6 @@ impl RenderOnce for TimePicker {
             );
         let error = problem.map(|problem| {
             feedback::render_error(
-                &picker.rendered,
                 picker.selector("error"),
                 Kind::Time.translate(cx, problem.key()),
                 picker.edit_refusal().is_some(),

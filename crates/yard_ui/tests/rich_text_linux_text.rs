@@ -5,6 +5,9 @@
 //! and a node has the Text interface only while it supports text ranges.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/rich_text_selectable.rs"]
 mod support;
 
@@ -12,7 +15,6 @@ use accesskit_consumer::{NodeRef as ConsumerNode, Tree, common_filter};
 use gpui::{
     TestAppContext,
     accesskit::{Role, TreeUpdate},
-    px,
 };
 use support::SelectableFixture;
 use yard_ui::{RichText, SelectableRichText};
@@ -45,25 +47,50 @@ fn root_as_linux_reads_it(update: TreeUpdate) -> (Role, String, Option<String>, 
     (root.role(), atspi_name(&root), atspi_text(&root), links)
 }
 
-fn static_snapshot(cx: &mut TestAppContext, content: RichText) -> TreeUpdate {
-    let mut fixture = SelectableFixture::open_content(cx, 400., RichText::new().text("host"));
-    fixture.update(|_, window, cx| {
-        content
-            .debug_a11y_snapshot(px(400.), window, cx)
-            .expect("RichText with an id publishes a node")
-    })
+fn static_snapshot(
+    cx: &mut TestAppContext,
+    content: impl Fn() -> RichText + 'static,
+) -> TreeUpdate {
+    use gpui::{IntoElement, ParentElement, Styled, VisualTestContext, div, px, size};
+    struct Host<F>(F);
+    impl<F: Fn() -> RichText + 'static> gpui::Render for Host<F> {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().w(px(400.)).child((self.0)())
+        }
+    }
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_i18n::init(cx);
+        yard_ui::init(cx);
+    });
+    let window = cx.open_window(size(px(400.), px(200.)), |_, _| Host(content));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let tree = a11y::draw_tree(&mut visual);
+    let root = a11y::root_id(&tree);
+    let (id, _) = tree
+        .nodes
+        .iter()
+        .find(|(nid, node)| {
+            matches!(node.role(), Role::Label | Role::Group)
+                && a11y::parent_of(&tree, *nid) == Some(root)
+        })
+        .expect("RichText with an id publishes a node");
+    a11y::subtree(&tree, *id)
 }
 
 #[gpui::test]
 fn rich_text_without_links_is_named_by_its_text_on_linux(cx: &mut TestAppContext) {
-    let update = static_snapshot(
-        cx,
+    let update = static_snapshot(cx, || {
         RichText::new()
             .id("note")
             .text("Run ")
             .code("cargo test")
-            .text(" and read the result."),
-    );
+            .text(" and read the result.")
+    });
     let (role, name, _, links) = root_as_linux_reads_it(update);
     assert_eq!(role, Role::Label);
     assert_eq!(
@@ -75,14 +102,13 @@ fn rich_text_without_links_is_named_by_its_text_on_linux(cx: &mut TestAppContext
 
 #[gpui::test]
 fn rich_text_with_a_link_exposes_its_words_on_linux(cx: &mut TestAppContext) {
-    let update = static_snapshot(
-        cx,
+    let update = static_snapshot(cx, || {
         RichText::new()
             .id("note")
             .text("Read the ")
             .link("guide", "https://example.com/guide")
-            .text(" before you start."),
-    );
+            .text(" before you start.")
+    });
     // A `Group` has no Text interface, and naming it with the sentence would
     // repeat the link's words. The words reach AT-SPI as the names of the
     // group's children, in order: its labels and its links.

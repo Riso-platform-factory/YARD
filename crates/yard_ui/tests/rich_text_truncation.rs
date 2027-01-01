@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod support;
 
@@ -417,10 +420,7 @@ fn links_past_truncation_cut_are_removed_from_tab_order_hitboxes_and_accessibili
     );
 
     // 3. Accessibility tree contains only the visible Role::Link child.
-    let tree = fixture
-        .visual
-        .update(|window, cx| make().debug_a11y_snapshot(px(160.), window, cx))
-        .expect("RichText with id produces an accessibility snapshot");
+    let tree = a11y::draw_tree(&mut fixture.visual);
     let links: Vec<_> = tree
         .nodes
         .iter()
@@ -463,9 +463,22 @@ fn max_lines_clamps_on_width_when_wide_linked_glyph_overflows_one_row(cx: &mut T
         ("cjk", "漢", "https://example.com/cjk"),
         ("emoji", "🚀", "https://example.com/emoji"),
     ] {
-        fixture.visual.update(|window, cx| {
-            // 1. A single wide linked glyph with max_lines(2) overflows one row on width:
-            //    it must clamp to an ellipsis instead of overflowing, with no visible link.
+        // 1. A single wide linked glyph with max_lines(2) overflows one row on width:
+        //    it must clamp to an ellipsis instead of overflowing, with no visible link.
+        let mut single_app = TestAppContext::build_with_text_system(
+            cx.dispatcher.clone(),
+            None,
+            Arc::new(CodeAwareTextSystem::default()),
+        );
+        let mut single_fixture =
+            Fixture::open(&mut single_app, narrow_width.into(), move |_, _| {
+                RichText::new()
+                    .id(format!("wide-{kind}"))
+                    .link(glyph, url)
+                    .max_lines(2)
+                    .into_any_element()
+            });
+        single_fixture.visual.update(|window, cx| {
             let single = RichText::new()
                 .id(format!("wide-{kind}"))
                 .link(glyph, url)
@@ -496,37 +509,44 @@ fn max_lines_clamps_on_width_when_wide_linked_glyph_overflows_one_row(cx: &mut T
                 "{kind}: clamped row width {:?} must fit inside {narrow_width:?}",
                 shaped.width()
             );
-
-            let snapshot = single
-                .debug_a11y_snapshot(narrow_width, window, cx)
-                .expect("wide glyph RichText with id exposes an accessibility snapshot");
-            let root_id = snapshot.tree.as_ref().expect("tree root").root;
-            let root = &snapshot
+        });
+        let snapshot = a11y::draw_tree(&mut single_fixture.visual);
+        let (_, root) = a11y::find_by_role(&snapshot, Role::Label);
+        assert_eq!(
+            root.role(),
+            Role::Label,
+            "{kind}: when no link survives clamping, root role must become Label"
+        );
+        assert_eq!(
+            root.value(),
+            Some("…"),
+            "{kind}: accessible text must follow the visible clamped text"
+        );
+        assert!(
+            snapshot
                 .nodes
                 .iter()
-                .find(|(id, _)| *id == root_id)
-                .expect("root node")
-                .1;
-            assert_eq!(
-                root.role(),
-                Role::Label,
-                "{kind}: when no link survives clamping, root role must become Label"
-            );
-            assert_eq!(
-                root.value(),
-                Some("…"),
-                "{kind}: accessible text must follow the visible clamped text"
-            );
-            assert!(
-                snapshot
-                    .nodes
-                    .iter()
-                    .all(|(_, node)| node.role() != Role::Link),
-                "{kind}: clamped-away link must emit no AccessKit Link node"
-            );
+                .all(|(_, node)| node.role() != Role::Link),
+            "{kind}: clamped-away link must emit no AccessKit Link node"
+        );
 
-            // 2. A narrow link on row 1 followed by a wide linked glyph overflowing row 2:
-            //    row 2 clamps on width while row 1's visible prefix and link remain.
+        // 2. A narrow link on row 1 followed by a wide linked glyph overflowing row 2:
+        //    row 2 clamps on width while row 1's visible prefix and link remain.
+        let mut two_app = TestAppContext::build_with_text_system(
+            cx.dispatcher.clone(),
+            None,
+            Arc::new(CodeAwareTextSystem::default()),
+        );
+        let mut two_fixture = Fixture::open(&mut two_app, narrow_width.into(), move |_, _| {
+            RichText::new()
+                .id(format!("prefix-wide-{kind}"))
+                .link("a", "https://example.com/a")
+                .text("\n")
+                .link(glyph, url)
+                .max_lines(2)
+                .into_any_element()
+        });
+        two_fixture.visual.update(|window, cx| {
             let two_row = RichText::new()
                 .id(format!("prefix-wide-{kind}"))
                 .link("a", "https://example.com/a")
@@ -549,36 +569,28 @@ fn max_lines_clamps_on_width_when_wide_linked_glyph_overflows_one_row(cx: &mut T
             assert_eq!(two_layout.links[0].url.as_ref(), "https://example.com/a");
             assert_valid_runs_and_graphemes(&two_layout, two_row.plain_text());
             assert_ellipsis_has_base_style(&two_layout, TextColor::Default, cx);
-
-            let two_snapshot = two_row
-                .debug_a11y_snapshot(narrow_width, window, cx)
-                .expect("two-row RichText with id exposes an accessibility snapshot");
-            let two_root_id = two_snapshot.tree.as_ref().expect("tree root").root;
-            let two_root = &two_snapshot
-                .nodes
-                .iter()
-                .find(|(id, _)| *id == two_root_id)
-                .expect("root node")
-                .1;
-            assert_eq!(two_root.role(), Role::Group);
-            assert_eq!(
-                accessible_text(&two_snapshot),
-                "a\n…",
-                "{kind}: the group's children hold the visible clamped text"
-            );
-            let link_nodes: Vec<_> = two_snapshot
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.role() == Role::Link)
-                .collect();
-            assert_eq!(
-                link_nodes.len(),
-                1,
-                "{kind}: only the visible row-1 link should appear in accessibility"
-            );
-            assert_eq!(link_nodes[0].1.label(), Some("a"));
-            assert_eq!(link_nodes[0].1.url(), Some("https://example.com/a"));
         });
+        let two_drawn = a11y::draw_tree(&mut two_fixture.visual);
+        let (two_root_id, two_root) = a11y::find_by_role(&two_drawn, Role::Group);
+        assert_eq!(two_root.role(), Role::Group);
+        let two_snapshot = a11y::subtree(&two_drawn, two_root_id);
+        assert_eq!(
+            accessible_text(&two_snapshot),
+            "a\n…",
+            "{kind}: the group's children hold the visible clamped text"
+        );
+        let link_nodes: Vec<_> = two_snapshot
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Link)
+            .collect();
+        assert_eq!(
+            link_nodes.len(),
+            1,
+            "{kind}: only the visible row-1 link should appear in accessibility"
+        );
+        assert_eq!(link_nodes[0].1.label(), Some("a"));
+        assert_eq!(link_nodes[0].1.url(), Some("https://example.com/a"));
     }
 
     // 3. When rendered at `narrow_width`, the clamped-away wide glyph link has no hitbox or tab stop.

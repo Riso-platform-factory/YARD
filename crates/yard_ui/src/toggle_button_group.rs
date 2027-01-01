@@ -20,7 +20,7 @@ use theme::ActiveTheme;
 use ui::{ButtonCommon, Disableable};
 
 type Choose = Box<dyn Fn(usize, bool, &mut Window, &mut App)>;
-type MountOption = Box<dyn Fn(usize, Node, Stateful<Div>, Option<Activate>) -> Stateful<Div>>;
+type MountOption = Box<dyn Fn(usize, Node, Stateful<Div>, Option<Activate>) -> AnyElement>;
 
 #[derive(Default)]
 struct MissingLabels(HashSet<ElementId>);
@@ -204,7 +204,7 @@ impl ToggleButtonGroup {
         mut self,
         selected: Option<usize>,
         choose: impl Fn(usize, bool, &mut Window, &mut App) + 'static,
-        mount: impl Fn(usize, Node, Stateful<Div>, Option<Activate>) -> Stateful<Div> + 'static,
+        mount: impl Fn(usize, Node, Stateful<Div>, Option<Activate>) -> AnyElement + 'static,
         cx: &App,
     ) -> (Node, Stateful<Div>) {
         self.selected = selected;
@@ -413,7 +413,13 @@ impl ToggleOption {
         } else {
             None
         };
-        let button = if let Some(mount) = &group.segment {
+        let button = button.when(
+            enabled
+                && focus.is_some_and(|focus| focus.is_focused(window))
+                && window.last_input_was_keyboard(),
+            |button| button.relative().child(crate::button::focus_ring(cx)),
+        );
+        if let Some(mount) = &group.segment {
             mount(index, group.option_node(index), button, click)
         } else {
             button
@@ -423,14 +429,7 @@ impl ToggleOption {
                 .when_some(click, |button, click| {
                     button.on_a11y_action(Action::Click, move |_, window, cx| click(window, cx))
                 })
-        };
-        button
-            .when(
-                enabled
-                    && focus.is_some_and(|focus| focus.is_focused(window))
-                    && window.last_input_was_keyboard(),
-                |button| button.relative().child(crate::button::focus_ring(cx)),
-            )
-            .into_any_element()
+                .into_any_element()
+        }
     }
 }

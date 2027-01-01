@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "a11y.rs"]
+pub mod a11y;
 use gpui::{
     AnyView, AppContext, Context, Entity, ExternalPaths, FileDropEvent, IntoElement, Pixels, Point,
     Render, Styled, Subscription, TestAppContext, VisualTestContext, Window, div, px, size,
@@ -45,15 +48,20 @@ impl Target {
     }
 }
 
-pub fn status_text(target: &Target, visual: &mut VisualTestContext) -> String {
-    visual
-        .update(|window, cx| target.entity.read(cx).debug_a11y_snapshot(window, cx))
-        .nodes
-        .iter()
-        .find_map(|(_, node)| {
-            (node.role() == gpui::Role::Status).then(|| node.label().unwrap().to_owned())
+pub fn status_text_for(label: &str, visual: &mut VisualTestContext) -> String {
+    let tree = a11y::draw_tree(visual);
+    let (group_id, _) = a11y::find_in(&tree, a11y::root_id(&tree), gpui::Role::Group, label);
+    a11y::descendants(&tree, group_id)
+        .into_iter()
+        .find_map(|(id, node)| {
+            (node.role() == gpui::Role::Status && a11y::parent_of(&tree, id) == Some(group_id))
+                .then(|| node.label().unwrap().to_owned())
         })
-        .expect("accessible result")
+        .unwrap_or_else(|| panic!("accessible result under {label:?}"))
+}
+
+pub fn status_text(_target: &Target, visual: &mut VisualTestContext) -> String {
+    status_text_for(LABEL, visual)
 }
 
 pub struct Host(pub Option<AnyView>);

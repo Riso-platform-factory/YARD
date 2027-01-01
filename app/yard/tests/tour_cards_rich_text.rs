@@ -1,5 +1,8 @@
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod tour_cards_support;
 
 use gpui::{
@@ -21,9 +24,7 @@ use tour_cards_support::{
     window_bars_support::{bounds, click, draw, resize},
 };
 use yard_test::{TestApp, capture_logs, capture_trace, press_key};
-use yard_ui::{
-    A11yPreferences, LabelSize, Menu, RichText, TextColor, set_system_a11y_preferences_for_test,
-};
+use yard_ui::{A11yPreferences, LabelSize, Menu, TextColor, set_system_a11y_preferences_for_test};
 
 const TOUR: TourSpec = TourSpec::simple(
     "rich_text_tour",
@@ -284,9 +285,98 @@ fn seed_clipboard(visual: &mut VisualTestContext) {
 }
 
 fn rendered_tree(visual: &mut VisualTestContext, id: &'static str) -> TreeUpdate {
-    visual
-        .update(|window, cx| RichText::rendered_a11y_tree(id, window, cx))
-        .unwrap_or_else(|| panic!("expected rendered RichText accessibility tree for `{id}`"))
+    let drawn = a11y::draw_tree(visual);
+    let card = bounds(visual, TOUR.card_selector());
+    let scale = visual.update(|window, _| window.scale_factor());
+    let in_card = |node: &Node| {
+        node.bounds().is_some_and(|rect| {
+            let x0 = px((rect.x0 / f64::from(scale)) as f32);
+            let y0 = px((rect.y0 / f64::from(scale)) as f32);
+            let x1 = px((rect.x1 / f64::from(scale)) as f32);
+            let y1 = px((rect.y1 / f64::from(scale)) as f32);
+            x0 >= card.left() - px(1.)
+                && x1 <= card.right() + px(1.)
+                && y0 >= card.top() - px(1.)
+                && y1 <= card.bottom() + px(1.)
+        })
+    };
+    let mut labels: Vec<_> = drawn
+        .nodes
+        .iter()
+        .filter(|(nid, node)| {
+            node.role() == Role::Label
+                && in_card(node)
+                && a11y::parent_of(&drawn, *nid)
+                    .is_none_or(|pid| a11y::node(&drawn, pid).role() != Role::Group)
+                && node.value().is_some_and(|v| v.ends_with('…'))
+        })
+        .map(|(nid, node)| (*nid, node.bounds().unwrap().y0))
+        .collect();
+    labels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut groups: Vec<_> = drawn
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.role() == Role::Group
+                && node.label().is_none()
+                && node.value().is_none()
+                && in_card(node)
+                && node
+                    .children()
+                    .iter()
+                    .any(|cid| a11y::node(&drawn, *cid).role() == Role::Link)
+        })
+        .map(|(nid, node)| (*nid, node.bounds().unwrap().y0))
+        .collect();
+    groups.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let root_id = match id {
+        LINKS_ALLOWED_ID => {
+            groups
+                .iter()
+                .find(|(nid, _)| {
+                    a11y::descendants(&drawn, *nid).iter().any(|(_, n)| {
+                        n.role() == Role::Link
+                            && n.url()
+                                .is_some_and(|u| u.to_ascii_lowercase().starts_with("https://"))
+                    })
+                })
+                .unwrap_or_else(|| panic!("missing `{id}` in drawn tree"))
+                .0
+        }
+        LINKS_REFUSED_ID => {
+            groups
+                .iter()
+                .find(|(nid, _)| {
+                    a11y::descendants(&drawn, *nid).iter().any(|(_, n)| {
+                        n.role() == Role::Link
+                            && n.url()
+                                .is_some_and(|u| u.to_ascii_lowercase().starts_with("javascript:"))
+                    })
+                })
+                .unwrap_or_else(|| panic!("missing `{id}` in drawn tree"))
+                .0
+        }
+        TRUNCATE_ONE_ID => {
+            labels
+                .first()
+                .unwrap_or_else(|| panic!("missing `{id}` in drawn tree"))
+                .0
+        }
+        TRUNCATE_CODE_ID => {
+            labels
+                .last()
+                .unwrap_or_else(|| panic!("missing `{id}` in drawn tree"))
+                .0
+        }
+        TRUNCATE_LINK_ID => {
+            groups
+                .first()
+                .unwrap_or_else(|| panic!("missing `{id}` in drawn tree"))
+                .0
+        }
+        other => panic!("unexpected RichText id `{other}`"),
+    };
+    a11y::subtree(&drawn, root_id)
 }
 
 fn tree_root(tree: &TreeUpdate) -> &Node {

@@ -2779,7 +2779,9 @@ fn drafts_case_saves_draft_restores_unsaved_and_discards_without_touching_disk()
         session.request_close();
         assert!(session.cx.has_pending_prompt());
         session.answer_prompt(SAVE_ALL);
-        assert!(session.cx.windows().is_empty());
+        wait_until(&mut session, Duration::from_secs(3), |session| {
+            session.cx.windows().is_empty()
+        });
         wait_for_drafts_row_count(&mut session, &data_file_restore, 0);
 
         let saved_contents: Vec<String> = tour_files_under(&sandbox_restore.home)

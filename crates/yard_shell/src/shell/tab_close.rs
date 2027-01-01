@@ -41,6 +41,35 @@ impl Extension {
     }
 }
 
+pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
+    let _scope = window_scope(window, cx);
+    if has_modal(window, cx) {
+        tracing::info!("modal keeps tab keys");
+        return;
+    }
+    if pages::top(cx, window.window_handle().window_id()).is_some() {
+        pages::close_selected(window, cx);
+        return;
+    }
+    let Some(tabs) = focused_node(window, cx).and_then(|node| tabs_around(&node, cx)) else {
+        tracing::info!("no focused tabs container");
+        return;
+    };
+    let tabs = tabs.read(cx);
+    let Some(node) = tabs.selected.clone() else {
+        tracing::info!("no selected tab");
+        return;
+    };
+    if is_copy_id(node.as_str()) {
+        let parent = tabs.node.clone();
+        if cx.global::<Registry>().item_tabs.contains_key(&parent) {
+            close_item_clicked(&parent, &node, window, cx);
+        }
+    } else {
+        request(&node, "key", window, cx);
+    }
+}
+
 pub(super) fn request(node: &NodeId, by: &'static str, window: &mut Window, cx: &mut App) {
     let _scope = window_context(window, cx);
     let _group = tracing::info_span!("tab-close", node = node.as_str(), by).entered();

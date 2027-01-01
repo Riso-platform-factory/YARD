@@ -53,7 +53,13 @@ gpui::actions!(
 
 gpui::actions!(
     yard,
-    [Dismiss, SelectNextPage, SelectPreviousPage, ClosePage]
+    [
+        Dismiss,
+        SelectNextPage,
+        SelectPreviousPage,
+        ClosePage,
+        CloseTab
+    ]
 );
 gpui::actions!(yard, [Quit]);
 gpui::actions!(yard, [OpenRecent]);
@@ -3508,13 +3514,8 @@ impl Render for TabsView {
                 };
                 let tab = if item_tabs && is_copy_id(node.as_str()) {
                     let tabs = parent.clone();
-                    let key = SharedString::from(
-                        node.as_str()
-                            .split_once('@')
-                            .map_or("", |(_, key)| key)
-                            .to_owned(),
-                    );
-                    tab.on_close(move |window, cx| close_item_clicked(&tabs, &key, window, cx))
+                    let node = node.clone();
+                    tab.on_close(move |window, cx| close_item_clicked(&tabs, &node, window, cx))
                 } else if required || is_copy_id(node.as_str()) {
                     tab
                 } else {
@@ -4211,7 +4212,7 @@ pub fn init(cx: &mut App) {
 
 /// Binds the shell's default keys, including the application-wide quit key.
 pub fn bind_default_keys(cx: &mut App) {
-    let page_keys: [(&str, Box<dyn Action>, Option<&str>); 3] = [
+    let tab_keys: [(&str, Box<dyn Action>, Option<&str>); 3] = [
         ("ctrl-tab", Box::new(SelectNextPage), Some("Shell")),
         (
             "ctrl-shift-tab",
@@ -4224,7 +4225,7 @@ pub fn bind_default_keys(cx: &mut App) {
             } else {
                 "ctrl-w"
             },
-            Box::new(ClosePage),
+            Box::new(CloseTab),
             Some("Shell"),
         ),
     ];
@@ -4275,7 +4276,7 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-shift-z", Box::new(Redo), Some("Shell")),
     ];
     let count =
-        DEFAULT_KEYS.len() + 5 + standard_menu_keys.len() + undo_keys.len() + page_keys.len();
+        DEFAULT_KEYS.len() + 5 + standard_menu_keys.len() + undo_keys.len() + tab_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
         .iter()
@@ -4308,7 +4309,7 @@ pub fn bind_default_keys(cx: &mut App) {
     keys.push((new_window_key, Box::new(NewWindow), Some("Shell")));
     keys.extend(standard_menu_keys);
     keys.extend(undo_keys);
-    keys.extend(page_keys);
+    keys.extend(tab_keys);
     register_shell_keys(cx, keys);
 }
 
@@ -4553,6 +4554,28 @@ fn focus_from_bounds(
     tracing::info!(reason, bounds = ?bounds, point = ?point, "refused");
 }
 
+fn tabs_around(node: &NodeId, cx: &App) -> Option<Entity<TabsView>> {
+    let state_handle = window_state(cx);
+    let layout_state = state_handle.borrow();
+    let tree_handle = layout_state.tree.clone();
+    let layers = tree_handle.borrow();
+    let tree = layers.current();
+    let mut current = node.clone();
+    loop {
+        if component_of(tree, &current).is_some_and(|component| component.as_str() == "yard.tabs") {
+            break layout_state
+                .tabs
+                .iter()
+                .filter_map(|tabs| tabs.upgrade())
+                .find(|tabs| tabs.read(cx).node == current);
+        }
+        let Some((parent, _, _, _)) = current_location(tree, &current) else {
+            break None;
+        };
+        current = parent;
+    }
+}
+
 fn select_adjacent_tab(
     shell: &Extension,
     cx: &mut App,
@@ -4561,30 +4584,7 @@ fn select_adjacent_tab(
     next: bool,
 ) -> bool {
     let _window_scope = window_scope(window, cx);
-    let tabs = {
-        let state_handle = window_state(cx);
-        let layout_state = state_handle.borrow();
-        let tree_handle = layout_state.tree.clone();
-        let layers = tree_handle.borrow();
-        let tree = layers.current();
-        let mut current = node.clone();
-        loop {
-            if component_of(tree, &current)
-                .is_some_and(|component| component.as_str() == "yard.tabs")
-            {
-                break layout_state
-                    .tabs
-                    .iter()
-                    .filter_map(|tabs| tabs.upgrade())
-                    .find(|tabs| tabs.read(cx).node == current);
-            }
-            let Some((parent, _, _, _)) = current_location(tree, &current) else {
-                break None;
-            };
-            current = parent;
-        }
-    };
-    let Some(tabs) = tabs else {
+    let Some(tabs) = tabs_around(node, cx) else {
         tracing::info!(reason = "no tabs container holds it", "refused");
         return false;
     };
@@ -6096,12 +6096,16 @@ fn item_keys(layout_state: &WindowState, address: &(NodeId, String)) -> Vec<Shar
         .unwrap_or_default()
 }
 
-fn close_item_clicked(tabs: &NodeId, key: &SharedString, window: &mut Window, cx: &mut App) {
+fn close_item_clicked(tabs: &NodeId, node: &NodeId, window: &mut Window, cx: &mut App) {
+    let Some((_, key)) = node.as_str().split_once('@') else {
+        return;
+    };
+    let key = SharedString::from(key.to_owned());
     let _window_scope = window_scope(window, cx);
     let span = tracing::info_span!("item-close", tabs = %tabs, key = key.as_str());
     ask_item_model(tabs, span, false, window, cx, |hooks, model, window, cx| {
         let _window_scope = window_scope(window, cx);
-        (hooks.close)(model, key, window, cx)
+        (hooks.close)(model, &key, window, cx)
     });
 }
 
@@ -9821,6 +9825,7 @@ impl Render for Shell {
             .on_action(|_: &SelectNextPage, window, cx| pages::adjacent(window, cx, true))
             .on_action(|_: &SelectPreviousPage, window, cx| pages::adjacent(window, cx, false))
             .on_action(|_: &ClosePage, window, cx| pages::close_selected(window, cx))
+            .on_action(|_: &CloseTab, window, cx| tab_close::close_selected(window, cx))
             .on_action(|_: &SelectNextTab, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 layout_action(LayoutAction::SelectNextTab, None, window, cx);

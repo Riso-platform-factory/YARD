@@ -28,5 +28,6 @@
   "menu.window": "Window",
   "menu.next_page": "Select Next Page",
   "menu.previous_page": "Select Previous Page",
+  "menu.close_tab": "Close Tab",
   "menu.close_page": "Close Page"
 }

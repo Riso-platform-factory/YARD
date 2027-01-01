@@ -315,7 +315,7 @@ fn window_menu_exposes_page_actions(cx: &mut TestAppContext) {
     for (label, action_name) in [
         ("Select Next Page", "yard::SelectNextPage"),
         ("Select Previous Page", "yard::SelectPreviousPage"),
-        ("Close Page", "yard::ClosePage"),
+        ("Close Tab", "yard::CloseTab"),
     ] {
         assert!(window.items.iter().any(|item| matches!(item, gpui::MenuItem::Action { name, action, .. } if name == label && action.name() == action_name)), "Window menu missing {label}");
     }

@@ -92,7 +92,7 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
                 t(cx, "app.menu.previous_page"),
                 yard_shell::SelectPreviousPage,
             ),
-            MenuItem::action(t(cx, "app.menu.close_page"), yard_shell::ClosePage),
+            MenuItem::action(t(cx, "app.menu.close_tab"), yard_shell::CloseTab),
             MenuItem::separator(),
             MenuItem::action(t(cx, "app.menu.minimize"), yard_shell::Minimize),
             MenuItem::action(t(cx, "app.menu.zoom_window"), yard_shell::Zoom),

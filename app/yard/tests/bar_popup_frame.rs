@@ -3,6 +3,8 @@
 #[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
 mod a11y;
 mod forced_colors_support;
+#[path = "../../../crates/yard_ui/tests/support/outline.rs"]
+mod outline;
 #[path = "../../../crates/yard_ui/tests/support/quads.rs"]
 mod quads;
 #[cfg(feature = "dev")]
@@ -18,7 +20,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use yard_app::{Bar, Bars, Click, Item, Side};
+use yard_app::{Bar, Bars, Click, Item, PopupView, Side};
 use yard_shell::{Extension, Shell};
 
 #[derive(Clone, Default)]
@@ -181,9 +183,11 @@ impl Drop for TestHome {
     }
 }
 
+type PopupFactory = Rc<dyn Fn(&mut App) -> PopupView>;
+
 struct ForcedProbe {
     focus: FocusHandle,
-    popup_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    popup: PopupFactory,
 }
 
 impl gpui::Global for ForcedProbe {}
@@ -191,7 +195,7 @@ impl gpui::Global for ForcedProbe {}
 fn register_forced_probe(cx: &mut App, ext: &Extension) {
     let probe = cx.global::<ForcedProbe>();
     let body_focus = probe.focus.clone();
-    let capture = probe.popup_bounds.clone();
+    let popup = probe.popup.clone();
     ext.register(cx, "forced-frame-probe.body", &[], move |_, _, _, cx| {
         let focus = body_focus.clone();
         cx.new(|_| PlainBody(focus)).into()
@@ -202,16 +206,23 @@ fn register_forced_probe(cx: &mut App, ext: &Extension) {
         Item::new("forced-bare-popup")
             .at(Bar::Status(Side::Left))
             .text("Details")
-            .on_click(Click::popup(move |_, cx| {
-                let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-                let bounds = capture.clone();
-                cx.new(|_| BarePopup { focus, bounds }).into()
-            })),
+            .on_click(Click::popup(move |_, cx| popup(cx))),
     );
 }
 
-#[test]
-fn bar_item_popup_in_forced_colors_paints_a_text_border_and_no_shadow() {
+struct ForcedShell {
+    cx: gpui::HeadlessAppContext,
+    window: gpui::WindowHandle<Shell>,
+    recorder: RecordShadows,
+    _home: TestHome,
+}
+
+/// Opens the sample application in forced colours with a status bar item
+/// whose popup `popup` builds, and opens that popup from the keyboard.
+fn open_forced_popup(
+    viewport: Size<Pixels>,
+    popup: impl Fn(&mut App) -> PopupView + 'static,
+) -> ForcedShell {
     let home = TestHome::new();
     let paths = yard_paths::Paths::under(&home.0);
     let settings_file = paths.settings_file();
@@ -221,8 +232,6 @@ fn bar_item_popup_in_forced_colors_paints_a_text_border_and_no_shadow() {
         r#"{"theme":{"mode":"dark","ui_font_size":16},"accessibility":{"high_contrast":"system","reduce_motion":"on"}}"#,
     )
     .unwrap();
-    let popup_bounds = Rc::new(Cell::new(None));
-    let capture = popup_bounds.clone();
     let recorder = RecordShadows::default();
     let capture_shadows = recorder.clone();
     let mut cx = gpui::HeadlessAppContext::with_platform(
@@ -230,13 +239,14 @@ fn bar_item_popup_in_forced_colors_paints_a_text_border_and_no_shadow() {
         std::sync::Arc::new(()),
         move || Ok(Some(Box::new(capture_shadows.clone()))),
     );
+    let popup: PopupFactory = Rc::new(popup);
     let body_focus = cx.update(|cx| {
         let colors = FakeColors::new(SENTINELS);
         install(cx, Some(true), &colors);
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
         cx.set_global(ForcedProbe {
             focus: focus.clone(),
-            popup_bounds: capture,
+            popup,
         });
         let open_urls = RefCell::new(yard_app::OpenUrls::default());
         yard_app::init(
@@ -249,58 +259,223 @@ fn bar_item_popup_in_forced_colors_paints_a_text_border_and_no_shadow() {
         );
         focus
     });
-    let window: gpui::WindowHandle<Shell> = cx
-        .open_window(size(px(640.), px(420.)), yard_shell::new_shell)
-        .unwrap();
+    let window: gpui::WindowHandle<Shell> =
+        cx.open_window(viewport, yard_shell::new_shell).unwrap();
     cx.update_window(window.into(), |_, window, cx| {
         window.activate_window();
         window.set_rem_size(yard_ui::ui_font_size(cx));
         assert!(yard_ui::forced_colors_active(cx));
-
         open_bar_popup_by_keyboard(window, cx, &body_focus);
-        let content_bounds = popup_bounds.get().expect("popup content bounds");
-        let scale = window.scale_factor();
-        let expected_background = yard_ui::color("elevated_surface_background", cx).unwrap();
-        let expected_border = yard_ui::palette(cx).text;
-        let quads = quads::reconstruct_quads(&window.painted_quads());
-        let matching_frames: Vec<_> = quads
-            .iter()
-            .filter_map(|surface| {
-                let logical = surface.bounds.map(|pixel| px(pixel.as_f32() / scale));
-                let close = (logical.origin.x - content_bounds.origin.x).abs() <= px(1.)
-                    && (logical.origin.y - content_bounds.origin.y).abs() <= px(1.)
-                    && (logical.size.width - content_bounds.size.width).abs() <= px(1.)
-                    && (logical.size.height - content_bounds.size.height).abs() <= px(1.);
-                if !close || surface.background != gpui::Background::from(expected_background) {
-                    return None;
-                }
-                let edge = quads.iter().find(|quad| {
-                    quad.bounds == surface.bounds && quad.border_color == expected_border
-                })?;
-                Some((surface, edge))
-            })
-            .collect();
-        assert_eq!(
-            matching_frames.len(),
-            1,
-            "forced colors bar item popup must paint one frame with text border"
-        );
-        let (surface, edge) = matching_frames[0];
-        assert_eq!(edge.corner_radii, surface.corner_radii);
-        for width in [
-            edge.border_widths.top,
-            edge.border_widths.right,
-            edge.border_widths.bottom,
-            edge.border_widths.left,
-        ] {
-            assert_eq!(width.as_f32() / scale, 1.);
-        }
-        assert!(
-            shadows_overlapping(&recorder, surface.bounds).is_empty(),
-            "forced colors bar item popup must not paint a shadow"
-        );
     })
     .unwrap();
+    ForcedShell {
+        cx,
+        window,
+        recorder,
+        _home: home,
+    }
+}
+
+#[test]
+fn bar_item_popup_in_forced_colors_paints_a_text_border_and_no_shadow() {
+    let popup_bounds = Rc::new(Cell::new(None));
+    let capture = popup_bounds.clone();
+    let mut shell = open_forced_popup(size(px(640.), px(420.)), move |cx| {
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let bounds = capture.clone();
+        cx.new(|_| BarePopup { focus, bounds }).into()
+    });
+    let recorder = shell.recorder.clone();
+    shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            let content_bounds = popup_bounds.get().expect("popup content bounds");
+            let scale = window.scale_factor();
+            let expected_background = yard_ui::color("elevated_surface_background", cx).unwrap();
+            let expected_border = yard_ui::palette(cx).text;
+            let quads = quads::reconstruct_quads(&window.painted_quads());
+            let matching_frames: Vec<_> = quads
+                .iter()
+                .filter_map(|surface| {
+                    let logical = surface
+                        .bounds
+                        .map(|pixel| px(pixel.as_f32() / scale))
+                        .inset(px(1.));
+                    let close = (logical.origin.x - content_bounds.origin.x).abs() <= px(0.5)
+                        && (logical.origin.y - content_bounds.origin.y).abs() <= px(0.5)
+                        && (logical.size.width - content_bounds.size.width).abs() <= px(0.5)
+                        && (logical.size.height - content_bounds.size.height).abs() <= px(0.5);
+                    if !close || surface.background != gpui::Background::from(expected_background) {
+                        return None;
+                    }
+                    let edge = quads.iter().find(|quad| {
+                        quad.bounds == surface.bounds && quad.border_color == expected_border
+                    })?;
+                    Some((surface, edge))
+                })
+                .collect();
+            assert_eq!(
+                matching_frames.len(),
+                1,
+                "forced colors bar item popup must paint one frame with text border"
+            );
+            let (surface, edge) = matching_frames[0];
+            assert_eq!(edge.corner_radii, surface.corner_radii);
+            for width in [
+                edge.border_widths.top,
+                edge.border_widths.right,
+                edge.border_widths.bottom,
+                edge.border_widths.left,
+            ] {
+                assert_eq!(width.as_f32() / scale, 1.);
+            }
+            assert!(
+                shadows_overlapping(&recorder, surface.bounds).is_empty(),
+                "forced colors bar item popup must not paint a shadow"
+            );
+        })
+        .unwrap();
+}
+
+const ROW: f32 = 24.;
+const ROWS: usize = 30;
+const ROW_WIDTH: f32 = 240.;
+
+struct RowsPopup(FocusHandle);
+
+impl EventEmitter<DismissEvent> for RowsPopup {}
+
+impl Focusable for RowsPopup {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl Render for RowsPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fill = row_color(cx);
+        div()
+            .id("forced-rows-popup")
+            .track_focus(&self.0)
+            .w(px(ROW_WIDTH))
+            .flex()
+            .flex_col()
+            .children((0..ROWS).map(|_| div().w_full().h(px(ROW)).flex_shrink_0().bg(fill)))
+    }
+}
+
+fn row_color(cx: &App) -> gpui::Hsla {
+    yard_ui::color("element_selected", cx).expect("element_selected color")
+}
+
+fn open_rows_popup(viewport_height: f32) -> ForcedShell {
+    open_forced_popup(size(px(640.), px(viewport_height)), |cx| {
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        cx.new(|_| RowsPopup(focus)).into()
+    })
+}
+
+struct PaintedRows {
+    quads: Vec<gpui::Quad>,
+    rows: Vec<gpui::Quad>,
+    outline: gpui::Quad,
+    scale: f32,
+}
+
+fn painted_rows(window: &mut Window, cx: &mut App) -> PaintedRows {
+    draw_with_shadows(window, cx);
+    let quads = window.painted_quads();
+    let scale = window.scale_factor();
+    let row = row_color(cx);
+    let border = yard_ui::palette(cx).text;
+    assert_eq!(row.a, 1., "rows must be opaque");
+    assert_ne!(row, border, "rows must not share the outline's color");
+    let rows: Vec<_> = quads
+        .iter()
+        .filter(|quad| {
+            quad.background.as_solid() == Some(row)
+                && quad.bounds.size.height == px(ROW).scale(scale)
+                && quad.bounds.size.width == px(ROW_WIDTH).scale(scale)
+        })
+        .copied()
+        .collect();
+    assert!(!rows.is_empty(), "the popup's rows must be painted");
+    let center = rows[0].content_mask.bounds.center();
+    let outlines = outline::outlines_around(&quads, center, border);
+    assert_eq!(
+        outlines.len(),
+        1,
+        "the popup must paint one outline around its rows, got {outlines:#?}"
+    );
+    PaintedRows {
+        outline: outlines[0],
+        quads,
+        rows,
+        scale,
+    }
+}
+
+fn scroll_popup(window: &mut Window, cx: &mut App, painted: &PaintedRows, by: Pixels) {
+    let at = painted
+        .outline
+        .bounds
+        .center()
+        .map(|value| px(value.as_f32() / painted.scale));
+    window.dispatch_event(
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: at,
+            ..Default::default()
+        }),
+        cx,
+    );
+    draw_with_shadows(window, cx);
+    window.dispatch_event(
+        gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), -by)),
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+#[test]
+fn bar_item_popup_outline_is_one_frame_painted_over_its_scrolled_rows() {
+    let mut shell = open_rows_popup(240.);
+    shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            let before = painted_rows(window, cx);
+            let background = yard_ui::color("elevated_surface_background", cx).unwrap();
+            outline::assert_one_frame(&before.quads, &before.outline, background, before.scale);
+            outline::assert_outline_on_top(&before.quads, &before.outline, "before scrolling");
+
+            scroll_popup(window, cx, &before, px(ROW / 2.));
+            let after = painted_rows(window, cx);
+            outline::assert_rows_cut_by_edges(&after.rows, &after.outline);
+            outline::assert_outline_on_top(&after.quads, &after.outline, "after scrolling");
+        })
+        .unwrap();
+}
+
+#[test]
+fn bar_item_popup_in_a_short_window_keeps_its_outline_inside_and_shows_its_last_row_whole() {
+    let mut shell = open_rows_popup(160.);
+    shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            let opened = painted_rows(window, cx);
+            scroll_popup(window, cx, &opened, px(ROW * ROWS as f32));
+            let end = painted_rows(window, cx);
+            let (viewport, margin) = (window.viewport_size(), window.rem_size() / 2.);
+            let room = Bounds::from_corners(
+                point(margin, margin),
+                point(viewport.width - margin, viewport.height - margin),
+            )
+            .scale(end.scale);
+            outline::assert_inside_with_last_row_whole(&end.rows, &end.outline, room);
+        })
+        .unwrap();
 }
 
 #[cfg(feature = "dev")]

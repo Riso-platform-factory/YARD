@@ -219,7 +219,7 @@ fn small_window_moves_an_overflowing_popup_inside_without_shrinking_it(cx: &mut 
         click(&mut visual, trigger);
         app.draw(cx);
         let panel = bounds(&mut visual, popup);
-        assert_eq!(panel.size, size(px(width), px(height)));
+        assert_eq!(panel.size, size(px(width + 2.), px(height + 2.)));
         assert_eq!(viewport.intersect(&panel), panel);
         press_key(&mut visual, "escape");
         app.draw(cx);
@@ -233,7 +233,7 @@ fn activity_popup_flips_left_when_the_right_margin_leaves_no_room(cx: &mut TestA
         popup_item(cx, ext, "narrow", Bar::Activity(End::Top), 3., 60.);
     }
     let app = builder(Bars::default(), narrow_popup)
-        .settings(serde_json::json!({"theme":{"ui_font_size":18}}))
+        .settings(serde_json::json!({"theme":{"ui_font_size":22}}))
         .boot(cx);
     resize(app.window().into(), cx, 1200., 900.);
     let mut visual = app.visual(cx);
@@ -242,12 +242,12 @@ fn activity_popup_flips_left_when_the_right_margin_leaves_no_room(cx: &mut TestA
     let width = bounds(&mut visual, selector).right() + margin + px(1.);
     resize(app.window().into(), cx, width.as_f32(), 270.);
     let item = bounds(&mut visual, selector);
-    assert!(item.left() >= margin + px(3.));
-    assert!(item.right() + px(3.) > width - margin);
+    assert!(item.left() >= margin + px(5.));
+    assert!(item.right() + px(5.) > width - margin);
     click(&mut visual, selector);
     app.draw(cx);
     let popup = bounds(&mut visual, "yard-popup-narrow");
-    assert_eq!(popup.size, size(px(3.), px(60.)));
+    assert_eq!(popup.size, size(px(5.), px(62.)));
     assert!(
         popup.right() <= item.left() && popup.left() >= margin,
         "{popup:?} must flip to the left of {item:?}"

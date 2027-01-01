@@ -138,8 +138,8 @@ fn popover_follows_and_flips_when_window_is_resized_in_same_frame(cx: &mut TestA
     );
     assert_eq!(
         surface_before.left(),
-        trigger_before.left(),
-        "precondition: popover aligns to trigger's left edge before resize"
+        trigger_before.left() + px(1.),
+        "precondition: popover frame lines up with the trigger's left edge before resize"
     );
 
     let window = fixture.visual.window_handle();
@@ -162,8 +162,8 @@ fn popover_follows_and_flips_when_window_is_resized_in_same_frame(cx: &mut TestA
     );
     assert_eq!(
         surface_after.left(),
-        trigger_after.left(),
-        "popover must follow trigger horizontally in the same frame after resize: surface={surface_after:?}, trigger={trigger_after:?}"
+        trigger_after.left() + px(1.),
+        "popover frame must line up with the trigger in the same frame after resize: surface={surface_after:?}, trigger={trigger_after:?}"
     );
 }
 

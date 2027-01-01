@@ -2294,7 +2294,11 @@ fn bar_item_popup_paints_the_same_level_two_frame_as_raised_frame() {
             "bar item popup must paint exactly one level-two raised frame"
         );
         assert_eq!(popup_frames[0].signature, reference.signature);
-        assert_bounds_near(popup_frames[0].bounds, content_bounds, "bar item popup");
+        assert_bounds_near(
+            popup_frames[0].bounds,
+            content_bounds.dilate(px(1.)),
+            "bar item popup",
+        );
     })
     .unwrap();
 }

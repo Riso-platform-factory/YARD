@@ -548,7 +548,7 @@
       "crates/yard_shell/src/shell.rs": "f58d5581650c4b19",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
-      "crates/yard_shell/src/shell/items.rs": "718a0d22f0112f41",
+      "crates/yard_shell/src/shell/items.rs": "0b02370e4457f1cf",
       "crates/yard_shell/src/shell/pages.rs": "5a1df3fcb805fc5e",
       "crates/yard_shell/src/shell/pane_cleanup.rs": "81af43e853919b6d",
       "crates/yard_shell/src/shell/side_bars.rs": "2cf14fac16146e5d",
@@ -844,7 +844,7 @@
   },
   "yard_ui/popover": {
     "files": {
-      "crates/yard_ui/src/popover.rs": "27bf4111630f8ab6"
+      "crates/yard_ui/src/popover.rs": "f10f9fdd07d551af"
     },
     "promoted": "2027-01-01"
   },

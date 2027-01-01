@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 #[path = "quads.rs"]
-mod quads;
+pub(super) mod quads;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DevicePixels, FocusHandle, Font, FontId,

@@ -15,6 +15,7 @@ use gpui::{
     accesskit::{HasPopup, Node, Role},
     deferred, div, point,
     prelude::FluentBuilder,
+    px,
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -401,10 +402,15 @@ pub fn open_popover(spec: PopoverSpec, window: &mut Window, cx: &mut App) -> Opt
             let (viewport, margin) = (window.viewport_size(), initial.placement.margin);
             let hit = anchor.clone();
             let outside_focus = focus.clone();
+            // Keep the wheel hitbox over the frame. GPUI counts padding, but
+            // not borders, when computing the last reachable scroll position.
+            let border = window.pixel_snap(px(1.)); // ui-rules: raised frame outline
             let inner = div()
                 .id(id.clone())
                 .track_focus(&focus)
                 .track_scroll(&scroll)
+                .m(-border)
+                .p(border)
                 .max_w((viewport.width - margin * 2.).max(Pixels::ZERO))
                 .max_h((viewport.height - margin * 2.).max(Pixels::ZERO))
                 .occlude()
@@ -415,7 +421,8 @@ pub fn open_popover(spec: PopoverSpec, window: &mut Window, cx: &mut App) -> Opt
                         close_popover(window, cx, &outside_focus, OverlayCloseReason::Outside);
                     }
                 });
-            let surface = wrap(inner, view.clone(), initial.bounds, window, cx);
+            let content = wrap(inner, view.clone(), initial.bounds, window, cx);
+            let surface = raised_frame(div(), cx).child(content);
             let live = anchor.clone();
             let placed = WindowPlacement::new(surface, move |size, w, cx| {
                 let current = live(w, cx).unwrap_or(initial);
@@ -530,7 +537,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                                 .max(min_h.unwrap_or(Pixels::ZERO))
                                 .min(viewport.height - margin * 2.);
                             let escape_id = escape_id.clone();
-                            let inner = surface
+                            surface
                                 .key_context("YardOverlay")
                                 .min_w(surface_min_width(w, cx))
                                 .max_h(height)
@@ -542,11 +549,7 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
                                         cx.stop_propagation();
                                     }
                                 })
-                                .child(view);
-                            div()
-                                .relative()
-                                .child(raised_frame(div(), cx).absolute().inset_0())
-                                .child(inner)
+                                .child(view)
                                 .into_any_element()
                         })
                     },

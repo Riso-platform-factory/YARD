@@ -495,12 +495,11 @@ fn open_input_popover(
 fn popover_surface_enforces_menu_minimum_width_for_narrow_content_and_inputs(
     cx: &mut TestAppContext,
 ) {
-    // Normal viewport: minimum width matches Menu's 200px floor, and the input
-    // inside gets at least that floor minus the card's 16px horizontal padding.
+    // The frame shares Menu's 200px floor. The card sits inside its 1px border.
     let (mut fixture, input_bounds) = open_input_popover(cx, gpui::size(px(430.), px(260.)));
     let surface = fixture.bounds("input-popover-card");
     let input = input_bounds.get();
-    let expected_min = px(200.);
+    let expected_min = px(200.) - px(2.);
     assert!(
         surface.size.width >= expected_min,
         "popover surface collapsed to {:?}, expected at least {expected_min:?}",
@@ -515,12 +514,11 @@ fn popover_surface_enforces_menu_minimum_width_for_narrow_content_and_inputs(
     );
     fixture.key("escape");
 
-    // Narrow viewport: minimum width clamps to viewport width minus 16px margins,
-    // matching Menu's `px(200.).min((viewport.width - px(16.)).max(px(1.)))`.
+    // The narrow frame fits between the window's 8px margins.
     let (mut narrow, narrow_input_bounds) = open_input_popover(cx, gpui::size(px(160.), px(260.)));
     let narrow_surface = narrow.bounds("input-popover-card");
     let narrow_input = narrow_input_bounds.get();
-    let clamped_min = px(144.);
+    let clamped_min = px(144.) - px(2.);
     assert_eq!(
         narrow_surface.size.width, clamped_min,
         "narrow-viewport popover width was {:?}, expected clamped minimum {clamped_min:?}",

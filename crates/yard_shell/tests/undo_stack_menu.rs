@@ -1200,6 +1200,7 @@ fn drawn_menu_reads_pre_menu_focus_and_rechecks_when_target_is_gone_or_emptied(
         "collapsed menu bar must hide individual top-level menu buttons"
     );
     click(&mut visual, "yard-menu-bar-overflow");
+    press_key(&mut visual, "down");
     press_key(&mut visual, "right");
     draw(&mut visual);
     let (_, _, sub_rows) = visual.update(|window, cx| {

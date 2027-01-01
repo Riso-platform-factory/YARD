@@ -194,6 +194,7 @@ fn context_menu_uses_row_selection_active_cell_and_shared_locale(cx: &mut TestAp
             &[10003].into_iter().collect()
         )
     });
+    press_key(&mut visual, "down");
     press_key(&mut visual, "enter");
     assert_eq!(clipboard(&visual).as_deref(), Some("Record 3\t3\tPending"));
     assert_table_restored(&mut visual, &table, 10003, "count");

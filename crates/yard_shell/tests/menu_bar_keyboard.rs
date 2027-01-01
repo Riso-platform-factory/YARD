@@ -1120,6 +1120,7 @@ fn open_menu_access_key_runs_unique_cycles_duplicates_and_falls_back_to_type_ahe
     press_char(&mut harness.visual, "l", "l");
     assert!(hits.borrow().is_empty());
     bounds(&mut harness.visual, "menu-surface");
+    cx.executor().advance_clock(Duration::from_millis(700));
 
     // No item has access key 'b' (B&anana has explicit key 'a'), so 'b' falls back to type-ahead.
     press_char(&mut harness.visual, "b", "b");
@@ -1789,4 +1790,118 @@ fn handled_standalone_alt_release_runs_action_without_entering_bar_or_leaving_un
         &mut harness.visual,
         "after second handled standalone alt release",
     );
+}
+
+#[gpui::test]
+fn app_menu_opening_selection_follows_pointer_vs_keyboard_rules(cx: &mut TestAppContext) {
+    let hits: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let first_hits = hits.clone();
+    let second_hits = hits.clone();
+    let edit_hits = hits.clone();
+
+    let mut harness = setup(cx, move |cx, _| {
+        cx.on_action(move |_: &FirstAction, _| first_hits.borrow_mut().push("first"));
+        cx.on_action(move |_: &SecondAction, _| second_hits.borrow_mut().push("second"));
+        cx.on_action(move |_: &ThirdAction, _| edit_hits.borrow_mut().push("edit"));
+        cx.on_action(|_: &BlockedAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("&File").items(vec![
+                    gpui::MenuItem::action("&Locked", BlockedAction).disabled(true),
+                    gpui::MenuItem::action("&First", FirstAction),
+                    gpui::MenuItem::action("&Last", SecondAction),
+                ]),
+                gpui::Menu::new("&Edit").items(vec![gpui::MenuItem::action("&Other", ThirdAction)]),
+            ],
+        );
+    });
+    focus_other(&mut harness);
+
+    let active_label = |visual: &mut VisualTestContext| -> Option<String> {
+        let (_, root, rows) = menu_a11y(visual);
+        let id = root.active_descendant()?;
+        rows.iter()
+            .find(|(row_id, _)| *row_id == id)
+            .and_then(|(_, node)| node.label())
+            .map(str::to_owned)
+    };
+    let click_selector = |visual: &mut VisualTestContext, selector: &'static str| {
+        let at = bounds(visual, selector).center();
+        visual.simulate_click(at, Modifiers::default());
+        draw(visual);
+    };
+
+    // Pointer click on an application menu button opens with no selection.
+    click_selector(&mut harness.visual, "app-menu-0");
+    bounds(&mut harness.visual, "menu-surface");
+    assert_eq!(
+        active_label(&mut harness.visual),
+        None,
+        "pointer click on app-menu-0 must open with no active descendant"
+    );
+
+    // Enter and Space leave the menu open and run nothing when unselected.
+    for key in ["enter", "space"] {
+        press_key(&mut harness.visual, key);
+        bounds(&mut harness.visual, "menu-surface");
+        assert_eq!(active_label(&mut harness.visual), None);
+        assert!(hits.borrow().is_empty(), "{key} must run nothing");
+    }
+
+    // Down selects the first selectable row (skipping the leading disabled row).
+    press_key(&mut harness.visual, "down");
+    assert_eq!(active_label(&mut harness.visual).as_deref(), Some("First"));
+
+    // Close and reopen by pointer: Up selects the last selectable row.
+    click_selector(&mut harness.visual, "app-menu-0");
+    click_selector(&mut harness.visual, "app-menu-0");
+    assert_eq!(active_label(&mut harness.visual), None);
+    press_key(&mut harness.visual, "up");
+    assert_eq!(active_label(&mut harness.visual).as_deref(), Some("Last"));
+
+    // Close and reopen by pointer: Right still moves along the application menu bar.
+    click_selector(&mut harness.visual, "app-menu-0");
+    click_selector(&mut harness.visual, "app-menu-0");
+    assert_eq!(active_label(&mut harness.visual), None);
+    press_key(&mut harness.visual, "right");
+    assert_eq!(
+        bar_a11y(&mut harness.visual).2[1].1.is_expanded(),
+        Some(true),
+        "right from an unselected app menu must move along the menu bar to Edit"
+    );
+    assert_eq!(
+        active_label(&mut harness.visual).as_deref(),
+        Some("Other"),
+        "switching along the menu bar with right selects the first selectable row"
+    );
+    press_key(&mut harness.visual, "escape");
+    press_key(&mut harness.visual, "escape");
+
+    // Keyboard openings select the first selectable row as before.
+    for (name, open_seq) in [
+        ("f10+down", vec!["f10", "down"]),
+        ("f10+enter", vec!["f10", "enter"]),
+        ("f10+space", vec!["f10", "space"]),
+    ] {
+        for key in open_seq {
+            press_key(&mut harness.visual, key);
+        }
+        assert_eq!(
+            active_label(&mut harness.visual).as_deref(),
+            Some("First"),
+            "{name} must select the first selectable row"
+        );
+        press_key(&mut harness.visual, "escape");
+        press_key(&mut harness.visual, "escape");
+    }
+
+    press_alt_char(&mut harness.visual, "f", "f");
+    assert_eq!(
+        active_label(&mut harness.visual).as_deref(),
+        Some("First"),
+        "alt-f access key must select the first selectable row"
+    );
+    press_key(&mut harness.visual, "escape");
+    press_key(&mut harness.visual, "escape");
 }

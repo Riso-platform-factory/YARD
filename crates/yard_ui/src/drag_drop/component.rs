@@ -1,7 +1,7 @@
 use super::{DropRouteSlot, DropStatus, polite_status, write_status};
 use crate::{
     Button, Label, Menu, MenuButton, OverlayCloseReason, Space, close_window_overlay, color,
-    menu::bounds_probe,
+    menu::{MenuOpen, bounds_probe},
     modal_layer::{close_top_window_overlay, render_window_overlay, window_overlay_root},
     theming::OpenMenuButton,
     v_flex,
@@ -241,7 +241,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
         let bounds = Rc::new(Cell::new(Default::default()));
         let anchor = bounds.clone();
         let trigger_id = self.button_id.clone();
-        let open = move |window: &mut Window, cx: &mut App| {
+        let open = move |via: MenuOpen, window: &mut Window, cx: &mut App| {
             if let Some(source) = source.upgrade() {
                 if source
                     .read(cx)
@@ -261,7 +261,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
                     window,
                     cx,
                     anchor.get(),
-                    "button",
+                    via,
                     Some(trigger_id.clone()),
                     before,
                 );
@@ -276,11 +276,13 @@ impl<T: 'static> Render for ComponentDragSource<T> {
             .self_start()
             .on_action({
                 let open = open.clone();
-                move |_: &OpenMenuButton, window, cx| open(window, cx)
+                move |_: &OpenMenuButton, window, cx| open(MenuOpen::ButtonKeyboard, window, cx)
             })
             .child(
                 trigger
-                    .on_click(open)
+                    .on_click_event(move |event, window, cx| {
+                        open(MenuOpen::from_click(event), window, cx)
+                    })
                     .render_control(window, cx, |button, _, _| button)
                     .into_any_element(),
             )

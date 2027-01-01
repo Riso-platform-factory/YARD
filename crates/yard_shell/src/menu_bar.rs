@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use yard_ui::{
-    ButtonSize, Icon, IconName, Label, LabelSize, Menu, MenuAccessKey, MenuBarNavigation,
+    ButtonSize, Icon, IconName, Label, LabelSize, Menu, MenuAccessKey, MenuBarNavigation, MenuOpen,
     OverlayCloseReason, Space, TextColor, TitleBar, close_window_overlay, window_overlay_origin,
 };
 
@@ -686,7 +686,7 @@ fn button_element(
                             },
                         )
                         .on_click(move |_, window, cx| {
-                            click(Action::Click, "pointer", window, cx);
+                            click(Action::Click, MenuOpen::Pointer, window, cx);
                             cx.stop_propagation();
                         })
                         .on_hover(move |entered, window, cx| {
@@ -698,18 +698,20 @@ fn button_element(
                                 && !window_bar(window, cx).is_some_and(|bar| bar.mouse_exited)
                                 && Menu::open_bar_id(window, cx).is_some()
                             {
-                                hover(Action::Expand, "hover", window, cx);
+                                hover(Action::Expand, MenuOpen::Hover, window, cx);
                             }
                         })
                         .on_a11y_action(Action::Click, move |_, window, cx| {
-                            expand(Action::Click, "accessibility", window, cx)
+                            expand(Action::Click, MenuOpen::Accessibility, window, cx)
                         })
                         .on_a11y_action(Action::Expand, {
                             let expand = activate.clone();
-                            move |_, window, cx| expand(Action::Expand, "accessibility", window, cx)
+                            move |_, window, cx| {
+                                expand(Action::Expand, MenuOpen::Accessibility, window, cx)
+                            }
                         })
                         .on_a11y_action(Action::Collapse, move |_, window, cx| {
-                            activate(Action::Collapse, "accessibility", window, cx);
+                            activate(Action::Collapse, MenuOpen::Accessibility, window, cx);
                         })
                 })
                 .when(!overflow, |button| {
@@ -845,7 +847,7 @@ fn key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         "right" => move_bar(true, false, window, cx),
         "home" => select(0, window, cx),
         "end" => select(bar.buttons.len() - 1, window, cx),
-        "down" | "enter" | "space" => open_button(index, None, "keyboard", window, cx),
+        "down" | "enter" | "space" => open_button(index, None, MenuOpen::Keyboard, window, cx),
         "escape" => leave_bar(OverlayCloseReason::Escape, true, window, cx),
         _ => return,
     }
@@ -895,7 +897,7 @@ fn open_access_key(
     } else {
         (index, None)
     };
-    open_button(index, submenu, "access-key", window, cx);
+    open_button(index, submenu, MenuOpen::AccessKey, window, cx);
     true
 }
 
@@ -975,7 +977,7 @@ fn move_bar(forward: bool, open: bool, window: &mut Window, cx: &mut App) {
     {
         select(index, window, cx);
         if open {
-            open_button(index, None, "keyboard", window, cx);
+            open_button(index, None, MenuOpen::Keyboard, window, cx);
         }
     }
 }
@@ -983,7 +985,7 @@ fn move_bar(forward: bool, open: bool, window: &mut Window, cx: &mut App) {
 fn open_button(
     index: usize,
     submenu: Option<usize>,
-    via: &'static str,
+    via: MenuOpen,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1008,7 +1010,7 @@ fn open_button(
     let _enter = bar
         .entered
         .is_none()
-        .then(|| tracing::info_span!("menu-bar-enter", via).entered());
+        .then(|| tracing::info_span!("menu-bar-enter", via = via.as_str()).entered());
     let origin = bar.entered.as_ref().map_or_else(
         || window_overlay_origin(window, cx),
         |entered| entered.origin.clone(),
@@ -1017,7 +1019,7 @@ fn open_button(
         index,
         origin: origin.clone(),
     });
-    if via == "hover" {
+    if via == MenuOpen::Hover {
         tracing::trace!(index, "switched application menu");
     }
     let menu = Menu::new(button.id.clone());

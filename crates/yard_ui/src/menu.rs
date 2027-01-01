@@ -221,6 +221,54 @@ impl Item {
     }
 }
 
+/// How a menu was opened. Supplies the log word, initial selection, and anchor rule.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuOpen {
+    Pointer,
+    Keyboard,
+    ButtonPointer,
+    ButtonKeyboard,
+    Accessibility,
+    Extension,
+    Dropdown,
+    Hover,
+    AccessKey,
+}
+
+impl MenuOpen {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pointer => "pointer",
+            Self::Keyboard => "keyboard",
+            Self::ButtonPointer | Self::ButtonKeyboard => "button",
+            Self::Accessibility => "accessibility",
+            Self::Extension => "extension",
+            Self::Dropdown => "dropdown",
+            Self::Hover => "hover",
+            Self::AccessKey => "access-key",
+        }
+    }
+
+    fn selects_first(self) -> bool {
+        !matches!(self, Self::Pointer | Self::ButtonPointer | Self::Hover)
+    }
+
+    fn element_anchor(self) -> bool {
+        matches!(
+            self,
+            Self::Dropdown | Self::Keyboard | Self::Accessibility | Self::AccessKey
+        )
+    }
+
+    pub(crate) fn from_click(event: &gpui::ClickEvent) -> Self {
+        match event {
+            gpui::ClickEvent::Mouse(_) | gpui::ClickEvent::Touch(_) => Self::ButtonPointer,
+            gpui::ClickEvent::Keyboard(_) => Self::ButtonKeyboard,
+        }
+    }
+}
+
 /// A menu drawn in the window's overlay.
 pub struct Menu {
     id: ElementId,
@@ -443,7 +491,7 @@ impl Menu {
                 origin: position,
                 size: Default::default(),
             },
-            "extension",
+            MenuOpen::Extension,
             None,
             None,
         );
@@ -456,7 +504,7 @@ impl Menu {
         window: &mut Window,
         cx: &mut App,
         anchor: Bounds<Pixels>,
-        via: &'static str,
+        via: MenuOpen,
     ) {
         self.from_bar = true;
         let trigger = self.id.clone();
@@ -487,7 +535,7 @@ impl Menu {
             _dismiss: dismiss,
         });
         let id = self.id.clone();
-        self.open_at(window, cx, bounds, "dropdown", Some(id), None);
+        self.open_at(window, cx, bounds, MenuOpen::Dropdown, Some(id), None);
     }
 
     pub(crate) fn dropdown_is_open(trigger: &FocusHandle, window: &Window, cx: &App) -> bool {
@@ -565,11 +613,11 @@ impl Menu {
         window: &mut Window,
         cx: &mut App,
         anchor: Bounds<Pixels>,
-        via: &'static str,
+        via: MenuOpen,
         trigger: Option<ElementId>,
         before_button: Option<FocusHandle>,
     ) {
-        let _group = tracing::info_span!("menu-open", id = %self.id, via).entered();
+        let _group = tracing::info_span!("menu-open", id = %self.id, via = via.as_str()).entered();
         let from_bar = self.from_bar;
         let dropdown_trigger = self.dropdown.as_ref().map(|menu| menu.trigger.clone());
         let dropdown = dropdown_trigger.is_some();
@@ -607,7 +655,11 @@ impl Menu {
                     .iter()
                     .position(|item| item.check_state() == Some(true) && item.selectable())
             })
-            .or_else(|| self.items.iter().position(Item::selectable));
+            .or_else(|| {
+                via.selects_first()
+                    .then(|| self.items.iter().position(Item::selectable))
+                    .flatten()
+            });
         let submenu = |item: &Item| item.selectable() && matches!(item.kind, ItemKind::Submenu(_));
         let initial_submenu = self
             .initial_submenu
@@ -622,7 +674,7 @@ impl Menu {
         let state = Rc::new(RefCell::new(OpenMenu {
             menu: self,
             anchor,
-            element_anchor: dropdown || matches!(via, "keyboard" | "accessibility" | "access-key"),
+            element_anchor: via.element_anchor(),
             focus: focus.clone(),
             sub_focus: sub_focus.clone(),
             scroll: ScrollHandle::new(),
@@ -1091,17 +1143,21 @@ fn move_selection(state: &mut OpenMenu, command: &str) {
     if len == 0 {
         return;
     }
-    let current = selected.unwrap_or(len - 1);
-    let indices = 1..=len;
     *selected = match command {
         "home" => (0..len).find(|i| items[*i].selectable()),
         "end" => (0..len).rfind(|i| items[*i].selectable()),
-        "up" => indices
-            .map(|step| (current + len - step) % len)
-            .find(|i| items[*i].selectable()),
-        "down" => indices
-            .map(|step| (current + step) % len)
-            .find(|i| items[*i].selectable()),
+        "up" => {
+            let current = selected.unwrap_or(0);
+            (1..=len)
+                .map(|step| (current + len - step) % len)
+                .find(|i| items[*i].selectable())
+        }
+        "down" => {
+            let current = selected.unwrap_or(len - 1);
+            (1..=len)
+                .map(|step| (current + step) % len)
+                .find(|i| items[*i].selectable())
+        }
         _ => *selected,
     };
     if let Some(index) = *selected {
@@ -2053,7 +2109,7 @@ pub(super) fn attach_context_menu<T: StatefulInteractiveElement + ParentElement 
                     origin: position,
                     size: Default::default(),
                 },
-                "pointer",
+                MenuOpen::Pointer,
                 None,
                 None,
             );
@@ -2088,7 +2144,7 @@ pub(super) fn attach_context_menu_actions<T: StatefulInteractiveElement>(
     element: T,
     build: impl Fn(&mut Window, &mut App) -> Option<(Menu, Bounds<Pixels>)> + Clone + 'static,
 ) -> T {
-    let open = move |via, w: &mut Window, cx: &mut App| {
+    let open = move |via: MenuOpen, w: &mut Window, cx: &mut App| {
         if let Some((menu, anchor)) = build(w, cx) {
             menu.open_at(w, cx, anchor, via, None, None);
             cx.stop_propagation();
@@ -2097,10 +2153,12 @@ pub(super) fn attach_context_menu_actions<T: StatefulInteractiveElement>(
     let keyboard = open.clone();
     let accessible = open.clone();
     element
-        .on_action(move |_: &OpenContextMenu, w, cx| keyboard("keyboard", w, cx))
-        .on_action(move |_: &AccessibleContextMenu, w, cx| accessible("accessibility", w, cx))
+        .on_action(move |_: &OpenContextMenu, w, cx| keyboard(MenuOpen::Keyboard, w, cx))
+        .on_action(move |_: &AccessibleContextMenu, w, cx| {
+            accessible(MenuOpen::Accessibility, w, cx)
+        })
         .on_a11y_action(gpui::accesskit::Action::ShowContextMenu, move |_, w, cx| {
-            open("accessibility", w, cx);
+            open(MenuOpen::Accessibility, w, cx);
         })
 }
 
@@ -2178,7 +2236,7 @@ impl RenderOnce for MenuButton {
         let probe = bounds.clone();
         let own_focus = focus.clone();
         let id = self.id.clone();
-        let action = move |w: &mut Window, cx: &mut App| {
+        let action = move |via: MenuOpen, w: &mut Window, cx: &mut App| {
             if active(w, cx).is_some_and(|state| state.borrow().trigger.as_ref() == Some(&id)) {
                 close_top_window_overlay(w, cx, OverlayCloseReason::Toggle);
             } else if let Some(build) = &self.build {
@@ -2186,16 +2244,22 @@ impl RenderOnce for MenuButton {
                 let origin = window_overlay_origin_for(&own_focus, w, cx);
                 close_window_overlay(w, cx, OverlayCloseReason::Replaced);
                 focus_window_overlay_origin(origin.as_ref(), w, cx);
-                build(w, cx).open_at(w, cx, bounds.get(), "button", Some(id.clone()), before);
+                build(w, cx).open_at(w, cx, bounds.get(), via, Some(id.clone()), before);
             }
             cx.stop_propagation();
         };
         if self.initially_open {
-            open_on_mount(self.id.clone(), window, cx, action.clone());
+            let action = action.clone();
+            open_on_mount(self.id.clone(), window, cx, move |w, cx| {
+                action(MenuOpen::ButtonKeyboard, w, cx)
+            });
         }
         let button = Button::new(self.id, self.label)
             .with_focus_handle(focus)
-            .on_click(action.clone())
+            .on_click_event({
+                let action = action.clone();
+                move |event, w, cx| action(MenuOpen::from_click(event), w, cx)
+            })
             .render_control(window, cx, move |button, window, cx| {
                 PopupTrigger::new(
                     button
@@ -2211,7 +2275,7 @@ impl RenderOnce for MenuButton {
             .flex_none()
             .self_start()
             .key_context("YardMenuButton")
-            .on_action(move |_: &OpenMenuButton, w, cx| action(w, cx))
+            .on_action(move |_: &OpenMenuButton, w, cx| action(MenuOpen::ButtonKeyboard, w, cx))
             .child(button)
             .child(bounds_probe(probe))
     }

@@ -402,10 +402,15 @@ pub fn register_window_bar_colors(cx: &mut App) {
 
 pub(crate) fn init(cx: &mut App) {
     let input = cx.global::<AppliedTheme>().colors.clone();
-    rebuild(cx, &input, false);
+    rebuild(cx, &input, false, false);
 }
 
-pub(crate) fn apply(cx: &mut App, input: &ColorInputs, raw_overrides: Value) -> bool {
+pub(crate) fn apply(
+    cx: &mut App,
+    input: &ColorInputs,
+    raw_overrides: Value,
+    preview: bool,
+) -> bool {
     let registry = cx.global_mut::<Registry>();
     let mut changed = false;
     if registry.raw_overrides.as_ref() != Some(&raw_overrides) {
@@ -414,7 +419,7 @@ pub(crate) fn apply(cx: &mut App, input: &ColorInputs, raw_overrides: Value) -> 
         registry.overrides = overrides;
         registry.raw_overrides = Some(raw_overrides);
     }
-    rebuild(cx, input, changed)
+    rebuild(cx, input, changed, preview)
 }
 
 pub(crate) fn finish_registration(cx: &mut App) {
@@ -429,7 +434,7 @@ fn refresh(cx: &mut App) {
     if let Some(input) = cx
         .try_global::<AppliedTheme>()
         .map(|applied| applied.colors.clone())
-        && rebuild(cx, &input, false)
+        && rebuild(cx, &input, false, false)
     {
         cx.refresh_windows();
     }
@@ -440,7 +445,7 @@ pub(crate) fn forced_palette(cx: &App) -> Option<SystemPalette> {
         .and_then(|hook| (hook.read)(cx))
 }
 
-fn rebuild(cx: &mut App, input: &ColorInputs, overrides_changed: bool) -> bool {
+fn rebuild(cx: &mut App, input: &ColorInputs, overrides_changed: bool, preview: bool) -> bool {
     let previous = &cx.global::<AppliedTheme>().colors;
     let base = &input.base;
     let base_changed = !Arc::ptr_eq(&previous.base, base);
@@ -463,8 +468,20 @@ fn rebuild(cx: &mut App, input: &ColorInputs, overrides_changed: bool) -> bool {
         return false;
     }
 
-    let _group =
-        tracing::info_span!("color-snapshot", theme = %base.theme.name, forced_colors = forced_palette.is_some()).entered();
+    let _group = if preview {
+        tracing::trace_span!(
+            "color-snapshot",
+            theme = %base.theme.name,
+            forced_colors = forced_palette.is_some()
+        )
+    } else {
+        tracing::info_span!(
+            "color-snapshot",
+            theme = %base.theme.name,
+            forced_colors = forced_palette.is_some()
+        )
+    }
+    .entered();
     let scoped = registry.overrides.scoped.get(base.theme.name.as_ref());
     let overrides = |id: &str| {
         scoped
@@ -532,12 +549,21 @@ fn rebuild(cx: &mut App, input: &ColorInputs, overrides_changed: bool) -> bool {
         }
     }
 
-    tracing::debug!(
-        builtins = builtin_count,
-        overridden_builtins,
-        registered = colors.len() - builtin_count,
-        "rebuilt colors"
-    );
+    if preview {
+        tracing::trace!(
+            builtins = builtin_count,
+            overridden_builtins,
+            registered = colors.len() - builtin_count,
+            "rebuilt colors"
+        );
+    } else {
+        tracing::debug!(
+            builtins = builtin_count,
+            overridden_builtins,
+            registered = colors.len() - builtin_count,
+            "rebuilt colors"
+        );
+    }
     registry.snapshot = Some(Snapshot {
         revision,
         high_contrast,

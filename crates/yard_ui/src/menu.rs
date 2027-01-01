@@ -35,6 +35,7 @@ use unicode_segmentation::UnicodeSegmentation;
 pub type MenuAccessibility = (NodeId, Node, Vec<(NodeId, Node)>);
 
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnHighlight = Rc<dyn Fn(Option<usize>, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
 type Rebuild = (Entity<OpenMenu>, MenuBuilder);
 type RunItem = Box<dyn FnOnce(&mut Window, &mut App, &tracing::Span)>;
@@ -332,6 +333,7 @@ struct DropdownMenu {
     trigger: FocusHandle,
     anchor: WeakEntity<TriggerAnchor>,
     _dismiss: Vec<Subscription>,
+    on_highlight: Option<OnHighlight>,
 }
 
 impl Menu {
@@ -589,6 +591,7 @@ impl Menu {
         trigger: &FocusHandle,
         anchor: &gpui::Entity<TriggerAnchor>,
         dismiss: Vec<Subscription>,
+        on_highlight: Option<OnHighlight>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -599,6 +602,7 @@ impl Menu {
             trigger: trigger.clone(),
             anchor: anchor.downgrade(),
             _dismiss: dismiss,
+            on_highlight,
         });
         let id = self.id.clone();
         self.open_at(window, cx, bounds, MenuOpen::Dropdown, Some(id), None);
@@ -746,13 +750,25 @@ impl Menu {
                 }
             })
         });
-        let entity = cx.new(|_| OpenMenu {
-            anchor,
-            element_anchor: via.element_anchor(),
-            pending_focus: dropdown,
-            activation: Some(activation),
-            trigger,
-            ..OpenMenu::new(self, focus.clone(), selected)
+        let on_highlight = self
+            .dropdown
+            .as_ref()
+            .and_then(|dropdown| dropdown.on_highlight.clone());
+        let entity = cx.new(|cx: &mut Context<OpenMenu>| {
+            if let Some(cb) = on_highlight.clone() {
+                cx.on_release(move |_: &mut OpenMenu, cx| {
+                    cb(None, cx);
+                })
+                .detach();
+            }
+            OpenMenu {
+                anchor,
+                element_anchor: via.element_anchor(),
+                pending_focus: dropdown,
+                activation: Some(activation),
+                trigger,
+                ..OpenMenu::new(self, focus.clone(), selected)
+            }
         });
         let opening = entity.downgrade();
         if let Some(rows) = first_row_update {
@@ -826,6 +842,12 @@ impl Menu {
             entity.clone(),
             in_popover.then_some("popover"),
         );
+
+        if let Some(cb) = on_highlight
+            && selected.is_some()
+        {
+            cb(selected, cx);
+        }
 
         if let Some(trigger) = dropdown_trigger {
             // Keep the trigger in the dispatch path until the deferred menu mounts.
@@ -1374,6 +1396,21 @@ impl OpenMenu {
         cx.notify();
     }
 
+    fn set_selected(&mut self, next: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected == next {
+            return;
+        }
+        self.selected = next;
+        if let Some(cb) = self
+            .menu
+            .dropdown
+            .as_ref()
+            .and_then(|dropdown| dropdown.on_highlight.clone())
+        {
+            cb(next, cx);
+        }
+    }
+
     fn move_selection(&mut self, command: &str, cx: &mut Context<Self>) {
         self.type_ahead.reset();
         let len = self.menu.items.len();
@@ -1381,7 +1418,7 @@ impl OpenMenu {
             return;
         }
         let items = &self.menu.items;
-        self.selected = match command {
+        let next = match command {
             "home" => (0..len).find(|i| items[*i].selectable()),
             "end" => (0..len).rfind(|i| items[*i].selectable()),
             "up" => {
@@ -1398,6 +1435,7 @@ impl OpenMenu {
             }
             _ => self.selected,
         };
+        self.set_selected(next, cx);
         if let Some(index) = self.selected {
             self.scroll.scroll_to_item(index);
         }
@@ -1428,7 +1466,7 @@ impl OpenMenu {
             if let Some(index) = self.type_ahead.find(len, self.selected, |index, prefix| {
                 items[index].selectable() && items[index].label.to_lowercase().starts_with(prefix)
             }) {
-                self.selected = Some(index);
+                self.set_selected(Some(index), cx);
                 self.scroll.scroll_to_item(index);
                 tracing::trace!("moved menu selection");
                 cx.notify();
@@ -1437,7 +1475,7 @@ impl OpenMenu {
         };
         if matches.next().is_some() {
             self.type_ahead.reset();
-            self.selected = Some(index);
+            self.set_selected(Some(index), cx);
             self.scroll.scroll_to_item(index);
             tracing::trace!(index, "moved menu selection by access key");
             cx.notify();
@@ -1550,7 +1588,7 @@ impl OpenMenu {
             return;
         }
         self.type_ahead.reset();
-        self.selected = Some(index);
+        self.set_selected(Some(index), cx);
         self.hover_task = None;
         if expandable || self.submenu.is_some() {
             self.hover_task = Some(cx.spawn_in(window, async move |this, cx| {

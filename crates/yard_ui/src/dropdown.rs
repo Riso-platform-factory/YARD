@@ -32,6 +32,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type OnHighlight = Rc<dyn Fn(Option<usize>, &mut App)>;
 
 #[derive(Default)]
 struct LocaleChanged;
@@ -46,6 +47,7 @@ pub struct Dropdown {
     options: Vec<SharedString>,
     selected: Option<usize>,
     on_select: Option<OnSelect>,
+    on_highlight: Option<OnHighlight>,
     disabled: bool,
     dismiss_on_theme_list_change: bool,
     initially_open: bool,
@@ -68,6 +70,7 @@ impl Dropdown {
             options,
             selected,
             on_select: None,
+            on_highlight: None,
             disabled: false,
             dismiss_on_theme_list_change: false,
             initially_open: false,
@@ -112,6 +115,11 @@ impl Dropdown {
 
     pub fn on_select(mut self, callback: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(callback));
+        self
+    }
+
+    pub fn on_highlight(mut self, callback: impl Fn(Option<usize>, &mut App) + 'static) -> Self {
+        self.on_highlight = Some(Rc::new(callback));
         self
     }
 }
@@ -166,7 +174,14 @@ impl Dropdown {
                 )
             },
         );
-        menu.open_dropdown(trigger, anchor, dismiss, window, cx);
+        menu.open_dropdown(
+            trigger,
+            anchor,
+            dismiss,
+            self.on_highlight.clone(),
+            window,
+            cx,
+        );
     }
 }
 

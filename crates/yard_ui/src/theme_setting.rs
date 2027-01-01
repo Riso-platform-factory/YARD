@@ -1,4 +1,6 @@
-use gpui::{App, Font, Global, Window, WindowAppearance, font};
+use gpui::{
+    App, AppContext, Context, Entity, EntityId, Font, Global, Window, WindowAppearance, font,
+};
 use std::sync::Arc;
 use theme::{ActiveTheme, Appearance, SystemAppearance};
 
@@ -217,6 +219,19 @@ pub(crate) struct ResolvedFont {
     missing: bool,
 }
 
+struct PreviewGuard;
+
+/// Keeps a theme preview active until dropped.
+#[must_use]
+pub struct ThemePreview {
+    _entity: Entity<PreviewGuard>,
+}
+
+struct ActivePreview {
+    owner: EntityId,
+    name: String,
+}
+
 pub(crate) struct AppliedTheme {
     pub colors: ColorInputs,
     pub font: ResolvedFont,
@@ -226,6 +241,7 @@ pub(crate) struct AppliedTheme {
     name: String,
     missing: bool,
     activated: bool,
+    preview: Option<ActivePreview>,
 }
 
 impl Global for AppliedTheme {}
@@ -245,6 +261,7 @@ impl AppliedTheme {
             name: String::new(),
             missing: false,
             activated: false,
+            preview: None,
         }
     }
 }
@@ -255,6 +272,7 @@ enum Reason {
     Appearance,
     Accessibility,
     ThemesLoaded,
+    Preview,
 }
 
 struct Inputs<'a> {
@@ -264,6 +282,7 @@ struct Inputs<'a> {
     requested: bool,
     forced_palette: Option<SystemPalette>,
     previous_base: Option<&'a Arc<ThemeEntry>>,
+    preview: Option<&'a str>,
     fonts: &'a [String],
     cached_font: Option<&'a ResolvedFont>,
 }
@@ -310,11 +329,20 @@ fn resolve(input: Inputs<'_>) -> ResolvedTheme {
         Mode::Dark => Appearance::Dark,
         Mode::Light => Appearance::Light,
     };
-    let name = match appearance {
+    let configured_name = match appearance {
         Appearance::Dark => &settings.dark,
         Appearance::Light => &settings.light,
     };
-    let configured = input.catalog.lookup(name);
+    let (name, configured) = match input
+        .preview
+        .and_then(|name| input.catalog.lookup(name).map(|entry| (name, entry)))
+    {
+        Some((preview_name, entry)) => (preview_name, Some(entry)),
+        None => (
+            configured_name.as_str(),
+            input.catalog.lookup(configured_name),
+        ),
+    };
     let missing = configured.is_none();
     let mut base = configured
         .or_else(|| input.previous_base.cloned())
@@ -329,7 +357,7 @@ fn resolve(input: Inputs<'_>) -> ResolvedTheme {
     }
     ResolvedTheme {
         mode: settings.mode,
-        name: name.clone(),
+        name: name.to_owned(),
         missing,
         colors: ColorInputs {
             base,
@@ -342,6 +370,32 @@ fn resolve(input: Inputs<'_>) -> ResolvedTheme {
             .unwrap_or_else(|| settings.resolve_font(input.fonts)),
         density: settings.ui_density.unwrap_or_default().into(),
     }
+}
+
+/// Previews the named theme while the returned handle is held.
+pub fn preview_theme(cx: &mut App, name: &str) -> ThemePreview {
+    let entity = cx.new(|cx: &mut Context<PreviewGuard>| {
+        let owner = cx.entity_id();
+        cx.on_release(move |_: &mut PreviewGuard, cx| {
+            if !cx.has_global::<AppliedTheme>() {
+                return;
+            }
+            let applied = cx.global_mut::<AppliedTheme>();
+            if applied.preview.as_ref().is_some_and(|p| p.owner == owner) {
+                applied.preview = None;
+                apply(cx, Reason::Preview);
+            }
+        })
+        .detach();
+        PreviewGuard
+    });
+    let owner = entity.entity_id();
+    cx.global_mut::<AppliedTheme>().preview = Some(ActivePreview {
+        owner,
+        name: name.to_owned(),
+    });
+    apply(cx, Reason::Preview);
+    ThemePreview { _entity: entity }
 }
 
 pub(crate) fn accessibility_changed(cx: &mut App) {
@@ -371,6 +425,7 @@ fn configured_theme(cx: &App, previous_base: Option<&Arc<ThemeEntry>>) -> Resolv
         requested: a11y_preferences::contrast_requested(cx),
         forced_palette: colors::forced_palette(cx),
         previous_base,
+        preview: applied.preview.as_ref().map(|p| p.name.as_str()),
         fonts: &fonts,
         cached_font,
     })
@@ -384,8 +439,10 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
         return false;
     }
 
+    let preview = matches!(reason, Reason::Preview);
     let previous = cx.global::<AppliedTheme>();
-    let startup = !previous.activated || (previous.frame.is_none() && frame.is_some());
+    let startup =
+        !preview && (!previous.activated || (previous.frame.is_none() && frame.is_some()));
     let apply_settings = startup || matches!(reason, Reason::Startup | Reason::Settings);
     let fallback = (!cx.global::<Catalog>().extension_registration_closed
         && !matches!(reason, Reason::Accessibility | Reason::ThemesLoaded))
@@ -405,7 +462,8 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
         _ => true,
     };
 
-    if apply_theme
+    if !preview
+        && apply_theme
         && frame.is_some()
         && (previous.frame != frame || theme_changed || contrast_changed)
     {
@@ -426,7 +484,18 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
     if !apply_theme {
         return refreshed;
     }
-    let mut changed = {
+    let mut changed = if preview {
+        let overrides = yard_settings::get::<ThemeSettings>(cx)
+            .color_customizations
+            .clone();
+        let rebuilt = colors::apply(cx, &resolved.colors, overrides, true);
+        let applied = cx.global_mut::<AppliedTheme>();
+        applied.colors = resolved.colors;
+        applied.name = resolved.name;
+        applied.missing = resolved.missing;
+        tracing::trace!(theme = %applied.name, applied = rebuilt, "previewed theme");
+        rebuilt
+    } else {
         let managed = yard_settings::is_managed(cx, "theme", "mode");
         let (mode, name) = if managed {
             ("managed", "managed")
@@ -441,7 +510,7 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
         let overrides = yard_settings::get::<ThemeSettings>(cx)
             .color_customizations
             .clone();
-        let rebuilt = colors::apply(cx, &resolved.colors, overrides);
+        let rebuilt = colors::apply(cx, &resolved.colors, overrides, false);
         let applied = cx.global_mut::<AppliedTheme>();
         applied.colors = resolved.colors;
         applied.frame = frame;

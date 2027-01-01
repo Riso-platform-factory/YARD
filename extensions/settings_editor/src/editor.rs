@@ -332,6 +332,7 @@ pub struct SettingsEditor {
     shortcut_capture: Option<shortcuts::Capture>,
     shortcut_error: Option<(String, yard_keymap::ShortcutError)>,
     advanced: HashMap<String, AdvancedState>,
+    theme_preview: Option<yard_ui::ThemePreview>,
     _locale_subscription: Subscription,
     _theme_subscription: Subscription,
     _observe: Vec<Subscription>,
@@ -424,6 +425,7 @@ impl SettingsEditor {
                 .first()
                 .map(SettingsPage::identity),
             advanced: HashMap::new(),
+            theme_preview: None,
             _observe: observe,
             _locale_subscription: locale_subscription,
             _theme_subscription: theme_subscription,
@@ -902,6 +904,7 @@ impl SettingsEditor {
         let view = cx.weak_entity();
         let change = {
             let path = path.clone();
+            let view = view.clone();
             move |value, window: &mut Window, cx: &mut App| {
                 let span = tracing::info_span!(
                     "settings-editor-change",
@@ -911,7 +914,10 @@ impl SettingsEditor {
                 let task = span.in_scope(|| save(path.section, &path.field, value, cx));
                 // Fails only when the view has gone.
                 view.update(cx, |this, cx| {
-                    this.await_write(path.clone(), task, span, window, cx, |_, _, _, _| {});
+                    let preview = this.theme_preview.take();
+                    this.await_write(path.clone(), task, span, window, cx, move |_, _, _, _| {
+                        drop(preview);
+                    });
                 })
                 .ok();
             }
@@ -992,6 +998,10 @@ impl SettingsEditor {
                     .and_then(|value| options.iter().position(|option| option == value))
                     .or_else(|| (nullable && value.is_null()).then_some(options.len()));
                 let preserve_selection = theme_choices.is_some();
+                let previews =
+                    preserve_selection && appearance == Some(active_appearance(section, window));
+                let highlight_view = previews.then(|| view.clone());
+                let highlight_options = previews.then(|| options.clone());
                 let labels = if let Some(choices) = theme_choices {
                     choices.iter().map(|entry| entry.label(cx)).collect()
                 } else {
@@ -1005,6 +1015,23 @@ impl SettingsEditor {
                     .with_focus_handle(control_focus.clone())
                     .field_accessibility(control_description.clone(), invalid)
                     .dismiss_on_theme_list_change(preserve_selection)
+                    .when_some(
+                        highlight_view.zip(highlight_options),
+                        |dropdown, (view, options)| {
+                            dropdown.on_highlight(move |index, cx| {
+                                // Create the new preview before dropping the old one so
+                                // the configured theme does not flash between rows.
+                                let next = index
+                                    .and_then(|i| options.get(i))
+                                    .map(|name| yard_ui::preview_theme(cx, name));
+                                // Fails only when the view has gone.
+                                view.update(cx, |this, _| {
+                                    this.theme_preview = next;
+                                })
+                                .ok();
+                            })
+                        },
+                    )
                     .on_select({
                         let change = change.clone();
                         move |index, window, cx| {
@@ -1012,6 +1039,14 @@ impl SettingsEditor {
                                 return;
                             }
                             if let Some(option) = options.get(index) {
+                                if previews {
+                                    let next = yard_ui::preview_theme(cx, option);
+                                    // Fails only when the view has gone.
+                                    view.update(cx, |this, _| {
+                                        this.theme_preview = Some(next);
+                                    })
+                                    .ok();
+                                }
                                 change(Some(Value::String(option.clone())), window, cx);
                             } else if nullable && index == options.len() {
                                 change(None, window, cx);
@@ -1403,6 +1438,21 @@ fn default_choice_label(options: &[String], cx: &App) -> SharedString {
         })
         .find(|label| !options.iter().any(|option| option == label.as_str()))
         .expect("finite option list")
+}
+
+fn active_appearance(section: &DescribedSection, window: &Window) -> yard_ui::ThemeAppearance {
+    match section.value.get("mode").and_then(Value::as_str) {
+        Some("dark") => yard_ui::ThemeAppearance::Dark,
+        Some("light") => yard_ui::ThemeAppearance::Light,
+        _ => match window.appearance() {
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+                yard_ui::ThemeAppearance::Dark
+            }
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => {
+                yard_ui::ThemeAppearance::Light
+            }
+        },
+    }
 }
 
 fn save(

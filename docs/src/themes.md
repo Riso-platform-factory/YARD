@@ -38,6 +38,16 @@ YARD's theme engine controls colors, the UI font, and spacing density across eve
 - When a UI picker chooses a theme via `yard_ui::choose_theme`:
   - It writes the chosen theme name to `dark` (for a dark theme) or `light` (for a light theme) in `settings.json`.
   - If `mode` is `"system"` and the chosen theme matches the current OS appearance, `mode` stays `"system"`; otherwise `mode` switches to `"dark"` or `"light"` so the choice takes effect immediately.
+  - The theme shows at once, before the file is written. If the write fails, the configured theme comes back.
+  - Both fields are written in one change of the file, so a refused write leaves neither.
+- On the Settings page, the list of themes for the appearance in use previews each theme as the highlight moves over it. Closing the list without a choice brings the configured theme back, and nothing is written. The list for the other appearance does not preview.
+- **Switch Between Light and Dark Theme** (`yard::ToggleThemeMode`, in the command palette, with no default key) writes `mode` as `"light"` or `"dark"`. From `"system"` it goes to the opposite of what shows now.
+
+## Interface Size
+
+**View > Increase Interface Size**, **Decrease Interface Size** and **Reset Interface Size** (`cmd-=`, `cmd--` and `cmd-0`; `ctrl` on Linux and Windows) scale the whole interface of every window, in steps of 10 from 50% to 300%. The size is a multiplier of `ui_font_size`, so text and every size in `rem` follow.
+
+It is for a moment, such as showing the screen to others: it is not saved, and the next start is at 100%. For a lasting size set `ui_font_size`. Zooming one node to fill the body is another action, `yard::ToggleZoom` ([Zoom](./layout.md)).
 
 ## Bundled and User Themes
 
@@ -81,3 +91,4 @@ YARD bundles **IBM Plex Sans** (Regular, Italic, SemiBold, and SemiBoldItalic) a
 | `ui-font-apply` | `family`, `size` | Applying UI font family and size |
 | `density-apply` | `density` | Applying UI density |
 | `theme-choose` | `name` | Selecting a theme via `yard_ui::choose_theme` |
+| `interface-scale` | `percent` | Changing the interface size |

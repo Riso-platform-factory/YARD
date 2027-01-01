@@ -36,6 +36,7 @@ Components in extensions and applications should draw using `yard_ui` components
 - `yard_ui::theme_list(cx) -> Vec<ThemeEntry>`: all registered themes (`ThemeAppearance::Dark` first, then `Light`, sorted alphabetically).
 - `yard_ui::load_user_themes(cx, dir) -> usize`: loads custom theme files from `dir` (normally `Paths::themes_dir()`) and returns the number of registered themes. See [Themes](../themes.md#bundled-and-user-themes) for file format and collision rules.
 - `yard_ui::choose_theme(cx, name)`: writes the chosen theme into `settings.json` and updates `mode` when needed. If `name` is not registered, it logs an `ERROR` and writes nothing.
+- `yard_ui::preview_theme(cx, name) -> ThemePreview`: shows a theme without writing it, for as long as the returned value is held. Dropping it brings the configured theme back; when a newer preview has replaced it, dropping it changes nothing.
 - `yard_ui::toggle_theme_mode(cx)`: switches between light and dark, as the command `yard::ToggleThemeMode` does.
 
 ## Component Gallery (`examples/ui_gallery`)

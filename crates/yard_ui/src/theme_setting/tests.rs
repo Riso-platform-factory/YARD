@@ -693,6 +693,7 @@ fn resolution_from_settings_and_catalog_needs_no_app() {
             requested,
             forced_palette,
             previous_base: fallback,
+            preview: None,
             fonts: &[],
             cached_font: None,
         });
@@ -720,6 +721,7 @@ fn resolution_from_settings_and_catalog_needs_no_app() {
             requested: false,
             forced_palette: None,
             previous_base: None,
+            preview: None,
             fonts: &["Installed".into()],
             cached_font: None,
         });

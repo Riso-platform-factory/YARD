@@ -141,25 +141,25 @@ fn track_mode_write(
     mode: Mode,
     task: Task<yard_settings::WriteOutcome>,
     span: tracing::Span,
+    preview: Option<crate::theme_setting::ThemePreview>,
     on_done: impl FnOnce(yard_settings::WriteOutcome) + 'static,
 ) {
     let state = cx.default_global::<PendingMode>();
     state.last = Some(mode);
     state.pending += 1;
     cx.spawn(async move |cx| {
-        async move {
-            let outcome = task.await;
-            cx.update(|cx| {
-                let state = cx.global_mut::<PendingMode>();
-                state.pending -= 1;
-                if state.pending == 0 {
-                    state.last = None;
-                }
-            });
-            on_done(outcome);
+        let outcome = task.instrument(span.clone()).await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<PendingMode>();
+            state.pending -= 1;
+            if state.pending == 0 {
+                state.last = None;
+            }
+        });
+        span.in_scope(|| on_done(outcome));
+        if let Some(preview) = preview {
+            cx.update(|_| drop(preview));
         }
-        .instrument(span)
-        .await
     })
     .detach();
 }
@@ -175,11 +175,12 @@ pub fn toggle_theme_mode(cx: &mut App) {
         },
     };
     let task = yard_settings::write::<ThemeSettings>(cx, "mode", serde_json::json!(next.name()));
-    track_mode_write(cx, next, task, tracing::Span::none(), |_| {});
+    track_mode_write(cx, next, task, tracing::Span::none(), None, |_| {});
 }
 
 /// Writes the theme setting so that `name` shows, as Zed's selector does.
 pub fn choose_theme(cx: &mut App, name: &str) {
+    let preview = crate::theme_setting::preview_theme(cx, name);
     let span = tracing::info_span!("theme-choose", name);
     let _group = span.enter();
     let Ok(theme) = ThemeRegistry::global(cx).get(name) else {
@@ -214,15 +215,13 @@ pub fn choose_theme(cx: &mut App, name: &str) {
         }
     };
     if keep_system {
-        cx.spawn(async move |_| {
-            async move {
-                log_chosen(task.await);
-            }
-            .instrument(span)
-            .await
+        cx.spawn(async move |cx| {
+            let outcome = task.instrument(span.clone()).await;
+            span.in_scope(|| log_chosen(outcome));
+            cx.update(|_| drop(preview));
         })
         .detach();
     } else {
-        track_mode_write(cx, target_mode, task, span, log_chosen);
+        track_mode_write(cx, target_mode, task, span, Some(preview), log_chosen);
     }
 }

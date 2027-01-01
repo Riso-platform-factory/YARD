@@ -503,3 +503,122 @@ fn mostly_horizontal_wheel_never_moves_list_or_poisons_following_vertical_wheel(
     );
     assert_eq!(*events.borrow(), vec![true, false]);
 }
+
+#[gpui::test]
+fn reveal_pauses_following_on_move_up_or_when_scrolling_end_out_of_view(cx: &mut TestAppContext) {
+    // Moving forward from active row 1 to row 8 (far from the end) scrolls the end out of view,
+    // so following must pause and a pushed row must not pull the viewport back to the bottom.
+    {
+        let mut app = cx.new_app();
+        let (list, heights, events, _sub) = make_follow_list(&mut app, vec![30.; 40]);
+        let mut visual = open_list(&mut app, list.clone(), 320., 240.);
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_active(Some(1), yard_ui::Reveal::Keep, cx);
+                list.set_keep_at_bottom(true, cx);
+            });
+        });
+        draw(&mut visual);
+        assert!(visual.read(|cx| list.read(cx).is_following_bottom()));
+
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_active(Some(8), yard_ui::Reveal::Nearest, cx);
+            });
+        });
+        draw(&mut visual);
+        assert!(
+            !visual.read(|cx| list.read(cx).is_following_bottom()),
+            "revealing row 8 far from the end must pause following even when moving forward"
+        );
+        assert_eq!(*events.borrow(), vec![true, false]);
+
+        heights.borrow_mut().push(30.);
+        visual.update(|_, cx| list.update(cx, |list, cx| list.push(1, cx)));
+        draw(&mut visual);
+        assert!(visual.debug_bounds("ROW/8").is_some());
+        assert!(
+            visual.debug_bounds("ROW/40").is_none(),
+            "after pausing on reveal, pushing a row must not jump back to the end"
+        );
+    }
+
+    // Moving forward from active row 1 to row 35 (already in view with the end) leaves the end
+    // in view, so following must stay active and a pushed row keeps the end flush at the bottom.
+    {
+        let mut app = cx.new_app();
+        let (list, heights, events, _sub) = make_follow_list(&mut app, vec![30.; 40]);
+        let mut visual = open_list(&mut app, list.clone(), 320., 240.);
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_active(Some(1), yard_ui::Reveal::Keep, cx);
+                list.set_keep_at_bottom(true, cx);
+            });
+        });
+        draw(&mut visual);
+        let area = bounds(&mut visual, "LIST");
+        assert!(visual.read(|cx| list.read(cx).is_following_bottom()));
+
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_active(Some(35), yard_ui::Reveal::Nearest, cx);
+            });
+        });
+        draw(&mut visual);
+        assert!(
+            visual.read(|cx| list.read(cx).is_following_bottom()),
+            "revealing row 35 in view with the end must keep following"
+        );
+        assert_eq!(*events.borrow(), vec![true]);
+
+        heights.borrow_mut().push(30.);
+        visual.update(|_, cx| list.update(cx, |list, cx| list.push(1, cx)));
+        draw(&mut visual);
+        assert_near(
+            bounds(&mut visual, "ROW/40").bottom(),
+            area.bottom(),
+            1.0,
+            "while still following, pushing a row keeps the last row at the bottom",
+        );
+    }
+
+    // Moving backward from active row 39 to row 35 pauses following even though row 35 is
+    // still in view with the end, and a pushed row must not move the viewport.
+    {
+        let mut app = cx.new_app();
+        let (list, heights, events, _sub) = make_follow_list(&mut app, vec![30.; 40]);
+        let mut visual = open_list(&mut app, list.clone(), 320., 240.);
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_keep_at_bottom(true, cx);
+            });
+        });
+        draw(&mut visual);
+        assert!(visual.read(|cx| list.read(cx).is_following_bottom()));
+        assert_eq!(visual.read(|cx| list.read(cx).active_index()), Some(39));
+
+        visual.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_active(Some(35), yard_ui::Reveal::Nearest, cx);
+            });
+        });
+        draw(&mut visual);
+        assert!(
+            !visual.read(|cx| list.read(cx).is_following_bottom()),
+            "moving the active row up must pause following even when row 35 stays in view with the end"
+        );
+        assert_eq!(*events.borrow(), vec![true, false]);
+        let row35_before = bounds(&mut visual, "ROW/35");
+
+        heights.borrow_mut().push(30.);
+        visual.update(|_, cx| list.update(cx, |list, cx| list.push(1, cx)));
+        draw(&mut visual);
+        assert_near(
+            bounds(&mut visual, "ROW/35").top(),
+            row35_before.top(),
+            0.5,
+            "after pausing on move up, pushing a row must not move the viewport",
+        );
+        assert!(visual.debug_bounds("ROW/40").is_none());
+    }
+}

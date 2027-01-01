@@ -78,7 +78,7 @@ Running an item returns focus to where it was before the bar was entered, and ru
 - **A label may mark its access key with `&`** (`&File`, `E&xit`); `&&` is a literal `&`.
 - **Without a mark,** the first letter of the label that no earlier sibling uses is the access key. Siblings are the top-level menus, or the items of one menu.
 - **On macOS,** `yard_shell::set_menus` removes the marks before GPUI sees the menus.
-- **Underlines.** The access key is underlined while the bar is entered, or while `alt` is held. On Windows it is also underlined always when the system's "Underline access keys" setting is on.
+- **Underlines.** The access key is underlined while the bar is entered, or while `alt` is held. A modifier key redraws the window only when this changes: `shift` or `ctrl` alone draws nothing. On Windows it is also underlined always when the system's "Underline access keys" setting is on.
 - **Matching** is case-insensitive and uses the typed character, so it works in other keyboard layouts and in translated labels.
 
 ## Accessibility

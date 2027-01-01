@@ -1055,6 +1055,7 @@ impl Render for TitleBarFrame {
 
 struct StatusBarFrame {
     node: NodeId,
+    pending_keys: Option<Vec<gpui::Keystroke>>,
 }
 
 impl Render for StatusBarFrame {
@@ -1093,7 +1094,7 @@ impl Render for StatusBarFrame {
         for item in center {
             bar = bar.center(item);
         }
-        if let Some(keys) = window.pending_input_keystrokes() {
+        if let Some(keys) = &self.pending_keys {
             let text = yard_ui::text_for_keystrokes(keys, cx);
             bar = bar.right(yard_ui::Label::caption(text));
         }
@@ -2053,10 +2054,22 @@ impl Default for Registry {
                 ],
                 create: Rc::new(|node, _, window, cx| {
                     cx.new(|cx| {
-                        cx.observe_pending_input(window, |_, _, cx| cx.notify())
-                            .detach();
+                        let pending_keys = window.pending_input_keystrokes().map(<[_]>::to_vec);
+                        cx.observe_pending_input(
+                            window,
+                            |frame: &mut StatusBarFrame, window, cx| {
+                                // GPUI calls this observer after every key, also when nothing is pending.
+                                let next = window.pending_input_keystrokes();
+                                if frame.pending_keys.as_deref() != next {
+                                    frame.pending_keys = next.map(<[_]>::to_vec);
+                                    cx.notify();
+                                }
+                            },
+                        )
+                        .detach();
                         StatusBarFrame {
                             node: node.id.clone(),
+                            pending_keys,
                         }
                     })
                     .into()
@@ -8745,6 +8758,7 @@ pub struct Shell {
     _drag_escape: Subscription,
     _focus_lost: Subscription,
     _activation: Subscription,
+    _button_layout: Subscription,
     _item_subscriptions: Rc<RefCell<ItemSubscriptions>>,
     _session_bounds: Subscription,
     _release: Subscription,
@@ -9076,6 +9090,7 @@ pub fn create_shell(
                     side_bars::end_drag(window, cx);
                 }
             }),
+            _button_layout: window.observe_button_layout_changed(|window, _| window.refresh()),
             _drag_escape: cx.intercept_keystrokes(move |event, window, cx| {
                 if event.keystroke.key == "escape"
                     && window.window_handle().window_id() == id

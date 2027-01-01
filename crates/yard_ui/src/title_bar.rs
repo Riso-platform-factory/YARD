@@ -164,8 +164,12 @@ impl RenderOnce for TitleBar {
         let protect = self.protect_caption;
         let decorations = window.window_decorations();
         let supported = window.window_controls();
-        let color = cx.theme().colors().title_bar_background;
         let (platform, button_decorations, layout) = self.host(decorations, cx);
+        let color = if platform == Platform::Linux && !window.is_window_active() {
+            cx.theme().colors().title_bar_inactive_background
+        } else {
+            cx.theme().colors().title_bar_background
+        };
         let zone = self.zone;
         let zone_min_width = self.zone_min_width;
         let claimed = zone.is_some();
@@ -187,6 +191,7 @@ impl RenderOnce for TitleBar {
         };
         let windows_controls = || {
             WindowsWindowButtons::new("windows-window-controls")
+                .height(height)
                 .fixed_width(self.joined_groups.is_some())
         };
         // On Windows the system moves, maximizes, and opens the menu from the

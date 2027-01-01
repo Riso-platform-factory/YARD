@@ -3,31 +3,35 @@
 //! Copyright Zed Industries, Inc.
 
 use crate::{Platform, WindowControlAction};
+#[cfg(test)]
+use gpui::px;
 use gpui::{
-    App, Bounds, Corners, CursorStyle, Decorations, Div, Global, HitboxBehavior,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    ResizeEdge, Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div,
+    App, Bounds, Corners, CursorStyle, Decorations, Div, HitboxBehavior, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, ResizeEdge, Size,
+    Stateful, Styled, Tiling, Window, WindowBackgroundAppearance, canvas, div, point,
     prelude::FluentBuilder, size, transparent_black,
 };
-#[cfg(test)]
-use gpui::{point, px};
 use theme::{
     ActiveTheme, CLIENT_SIDE_DECORATION_BORDER, CLIENT_SIDE_DECORATION_ROUNDING,
     CLIENT_SIDE_DECORATION_SHADOW, ClientDecorationsExt,
 };
 
-struct ShownResizeEdge(ResizeEdge);
-
-impl Global for ShownResizeEdge {}
-
-/// The background a window asks of the platform. On Linux it is never
-/// opaque, so that the shadow and the rounded corners YARD draws around the
-/// window show what is behind it: GPUI does the same for every
-/// client-decorated window on Wayland, and Zed asks it for its own
-/// client-decorated windows. Elsewhere it stays opaque.
-pub fn window_background(_: &App) -> WindowBackgroundAppearance {
-    if Platform::CURRENT == Platform::Linux {
+/// The background appearance for a Linux compositor. GPUI keeps client-decorated
+/// Wayland surfaces transparent regardless of this value, so Wayland gets opaque
+/// (enabling subpixel text); X11 reads transparency only from this value.
+fn background_for(compositor: &str) -> WindowBackgroundAppearance {
+    if compositor == "X11" {
         WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
+/// The background a window asks of the platform. On Linux it matches the
+/// compositor (see [`background_for`]); elsewhere it stays opaque.
+pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
+    if Platform::CURRENT == Platform::Linux {
+        background_for(cx.compositor_name())
     } else {
         WindowBackgroundAppearance::Opaque
     }
@@ -124,36 +128,17 @@ pub fn client_decorations_with_caption_resize(
                 .when(!tiling.left, |div| div.pl(CLIENT_SIDE_DECORATION_SHADOW))
                 .when(!tiling.right, |div| div.pr(CLIENT_SIDE_DECORATION_SHADOW))
                 .when(is_resizable, |div| {
-                    div.on_mouse_move(move |event, window, cx| {
-                        let size = resize_size(window, caption_resize);
-                        let edge = resize_edge(
-                            event.position,
-                            CLIENT_SIDE_DECORATION_SHADOW,
-                            size,
-                            tiling,
-                        );
-                        let shown = cx.try_global::<ShownResizeEdge>().map(|shown| shown.0);
-                        if edge != shown {
-                            window.refresh();
+                    div.on_mouse_down(MouseButton::Left, move |event, window, _| {
+                        if caption_resize {
+                            return;
+                        }
+                        let size = window.window_bounds().get_bounds().size;
+                        if let Some(edge) =
+                            resize_edge(event.position, CLIENT_SIDE_DECORATION_SHADOW, size, tiling)
+                        {
+                            WindowControlAction::Resize(edge).perform(window);
                         }
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        move |event, window, _| {
-                            if caption_resize {
-                                return;
-                            }
-                            let size = window.window_bounds().get_bounds().size;
-                            if let Some(edge) = resize_edge(
-                                event.position,
-                                CLIENT_SIDE_DECORATION_SHADOW,
-                                size,
-                                tiling,
-                            ) {
-                                WindowControlAction::Resize(edge).perform(window);
-                            }
-                        },
-                    )
                 }),
         })
         .size_full()
@@ -195,14 +180,20 @@ pub fn client_decorations_with_caption_resize(
         )
         .map(|div| match decorations {
             Decorations::Client { tiling } if is_resizable => div.child(
+                // One hitbox per region keeps cursor updates immediate on every mouse move
+                // without storing a shown edge or repainting.
                 canvas(
                     move |_, window, _| {
-                        window.insert_hitbox(
-                            Bounds::new(Point::default(), resize_size(window, caption_resize)),
-                            HitboxBehavior::Normal,
-                        )
+                        let size = resize_size(window, caption_resize);
+                        resize_edge_regions(size, CLIENT_SIDE_DECORATION_SHADOW, tiling)
+                            .into_iter()
+                            .map(|(bounds, edge)| {
+                                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                                (hitbox, resize_edge_cursor(edge))
+                            })
+                            .collect::<Vec<_>>()
                     },
-                    move |_, hitbox, window, cx| {
+                    move |_, resize_hitboxes, window, _| {
                         if caption_resize {
                             window.on_mouse_event(
                                 move |event: &MouseDownEvent, phase, window, cx| {
@@ -224,30 +215,9 @@ pub fn client_decorations_with_caption_resize(
                                 },
                             );
                         }
-                        let mouse = window.mouse_position();
-                        let size = resize_size(window, caption_resize);
-                        let Some(edge) =
-                            resize_edge(mouse, CLIENT_SIDE_DECORATION_SHADOW, size, tiling)
-                        else {
-                            return;
-                        };
-                        tracing::trace!(?edge, "resize cursor");
-                        cx.set_global(ShownResizeEdge(edge));
-                        window.set_cursor_style(
-                            match edge {
-                                ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
-                                ResizeEdge::Left | ResizeEdge::Right => {
-                                    CursorStyle::ResizeLeftRight
-                                }
-                                ResizeEdge::TopLeft | ResizeEdge::BottomRight => {
-                                    CursorStyle::ResizeUpLeftDownRight
-                                }
-                                ResizeEdge::TopRight | ResizeEdge::BottomLeft => {
-                                    CursorStyle::ResizeUpRightDownLeft
-                                }
-                            },
-                            &hitbox,
-                        );
+                        for (hitbox, cursor) in resize_hitboxes {
+                            window.set_cursor_style(cursor, &hitbox);
+                        }
                     },
                 )
                 .size_full()
@@ -257,11 +227,79 @@ pub fn client_decorations_with_caption_resize(
         })
 }
 
-fn resize_size(window: &Window, inset: bool) -> gpui::Size<Pixels> {
+fn resize_size(window: &Window, inset: bool) -> Size<Pixels> {
     if inset {
         window.viewport_size()
     } else {
         window.window_bounds().get_bounds().size
+    }
+}
+
+fn resize_edge_cursor(edge: ResizeEdge) -> CursorStyle {
+    match edge {
+        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+/// Regions in hitbox registration order: edges first, then corners so corners win
+/// for both hover and drag.
+fn resize_edge_regions(
+    window_size: Size<Pixels>,
+    shadow_size: Pixels,
+    tiling: Tiling,
+) -> Vec<(Bounds<Pixels>, ResizeEdge)> {
+    [
+        (ResizeEdge::Top, !tiling.top),
+        (ResizeEdge::Bottom, !tiling.bottom),
+        (ResizeEdge::Left, !tiling.left),
+        (ResizeEdge::Right, !tiling.right),
+        (ResizeEdge::TopLeft, !tiling.top),
+        (ResizeEdge::TopRight, !tiling.top),
+        (ResizeEdge::BottomLeft, !tiling.bottom),
+        (ResizeEdge::BottomRight, !tiling.bottom),
+    ]
+    .into_iter()
+    .filter(|(_, enabled)| *enabled)
+    .map(|(edge, _)| (resize_edge_bounds(edge, window_size, shadow_size), edge))
+    .collect()
+}
+
+fn resize_edge_bounds(
+    edge: ResizeEdge,
+    window_size: Size<Pixels>,
+    shadow_size: Pixels,
+) -> Bounds<Pixels> {
+    let corner_size = size(shadow_size * 1.5, shadow_size * 1.5);
+    match edge {
+        ResizeEdge::Top => Bounds::new(Point::default(), size(window_size.width, shadow_size)),
+        ResizeEdge::Bottom => Bounds::new(
+            point(Pixels::ZERO, window_size.height - shadow_size),
+            size(window_size.width, shadow_size),
+        ),
+        ResizeEdge::Left => Bounds::new(Point::default(), size(shadow_size, window_size.height)),
+        ResizeEdge::Right => Bounds::new(
+            point(window_size.width - shadow_size, Pixels::ZERO),
+            size(shadow_size, window_size.height),
+        ),
+        ResizeEdge::TopLeft => Bounds::new(Point::default(), corner_size),
+        ResizeEdge::TopRight => Bounds::new(
+            point(window_size.width - corner_size.width, Pixels::ZERO),
+            corner_size,
+        ),
+        ResizeEdge::BottomLeft => Bounds::new(
+            point(Pixels::ZERO, window_size.height - corner_size.height),
+            corner_size,
+        ),
+        ResizeEdge::BottomRight => Bounds::new(
+            point(
+                window_size.width - corner_size.width,
+                window_size.height - corner_size.height,
+            ),
+            corner_size,
+        ),
     }
 }
 
@@ -271,58 +309,13 @@ fn resize_size(window: &Window, inset: bool) -> gpui::Size<Pixels> {
 pub(crate) fn resize_edge(
     pos: Point<Pixels>,
     shadow_size: Pixels,
-    window_size: gpui::Size<Pixels>,
+    window_size: Size<Pixels>,
     tiling: Tiling,
 ) -> Option<ResizeEdge> {
-    let bounds = Bounds::new(Point::default(), window_size).inset(shadow_size * 1.5);
-    if bounds.contains(&pos) {
-        return None;
-    }
-
-    let corner_size = size(shadow_size * 1.5, shadow_size * 1.5);
-    let top_left_bounds = Bounds::new(Point::default(), corner_size);
-    if !tiling.top && top_left_bounds.contains(&pos) {
-        return Some(ResizeEdge::TopLeft);
-    }
-
-    let top_right_bounds = Bounds::new(
-        Point::new(window_size.width - corner_size.width, Pixels::ZERO),
-        corner_size,
-    );
-    if !tiling.top && top_right_bounds.contains(&pos) {
-        return Some(ResizeEdge::TopRight);
-    }
-
-    let bottom_left_bounds = Bounds::new(
-        Point::new(Pixels::ZERO, window_size.height - corner_size.height),
-        corner_size,
-    );
-    if !tiling.bottom && bottom_left_bounds.contains(&pos) {
-        return Some(ResizeEdge::BottomLeft);
-    }
-
-    let bottom_right_bounds = Bounds::new(
-        Point::new(
-            window_size.width - corner_size.width,
-            window_size.height - corner_size.height,
-        ),
-        corner_size,
-    );
-    if !tiling.bottom && bottom_right_bounds.contains(&pos) {
-        return Some(ResizeEdge::BottomRight);
-    }
-
-    if !tiling.top && pos.y < shadow_size {
-        Some(ResizeEdge::Top)
-    } else if !tiling.bottom && pos.y > window_size.height - shadow_size {
-        Some(ResizeEdge::Bottom)
-    } else if !tiling.left && pos.x < shadow_size {
-        Some(ResizeEdge::Left)
-    } else if !tiling.right && pos.x > window_size.width - shadow_size {
-        Some(ResizeEdge::Right)
-    } else {
-        None
-    }
+    resize_edge_regions(window_size, shadow_size, tiling)
+        .into_iter()
+        .rfind(|(bounds, _)| bounds.contains(&pos))
+        .map(|(_, edge)| edge)
 }
 
 #[cfg(test)]

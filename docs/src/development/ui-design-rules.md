@@ -83,7 +83,7 @@ Zed draws every icon from one set: `assets/icons/*.svg` with `IconName` in `crat
      - `ghost_element_*` for resting-transparent rows and chrome;
      - hover, active, selected, and disabled each from their own token.
    - **Lines:** `border` for structure, `border_variant` for quiet separators and raised outlines, and `border_focused` for focus.
-   - **No raw hex or RGB in drawing code.** Literal colors belong only in theme and palette definitions, in fixtures that register them, and in the client decorations' window shadow, which Zed also draws with a fixed color.
+   - **No raw hex or RGB in drawing code.** Literal colors belong only in theme and palette definitions, in fixtures that register them, in the client decorations' window shadow, which Zed also draws with a fixed color, and in the Windows close button's red, which is the system's.
 5. **Surfaces have three levels:**
    - **The window and its panels:** no shadow.
    - **Menus, popovers, and tooltips:** level 2. They use the elevated surface, a large radius, a 1 px `border_variant`, and the level-2 shadow stack.

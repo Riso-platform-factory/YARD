@@ -2761,8 +2761,24 @@ fn window_controls_pair_hover_and_pressed_colors_with_shapes_and_no_opacity_fade
         );
 
         // Windows caption buttons: Minimize hover AND Close hover both use Highlight + HighlightText + outline!
+        let system_close_red = hsla_bytes(
+            gpui::Rgba {
+                r: 232.0 / 255.0,
+                g: 17.0 / 255.0,
+                b: 32.0 / 255.0,
+                a: 1.0,
+            }
+            .into(),
+        );
         for name in ["win_hover_min", "win_hover_close"] {
             let region = harness.box_bounds(name);
+            assert!(
+                scene
+                    .quads_in(region)
+                    .into_iter()
+                    .all(|q| q.solid_bg().map(hsla_bytes) != Some(system_close_red)),
+                "{palette_name}: {name} must not paint system close red under forced colors"
+            );
             let hovered_quad = scene
                 .quads_in(region)
                 .into_iter()
@@ -2816,6 +2832,100 @@ fn window_controls_pair_hover_and_pressed_colors_with_shapes_and_no_opacity_fade
         assert_ne!(
             pressed_sigs, hover_sigs,
             "{palette_name}: pressed Windows Close edge must differ from hover outline"
+        );
+        harness.mouse_up_at(close_pt);
+    }
+}
+
+#[test]
+fn windows_close_button_uses_system_red_and_white_glyph_in_normal_themes() {
+    let red = hsla_bytes(
+        gpui::Rgba {
+            r: 232.0 / 255.0,
+            g: 17.0 / 255.0,
+            b: 32.0 / 255.0,
+            a: 1.0,
+        }
+        .into(),
+    );
+    let red_pressed = hsla_bytes(
+        gpui::Hsla::from(gpui::Rgba {
+            r: 232.0 / 255.0,
+            g: 17.0 / 255.0,
+            b: 32.0 / 255.0,
+            a: 1.0,
+        })
+        .opacity(0.8),
+    );
+    let white = hsla_bytes(gpui::white());
+    let white_pressed = hsla_bytes(gpui::white().opacity(0.8));
+
+    for mode in ["dark", "light"] {
+        let mut harness = SceneHarness::open(mode, size(px(320.), px(120.)), |bounds, _, _| {
+            v_flex()
+                .size_full()
+                .gap_4()
+                .items_start()
+                .child(probe_box(
+                    bounds,
+                    "win_rest",
+                    WindowsWindowButtons::new("normal-wwb-rest").preview(),
+                ))
+                .child(probe_box(
+                    bounds,
+                    "win_hover_close",
+                    WindowsWindowButtons::new("normal-wwb-close")
+                        .preview()
+                        .hovered(WindowButton::Close),
+                ))
+                .into_any_element()
+        });
+        let scene = harness.draw();
+        let hover_box = harness.box_bounds("win_hover_close");
+        let hover_quad = scene
+            .quads_in(hover_box)
+            .into_iter()
+            .find(|q| q.solid_bg().is_some_and(|bg| hsla_bytes(bg) == red))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{mode}: hovered Windows close button must paint system red {red:?}, got {:?}",
+                    scene
+                        .fills_in(hover_box)
+                        .iter()
+                        .map(|&c| hsla_bytes(c))
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_glyphs_color(
+            &scene,
+            hover_quad.bounds,
+            white,
+            &format!("{mode}: hovered Windows close glyph"),
+        );
+
+        let rest_box = harness.box_bounds("win_rest");
+        let close_pt = point(rest_box.right() - px(18.), rest_box.center().y);
+        harness.hover_point(close_pt);
+        let pressed = harness.mouse_down_at(close_pt);
+        let pressed_quad = pressed
+            .quads_in(rest_box)
+            .into_iter()
+            .find(|q| q.solid_bg().is_some_and(|bg| hsla_bytes(bg) == red_pressed))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{mode}: pressed Windows close button must paint system red at 0.8 opacity {red_pressed:?}, got {:?}",
+                    pressed
+                        .fills_in(rest_box)
+                        .iter()
+                        .map(|&c| hsla_bytes(c))
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_glyphs_color(
+            &pressed,
+            pressed_quad.bounds,
+            white_pressed,
+            &format!("{mode}: pressed Windows close glyph"),
         );
         harness.mouse_up_at(close_pt);
     }

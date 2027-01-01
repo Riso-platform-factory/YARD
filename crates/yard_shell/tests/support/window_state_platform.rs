@@ -9,8 +9,8 @@ use gpui::{
     PlatformInputHandler, PlatformKeyboardLayout, PlatformTarget, PlatformTextSystem,
     PlatformWindow, Point, Priority, PromptButton, PromptLevel, RequestFrameOptions,
     RunnableVariant, Scene, Size, Task, TestAppContext, ThermalState, Tiling, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowParams,
-    WindowVisibility, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowButtonLayout, WindowControlArea,
+    WindowDecorations, WindowParams, WindowVisibility, point, px, size,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::{
@@ -61,6 +61,8 @@ pub struct PlatformConfig {
     pub x11_ordinary_fullscreen_bounds: bool,
     /// Outer screen size used when entering fullscreen.
     pub fullscreen_size: Size<Pixels>,
+    /// Initial desktop window button layout reported by `Platform::button_layout`.
+    pub button_layout: Option<WindowButtonLayout>,
 }
 
 impl Default for PlatformConfig {
@@ -73,6 +75,7 @@ impl Default for PlatformConfig {
             maximized_hidden_windowed_when_shown: false,
             x11_ordinary_fullscreen_bounds: false,
             fullscreen_size: size(px(1920.), px(1080.)),
+            button_layout: None,
         }
     }
 }
@@ -87,6 +90,7 @@ impl PlatformConfig {
             maximized_hidden_windowed_when_shown: false,
             x11_ordinary_fullscreen_bounds: true,
             fullscreen_size: size(px(1920.), px(1080.)),
+            button_layout: None,
         }
     }
 
@@ -99,6 +103,7 @@ impl PlatformConfig {
             maximized_hidden_windowed_when_shown: false,
             x11_ordinary_fullscreen_bounds: true,
             fullscreen_size: size(px(1920.), px(1080.)),
+            button_layout: None,
         }
     }
 }
@@ -124,6 +129,9 @@ struct WindowState {
     on_active_status_change: Option<Box<dyn FnMut(bool)>>,
     on_visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
     on_should_close: Option<Box<dyn FnMut() -> bool>>,
+    on_button_layout_changed: Option<Box<dyn FnMut()>>,
+    draw_count: usize,
+    top_sprite_xs: Vec<f32>,
 }
 
 struct SharedState {
@@ -132,6 +140,7 @@ struct SharedState {
     events: Mutex<Vec<WindowEvent>>,
     windows: RefCell<HashMap<AnyWindowHandle, Rc<RefCell<WindowState>>>>,
     active_window: Mutex<Option<AnyWindowHandle>>,
+    button_layout: Mutex<Option<WindowButtonLayout>>,
 }
 
 #[derive(Clone)]
@@ -179,6 +188,50 @@ impl WindowStateControl {
 
     pub fn is_maximized(&self, handle: AnyWindowHandle) -> bool {
         self.window_state(handle).borrow().maximized
+    }
+
+    pub fn draw_count(&self, handle: AnyWindowHandle) -> usize {
+        self.window_state(handle).borrow().draw_count
+    }
+
+    pub fn top_sprite_xs(&self, handle: AnyWindowHandle) -> Vec<f32> {
+        self.window_state(handle).borrow().top_sprite_xs.clone()
+    }
+
+    /// Invokes the window's registered frame callback without forcing a render,
+    /// so GPUI draws only when the window was invalidated (for example by
+    /// `window.refresh()`).
+    pub fn request_frame_if_dirty(&self, handle: AnyWindowHandle) {
+        let state = self.window_state(handle);
+        let mut callback = state.borrow_mut().on_request_frame.take();
+        if let Some(callback) = callback.as_mut() {
+            callback(RequestFrameOptions {
+                require_presentation: false,
+                force_render: false,
+                signal_at: None,
+                signal_source: gpui::FrameRequestSource::LocalSchedule,
+            });
+        }
+        state.borrow_mut().on_request_frame = callback;
+    }
+
+    /// Updates the desktop window button layout and notifies `handle`.
+    pub fn simulate_button_layout_changed(
+        &self,
+        handle: AnyWindowHandle,
+        layout: Option<WindowButtonLayout>,
+    ) {
+        *self
+            .shared
+            .button_layout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = layout;
+        let state = self.window_state(handle);
+        let mut callback = state.borrow_mut().on_button_layout_changed.take();
+        if let Some(callback) = callback.as_mut() {
+            callback();
+        }
+        state.borrow_mut().on_button_layout_changed = callback;
     }
 
     /// Invokes the window's registered frame callback so `Shell::render` runs
@@ -585,6 +638,9 @@ impl WindowStateStubWindow {
             on_active_status_change: None,
             on_visibility_change: None,
             on_should_close: None,
+            on_button_layout_changed: None,
+            draw_count: 0,
+            top_sprite_xs: Vec::new(),
         }));
         shared
             .windows
@@ -869,7 +925,20 @@ impl PlatformWindow for WindowStateStubWindow {
 
     fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
 
-    fn draw(&self, _scene: &Scene) {}
+    fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>) {
+        self.state.borrow_mut().on_button_layout_changed = Some(callback);
+    }
+
+    fn draw(&self, scene: &Scene) {
+        let mut state = self.state.borrow_mut();
+        state.draw_count += 1;
+        state.top_sprite_xs = scene
+            .monochrome_sprites
+            .iter()
+            .filter(|sprite| sprite.bounds.origin.y.as_f32() < 50.)
+            .map(|sprite| sprite.bounds.origin.x.as_f32())
+            .collect();
+    }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.sprite_atlas.clone()
@@ -979,6 +1048,14 @@ impl Platform for WindowStatePlatform {
 
     fn window_appearance(&self) -> WindowAppearance {
         WindowAppearance::Light
+    }
+
+    fn button_layout(&self) -> Option<WindowButtonLayout> {
+        *self
+            .shared
+            .button_layout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn open_url(&self, _url: &str) {}
@@ -1135,12 +1212,14 @@ pub fn run_with_window_platform(
     let display = test_display();
     let (dispatcher, handle) = WorkerDispatcher::new();
     let done = Arc::new(AtomicBool::new(false));
+    let button_layout = config.button_layout;
     let shared = Rc::new(SharedState {
         config,
         display,
         events: Mutex::new(Vec::new()),
         windows: RefCell::new(HashMap::new()),
         active_window: Mutex::new(None),
+        button_layout: Mutex::new(button_layout),
     });
     let control = WindowStateControl {
         shared: Rc::clone(&shared),

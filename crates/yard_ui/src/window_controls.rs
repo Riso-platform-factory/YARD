@@ -627,6 +627,7 @@ fn windows_acts_on(event: &ClickEvent) -> bool {
 #[derive(IntoElement)]
 pub struct WindowsWindowButtons {
     id: ElementId,
+    height: Pixels,
     fixed_width: bool,
     maximized: Option<bool>,
     hovered: Option<WindowButton>,
@@ -642,11 +643,18 @@ impl WindowsWindowButtons {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            height: WINDOWS_CAPTION_HEIGHT,
             fixed_width: false,
             maximized: None,
             hovered: None,
             preview: false,
         }
+    }
+
+    /// Sets the caption buttons' height, matching the title bar around them.
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = height;
+        self
     }
 
     /// Only shows the buttons, as a gallery does: they are no control area of
@@ -686,7 +694,16 @@ impl RenderOnce for WindowsWindowButtons {
             colors.text,
             colors.text_disabled,
         );
-        let close_hover = cx.theme().status().error_background;
+        // ui-rules: native Windows close button red, as Zed draws it
+        let close_hover: gpui::Hsla = gpui::Rgba {
+            r: 232.0 / 255.0,
+            g: 17.0 / 255.0,
+            b: 32.0 / 255.0,
+            a: 1.0,
+        }
+        .into();
+        // ui-rules: white glyph on the native Windows close button red
+        let close_fg = gpui::white();
         let buttons = windows_buttons(maximized)
             .into_iter()
             .enumerate()
@@ -702,9 +719,9 @@ impl RenderOnce for WindowsWindowButtons {
                     match kind {
                         Kind::Close => (
                             close_hover,
-                            cx.theme().status().error,
+                            close_fg,
                             close_hover.opacity(0.8),
-                            cx.theme().status().error,
+                            close_fg.opacity(0.8),
                         ),
                         _ => (button_hover, text, button_active, text),
                     }
@@ -802,9 +819,7 @@ impl RenderOnce for WindowsWindowButtons {
             .flex_row()
             .justify_center()
             .content_stretch()
-            .h(WINDOWS_CAPTION_HEIGHT)
-            .max_h(WINDOWS_CAPTION_HEIGHT)
-            .min_h(WINDOWS_CAPTION_HEIGHT)
+            .h(self.height)
             .children(buttons)
     }
 }

@@ -379,3 +379,134 @@ fn window_button_a11y_label_names_each_button_and_switches_maximize_to_restore(
         assert_eq!(super::window_button_a11y_label(Close, true, cx), "Close");
     });
 }
+
+struct SizedWindowsButtons {
+    height: Option<Pixels>,
+    hovered: Option<WindowButton>,
+}
+
+impl gpui::Render for SizedWindowsButtons {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let mut buttons = WindowsWindowButtons::new("sized-windows");
+        if let Some(height) = self.height {
+            buttons = buttons.height(height);
+        }
+        if let Some(hovered) = self.hovered {
+            buttons = buttons.hovered(hovered);
+        }
+        v_flex().h(px(200.)).w(px(200.)).items_start().child(
+            div()
+                .debug_selector(|| "BUTTONS-WRAP".into())
+                .child(buttons),
+        )
+    }
+}
+
+#[gpui::test]
+fn windows_buttons_default_to_32px_and_respect_height_override(cx: &mut gpui::TestAppContext) {
+    for (override_height, expected) in [(None, px(32.)), (Some(px(42.)), px(42.))] {
+        let mut app = cx.new_app();
+        app.update(crate::init);
+        let (_, visual) = app.add_window_view(|_, _| SizedWindowsButtons {
+            height: override_height,
+            hovered: Some(Close),
+        });
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let wrap = visual
+            .debug_bounds("BUTTONS-WRAP")
+            .expect("wrapper around WindowsWindowButtons is drawn");
+        assert_eq!(
+            wrap.size.height, expected,
+            "override={override_height:?}: row height"
+        );
+        let button_quad = visual.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .map(|quad| quad.bounds.map(|p| px(p.as_f32() / scale)))
+                .find(|bounds| {
+                    bounds.size.width == WINDOWS_BUTTON_WIDTH && bounds.top() == wrap.top()
+                })
+        });
+        assert_eq!(
+            button_quad.map(|b| b.size.height),
+            Some(expected),
+            "override={override_height:?}: child button height"
+        );
+    }
+}
+
+#[gpui::test]
+fn windows_close_button_uses_system_red_on_hover_and_fades_when_pressed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let expected_red: gpui::Hsla = gpui::Rgba {
+        r: 232.0 / 255.0,
+        g: 17.0 / 255.0,
+        b: 32.0 / 255.0,
+        a: 1.0,
+    }
+    .into();
+    let expected_pressed = expected_red.opacity(0.8);
+
+    cx.update(crate::init);
+    let (_, visual) = cx.add_window_view(|_, _| SizedWindowsButtons {
+        height: None,
+        hovered: None,
+    });
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let wrap = visual.debug_bounds("BUTTONS-WRAP").unwrap();
+    let close_center = gpui::point(wrap.right() - WINDOWS_BUTTON_WIDTH / 2., wrap.center().y);
+
+    visual.update(|window, cx| {
+        window.simulate_mouse_move(close_center, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let hover_bg = visual.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| {
+                let rect = quad.bounds.map(|p| px(p.as_f32() / scale));
+                rect.contains(&close_center) && rect.size.width == WINDOWS_BUTTON_WIDTH
+            })
+            .and_then(|quad| quad.background.as_solid())
+    });
+    assert_eq!(hover_bg, Some(expected_red));
+
+    visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: close_center,
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let active_bg = visual.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| {
+                let rect = quad.bounds.map(|p| px(p.as_f32() / scale));
+                rect.contains(&close_center) && rect.size.width == WINDOWS_BUTTON_WIDTH
+            })
+            .and_then(|quad| quad.background.as_solid())
+    });
+    assert_eq!(active_bg, Some(expected_pressed));
+}

@@ -7,15 +7,15 @@ An application built on YARD draws each window around a fixed shell frame: a tit
 
 ## Title Bar
 
-Every window draws its own title bar using the active theme's title bar background. Its height is `1.75rem` with a minimum of `34px`, scaling with the UI font size (not UI density).
+Every window draws its own title bar using the active theme's title bar background. Its height is `1.75rem` with a minimum of `34px`, scaling with the UI font size (not UI density). On Linux the bar of an inactive window uses the theme's inactive title bar background.
 
 The title bar has three groups laid out horizontally: `left`, `center`, and `right`. Extensions add [items](./layout.md#bar-items) to them. The left group ends with the left side bar's toggle. The right group starts with the right side bar's view icons and ends with its toggle (see [The Window's Regions](./layout.md#the-windows-regions)). When nothing is shown in `center`, the middle of the title bar displays the window title (by default, the product name; applications can override it with `yard_shell::set_window_title(cx, title)`).
 
 Window controls and interactions follow the operating system:
 
 - **macOS:** A transparent system title bar with traffic-light buttons at `(9, 9)`. Space is reserved on the left for the traffic lights unless the window is fullscreen. Double-clicking the bar performs the system title bar action (zoom or minimize). Dragging blank space in the bar moves the window; dragging a tab or an item does not.
-- **Linux:** Client-side decorations draw rounded corners and window buttons according to the desktop's button layout. Dragging the bar moves the window; clicking an item in the bar interacts with the item.
-- **Windows:** Drawn minimize, maximize/restore, and close buttons appear on the right (hidden in fullscreen). The bar acts as the native window drag area.
+- **Linux:** Client-side decorations draw rounded corners and window buttons according to the desktop's button layout, and follow a change of that layout at once. The edges and corners of the frame resize the window, and the pointer shows it exactly where a drag would. On Wayland the text can be drawn with subpixel smoothing; on X11 it cannot, since there the window must be transparent for its shadow and corners. Dragging the bar moves the window; clicking an item in the bar interacts with the item.
+- **Windows:** Drawn minimize, maximize/restore, and close buttons appear on the right (hidden in fullscreen), as tall as the bar and at least 32 px, and the close button is the system's red under the pointer. The bar acts as the native window drag area.
 
 ## Status Bar
 

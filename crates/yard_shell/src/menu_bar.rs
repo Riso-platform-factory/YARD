@@ -210,11 +210,14 @@ pub fn register_menu_bar(cx: &mut App) {
             if event.keystroke.key == "alt"
                 && let Some(bar) = window_bar_mut(window, cx)
             {
+                let before = show_alt_keys(bar, bar.tap_modifiers);
                 bar.tap_modifiers = window.modifiers();
                 if !bar.tap_modifiers.alt {
                     bar.activation_alt = false;
                 }
-                window.refresh();
+                if show_alt_keys(bar, bar.tap_modifiers) != before {
+                    window.refresh();
+                }
             }
         })
         .detach();
@@ -375,8 +378,7 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
         .as_ref()
         .filter(|_| !modal)
         .map(|entered| entered.index);
-    let show_alt_keys =
-        bar_state.tap_modifiers.alt && !bar_state.activation_alt && is_alt(window.modifiers());
+    let show_alt_keys = show_alt_keys(bar_state, window.modifiers());
     let show_keys = always_underline || !modal && (selected.is_some() || show_alt_keys);
 
     let font_size = LabelSize::Small.rems().to_pixels(window.rem_size());
@@ -762,6 +764,10 @@ fn is_alt(modifiers: Modifiers) -> bool {
     modifiers.alt && !modifiers.control && !modifiers.platform && !modifiers.function
 }
 
+fn show_alt_keys(bar: &WindowBar, modifiers: Modifiers) -> bool {
+    bar.tap_modifiers.alt && !bar.activation_alt && is_alt(modifiers)
+}
+
 fn is_activation_alt(window: &Window, cx: &App) -> bool {
     // GPUI can deliver the activation Alt before its active-status callback.
     !window.is_window_active()
@@ -782,6 +788,7 @@ fn attach_input(root: Div) -> Div {
             let Some(bar) = window_bar_mut(window, cx) else {
                 return;
             };
+            let before = show_alt_keys(bar, bar.tap_modifiers);
             if !bar.tap_modifiers.alt || !event.modifiers.alt {
                 bar.activation_alt = activation_alt;
             }
@@ -793,7 +800,9 @@ fn attach_input(root: Div) -> Div {
                 bar.alt_tap = false;
             }
             bar.tap_modifiers = event.modifiers;
-            window.refresh();
+            if show_alt_keys(bar, event.modifiers) != before {
+                window.refresh();
+            }
         })
 }
 

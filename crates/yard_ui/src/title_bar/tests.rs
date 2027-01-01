@@ -392,3 +392,190 @@ fn oversized_center_does_not_clip_left_prefix_beside_caption_buttons(cx: &mut Te
         );
     }
 }
+
+struct HostedBar {
+    host: CaptionHost,
+    rem_size: Pixels,
+}
+
+impl gpui::Render for HostedBar {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        window.set_rem_size(self.rem_size);
+        let mut bar = TitleBar::new("hosted-title-bar");
+        bar.host = Some(self.host);
+        v_flex().w(px(800.)).child(
+            div()
+                .debug_selector(|| "HOSTED-BAR".into())
+                .w_full()
+                .child(bar),
+        )
+    }
+}
+
+#[gpui::test]
+fn windows_caption_buttons_match_title_bar_height_at_large_ui_font(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (_, visual) = cx.add_window_view(|_, _| HostedBar {
+        host: (Platform::Windows, Decorations::Server, None),
+        rem_size: px(24.),
+    });
+    let expected_height = px(42.);
+    visual.update(|window, cx| {
+        window.set_rem_size(px(24.));
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let bar = visual
+        .debug_bounds("HOSTED-BAR")
+        .expect("title bar is drawn");
+    assert_eq!(bar.size.height, expected_height);
+    let controls_top = bar.origin.y;
+    let controls_right = bar.right();
+    for (label, offset_from_right) in [("minimize", 90.), ("maximize", 54.), ("close", 18.)] {
+        let pos = point(
+            controls_right - px(offset_from_right),
+            controls_top + px(38.),
+        );
+        visual.update(|window, cx| {
+            window.simulate_mouse_move(pos, cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let hovered_quad = visual.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .map(|q| q.bounds.map(|p| px(p.as_f32() / scale)))
+                .find(|bounds| bounds.contains(&pos) && bounds.size.width == px(36.))
+        });
+        let bounds = hovered_quad.unwrap_or_else(|| {
+            panic!("{label} caption button did not cover {pos:?} inside {expected_height:?} bar")
+        });
+        assert_eq!(
+            bounds.size.height, expected_height,
+            "{label} caption button height must match title bar height"
+        );
+    }
+}
+
+#[gpui::test]
+fn inactive_title_bar_uses_inactive_background_on_linux_only(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let (active_color, inactive_color) = cx.read(|cx| {
+        let colors = cx.theme().colors();
+        (
+            colors.title_bar_background,
+            colors.title_bar_inactive_background,
+        )
+    });
+    assert_ne!(
+        active_color, inactive_color,
+        "precondition: theme must distinguish active and inactive title bar backgrounds"
+    );
+
+    for (platform, expect_inactive) in [
+        (Platform::Linux, true),
+        (Platform::Mac, false),
+        (Platform::Windows, false),
+    ] {
+        let mut app = cx.new_app();
+        app.update(crate::init);
+        use gpui::AppContext;
+        let open_hosted = |app: &mut TestAppContext, platform: Platform| {
+            let slot = Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            let task = app.update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), move |_, cx| {
+                    cx.new(|_| HostedBar {
+                        host: (platform, client(), Some(default_button_layout())),
+                        rem_size: px(16.),
+                    })
+                })
+            });
+            app.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            app.run_until_parked();
+            slot.borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
+        let first = open_hosted(&mut app, platform);
+        // Opening and activating a second window deactivates the first.
+        let second = open_hosted(&mut app, platform);
+        assert_ne!(first, second);
+        let mut visual_first = gpui::VisualTestContext::from_window(first.into(), &app);
+        visual_first.update(|window, cx| {
+            assert!(
+                !window.is_window_active(),
+                "{platform:?}: first window must be inactive"
+            );
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bar = visual_first
+            .debug_bounds("HOSTED-BAR")
+            .expect("inactive title bar is drawn");
+        let bar_bg = visual_first.update(|window, _| {
+            let scale = window.scale_factor();
+            let center = bar.center();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    let rect = quad.bounds.map(|p| px(p.as_f32() / scale));
+                    rect.contains(&center)
+                        && (rect.size.width - bar.size.width).abs() <= px(2.)
+                        && (rect.size.height - bar.size.height).abs() <= px(2.)
+                        && quad.background.as_solid().is_some()
+                })
+                .and_then(|quad| quad.background.as_solid())
+        });
+        let expected = if expect_inactive {
+            inactive_color
+        } else {
+            active_color
+        };
+        assert_eq!(
+            bar_bg,
+            Some(expected),
+            "{platform:?}: inactive title bar background mismatch"
+        );
+
+        // When active, every platform uses title_bar_background.
+        visual_first.update(|window, _| {
+            window.activate_window();
+        });
+        visual_first.run_until_parked();
+        visual_first.update(|window, cx| {
+            assert!(window.is_window_active());
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let active_bg = visual_first.update(|window, _| {
+            let scale = window.scale_factor();
+            let center = bar.center();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    let rect = quad.bounds.map(|p| px(p.as_f32() / scale));
+                    rect.contains(&center)
+                        && (rect.size.width - bar.size.width).abs() <= px(2.)
+                        && (rect.size.height - bar.size.height).abs() <= px(2.)
+                        && quad.background.as_solid().is_some()
+                })
+                .and_then(|quad| quad.background.as_solid())
+        });
+        assert_eq!(
+            active_bg,
+            Some(active_color),
+            "{platform:?}: active title bar background mismatch"
+        );
+    }
+}

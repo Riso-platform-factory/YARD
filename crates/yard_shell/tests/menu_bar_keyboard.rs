@@ -1905,3 +1905,117 @@ fn app_menu_opening_selection_follows_pointer_vs_keyboard_rules(cx: &mut TestApp
     press_key(&mut harness.visual, "escape");
     press_key(&mut harness.visual, "escape");
 }
+
+struct CountingBody {
+    renders: Rc<Cell<usize>>,
+    focus: FocusHandle,
+}
+
+impl Render for CountingBody {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        div()
+            .id("counting-body")
+            .track_focus(&self.focus)
+            .size_full()
+    }
+}
+
+fn draw_if_refreshed(visual: &mut VisualTestContext) {
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn only_alt_access_key_changes_refresh_the_window_for_modifiers(cx: &mut TestAppContext) {
+    let renders = Rc::new(Cell::new(0usize));
+    let capture = renders.clone();
+    let focus_slot: Rc<RefCell<Option<FocusHandle>>> = Rc::default();
+    let capture_focus = focus_slot.clone();
+    let mut harness = setup(cx, move |cx, ext| {
+        cx.on_action(|_: &FirstAction, _| {});
+        cx.on_action(|_: &SecondAction, _| {});
+        ext.register(
+            cx,
+            "menu_bar_keyboard_tests.counter",
+            &[],
+            move |_, _, _, cx| {
+                let focus = cx.focus_handle().tab_stop(true);
+                *capture_focus.borrow_mut() = Some(focus.clone());
+                cx.new(|_| CountingBody {
+                    renders: capture.clone(),
+                    focus,
+                })
+                .into()
+            },
+        );
+        ext.place(
+            cx,
+            "menu-bar-counter",
+            "menu_bar_keyboard_tests.counter",
+            "menu-bar-root",
+            "children",
+        );
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("&File").items(vec![gpui::MenuItem::action("&New", FirstAction)]),
+                gpui::Menu::new("&Edit").items(vec![gpui::MenuItem::action("&Undo", SecondAction)]),
+            ],
+        );
+    });
+    let focus = focus_slot.borrow().clone().unwrap();
+    harness.visual.update(|window, cx| focus.focus(window, cx));
+    draw(&mut harness.visual);
+    let text_color = harness.visual.read(|cx| TextColor::Default.hsla(cx));
+
+    // GPUI itself redraws once when the input changes from the mouse to the keyboard.
+    harness.visual.simulate_modifiers_change(Modifiers::shift());
+    harness
+        .visual
+        .simulate_modifiers_change(Modifiers::default());
+    draw_if_refreshed(&mut harness.visual);
+
+    let baseline = renders.get();
+    for modifiers in [
+        Modifiers::shift(),
+        Modifiers::default(),
+        Modifiers::control(),
+        Modifiers::default(),
+    ] {
+        harness.visual.simulate_modifiers_change(modifiers);
+        draw_if_refreshed(&mut harness.visual);
+        assert_eq!(
+            renders.get(),
+            baseline,
+            "modifier {modifiers:?} must not refresh the window"
+        );
+    }
+
+    // Pressing Alt shows access-key underlines and refreshes once.
+    harness.visual.simulate_modifiers_change(Modifiers::alt());
+    draw_if_refreshed(&mut harness.visual);
+    let after_alt_press = renders.get();
+    assert!(
+        after_alt_press > baseline,
+        "pressing Alt must refresh the window to show access-key underlines"
+    );
+    assert_single_letter_underline_in(&mut harness.visual, "app-menu-0", text_color, "alt pressed");
+
+    // Click inside the body while Alt is held so releasing Alt hides underlines again.
+    let point_in_body = bounds(&mut harness.visual, "non-text-control").center();
+    harness
+        .visual
+        .simulate_click(point_in_body, Modifiers::alt());
+    draw_if_refreshed(&mut harness.visual);
+    let before_alt_release = renders.get();
+
+    harness
+        .visual
+        .simulate_modifiers_change(Modifiers::default());
+    draw_if_refreshed(&mut harness.visual);
+    assert!(
+        renders.get() > before_alt_release,
+        "releasing Alt must refresh the window to hide access-key underlines"
+    );
+    assert_no_bar_underlines(&mut harness.visual, "after alt released");
+}

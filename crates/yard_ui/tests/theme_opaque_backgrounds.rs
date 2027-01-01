@@ -579,14 +579,10 @@ fn reloaded_theme_files_keep_the_four_backgrounds_opaque(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn window_background_is_transparent_only_on_linux_for_bundled_and_appearance_themes(
+fn window_background_is_opaque_without_x11_for_bundled_and_appearance_themes(
     cx: &mut TestAppContext,
 ) {
-    let expected = if cfg!(target_os = "linux") {
-        WindowBackgroundAppearance::Transparent
-    } else {
-        WindowBackgroundAppearance::Opaque
-    };
+    let expected = WindowBackgroundAppearance::Opaque;
     let home = ThemeHome::new();
     home.add(
         "appearance.json",

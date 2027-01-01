@@ -12,7 +12,25 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use std::rc::Rc;
-use ui::{LabelCommon, Toggleable};
+use ui::Toggleable;
+
+const TITLE_WIDTH: gpui::Rems = gpui::rems(12.);
+
+fn title_overflows(title: &SharedString, window: &Window, cx: &App) -> bool {
+    let text = ui::utils::replace_control_characters_remapping_offsets(title, &mut [])
+        .map(SharedString::from)
+        .unwrap_or_else(|| title.clone());
+    let size = crate::LabelSize::Default
+        .rems()
+        .to_pixels(window.rem_size());
+    let mut run = window.text_style().to_run(text.len());
+    run.font.weight = theme::theme_settings(cx).ui_font(cx).weight;
+    window
+        .text_system()
+        .shape_line(text, size, &[run], None)
+        .width()
+        > TITLE_WIDTH.to_pixels(window.rem_size())
+}
 
 /// The height a tab bar gives itself, as Zed's `TabBar` does.
 pub fn tab_bar_height(cx: &App) -> Pixels {
@@ -80,6 +98,7 @@ pub struct Tab {
     transparent_background: bool,
     /// The strip a caption control scrolls with the wheel, on Windows.
     caption_scroll: Option<ScrollHandle>,
+    tooltip: Option<TabModifier>,
     modifiers: Vec<TabModifier>,
 }
 
@@ -99,6 +118,7 @@ impl Tab {
             show_selected_close: false,
             transparent_background: false,
             caption_scroll: None,
+            tooltip: None,
             modifiers: Vec::new(),
         }
     }
@@ -112,8 +132,7 @@ impl Tab {
     }
 
     pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
-        self.modifiers
-            .push(Box::new(move |tab| tab.tooltip(tooltip)));
+        self.tooltip = Some(Box::new(move |tab| tab.tooltip(tooltip)));
         self
     }
 
@@ -201,13 +220,14 @@ impl Tab {
         self,
         position: ui::TabPosition,
         index: usize,
-        accessibility_active: bool,
         palette: Option<crate::forced_colors::SystemPalette>,
+        window: &Window,
         cx: &App,
     ) -> (ui::Tab, crate::button::FieldAccessibility) {
         let icon_id = self.id.clone();
         let content = ui::h_flex()
             .gap_1()
+            .when(self.on_close.is_some(), |row| row.pr_0p5())
             .when_some(palette, |content, p| {
                 content.text_color(gpui::Hsla::from(if self.selected {
                     p.highlight_text
@@ -224,20 +244,17 @@ impl Tab {
                             .color(TextColor::Muted),
                     )
             }))
-            .child(if palette.is_some() {
-                crate::Label::new(self.label.clone())
-                    .truncate()
-                    .into_any_element()
-            } else {
-                ui::Label::new(self.label.clone())
-                    .single_line()
-                    .color(if self.selected {
-                        ui::Color::Default
-                    } else {
-                        ui::Color::Muted
-                    })
-                    .into_any_element()
-            });
+            .child(
+                div().max_w(TITLE_WIDTH).child(
+                    crate::Label::new(self.label.clone())
+                        .color(if self.selected {
+                            TextColor::Default
+                        } else {
+                            TextColor::Muted
+                        })
+                        .truncate(),
+                ),
+            );
         let close_selector = self.selectors.as_ref().map_or_else(
             || format!("CLOSE-{}", self.id),
             |(_, close)| close.to_string(),
@@ -251,6 +268,16 @@ impl Tab {
             .position(position)
             .toggle_state(self.selected)
             .child(content);
+        let tab = match self.tooltip {
+            Some(apply) => apply(tab),
+            None if title_overflows(&self.label, window, cx) => {
+                tab.tooltip(crate::Tooltip::text_with_private_selector(
+                    self.label.clone(),
+                    Some("yard-tab-title-tooltip"),
+                ))
+            }
+            None => tab,
+        };
         let tab = match tab_selector {
             Some(selector) => tab.debug_selector(move || selector.to_string()),
             None => tab,
@@ -315,13 +342,19 @@ impl Tab {
                     close(window, cx);
                 });
             // GPUI dispatches accessibility clicks through the button hitbox.
-            let button = if accessibility_active || self.selected && self.show_selected_close {
+            let button = if window.is_a11y_active() || self.selected && self.show_selected_close {
                 button
             } else {
                 button.visible_on_hover()
             };
+            // Zed centers the scaled close button in a fixed-width slot.
             tab = tab
-                .end_slot(div().debug_selector(move || close_selector).child(button))
+                .end_slot(
+                    div()
+                        .mr_0p5()
+                        .debug_selector(move || close_selector)
+                        .child(button),
+                )
                 .on_aux_click(move |event, window, cx| {
                     if event.is_middle_click() {
                         cx.stop_propagation();
@@ -341,13 +374,7 @@ impl RenderOnce for Tab {
         let selected = self.selected;
         let transparent = self.transparent_background;
         let palette = crate::forced_colors::active_palette(cx);
-        let (tab, field) = self.element(
-            ui::TabPosition::First,
-            0,
-            window.is_a11y_active(),
-            palette,
-            cx,
-        );
+        let (tab, field) = self.element(ui::TabPosition::First, 0, palette, window, cx);
         tab.when(field.invalid || field.description.is_some(), |tab| {
             tab.a11y_synthetic_children(move |builder| field.write(builder.parent_node()))
         })
@@ -384,13 +411,9 @@ impl RenderOnce for BarTab {
         let selected = self.tab.selected;
         let transparent = self.tab.transparent_background;
         let palette = crate::forced_colors::active_palette(cx);
-        let (tab, field) = self.tab.element(
-            self.position,
-            self.index,
-            window.is_a11y_active(),
-            palette,
-            cx,
-        );
+        let (tab, field) = self
+            .tab
+            .element(self.position, self.index, palette, window, cx);
         let tab = tab
             .track_focus(&focus)
             .on_any_mouse_down(move |_, window, cx| {

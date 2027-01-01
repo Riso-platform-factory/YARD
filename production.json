@@ -906,7 +906,7 @@
   },
   "yard_ui/tabs": {
     "files": {
-      "crates/yard_ui/src/tabs.rs": "54d9dd012a8f6130"
+      "crates/yard_ui/src/tabs.rs": "3bce14ce287752ba"
     },
     "promoted": "2026-12-31"
   },

@@ -65,6 +65,7 @@ mod toggle_button_group;
 mod toolbar;
 mod tooltip;
 mod tree_view;
+mod type_ahead;
 mod user_themes;
 mod virtual_list;
 mod window_controls;

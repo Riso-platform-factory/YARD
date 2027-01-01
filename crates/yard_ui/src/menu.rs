@@ -3,8 +3,8 @@ use crate::{
     Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, OverlayFrame, Space,
     TextColor, WindowOverlay, close_top_window_overlay, close_window_overlay,
     focus_window_overlay_origin, may_restore_overlay_focus, raised_frame, set_window_overlay,
-    set_window_overlay_above, theming::*, window_overlay_contains_focus, window_overlay_has_child,
-    window_overlay_origin, window_overlay_origin_for,
+    set_window_overlay_above, theming::*, type_ahead::TypeAhead, window_overlay_contains_focus,
+    window_overlay_has_child, window_overlay_origin, window_overlay_origin_for,
 };
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Display, Element, ElementId, FocusHandle,
@@ -622,6 +622,7 @@ impl Menu {
             selected,
             pending_focus: dropdown,
             sub: None,
+            type_ahead: TypeAhead::default(),
             hover: 0,
             trigger,
         }));
@@ -843,6 +844,7 @@ struct OpenMenu {
     selected: Option<usize>,
     pending_focus: bool,
     sub: Option<(usize, Option<usize>)>,
+    type_ahead: TypeAhead,
     hover: usize,
     trigger: Option<ElementId>,
 }
@@ -990,6 +992,7 @@ fn open_sub(state: &mut OpenMenu, index: usize, window: &mut Window, cx: &mut Ap
     if let ItemKind::Submenu(menu) = &state.menu.items[index].kind
         && state.sub.is_none_or(|(parent, _)| parent != index)
     {
+        state.type_ahead.reset();
         state.selected = Some(index);
         state.sub = Some((index, menu.items.iter().position(Item::selectable)));
         state.sub_scroll = ScrollHandle::new();
@@ -999,6 +1002,7 @@ fn open_sub(state: &mut OpenMenu, index: usize, window: &mut Window, cx: &mut Ap
 
 fn close_sub(state: &mut OpenMenu, return_to_parent: bool, window: &mut Window, cx: &mut App) {
     if let Some((parent, _)) = state.sub.take() {
+        state.type_ahead.reset();
         if return_to_parent {
             state.selected = Some(parent);
         }
@@ -1050,19 +1054,31 @@ impl OpenMenu {
         }
     }
 
-    fn selection(&mut self) -> (&[Item], &mut Option<usize>, &ScrollHandle, bool) {
+    fn set_selected(&mut self, index: Option<usize>, submenu: bool) {
+        self.type_ahead.reset();
+        if submenu {
+            if let Some((_, selected)) = self.sub.as_mut() {
+                *selected = index;
+            }
+        } else {
+            self.selected = index;
+        }
+    }
+
+    fn selection(&mut self) -> (&[Item], &mut Option<usize>, &ScrollHandle, bool, &mut TypeAhead) {
         if let Some((parent, selected)) = self.sub.as_mut()
             && let ItemKind::Submenu(menu) = &self.menu.items[*parent].kind
         {
-            (&menu.items, selected, &self.sub_scroll, true)
+            (&menu.items, selected, &self.sub_scroll, true, &mut self.type_ahead)
         } else {
-            (&self.menu.items, &mut self.selected, &self.scroll, false)
+            (&self.menu.items, &mut self.selected, &self.scroll, false, &mut self.type_ahead)
         }
     }
 }
 
 fn move_selection(state: &mut OpenMenu, command: &str) {
-    let (items, selected, scroll, _) = state.selection();
+    let (items, selected, scroll, _, type_ahead) = state.selection();
+    type_ahead.reset();
     let len = items.len();
     if len == 0 {
         return;
@@ -1078,10 +1094,7 @@ fn move_selection(state: &mut OpenMenu, command: &str) {
         "down" => indices
             .map(|step| (current + step) % len)
             .find(|i| items[*i].selectable()),
-        prefix => indices
-            .map(|step| (current + step) % len)
-            .find(|i| items[*i].selectable() && items[*i].label.to_lowercase().starts_with(prefix))
-            .or(*selected),
+        _ => *selected,
     };
     if let Some(index) = *selected {
         scroll.scroll_to_item(index);
@@ -1092,9 +1105,13 @@ fn move_selection(state: &mut OpenMenu, command: &str) {
 fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &mut App) {
     let (index, submenu) = {
         let mut state = state.borrow_mut();
-        let (items, selected, scroll, submenu) = state.selection();
+        let now = cx.background_executor().now();
+        let (items, selected, scroll, submenu, type_ahead) = state.selection();
         let len = items.len();
-        let current = selected.unwrap_or(len.saturating_sub(1));
+        if len == 0 {
+            return;
+        }
+        let current = selected.unwrap_or(len - 1);
         let mut matches = (1..=len)
             .map(|step| (current + step) % len)
             .filter(|&index| {
@@ -1106,10 +1123,23 @@ fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &m
                         .is_some_and(|key| key.matches(text))
             });
         let Some(index) = matches.next() else {
-            move_selection(&mut state, text);
+            type_ahead.push(text, now);
+            let prefix = type_ahead.prefix();
+            if let Some(index) = (1..=len)
+                .map(|step| (current + step) % len)
+                .find(|&index| {
+                    items[index].selectable()
+                        && items[index].label.to_lowercase().starts_with(prefix)
+                })
+            {
+                *selected = Some(index);
+                scroll.scroll_to_item(index);
+                tracing::trace!("moved menu selection");
+            }
             return;
         };
         if matches.next().is_some() {
+            type_ahead.reset();
             *selected = Some(index);
             scroll.scroll_to_item(index);
             tracing::trace!(index, "moved menu selection by access key");
@@ -1741,7 +1771,7 @@ fn surface(
                     let mut menu = submenu_hover.borrow_mut();
                     menu.hover += 1;
                     if let Some((parent, _)) = menu.sub {
-                        menu.selected = Some(parent);
+                        menu.set_selected(Some(parent), false);
                         window.refresh();
                     }
                 }
@@ -1820,11 +1850,9 @@ fn surface(
                             }
                             if submenu {
                                 view.hover += 1;
-                                if let Some((_, selected)) = view.sub.as_mut() {
-                                    *selected = Some(index);
-                                }
+                                view.set_selected(Some(index), true);
                             } else {
-                                view.selected = Some(index);
+                                view.set_selected(Some(index), false);
                                 view.hover += 1;
                                 let generation = view.hover;
                                 if expandable || view.sub.is_some() {

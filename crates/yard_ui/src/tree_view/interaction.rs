@@ -8,6 +8,7 @@ use crate::{
         ActivateTreeNode, KEY_CONTEXT, MoveTreeCursor, Movement, ResetTreeSearch,
         SelectAllTreeNodes, SelectTreeNode,
     },
+    type_ahead::TypeAhead,
 };
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable,
@@ -17,10 +18,7 @@ use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
     rc::Rc,
-    time::{Duration, Instant},
 };
-
-const SEARCH_TIMEOUT: Duration = Duration::from_millis(700);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TreeSelectionMode {
@@ -93,8 +91,7 @@ impl<Id: Clone> VisibleRow<Id> {
 pub(super) struct Selection<Id> {
     rows: RowSelection<Id>,
     pub(super) active: Option<ActiveRow<Id>>,
-    search: String,
-    last_typed: Option<Instant>,
+    search: TypeAhead,
 }
 
 impl<Id: Clone + Eq + Hash> Default for Selection<Id> {
@@ -102,8 +99,7 @@ impl<Id: Clone + Eq + Hash> Default for Selection<Id> {
         Self {
             rows: RowSelection::new(Mode::None),
             active: None,
-            search: String::new(),
-            last_typed: None,
+            search: TypeAhead::default(),
         }
     }
 }
@@ -470,8 +466,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
     }
 
     fn reset_search(&mut self) {
-        self.selection.search.clear();
-        self.selection.last_typed = None;
+        self.selection.search.reset();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -505,21 +500,9 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         }
 
         let now = cx.background_executor().now();
-        if self
-            .selection
-            .last_typed
-            .is_some_and(|last| now.duration_since(last) >= SEARCH_TIMEOUT)
-        {
-            self.reset_search();
-        }
-        self.selection.last_typed = Some(now);
-        let lower = text.to_lowercase();
-        let prefix = &mut self.selection.search;
-        if *prefix != lower || text.chars().count() != 1 {
-            prefix.push_str(&lower);
-        }
+        self.selection.search.push(text, now);
         let start = self.active_index().map_or(0, |index| index + 1);
-        let prefix = &self.selection.search;
+        let prefix = self.selection.search.prefix();
         let matching = (start..self.visible.len()).chain(0..start).find(|&index| {
             self.visible_id_at(index)
                 .is_some_and(|id| self.locations[id].search_label.starts_with(prefix))

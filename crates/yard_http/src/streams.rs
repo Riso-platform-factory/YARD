@@ -37,6 +37,10 @@ const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn valid_stream_limit(bytes: usize) -> bool {
+    (1..=16 * 1024 * 1024).contains(&bytes)
+}
+
 /// Allows a test or tour to open a stream directly to one loopback endpoint.
 #[derive(Clone, Debug)]
 pub struct LoopbackCapability {
@@ -78,6 +82,7 @@ pub struct WebSocketOptions {
     url: String,
     headers: Vec<(String, String)>,
     protocols: Vec<String>,
+    max_message_bytes: usize,
     loopback: Option<LoopbackCapability>,
     open_timeout: Duration,
     clock: Arc<dyn WebSocketClock>,
@@ -89,6 +94,7 @@ impl WebSocketOptions {
             url: url.into(),
             headers: Vec::new(),
             protocols: Vec::new(),
+            max_message_bytes: 1024 * 1024,
             loopback: None,
             open_timeout: OPEN_TIMEOUT,
             clock: Arc::new(RuntimeClock),
@@ -114,6 +120,12 @@ impl WebSocketOptions {
         self
     }
 
+    /// Limits each message and frame to 1 byte through 16 MiB. Defaults to 1 MiB.
+    pub fn max_message_bytes(mut self, bytes: usize) -> Self {
+        self.max_message_bytes = bytes;
+        self
+    }
+
     pub fn open_timeout(&self) -> Duration {
         self.open_timeout
     }
@@ -134,7 +146,10 @@ impl WebSocketOptions {
         parse_stream_url(&self.url, &["http", "https", "ws", "wss"])
     }
 
-    fn upgrade_url(&self, mut url: Url) -> Result<Url, WebSocketError> {
+    fn validate_upgrade(&self, mut url: Url) -> Result<(Url, HeaderMap), WebSocketError> {
+        if !valid_stream_limit(self.max_message_bytes) {
+            return Err(WebSocketError::InvalidLimit);
+        }
         let scheme = match url.scheme() {
             "https" | "wss" => "https",
             _ if self.loopback.as_ref().is_some_and(|cap| cap.matches(&url)) => "http",
@@ -142,7 +157,7 @@ impl WebSocketOptions {
         };
         url.set_scheme(scheme)
             .map_err(|_| WebSocketError::InvalidUrl)?;
-        Ok(url)
+        Ok((url, self.request_headers()?))
     }
 
     fn request_headers(&self) -> Result<HeaderMap, WebSocketError> {
@@ -266,6 +281,7 @@ impl WebSocketUpgrade {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebSocketError {
     InvalidUrl,
+    InvalidLimit,
     UrlTooLong,
     DisallowedScheme,
     DisallowedHeader,
@@ -305,6 +321,7 @@ impl WebSocketError {
     fn reason(self) -> &'static str {
         match self {
             Self::InvalidUrl => "invalid WebSocket URL",
+            Self::InvalidLimit => "invalid WebSocket size limit",
             Self::UrlTooLong => "WebSocket URL exceeds the size limit",
             Self::DisallowedScheme => "WebSocket URL scheme refused",
             Self::DisallowedHeader => "WebSocket request header refused",
@@ -363,8 +380,7 @@ impl HttpClient {
             if self.stream_context().is_none() {
                 return Err(WebSocketError::Unavailable);
             }
-            let url = options.upgrade_url(url?)?;
-            let headers = options.request_headers()?;
+            let (url, headers) = options.validate_upgrade(url?)?;
             let loopback = options.loopback.filter(|cap| cap.matches(&url));
             open_websocket(
                 self,

@@ -1800,6 +1800,7 @@ fn message_and_error_debug_omit_content_bytes_and_reason() {
         WebSocketError::Transport,
         WebSocketError::QueueFull,
         WebSocketError::MessageTooLarge,
+        WebSocketError::InvalidLimit,
         WebSocketError::InvalidCloseCode,
         WebSocketError::CloseReasonTooLong,
         WebSocketError::Protocol,
@@ -1824,6 +1825,7 @@ fn message_and_error_debug_omit_content_bytes_and_reason() {
             | WebSocketError::Transport
             | WebSocketError::QueueFull
             | WebSocketError::MessageTooLarge
+            | WebSocketError::InvalidLimit
             | WebSocketError::InvalidCloseCode
             | WebSocketError::CloseReasonTooLong
             | WebSocketError::Protocol
@@ -1865,5 +1867,176 @@ fn message_and_error_debug_omit_content_bytes_and_reason() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn raised_max_message_bytes_sent_received_fragmented_and_isolated() {
+    let client = test_client();
+    let raised = 2 * ONE_MIB;
+    let small = 1024;
+    let max_limit = 16 * ONE_MIB;
+
+    let connect_with_limit = |limit: usize| {
+        let (duplex, peer) = test_duplex();
+        let clock = ManualClock::new();
+        let mut conn = block_on_timeout(
+            client.connect_websocket_with_stream_for_test(
+                WebSocketOptions::new("wss://scripted.test/ws-limit").max_message_bytes(limit),
+                duplex,
+                None,
+                Arc::new(clock),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("scripted connect with valid limit must succeed");
+        let rx = conn.take_receiver().unwrap();
+        (conn, rx, peer)
+    };
+
+    // 1. Sent: exact raised limit allowed, +1 refused without closing.
+    {
+        let (conn, _rx, peer) = connect_with_limit(raised);
+        let exact = vec![0x51; raised];
+        block_on_timeout(conn.send_binary(exact.clone()), WAIT)
+            .unwrap()
+            .expect("exact raised binary send must be allowed");
+        assert_eq!(peer.recv_frame(WAIT).payload, exact);
+
+        assert_eq!(
+            block_on_timeout(conn.send_binary(vec![0x52; raised + 1]), WAIT).unwrap(),
+            Err(WebSocketError::MessageTooLarge)
+        );
+        assert!(peer.try_recv_frame().is_none());
+        assert!(!peer.is_client_closed());
+    }
+
+    // 2. Received: exact raised single frame allowed; exact raised fragmented message whose
+    //    last frame is empty must arrive; +1 fails with MessageTooLarge.
+    {
+        let (_conn, mut rx, peer) = connect_with_limit(raised);
+        let exact = vec![0x61; raised];
+        peer.send_binary(&exact);
+        assert_eq!(
+            block_on_timeout(rx.recv(), WAIT).unwrap().unwrap().unwrap(),
+            WebSocketMessage::Binary(exact)
+        );
+
+        let part_a = vec![0x71; ONE_MIB];
+        let part_b = vec![0x72; ONE_MIB];
+        peer.send_fragmented(OPCODE_BINARY, &[&part_a, &part_b, &[]]);
+        let mut expected = Vec::with_capacity(raised);
+        expected.extend_from_slice(&part_a);
+        expected.extend_from_slice(&part_b);
+        assert_eq!(
+            block_on_timeout(rx.recv(), WAIT).unwrap().unwrap().unwrap(),
+            WebSocketMessage::Binary(expected)
+        );
+
+        peer.send_binary(&vec![0x73; raised + 1]);
+        assert_eq!(drain_to_error(&mut rx), WebSocketError::MessageTooLarge);
+        assert!(peer.wait_client_closed(WAIT));
+    }
+
+    // 3. Invalid limits (0 and 16 MiB + 1) are refused before connecting; 16 MiB is accepted.
+    {
+        let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepts_server = Arc::clone(&accepts);
+        let server = WsServer::start(move |req, stream| {
+            accepts_server.fetch_add(1, Ordering::SeqCst);
+            let key = req.header("sec-websocket-key").unwrap();
+            write_101_response(stream, key, &[], &[]);
+            let mut buf = [0u8; 64];
+            let _ = stream.read(&mut buf);
+        });
+        let cap = LoopbackCapability::new(server.addr).unwrap();
+
+        for bad_limit in [0usize, max_limit + 1] {
+            let err = block_on_timeout(
+                client.connect_websocket(
+                    WebSocketOptions::new(server.ws_url("/bad-limit"))
+                        .loopback(cap.clone())
+                        .max_message_bytes(bad_limit),
+                ),
+                WAIT,
+            )
+            .unwrap()
+            .err();
+            assert_eq!(err, Some(WebSocketError::InvalidLimit));
+
+            let (duplex, _peer) = test_duplex();
+            let err = block_on_timeout(
+                client.connect_websocket_with_stream_for_test(
+                    WebSocketOptions::new("wss://scripted.test/bad-limit")
+                        .max_message_bytes(bad_limit),
+                    duplex,
+                    None,
+                    Arc::new(ManualClock::new()),
+                ),
+                WAIT,
+            )
+            .unwrap()
+            .err();
+            assert_eq!(err, Some(WebSocketError::InvalidLimit));
+        }
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            0,
+            "invalid WebSocket limit must make no connection attempt"
+        );
+
+        let conn_max = block_on_timeout(
+            client.connect_websocket(
+                WebSocketOptions::new(server.ws_url("/max-limit"))
+                    .loopback(cap)
+                    .max_message_bytes(max_limit),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("16 MiB max_message_bytes must be accepted");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        drop(conn_max);
+    }
+
+    // 4. Two connections with different limits do not affect each other.
+    {
+        let (small_conn, mut small_rx, small_peer) = connect_with_limit(small);
+        let (big_conn, mut big_rx, big_peer) = connect_with_limit(raised);
+
+        let medium = vec![0x88; small + 1];
+        assert_eq!(
+            block_on_timeout(small_conn.send_binary(medium.clone()), WAIT).unwrap(),
+            Err(WebSocketError::MessageTooLarge)
+        );
+        block_on_timeout(big_conn.send_binary(medium.clone()), WAIT)
+            .unwrap()
+            .expect("big connection send must succeed");
+        assert_eq!(big_peer.recv_frame(WAIT).payload, medium);
+
+        big_peer.send_binary(&medium);
+        assert_eq!(
+            block_on_timeout(big_rx.recv(), WAIT)
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            WebSocketMessage::Binary(medium.clone())
+        );
+        small_peer.send_binary(&medium);
+        assert_eq!(
+            drain_to_error(&mut small_rx),
+            WebSocketError::MessageTooLarge
+        );
+
+        let full = vec![0x99; raised];
+        big_peer.send_binary(&full);
+        assert_eq!(
+            block_on_timeout(big_rx.recv(), WAIT)
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            WebSocketMessage::Binary(full)
+        );
     }
 }

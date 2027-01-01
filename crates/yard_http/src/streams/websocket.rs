@@ -23,7 +23,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
-        Error as FrameError, Message,
+        Bytes, Error as FrameError, Message,
         error::ProtocolError,
         protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
     },
@@ -33,8 +33,6 @@ use tracing::{Instrument as _, Span, instrument::WithSubscriber as _};
 mod wire;
 use wire::SocketActivity;
 
-const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-const MAX_QUEUE_BYTES: usize = 2 * MAX_MESSAGE_BYTES;
 const MAX_QUEUE_MESSAGES: usize = 16;
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -142,10 +140,10 @@ impl WebSocketConnection {
                 let mut state = shared.state.lock().unwrap();
                 if state.finished || state.closing || state.cancelled {
                     Err(WebSocketError::Closed)
-                } else if size > MAX_MESSAGE_BYTES {
+                } else if size > shared.max_message_bytes {
                     Err(WebSocketError::MessageTooLarge)
                 } else if state.sending == MAX_QUEUE_MESSAGES
-                    || state.send_bytes + size > MAX_QUEUE_BYTES
+                    || state.send_bytes + size > shared.max_queue_bytes()
                 {
                     Err(WebSocketError::QueueFull)
                 } else {
@@ -269,6 +267,7 @@ struct Outbound {
 
 #[derive(Default)]
 struct ConnectionState {
+    max_message_bytes: usize,
     state: Mutex<Queues>,
     driver: AtomicWaker,
     reader: AtomicWaker,
@@ -277,6 +276,10 @@ struct ConnectionState {
 }
 
 impl ConnectionState {
+    fn max_queue_bytes(&self) -> usize {
+        2 * self.max_message_bytes
+    }
+
     fn refuse(&self, error: WebSocketError) -> WebSocketError {
         if let Some(span) = self.span.upgrade() {
             span.in_scope(|| {
@@ -347,6 +350,7 @@ impl HttpClient {
         let client = self.clone();
         run_open(scoped, async move {
             let mut span = span;
+            let max_message_bytes = options.max_message_bytes;
             let upgrade = match select(
                 std::pin::pin!(lifetime.cancelled()),
                 std::pin::pin!(client.open_websocket(options, url, &deadline, &mut span)),
@@ -359,6 +363,7 @@ impl HttpClient {
             Ok(start_driver(
                 upgrade.stream,
                 upgrade.subprotocol,
+                max_message_bytes,
                 deadline.clock,
                 span.take(),
                 lifetime,
@@ -384,16 +389,14 @@ impl HttpClient {
             span.finish_open_error(WebSocketError::Unavailable);
             return Err(WebSocketError::Unavailable);
         }
-        if let Err(error) = url
-            .and_then(|url| options.upgrade_url(url))
-            .and_then(|_| options.request_headers())
-        {
+        if let Err(error) = url.and_then(|url| options.validate_upgrade(url)) {
             span.finish_open_error(error);
             return Err(error);
         }
         Ok(start_driver(
             stream,
             subprotocol,
+            options.max_message_bytes,
             clock,
             span.take(),
             lifetime,
@@ -404,12 +407,14 @@ impl HttpClient {
 fn start_driver(
     transport: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     subprotocol: Option<String>,
+    max_message_bytes: usize,
     clock: Arc<dyn WebSocketClock>,
     span: Span,
     lifetime: StreamLifetime,
 ) -> WebSocketConnection {
     let span = Arc::new(span);
     let shared = Arc::new(ConnectionState {
+        max_message_bytes,
         span: Arc::downgrade(&span),
         ..ConnectionState::default()
     });
@@ -429,12 +434,13 @@ fn start_driver(
         async move {
             async {
                 let config = WebSocketConfig::default()
-                    .max_message_size(Some(MAX_MESSAGE_BYTES))
-                    .max_frame_size(Some(MAX_MESSAGE_BYTES))
+                    .max_message_size(Some(max_message_bytes))
+                    .max_frame_size(Some(max_message_bytes))
                     .write_buffer_size(0)
-                    .max_write_buffer_size(MAX_QUEUE_BYTES);
+                    // Even a one-byte limit must fit a masked frame and control replies.
+                    .max_write_buffer_size(shared.max_queue_bytes().max(2 * (125 + 6)));
                 let socket = WebSocketStream::from_raw_socket(
-                    SocketActivity::new(transport),
+                    SocketActivity::new(transport, max_message_bytes),
                     Role::Client,
                     Some(config),
                 )
@@ -486,7 +492,7 @@ struct Driver<S> {
 }
 
 struct Ping {
-    payload: [u8; 8],
+    payload: Bytes,
     deadline: Option<Timer>,
 }
 
@@ -627,12 +633,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
             let ping_due = self.ping.is_none() && self.idle.as_mut().poll(cx).is_ready();
             if self.write.is_none() {
                 if ping_due {
-                    let payload = RandomState::new().hash_one(self.clock.now()).to_be_bytes();
+                    let token = RandomState::new().hash_one(self.clock.now()).to_be_bytes();
+                    // The matching pong must also fit the incoming frame limit.
+                    let payload = Bytes::copy_from_slice(
+                        &token[..token.len().min(self.shared.max_message_bytes)],
+                    );
                     self.ping = Some(Ping {
-                        payload,
+                        payload: payload.clone(),
                         deadline: None,
                     });
-                    self.start_write(Message::Ping(payload.to_vec().into()), None)?;
+                    self.start_write(Message::Ping(payload), None)?;
                     progressed = true;
                 } else if let Some(send) = self.next_send() {
                     self.start_write(send.message, Some(send.completion))?;
@@ -724,7 +734,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
     fn refresh_receive_capacity(&mut self) -> u64 {
         let state = self.shared.state.lock().unwrap();
         let capacity = (state.inbound.len() < MAX_QUEUE_MESSAGES)
-            .then_some(MAX_QUEUE_BYTES - state.recv_bytes);
+            .then_some(self.shared.max_queue_bytes() - state.recv_bytes);
         self.socket.get_mut().receive_capacity = capacity;
         state.read_count
     }
@@ -773,9 +783,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
                 self.flush_reply();
             }
             Message::Pong(bytes)
-                if self.ping.as_ref().is_some_and(|ping| {
-                    ping.deadline.is_some() && bytes.as_ref() == ping.payload
-                }) =>
+                if self
+                    .ping
+                    .as_ref()
+                    .is_some_and(|ping| ping.deadline.is_some() && bytes == ping.payload) =>
             {
                 self.ping = None;
                 self.idle = self.clock.sleep(IDLE_TIMEOUT);

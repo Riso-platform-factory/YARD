@@ -1,7 +1,7 @@
 //! Shared scripted transport, chunked/scripted `AsyncRead` bodies, exact manual clock,
 //! deterministic jitter, and loopback HTTP/1.1 SSE server helpers for `yard_http` part C tests.
 
-use super::support::{ParsedRequest, read_http_request};
+use super::support::{ParsedRequest, read_http_request, read_http_request_with_body};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -21,7 +21,7 @@ use yard_http::{
     EventStreamConnector, EventStreamError, EventStreamFailure, EventStreamJitter,
     EventStreamRequest, EventStreamResponse, WebSocketClock,
     http_client::{
-        StatusCode,
+        AsyncBody, Response, StatusCode,
         http::{HeaderMap, HeaderName, HeaderValue, header},
     },
 };
@@ -114,6 +114,7 @@ struct BodyState {
     err: Option<io::ErrorKind>,
     dropped: bool,
     read_calls: usize,
+    bytes_read: usize,
     waker: Option<Waker>,
 }
 
@@ -125,6 +126,7 @@ impl BodyState {
             err: None,
             dropped: false,
             read_calls: 0,
+            bytes_read: 0,
             waker: None,
         }
     }
@@ -167,6 +169,7 @@ impl AsyncRead for ScriptedBody {
                 *slot = state.bytes.pop_front().unwrap();
             }
             buf.put_slice(&tmp);
+            state.bytes_read += take;
             if state.bytes.is_empty() {
                 cvar.notify_all();
             }
@@ -236,6 +239,12 @@ impl ScriptedBodySender {
         let (lock, _) = &*self.shared;
         let state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.bytes.len()
+    }
+
+    pub fn bytes_read(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.bytes_read
     }
 
     pub fn is_dropped(&self) -> bool {
@@ -849,9 +858,41 @@ pub fn write_204<W: Write>(stream: &mut W) {
     let _ = stream.flush();
 }
 
+/// Adapts a `tokio::io::AsyncRead` fixture into a `futures::io::AsyncRead` for `AsyncBody`.
+pub struct TokioToFuturesReader<R>(pub R);
+
+impl<R: AsyncRead + Unpin> futures::io::AsyncRead for TokioToFuturesReader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut read_buf = ReadBuf::new(buf);
+        std::task::ready!(Pin::new(&mut self.0).poll_read(cx, &mut read_buf))?;
+        Poll::Ready(Ok(read_buf.filled().len()))
+    }
+}
+
+pub fn async_body_from_tokio<R: AsyncRead + Unpin + Send + Sync + 'static>(reader: R) -> AsyncBody {
+    AsyncBody::from_reader(TokioToFuturesReader(reader))
+}
+
+pub fn sse_response(
+    status: StatusCode,
+    headers: &[(&str, &str)],
+    body: AsyncBody,
+) -> Response<AsyncBody> {
+    let mut builder = Response::builder().status(status);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(body).expect("valid test response")
+}
+
 /// Loopback HTTP/1.1 server for real end-to-end SSE tests.
 pub struct SseServer {
     pub addr: SocketAddr,
+    pub accepted: Arc<AtomicUsize>,
     pub hits: Arc<AtomicUsize>,
     pub requests: Arc<Mutex<Vec<ParsedRequest>>>,
     stop: Arc<AtomicBool>,
@@ -864,6 +905,8 @@ impl SseServer {
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_thread = Arc::clone(&accepted);
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_thread = Arc::clone(&hits);
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -882,6 +925,7 @@ impl SseServer {
                 if stop_thread.load(Ordering::Relaxed) {
                     break;
                 }
+                accepted_thread.fetch_add(1, Ordering::SeqCst);
                 let handler = Arc::clone(&handler);
                 let hits_conn = Arc::clone(&hits_thread);
                 let requests_conn = Arc::clone(&requests_thread);
@@ -898,6 +942,57 @@ impl SseServer {
         });
         Self {
             addr,
+            accepted,
+            hits,
+            requests,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn start_with_body(
+        handler: impl Fn(usize, ParsedRequest, Vec<u8>, &mut TcpStream) + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_thread = Arc::clone(&accepted);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_thread = Arc::clone(&hits);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests_thread = Arc::clone(&requests);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let handler = Arc::new(handler);
+        let handle = thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if stop_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut stream) = incoming else {
+                    break;
+                };
+                if stop_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                accepted_thread.fetch_add(1, Ordering::SeqCst);
+                let handler = Arc::clone(&handler);
+                let hits_conn = Arc::clone(&hits_thread);
+                let requests_conn = Arc::clone(&requests_thread);
+                thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    if let Some((req, body)) = read_http_request_with_body(&mut stream) {
+                        let attempt = hits_conn.fetch_add(1, Ordering::SeqCst) + 1;
+                        requests_conn.lock().unwrap().push(req.clone());
+                        handler(attempt, req, body, &mut stream);
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            accepted,
             hits,
             requests,
             stop,

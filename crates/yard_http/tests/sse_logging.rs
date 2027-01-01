@@ -513,7 +513,7 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
             }
             "/over-limit" => {
                 write_sse_head(stream, "text/event-stream", &[]);
-                let huge = format!("data:{}\n\n", "q".repeat(64 * 1024));
+                let huge = format!(":{}\n\n", "q".repeat(256 * 1024 + 16));
                 let _ = stream.write_all(huge.as_bytes());
                 let _ = stream.flush();
             }
@@ -775,7 +775,7 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
         );
     };
 
-    // 3b. `failed`: over-limit SSE line (> 64 KiB) -> exactly one WARN with fixed reason.
+    // 3b. `failed`: over-limit SSE line (> 256 KiB + 16 bytes) -> exactly one WARN with fixed reason.
     take_step();
     {
         let mut stream = block_on_timeout(
@@ -1134,6 +1134,7 @@ fn sse_stream_groups_attempts_traces_and_privacy() {
         EventStreamError::LineTooLong,
         EventStreamError::EventTooLarge,
         EventStreamError::IdTooLong,
+        EventStreamError::InvalidLimit,
         EventStreamError::Cancelled,
     ] {
         all_captured.push(format!("{err} | {err:?}"));

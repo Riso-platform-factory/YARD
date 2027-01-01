@@ -212,6 +212,61 @@ pub fn read_http_request<R: Read>(stream: &mut R) -> Option<ParsedRequest> {
     })
 }
 
+/// Reads an HTTP/1.1 request including its `Content-Length` body, if present.
+pub fn read_http_request_with_body<R: Read>(stream: &mut R) -> Option<(ParsedRequest, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+                if buf.len() > 64 * 1024 {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end - 4]);
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next()?.to_owned();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let target = parts.next()?.to_owned();
+    let version = parts.next()?.to_owned();
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_owned(), v.trim().to_owned()));
+        }
+    }
+    let req = ParsedRequest {
+        request_line,
+        method,
+        target,
+        version,
+        headers,
+    };
+    let content_length = req
+        .header("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < content_length {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(_) => return None,
+        }
+    }
+    body.truncate(content_length);
+    Some((req, body))
+}
+
 /// Writes an HTTP/1.1 101 Switching Protocols response and `first_frame` in a single write.
 pub fn write_101_response<W: Write>(
     stream: &mut W,

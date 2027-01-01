@@ -1,7 +1,8 @@
 use super::{
     HttpClient, LoopbackCapability, MAX_HEADER_BYTES, OPEN_TIMEOUT, OpenDeadline, RuntimeClock,
-    StreamKind, WebSocketClock, WebSocketError, lifetime::run_open, parse_stream_url,
-    single_header, stream_request_headers,
+    StreamKind, WebSocketClock, WebSocketError,
+    lifetime::{StreamLifetime, run_open},
+    parse_stream_url, single_header, stream_request_headers, valid_stream_limit,
 };
 use futures::{
     TryStreamExt as _,
@@ -11,7 +12,7 @@ use futures::{
     task::AtomicWaker,
 };
 use http_client::{
-    AsyncBody, StatusCode, Url,
+    AsyncBody, Response, StatusCode, Url,
     http::{HeaderMap, HeaderValue, Uri, header},
 };
 use std::{
@@ -32,7 +33,7 @@ mod parser;
 use parser::{BufferedEvent, MAX_ID_BYTES, Parser};
 
 const MAX_QUEUE_EVENTS: usize = 16;
-const MAX_QUEUE_BYTES: usize = 1024 * 1024;
+const MIN_QUEUE_BYTES: usize = 1024 * 1024;
 const INITIAL_RETRY: Duration = Duration::from_secs(3);
 const MIN_RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(60);
@@ -42,6 +43,7 @@ const LAST_EVENT_ID: &str = "last-event-id";
 #[must_use]
 pub struct EventStreamOptions {
     url: String,
+    max_event_bytes: usize,
     headers: Vec<(String, String)>,
     loopback: Option<LoopbackCapability>,
     last_event_id: Option<String>,
@@ -57,6 +59,7 @@ impl EventStreamOptions {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            max_event_bytes: 256 * 1024,
             headers: Vec::new(),
             loopback: None,
             last_event_id: None,
@@ -86,6 +89,12 @@ impl EventStreamOptions {
     pub fn last_event_id(mut self, id: impl Into<String>) -> Self {
         let id = id.into();
         self.last_event_id = (!id.is_empty()).then_some(id);
+        self
+    }
+
+    /// Limits each event to 1 byte through 16 MiB. Defaults to 256 KiB.
+    pub fn max_event_bytes(mut self, bytes: usize) -> Self {
+        self.max_event_bytes = bytes;
         self
     }
 
@@ -157,6 +166,7 @@ impl fmt::Debug for EventStreamEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventStreamError {
     InvalidUrl,
+    InvalidLimit,
     UrlTooLong,
     DisallowedScheme,
     DisallowedHeader,
@@ -192,6 +202,7 @@ impl EventStreamError {
     pub(super) fn reason(self) -> &'static str {
         match self {
             Self::InvalidUrl => "invalid SSE URL",
+            Self::InvalidLimit => "invalid SSE size limit",
             Self::UrlTooLong => "SSE URL exceeds the size limit",
             Self::DisallowedScheme => "SSE URL scheme refused",
             Self::DisallowedHeader => "SSE request header refused",
@@ -302,6 +313,33 @@ pub struct EventStreamResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: Body,
+}
+
+impl EventStreamResponse {
+    fn into_body(self) -> Result<Option<Body>, EventStreamError> {
+        match self.status {
+            StatusCode::NO_CONTENT => Ok(None),
+            StatusCode::OK => {
+                let content_type = single_header(&self.headers, header::CONTENT_TYPE)
+                    .map_err(|_| EventStreamError::InvalidContentType)?;
+                if content_type.is_none_or(|value| {
+                    !value
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case("text/event-stream")
+                }) {
+                    return Err(EventStreamError::InvalidContentType);
+                }
+                Ok(Some(self.body))
+            }
+            status if status.is_redirection() => {
+                Err(EventStreamError::RedirectRefused(status.as_u16()))
+            }
+            status => Err(EventStreamError::BadStatus(status.as_u16())),
+        }
+    }
 }
 
 /// Why an attempt failed, and whether waiting may repair it.
@@ -436,6 +474,7 @@ impl EventStream {
 
 #[derive(Default)]
 struct Queue {
+    max_event_bytes: usize,
     state: Mutex<Queued>,
     space: AtomicWaker,
     readable: AtomicWaker,
@@ -450,6 +489,17 @@ struct Queued {
 }
 
 impl Queue {
+    fn max_queue_bytes(&self) -> usize {
+        self.max_event_bytes.max(MIN_QUEUE_BYTES)
+    }
+
+    async fn wait_for_room(&self) {
+        self.wait_until(|state| {
+            state.events.len() < MAX_QUEUE_EVENTS && state.bytes < self.max_queue_bytes()
+        })
+        .await;
+    }
+
     async fn wait_until(&self, ready: impl Fn(&Queued) -> bool) {
         poll_fn(|cx| {
             let state = self.state.lock().unwrap();
@@ -465,7 +515,7 @@ impl Queue {
 
     async fn push(&self, event: BufferedEvent) {
         let bytes = event.bytes();
-        self.wait_until(|state| state.bytes + bytes <= MAX_QUEUE_BYTES)
+        self.wait_until(|state| state.bytes + bytes <= self.max_queue_bytes())
             .await;
         let mut state = self.state.lock().unwrap();
         if !state.ended {
@@ -491,6 +541,87 @@ impl Queue {
 struct StreamSpan(Option<Span>);
 
 impl StreamSpan {
+    fn begin(
+        client: &HttpClient,
+        span: Span,
+        limit: usize,
+    ) -> Result<(Self, StreamLifetime), EventStreamError> {
+        let mut group = Self(Some(span));
+        let lifetime = client
+            .stream_lifetime()
+            .map_err(|()| EventStreamError::Cancelled)?;
+        if client.stream_context().is_none() {
+            group
+                .span()
+                .in_scope(|| EventStreamError::Unavailable.report());
+            group.finish("refused");
+            return Err(EventStreamError::Unavailable);
+        }
+        if !valid_stream_limit(limit) {
+            return Err(group.refuse(EventStreamError::InvalidLimit));
+        }
+        Ok((group, lifetime))
+    }
+
+    fn refuse(&mut self, error: EventStreamError) -> EventStreamError {
+        self.span().in_scope(|| error.report_refusal());
+        self.finish("refused");
+        error
+    }
+
+    fn start<F>(
+        mut self,
+        lifetime: StreamLifetime,
+        body: Option<Body>,
+        max_event_bytes: usize,
+        read: impl FnOnce(Body, Arc<Queue>) -> F + Send + 'static,
+    ) -> EventStream
+    where
+        F: Future<Output = Result<(), EventStreamError>> + Send,
+    {
+        let queue = Arc::new(Queue {
+            max_event_bytes,
+            ..Queue::default()
+        });
+        let (cancel, cancelled) = oneshot::channel();
+        if let Some(body) = body {
+            let queue = queue.clone();
+            let span = self.take();
+            reqwest_client::runtime().spawn(
+                async move {
+                    async {
+                        let run = select(cancelled, Box::pin(read(body, queue.clone())));
+                        let (result, terminal) =
+                            match select(std::pin::pin!(lifetime.cancelled()), run).await {
+                                Either::Left(_) => ("cancelled", None),
+                                Either::Right((Either::Left((Ok(()), _)), _)) => ("closed", None),
+                                Either::Right((Either::Left((Err(_), _)), _)) => {
+                                    ("cancelled", None)
+                                }
+                                Either::Right((Either::Right((Ok(()), _)), _)) => ("ended", None),
+                                Either::Right((Either::Right((Err(error), _)), _)) => {
+                                    (error.result(), Some(error))
+                                }
+                            };
+                        tracing::debug!(result, "SSE stream ended");
+                        queue.finish(terminal);
+                    }
+                    .instrument(span)
+                    .await;
+                    drop(lifetime);
+                }
+                .with_current_subscriber(),
+            );
+        } else {
+            self.finish("ended");
+            queue.finish(None);
+        }
+        EventStream {
+            queue,
+            cancel: Mutex::new(Some(cancel)),
+        }
+    }
+
     fn span(&self) -> &Span {
         self.0.as_ref().unwrap()
     }
@@ -518,6 +649,25 @@ impl Drop for StreamSpan {
 }
 
 impl HttpClient {
+    /// Reads events from an existing response, without sending or retrying a request.
+    pub fn read_event_stream(
+        &self,
+        response: Response<AsyncBody>,
+        max_event_bytes: usize,
+    ) -> Result<EventStream, EventStreamError> {
+        let span = tracing::info_span!("sse-stream", caller = %self.caller());
+        let (mut group, lifetime) = StreamSpan::begin(self, span, max_event_bytes)?;
+        let (parts, body) = response.into_parts();
+        let body = EventStreamResponse {
+            status: parts.status,
+            headers: parts.headers,
+            body: Box::pin(SharedBody(body)),
+        }
+        .into_body()
+        .map_err(|error| group.refuse(error))?;
+        Ok(group.start(lifetime, body, max_event_bytes, EventReader::read_response))
+    }
+
     pub async fn open_event_stream(
         &self,
         options: EventStreamOptions,
@@ -548,36 +698,18 @@ impl HttpClient {
         connector: Arc<C>,
     ) -> Result<EventStream, EventStreamError> {
         let url = parse_stream_url(&options.url, &["http", "https"]);
-        let lifetime = self.stream_lifetime();
         let span = tracing::info_span!(
             "sse-stream",
             caller = %self.caller(),
             host = url.as_ref().ok().and_then(Url::host_str).unwrap_or(""),
         );
-        let group = StreamSpan(Some(span));
-        let lifetime = lifetime.map_err(|()| EventStreamError::Cancelled)?;
-        let scoped = lifetime.is_scoped();
-        let unavailable = self.stream_context().is_none();
-        run_open(scoped, async move {
-            let mut group = group;
-            if unavailable {
-                group
-                    .span()
-                    .in_scope(|| EventStreamError::Unavailable.report());
-                group.finish("refused");
-                return Err(EventStreamError::Unavailable);
-            }
-            let validated = group
+        let max_event_bytes = options.max_event_bytes;
+        let (mut group, lifetime) = StreamSpan::begin(self, span, max_event_bytes)?;
+        run_open(lifetime.is_scoped(), async move {
+            let mut subscription = group
                 .span()
-                .in_scope(|| Subscription::new(options, connector, url));
-            let mut subscription = match validated {
-                Ok(subscription) => subscription,
-                Err(error) => {
-                    group.span().in_scope(|| error.report_refusal());
-                    group.finish("refused");
-                    return Err(error);
-                }
-            };
+                .in_scope(|| Subscription::new(options, connector, url))
+                .map_err(|error| group.refuse(error))?;
             let opened = {
                 let open = async {
                     let mut open = std::pin::pin!(subscription.open());
@@ -601,48 +733,11 @@ impl HttpClient {
                 }
             };
 
-            let queue = Arc::new(Queue::default());
-            let (cancel, cancelled) = oneshot::channel();
-            if let Some(body) = body {
-                let queue = queue.clone();
-                let span = group.take();
-                reqwest_client::runtime().spawn(
-                    async move {
-                        async {
-                            let run = select(cancelled, Box::pin(subscription.run(body, &queue)));
-                            let (result, terminal) =
-                                match select(std::pin::pin!(lifetime.cancelled()), run).await {
-                                    Either::Left(_) => ("cancelled", None),
-                                    Either::Right((Either::Left((Ok(()), _)), _)) => {
-                                        ("closed", None)
-                                    }
-                                    Either::Right((Either::Left((Err(_), _)), _)) => {
-                                        ("cancelled", None)
-                                    }
-                                    Either::Right((Either::Right((Ok(()), _)), _)) => {
-                                        ("ended", None)
-                                    }
-                                    Either::Right((Either::Right((Err(error), _)), _)) => {
-                                        (error.result(), Some(error))
-                                    }
-                                };
-                            tracing::debug!(result, "SSE stream ended");
-                            queue.finish(terminal);
-                        }
-                        .instrument(span)
-                        .await;
-                        drop(lifetime);
-                    }
-                    .with_current_subscriber(),
-                );
-            } else {
-                group.finish("ended");
-                queue.finish(None);
-            }
-            Ok(EventStream {
-                queue,
-                cancel: Mutex::new(Some(cancel)),
-            })
+            Ok(
+                group.start(lifetime, body, max_event_bytes, move |body, queue| {
+                    subscription.run(body, queue)
+                }),
+            )
         })
         .await
     }
@@ -658,7 +753,7 @@ struct Subscription<C: ?Sized> {
     url: Url,
     headers: HeaderMap,
     caller_header_bytes: usize,
-    checkpoint: Option<String>,
+    reader: EventReader,
     reconnect: bool,
     tour_retries: Option<TourRetries>,
     idle_timeout: Option<Duration>,
@@ -666,6 +761,11 @@ struct Subscription<C: ?Sized> {
     clock: Arc<dyn WebSocketClock>,
     jitter: Arc<dyn EventStreamJitter>,
     attempt: u32,
+}
+
+#[derive(Default)]
+struct EventReader {
+    checkpoint: Option<String>,
     consecutive_failures: u32,
     retry: Duration,
 }
@@ -697,7 +797,11 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             url,
             headers,
             caller_header_bytes,
-            checkpoint: options.last_event_id,
+            reader: EventReader {
+                checkpoint: options.last_event_id,
+                retry: INITIAL_RETRY,
+                consecutive_failures: 0,
+            },
             reconnect: options.reconnect,
             tour_retries: options.tour_retries,
             idle_timeout: options.idle_timeout,
@@ -705,8 +809,6 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             clock: options.clock,
             jitter: options.jitter,
             attempt: 0,
-            consecutive_failures: 0,
-            retry: INITIAL_RETRY,
         })
     }
 
@@ -734,7 +836,7 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
 
     async fn connect(&self) -> Result<Option<Body>, EventStreamFailure> {
         let mut headers = self.headers.clone();
-        if let Some(id) = &self.checkpoint {
+        if let Some(id) = &self.reader.checkpoint {
             headers.insert(LAST_EVENT_ID, resume_header(id, self.caller_header_bytes)?);
         }
         let request = EventStreamRequest {
@@ -742,36 +844,20 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             headers,
             attempt: self.attempt,
         };
-        let response = self
-            .timed(Some(self.open_timeout), self.connector.connect(request))
-            .await?;
-        match response.status {
-            StatusCode::NO_CONTENT => Ok(None),
-            StatusCode::OK => {
-                let content_type = single_header(&response.headers, header::CONTENT_TYPE)
-                    .map_err(|_| EventStreamError::InvalidContentType)?;
-                if content_type.is_none_or(|value| {
-                    !value
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .eq_ignore_ascii_case("text/event-stream")
-                }) {
-                    return Err(EventStreamError::InvalidContentType.into());
-                }
-                Ok(Some(response.body))
-            }
-            status if status.is_redirection() => {
-                Err(EventStreamError::RedirectRefused(status.as_u16()).into())
-            }
-            status => Err(EventStreamError::BadStatus(status.as_u16()).into()),
-        }
+        let response = timed(
+            Some((self.clock.as_ref(), self.open_timeout)),
+            self.connector.connect(request),
+        )
+        .await?;
+        response.into_body().map_err(Into::into)
     }
 
-    async fn run(mut self, mut body: Body, queue: &Queue) -> Result<(), EventStreamError> {
+    async fn run(mut self, mut body: Body, queue: Arc<Queue>) -> Result<(), EventStreamError> {
         loop {
-            let result = self.read(body, queue).await;
+            let idle = self
+                .idle_timeout
+                .map(|timeout| (self.clock.as_ref(), timeout));
+            let result = self.reader.read(body, &queue, idle).await;
             if let Err(error) = result {
                 error.report();
             }
@@ -788,39 +874,6 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
         }
     }
 
-    async fn read(&mut self, mut body: Body, queue: &Queue) -> Result<(), EventStreamError> {
-        let mut parser = Parser::new(self.checkpoint.clone());
-        let mut buffer = [0; 8 * 1024];
-        loop {
-            // Idle time measures a body read. A full queue pauses body reads and their timer.
-            queue.wait_until(has_room).await;
-            let count = self
-                .timed(self.idle_timeout, async {
-                    body.read(&mut buffer)
-                        .await
-                        .map_err(|error| match error.kind() {
-                            io::ErrorKind::TimedOut => EventStreamError::Timeout,
-                            _ => EventStreamError::Transport,
-                        })
-                })
-                .await?;
-            if count == 0 {
-                return Ok(());
-            }
-            let mut input = &buffer[..count];
-            while !input.is_empty() {
-                queue.wait_until(has_room).await;
-                if let Some(event) =
-                    parser.next(&mut input, &mut self.checkpoint, &mut self.retry)?
-                {
-                    queue.push(event).await;
-                    self.consecutive_failures = 0;
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-    }
-
     fn can_retry(&self) -> bool {
         self.reconnect
             && self
@@ -830,10 +883,10 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
     }
 
     async fn wait_to_retry(&mut self) {
-        let base = self.retry.clamp(MIN_RETRY, MAX_RETRY);
-        let delay = (base * (1 << self.consecutive_failures.min(8))).min(MAX_RETRY);
+        let base = self.reader.retry.clamp(MIN_RETRY, MAX_RETRY);
+        let delay = (base * (1 << self.reader.consecutive_failures.min(8))).min(MAX_RETRY);
         let delay = self.jitter.jitter(delay).max(MIN_RETRY);
-        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.reader.consecutive_failures = self.reader.consecutive_failures.saturating_add(1);
         tracing::debug!(
             delay_ms = delay.as_millis() as u64,
             "SSE reconnect scheduled"
@@ -844,25 +897,74 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
         }
         self.clock.sleep(delay).await;
     }
+}
 
-    async fn timed<T, E: From<EventStreamError>>(
-        &self,
-        timeout: Option<Duration>,
-        work: impl Future<Output = Result<T, E>>,
-    ) -> Result<T, E> {
-        if let Some(timeout) = timeout {
-            match select(self.clock.sleep(timeout), std::pin::pin!(work)).await {
-                Either::Left(_) => Err(EventStreamError::Timeout.into()),
-                Either::Right((result, _)) => result,
+impl EventReader {
+    async fn read_response(body: Body, queue: Arc<Queue>) -> Result<(), EventStreamError> {
+        Self::default()
+            .read(body, &queue, None)
+            .await
+            .inspect_err(|error| {
+                // LoggedBody already reports read failures in http-request.
+                if !matches!(
+                    error,
+                    EventStreamError::Timeout | EventStreamError::Transport
+                ) {
+                    error.report();
+                }
+            })
+    }
+
+    async fn read(
+        &mut self,
+        mut body: Body,
+        queue: &Queue,
+        idle: Option<(&dyn WebSocketClock, Duration)>,
+    ) -> Result<(), EventStreamError> {
+        let mut parser = Parser::new(self.checkpoint.clone(), queue.max_event_bytes);
+        let mut buffer = [0; 8 * 1024];
+        loop {
+            // Idle time measures a body read. A full queue pauses body reads and their timer.
+            queue.wait_for_room().await;
+            let count = timed(idle, async {
+                body.read(&mut buffer)
+                    .await
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::TimedOut => EventStreamError::Timeout,
+                        _ => EventStreamError::Transport,
+                    })
+            })
+            .await?;
+            if count == 0 {
+                return Ok(());
             }
-        } else {
-            work.await
+            let mut input = &buffer[..count];
+            while !input.is_empty() {
+                queue.wait_for_room().await;
+                if let Some(event) =
+                    parser.next(&mut input, &mut self.checkpoint, &mut self.retry)?
+                {
+                    queue.push(event).await;
+                    self.consecutive_failures = 0;
+                }
+            }
+            tokio::task::yield_now().await;
         }
     }
 }
 
-fn has_room(state: &Queued) -> bool {
-    state.events.len() < MAX_QUEUE_EVENTS && state.bytes < MAX_QUEUE_BYTES
+async fn timed<T, E: From<EventStreamError>>(
+    timeout: Option<(&dyn WebSocketClock, Duration)>,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    if let Some((clock, timeout)) = timeout {
+        match select(clock.sleep(timeout), std::pin::pin!(work)).await {
+            Either::Left(_) => Err(EventStreamError::Timeout.into()),
+            Either::Right((result, _)) => result,
+        }
+    } else {
+        work.await
+    }
 }
 
 fn resume_header(id: &str, caller_header_bytes: usize) -> Result<HeaderValue, EventStreamError> {

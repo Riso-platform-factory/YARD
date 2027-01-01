@@ -400,7 +400,7 @@ pub const EXPECTED: &[Expected] = &[
         "system",
         false,
         "WEBSOCKET_TOUR",
-        ["echo", "events", "limits", "disconnect"]
+        ["echo", "events", "post", "limits", "disconnect"]
     ),
     entry!(
         "window_bars_tour",

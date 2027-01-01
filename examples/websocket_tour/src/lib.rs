@@ -6,7 +6,7 @@ use gpui::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, Task, Window, div,
 };
-use std::{io, net::SocketAddr};
+use std::{io, net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream},
@@ -20,8 +20,9 @@ use tracing::Instrument as _;
 use yard_shell::{
     Extension,
     yard_http::{
-        EventStreamOptions, LoopbackCapability, WebSocketConnection, WebSocketMessage,
-        WebSocketOptions,
+        EventStreamOptions, HttpClient, LoopbackCapability, NetworkSettings, WebSocketConnection,
+        WebSocketMessage, WebSocketOptions,
+        http_client::{AsyncBody, HttpClient as _, HttpRequestExt as _, RedirectPolicy, Request},
     },
 };
 use yard_ui::{
@@ -30,6 +31,8 @@ use yard_ui::{
 };
 
 const VARIABLE: &str = "WEBSOCKET_TOUR";
+const QUESTION: &str = "How do events arrive?";
+const DEFAULT_EVENT_BYTES: usize = 256 * 1024;
 
 pub fn init(cx: &mut App, extension: &Extension) {
     let owner = extension.clone();
@@ -39,7 +42,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
         "websocket_tour",
         "WebSocket",
         "WEBSOCKET_TOUR",
-        &["echo", "events", "limits", "disconnect"],
+        &["echo", "events", "post", "limits", "disconnect"],
         move |_selected_case, _window, cx| {
             let extension = &owner;
 
@@ -48,6 +51,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
             let case = match value.to_str() {
                 Some("echo") => Case::Echo,
                 Some("events") => Case::Events,
+                Some("post") => Case::Post,
                 Some("limits") => Case::Limits,
                 Some("disconnect") => Case::Disconnect,
                 _ => {
@@ -80,6 +84,7 @@ pub fn init(cx: &mut App, extension: &Extension) {
 enum Case {
     Echo,
     Events,
+    Post,
     Limits,
     Disconnect,
 }
@@ -91,6 +96,7 @@ enum Action {
     SendBinary,
     Close,
     Subscribe,
+    Ask,
     OversizedFrame,
     OversizedLine,
     ConnectBoth,
@@ -106,6 +112,7 @@ impl Action {
             Self::SendBinary => ("websocket-tour-send-binary", "Send binary"),
             Self::Close => ("websocket-tour-close", "Close"),
             Self::Subscribe => ("websocket-tour-subscribe", "Subscribe"),
+            Self::Ask => ("websocket-tour-ask", "Ask"),
             Self::OversizedFrame => ("websocket-tour-oversized-frame", "Send an oversized frame"),
             Self::OversizedLine => ("websocket-tour-oversized-line", "Send an oversized line"),
             Self::ConnectBoth => ("websocket-tour-connect-both", "Connect both"),
@@ -166,6 +173,8 @@ impl Tour {
         }
         if self.events_task.is_none() {
             self.events_path = None;
+        } else if self.case == Case::Post {
+            self.status = "Cancelled".into();
         }
         self.events_task = None;
         self.websocket_task = None;
@@ -210,6 +219,7 @@ impl Tour {
                 self.details.clear();
                 self.subscribe("/events", window, cx);
             }
+            Action::Ask => self.ask(window, cx),
             Action::OversizedLine => self.subscribe("/line", window, cx),
             Action::ConnectBoth => {
                 self.connect_websocket("/echo", window, cx);
@@ -391,6 +401,49 @@ impl Tour {
         }));
     }
 
+    fn ask(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(server) = &self.server else { return };
+        let addr = server.capability().addr();
+        let http = self.owner.http_client_for_window(window, cx);
+        self.status = "Asking…".into();
+        self.events_task = Some(cx.spawn(async move |view, cx| {
+            let result: gpui::Result<String> = async {
+                // An ordinary POST has no stream capability. Keep it on the bound loopback endpoint.
+                let local = HttpClient::new(
+                    "WebSocketTour/1",
+                    &NetworkSettings {
+                        no_proxy: Some(addr.ip().to_string()),
+                        ..Default::default()
+                    },
+                )?
+                .for_caller("websocket_tour");
+                let request = Request::post(format!("http://{addr}/post"))
+                    .follow_redirects(RedirectPolicy::NoFollow)
+                    .header("content-type", "text/plain")
+                    .body(AsyncBody::from(QUESTION))?;
+                let response = local.send(request).await?;
+                let mut stream = http.read_event_stream(response, DEFAULT_EVENT_BYTES)?;
+                let mut answer = String::new();
+                while let Some(event) = stream.next().await {
+                    answer.push_str(&event?.data);
+                    view.update(cx, |tour, cx| {
+                        tour.status.clone_from(&answer);
+                        cx.notify();
+                    })?;
+                }
+                Ok(format!("{answer} Stream ended."))
+            }
+            .await;
+            // Closing the card can release the view before the request finishes.
+            view.update(cx, |tour, cx| {
+                tour.events_task.take();
+                tour.status = result.unwrap_or_else(|error| error.to_string());
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn update_connected(&mut self) {
         if self.case != Case::Disconnect || self.events_open && self.websocket.is_some() {
             self.status = "Connected".into();
@@ -418,7 +471,9 @@ impl Tour {
             Action::SendText | Action::SendBinary | Action::Close if self.action_task.is_some() => {
                 Some("Wait for the current WebSocket action")
             }
-            Action::Subscribe | Action::OversizedLine if self.events_task.is_some() => {
+            Action::Subscribe | Action::Ask | Action::OversizedLine
+                if self.events_task.is_some() =>
+            {
                 Some("An event stream is already in use")
             }
             Action::ConnectBoth if self.websocket_task.is_some() || self.events_task.is_some() => {
@@ -441,6 +496,7 @@ impl Render for Tour {
         let (heading, actions): (&str, &[_]) = match self.case {
             Case::Echo => ("Echo", &[Connect, SendText, SendBinary, Close]),
             Case::Events => ("Server-sent events", &[Subscribe]),
+            Case::Post => ("Events from a POST", &[Ask]),
             Case::Limits => ("Stream limits", &[OversizedFrame, OversizedLine]),
             Case::Disconnect => (
                 "Disconnect and retry",
@@ -605,9 +661,25 @@ async fn serve(mut peer: TcpStream) -> io::Result<()> {
                 b": A comment\nretry: 250\nid: tour-first\ndata: First event, line one\ndata: First event, line two\n\nid: tour-second\ndata: Second event\n\n",
             ).await?;
         }
+        Some("/post") if request.starts_with("POST ") => {
+            let mut body = [0; QUESTION.len()];
+            reader.read_exact(&mut body).await?;
+            if body != QUESTION.as_bytes() {
+                return Ok(());
+            }
+            sse_headers(&mut peer).await?;
+            for (index, part) in ["Events arrive", " one at", " a time."].iter().enumerate() {
+                if index > 0 {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                peer.write_all(format!("data: {part}\n\n").as_bytes())
+                    .await?;
+            }
+        }
         Some("/line") => {
             sse_headers(&mut peer).await?;
-            peer.write_all(&vec![b'a'; 64 * 1024 + 1]).await?;
+            peer.write_all(&vec![b'a'; DEFAULT_EVENT_BYTES + 16 + 1])
+                .await?;
         }
         Some("/disconnect") => {
             sse_headers(&mut peer).await?;

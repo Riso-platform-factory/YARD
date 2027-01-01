@@ -1,8 +1,6 @@
 use super::{EventStreamError, EventStreamEvent};
 use std::{mem, time::Duration};
 
-const MAX_LINE_BYTES: usize = 64 * 1024;
-const MAX_EVENT_BYTES: usize = 256 * 1024;
 pub(super) const MAX_ID_BYTES: usize = 4 * 1024;
 
 const DEFAULT_EVENT_NAME: &str = "message";
@@ -33,6 +31,7 @@ impl BufferedEvent {
 
 #[derive(Default)]
 pub(super) struct Parser {
+    max_event_bytes: usize,
     line: Vec<u8>,
     data: Option<String>,
     name: String,
@@ -42,9 +41,10 @@ pub(super) struct Parser {
 }
 
 impl Parser {
-    pub(super) fn new(id: Option<String>) -> Self {
+    pub(super) fn new(id: Option<String>, max_event_bytes: usize) -> Self {
         Self {
             id,
+            max_event_bytes,
             ..Self::default()
         }
     }
@@ -62,7 +62,7 @@ impl Parser {
                 continue;
             }
             if !matches!(byte, b'\r' | b'\n') {
-                if self.line.len() == MAX_LINE_BYTES {
+                if self.line.len() == self.max_event_bytes + 16 {
                     return Err(EventStreamError::LineTooLong);
                 }
                 self.line.push(byte);
@@ -107,7 +107,7 @@ impl Parser {
         match field {
             "data" => {
                 let separator_bytes = usize::from(self.data.is_some());
-                Self::check_event_size(
+                self.check_event_size(
                     data_bytes + separator_bytes + value.len(),
                     self.name.len(),
                     id_bytes,
@@ -125,14 +125,14 @@ impl Parser {
                 } else {
                     value
                 };
-                Self::check_event_size(data_bytes, name.len(), id_bytes)?;
+                self.check_event_size(data_bytes, name.len(), id_bytes)?;
                 self.name = name.into();
             }
             "id" if !value.contains('\0') => {
                 if value.len() > MAX_ID_BYTES {
                     return Err(EventStreamError::IdTooLong);
                 }
-                Self::check_event_size(data_bytes, self.name.len(), value.len())?;
+                self.check_event_size(data_bytes, self.name.len(), value.len())?;
                 self.id = (!value.is_empty()).then(|| value.to_owned());
             }
             "retry" if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
@@ -148,8 +148,13 @@ impl Parser {
         Ok(())
     }
 
-    fn check_event_size(data: usize, name: usize, id: usize) -> Result<(), EventStreamError> {
-        if data + name + id > MAX_EVENT_BYTES {
+    fn check_event_size(
+        &self,
+        data: usize,
+        name: usize,
+        id: usize,
+    ) -> Result<(), EventStreamError> {
+        if data + name + id > self.max_event_bytes {
             return Err(EventStreamError::EventTooLarge);
         }
         Ok(())

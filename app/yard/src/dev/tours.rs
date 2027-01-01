@@ -725,7 +725,7 @@ static TOURS: &[Tour] = &[
         group: "system",
         variable: "WEBSOCKET_TOUR",
         kind: TourKind::Page,
-        cases: &["echo", "events", "limits", "disconnect"],
+        cases: &["echo", "events", "post", "limits", "disconnect"],
         init: init_websocket_tour,
     },
     Tour {

@@ -1,4 +1,4 @@
-use super::{MAX_MESSAGE_BYTES, WebSocketError, frame_error};
+use super::{WebSocketError, frame_error};
 use std::{
     io::{self, Cursor},
     pin::Pin,
@@ -62,6 +62,7 @@ struct IncomingFrame {
 // reading ahead of queue admission, and lets us inspect close codes before normalization.
 pub(super) struct SocketActivity<S> {
     stream: S,
+    max_message_bytes: usize,
     input_header: Header,
     incoming: Option<IncomingFrame>,
     fragmented_bytes: Option<usize>,
@@ -75,9 +76,10 @@ pub(super) struct SocketActivity<S> {
 }
 
 impl<S> SocketActivity<S> {
-    pub(super) fn new(stream: S) -> Self {
+    pub(super) fn new(stream: S, max_message_bytes: usize) -> Self {
         Self {
             stream,
+            max_message_bytes,
             input_header: Header::default(),
             incoming: None,
             fragmented_bytes: None,
@@ -186,7 +188,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for SocketActivity<S> {
                 _ => 0,
             };
             // Reject before passing the header to Tungstenite, which reserves the body.
-            if length > (MAX_MESSAGE_BYTES - assembled) as u64 {
+            if length > (this.max_message_bytes - assembled) as u64 {
                 return Poll::Ready(Err(protocol_io_error(WebSocketError::MessageTooLarge)));
             }
             this.incoming = Some(IncomingFrame {

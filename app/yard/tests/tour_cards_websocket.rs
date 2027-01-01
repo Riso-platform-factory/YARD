@@ -3,7 +3,7 @@
 //! Integration and template tests for `examples/websocket_tour` (`websocket` #69 part D):
 //! - unset `WEBSOCKET_TOUR` does nothing and logs no warning;
 //! - unknown `WEBSOCKET_TOUR` logs a `WARN` and draws nothing;
-//! - each case (`echo`, `events`, `limits`, `disconnect`) draws one card titled `"WebSocket"` on
+//! - each case (`echo`, `events`, `post`, `limits`, `disconnect`) draws one card titled `"WebSocket"` on
 //!   the tour card template with the controls from the tour README;
 //! - pressing the controls exercises the tour's own loopback server without reaching any other
 //!   address and without using a configured proxy;
@@ -19,6 +19,7 @@
 //!   - `echo`: `websocket-tour-connect` ("Connect"), `websocket-tour-send-text` ("Send text"),
 //!     `websocket-tour-send-binary` ("Send binary"), `websocket-tour-close` ("Close").
 //!   - `events`: `websocket-tour-subscribe` ("Subscribe").
+//!   - `post`: `websocket-tour-ask` ("Ask").
 //!   - `limits`: `websocket-tour-oversized-frame` ("Send an oversized frame"),
 //!     `websocket-tour-oversized-line` ("Send an oversized line").
 //!   - `disconnect`: `websocket-tour-connect-both` ("Connect both"),
@@ -66,18 +67,20 @@ const SEND_TEXT: (&str, &str) = ("websocket-tour-send-text", "Send text");
 const SEND_BINARY: (&str, &str) = ("websocket-tour-send-binary", "Send binary");
 const CLOSE: (&str, &str) = ("websocket-tour-close", "Close");
 const SUBSCRIBE: (&str, &str) = ("websocket-tour-subscribe", "Subscribe");
+const ASK: (&str, &str) = ("websocket-tour-ask", "Ask");
 const OVERSIZED_FRAME: (&str, &str) = ("websocket-tour-oversized-frame", "Send an oversized frame");
 const OVERSIZED_LINE: (&str, &str) = ("websocket-tour-oversized-line", "Send an oversized line");
 const CONNECT_BOTH: (&str, &str) = ("websocket-tour-connect-both", "Connect both");
 const STOP_SERVER: (&str, &str) = ("websocket-tour-stop-server", "Stop the server");
 const CLOSE_CARD: (&str, &str) = ("websocket-tour-close-card", "Close the card");
 
-const ALL_CONTROLS: [(&str, &str); 10] = [
+const ALL_CONTROLS: [(&str, &str); 11] = [
     CONNECT,
     SEND_TEXT,
     SEND_BINARY,
     CLOSE,
     SUBSCRIBE,
+    ASK,
     OVERSIZED_FRAME,
     OVERSIZED_LINE,
     CONNECT_BOTH,
@@ -649,15 +652,23 @@ fn assert_loopback_only_and_no_errors(proxy: &PoisonProxy) {
     let snap = snapshot_capture();
     let (spans, events, diags, all_lines) = (snap.spans, snap.events, snap.diags, snap.all_lines);
     for span in &spans {
-        if matches!(
-            span.name,
-            "websocket-connection" | "sse-stream" | "http-request"
-        ) {
+        if matches!(span.name, "websocket-connection" | "http-request") {
             let host = span
                 .fields
                 .get("host")
                 .map(String::as_str)
                 .unwrap_or_default();
+            assert!(
+                is_loopback_host(host),
+                "tour reached non-loopback host {host:?} in span {span:?}"
+            );
+            assert!(
+                !host.contains('/') && !host.contains('?'),
+                "host field must not carry a URL path or query: {span:?}"
+            );
+        } else if span.name == "sse-stream"
+            && let Some(host) = span.fields.get("host").filter(|h| !h.is_empty())
+        {
             assert!(
                 is_loopback_host(host),
                 "tour reached non-loopback host {host:?} in span {span:?}"
@@ -819,6 +830,7 @@ fn each_case_draws_one_template_card_with_its_controls() {
             &[CONNECT.0, SEND_TEXT.0, SEND_BINARY.0, CLOSE.0][..],
         ),
         ("events", &[SUBSCRIBE][..], &[SUBSCRIBE.0][..]),
+        ("post", &[ASK][..], &[ASK.0][..]),
         (
             "limits",
             &[OVERSIZED_FRAME, OVERSIZED_LINE][..],
@@ -1130,6 +1142,149 @@ fn events_case_receives_two_events_resumes_and_ends_on_204() {
     assert_loopback_only_and_no_errors(&proxy);
     assert_no_url_path_in_http_logs();
     // Exclude a pure status line like "Ended" from the payload leak sweep.
+    let payload_lines: Vec<String> = new_lines
+        .into_iter()
+        .filter(|line| !line.eq_ignore_ascii_case("ended"))
+        .collect();
+    assert_no_card_payload_in_logs(&payload_lines);
+    tour.shutdown();
+}
+
+#[test]
+fn post_case_streams_three_events_from_post_and_ends() {
+    let _lock = lock_tests();
+    reset_capture();
+    let proxy = PoisonProxy::start();
+    let mut tour = LiveTour::open_with_proxy("post", &proxy.url());
+    let baseline_lines = tour.shaped_lines();
+    assert!(
+        baseline_lines
+            .iter()
+            .any(|line| line == "Events from a POST"),
+        "post case must show section heading \"Events from a POST\": {baseline_lines:?}"
+    );
+    assert!(
+        !button_disabled_in_render(&mut tour, ASK.0),
+        "Ask button must start enabled"
+    );
+
+    // Click Ask and immediately check disabled state while the POST stream is running.
+    click(&mut tour.visual(), ASK.0);
+    tour.redraw();
+    assert!(
+        button_disabled_in_render(&mut tour, ASK.0),
+        "Ask button must be disabled while the POST stream runs"
+    );
+
+    tour.wait_until(Duration::from_secs(15), "POST stream ended", |tour| {
+        let snap = snapshot_capture();
+        let sse_closed = snap
+            .spans
+            .iter()
+            .any(|span| span.name == "sse-stream" && snap.closed.contains(&span.id));
+        let lines = tour.shaped_lines();
+        sse_closed
+            && lines
+                .iter()
+                .any(|line| line.to_ascii_lowercase().contains("ended"))
+    });
+
+    assert!(
+        !button_disabled_in_render(&mut tour, ASK.0),
+        "Ask button must be enabled again after the POST stream ends"
+    );
+
+    let final_lines = tour.shaped_lines();
+    let new_lines: Vec<String> = final_lines
+        .iter()
+        .filter(|line| !baseline_lines.contains(line))
+        .cloned()
+        .collect();
+    assert!(
+        new_lines
+            .iter()
+            .any(|line| line.to_ascii_lowercase().contains("ended")),
+        "status line must report that the POST stream ended: {new_lines:?}"
+    );
+    assert!(
+        new_lines
+            .iter()
+            .any(|line| !line.eq_ignore_ascii_case("ended") && line.trim().len() >= 4),
+        "status line must show the whole answer after the last event: {new_lines:?}"
+    );
+
+    let snap = snapshot_capture();
+    let (spans, closed, events) = (snap.spans, snap.closed, snap.events);
+    let sse_spans: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "sse-stream")
+        .collect();
+    assert_eq!(
+        sse_spans.len(),
+        1,
+        "expected one sse-stream span: {sse_spans:#?}"
+    );
+    let sse_span = sse_spans[0];
+    assert!(closed.contains(&sse_span.id));
+    assert!(
+        sse_span.fields.get("host").is_none_or(String::is_empty),
+        "POST response sse-stream must carry no host value: {sse_span:?}"
+    );
+    assert!(
+        spans
+            .iter()
+            .all(|span| span.name != "sse-connect" || span.parent_id != Some(sse_span.id)),
+        "POST response sse-stream must have no sse-connect child: {spans:#?}"
+    );
+
+    let post_requests: Vec<_> = spans
+        .iter()
+        .filter(|span| {
+            span.name == "http-request"
+                && span.fields.get("method").map(String::as_str) == Some("POST")
+        })
+        .collect();
+    assert_eq!(
+        post_requests.len(),
+        1,
+        "expected one POST http-request span: {spans:#?}"
+    );
+
+    let terminal = events.iter().find(|e| {
+        e.span_id == Some(sse_span.id)
+            && e.level == tracing::Level::DEBUG
+            && e.fields.get("result").map(String::as_str) == Some("ended")
+    });
+    assert!(
+        terminal.is_some(),
+        "expected DEBUG result=ended in sse-stream: {events:#?}"
+    );
+
+    let recv_events: Vec<_> = events
+        .iter()
+        .filter(|e| e.span_id == Some(sse_span.id) && e.level == tracing::Level::TRACE)
+        .collect();
+    assert_eq!(
+        recv_events.len(),
+        3,
+        "expected three TRACE event lines in sse-stream: {recv_events:#?}"
+    );
+    for event in &recv_events {
+        assert!(event.message.is_empty());
+        assert_eq!(
+            event.fields.get("direction").map(String::as_str),
+            Some("recv")
+        );
+        assert_eq!(event.fields.get("kind").map(String::as_str), Some("event"));
+        assert_eq!(
+            event.fields.len(),
+            2,
+            "SSE trace must carry direction and kind only: {event:?}"
+        );
+    }
+
+    assert_loopback_only_and_no_errors(&proxy);
+    assert_no_url_path_in_http_logs();
     let payload_lines: Vec<String> = new_lines
         .into_iter()
         .filter(|line| !line.eq_ignore_ascii_case("ended"))

@@ -81,14 +81,14 @@
   },
   "yard_http/streams": {
     "files": {
-      "crates/yard_http/src/streams.rs": "b2bc22b2c050a2c1",
+      "crates/yard_http/src/streams.rs": "387591f8149d71d0",
       "crates/yard_http/src/streams/lifetime.rs": "9c0b3d3e924c25c1",
-      "crates/yard_http/src/streams/sse.rs": "8527539bd704adf3",
-      "crates/yard_http/src/streams/sse/parser.rs": "6602f28e4339c4c5",
-      "crates/yard_http/src/streams/websocket.rs": "07362ac5bb9a6cd2",
-      "crates/yard_http/src/streams/websocket/wire.rs": "b0a1bbb21fc8827b"
+      "crates/yard_http/src/streams/sse.rs": "daeefca143c4b95f",
+      "crates/yard_http/src/streams/sse/parser.rs": "6738f0755ca313b5",
+      "crates/yard_http/src/streams/websocket.rs": "71fedc3846110c66",
+      "crates/yard_http/src/streams/websocket/wire.rs": "354f4f555992bb63"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_i18n/catalog": {
     "files": {

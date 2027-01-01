@@ -7,9 +7,10 @@
 //!   id-only checkpoint), `retry` (ASCII digits only), unknown fields, no-colon fields,
 //!   and single-space stripping;
 //! - unfinished event at EOF dropped (and uncommitted `id` not persisted);
-//! - limits: 64 KiB per line (including comments and non-delimited lines), 256 KiB per event,
-//!   4 KiB per id;
-//! - stalled reader backpressure: at most 16 queued events or 1 MiB buffered.
+//! - limits: default 256 KiB per event, line limit = event limit + 16 bytes (including
+//!   comments and non-delimited lines), 4 KiB per id; raised per-stream `max_event_bytes`
+//!   (up to 16 MiB) on both GET and `read_event_stream`, with 1 MiB or one largest event queued;
+//! - stalled reader backpressure: at most 16 queued events or 1 MiB (or one largest event).
 //!
 //! Assumed `yard_http` part C parser-facing API and seams (exercised through the production
 //! SSE driver via `open_event_stream_with_connector_for_test`):
@@ -29,19 +30,24 @@ mod support;
 #[allow(dead_code)]
 mod ws_peer;
 
-use sse_support::{ChunkedBody, DeterministicJitter, ScriptedSseConnector, SseManualClock};
+use sse_support::{
+    ChunkedBody, DeterministicJitter, ScriptedSseConnector, SseManualClock, async_body_from_tokio,
+    scripted_body, sse_response,
+};
 use std::{sync::Arc, thread, time::Duration};
 use ws_peer::block_on_timeout;
 use yard_http::{
     EventStream, EventStreamError, EventStreamEvent, EventStreamOptions, HttpClient,
-    NetworkSettings,
+    NetworkSettings, http_client::StatusCode,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
 const SHORT_WAIT: Duration = Duration::from_millis(60);
-const LINE_LIMIT: usize = 64 * 1024;
 const EVENT_LIMIT: usize = 256 * 1024;
+const LINE_OVERHEAD: usize = 16;
+const DEFAULT_LINE_LIMIT: usize = EVENT_LIMIT + LINE_OVERHEAD;
 const ID_LIMIT: usize = 4 * 1024;
+const MAX_LIMIT: usize = 16 * 1024 * 1024;
 
 fn test_client() -> HttpClient {
     HttpClient::new("SseParserTest/1.0", &NetworkSettings::default())
@@ -637,42 +643,41 @@ fn unfinished_event_at_eof_is_dropped_and_does_not_commit_id() {
 }
 
 #[test]
-fn line_limit_64_kib_exact_allowed_and_over_refused() {
-    // 1. Exact 64 KiB data line (`data:` = 5 bytes + 65531 payload bytes = 65536 bytes) allowed.
-    let exact_payload = "a".repeat(LINE_LIMIT - 5);
+fn default_line_limit_tracks_event_limit_plus_16_bytes() {
+    // 1. A single `data:` line holding the full 256 KiB default event is delivered.
+    let exact_payload = "a".repeat(EVENT_LIMIT);
     let exact_data_line = format!("data:{exact_payload}\n\n").into_bytes();
-    assert_eq!(exact_data_line.len(), LINE_LIMIT + 2);
     let mut s_exact = open_chunks(vec![exact_data_line]);
     let events = collect_ok_events(&mut s_exact);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].data, exact_payload);
 
-    // 2. Exact 64 KiB comment line (`:` + 65535 bytes = 65536 bytes) allowed.
+    // 2. Exact default line limit (`:` + 256 KiB + 15 = 256 KiB + 16 bytes) comment is allowed.
     let exact_comment = format!(
-        ":{}\ndata: after-64k-comment\n\n",
-        "c".repeat(LINE_LIMIT - 1)
+        ":{}\ndata: after-default-comment\n\n",
+        "c".repeat(DEFAULT_LINE_LIMIT - 1)
     );
     let mut s_comment = open_chunks(vec![exact_comment.into_bytes()]);
     let events = collect_ok_events(&mut s_comment);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].data, "after-64k-comment");
+    assert_eq!(events[0].data, "after-default-comment");
 
-    // 3. 64 KiB + 1 byte data line refused with LineTooLong.
-    let over_data = format!("data:{}\n\n", "x".repeat(LINE_LIMIT - 5 + 1));
+    // 3. Single `data:` line 1 byte over the default event limit fails with EventTooLarge.
+    let over_data = format!("data:{}\n\n", "x".repeat(EVENT_LIMIT + 1));
     let mut s_over_data = open_chunks(vec![over_data.into_bytes()]);
     let (ev, err) = collect_until_error(&mut s_over_data);
     assert!(ev.is_empty());
-    assert_eq!(err, EventStreamError::LineTooLong);
+    assert_eq!(err, EventStreamError::EventTooLarge);
 
-    // 4. 64 KiB + 1 byte comment line refused with LineTooLong.
-    let over_comment = format!(":{}\ndata: never\n\n", "c".repeat(LINE_LIMIT));
+    // 4. Comment line 1 byte over the default line limit fails with LineTooLong.
+    let over_comment = format!(":{}\ndata: never\n\n", "c".repeat(DEFAULT_LINE_LIMIT));
     let mut s_over_comment = open_chunks(vec![over_comment.into_bytes()]);
     let (ev, err) = collect_until_error(&mut s_over_comment);
     assert!(ev.is_empty());
     assert_eq!(err, EventStreamError::LineTooLong);
 
-    // 5. Endless non-delimited line (> 64 KiB with NO newline and open body) fails immediately
-    //    without waiting for EOF or newline.
+    // 5. Endless non-delimited line (> 256 KiB + 16 bytes with NO newline and open body) fails
+    //    immediately without waiting for EOF or newline.
     let client = test_client();
     let connector = Arc::new(ScriptedSseConnector::new());
     let sender = connector.push_ok_scripted();
@@ -686,7 +691,7 @@ fn line_limit_64_kib_exact_allowed_and_over_refused() {
     .unwrap()
     .expect("open must succeed");
 
-    let endless = vec![b'z'; LINE_LIMIT + 1];
+    let endless = vec![b'z'; DEFAULT_LINE_LIMIT + 1];
     sender.push(&endless);
     let (ev, err) = collect_until_error(&mut stream);
     assert!(ev.is_empty());
@@ -1123,4 +1128,184 @@ fn limits_count_stored_bytes_for_custom_name_and_id_and_not_default_name() {
         EventStreamError::EventTooLarge,
         "custom name + id + data exceeding 256 KiB must fail with EventTooLarge"
     );
+}
+
+#[test]
+fn raised_event_limits_work_on_get_and_response_and_stay_independent() {
+    let client = test_client();
+    let raised = 1280 * 1024; // 1.25 MiB (> 1 MiB default queue byte budget)
+    let small = 1024;
+
+    let open_get = |limit: usize, bytes: Vec<u8>| {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        connector.push_ok_body(ChunkedBody::from_bytes(bytes));
+        block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/raised").max_event_bytes(limit),
+                connector,
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect("GET stream with valid limit must open")
+    };
+
+    let open_response = |limit: usize, bytes: Vec<u8>| {
+        let response = sse_response(
+            StatusCode::OK,
+            &[("content-type", "text/event-stream")],
+            async_body_from_tokio(ChunkedBody::from_bytes(bytes)),
+        );
+        client
+            .read_event_stream(response, limit)
+            .expect("response stream with valid limit must open")
+    };
+
+    for label in ["get", "response"] {
+        let open = |limit: usize, bytes: Vec<u8>| match label {
+            "get" => open_get(limit, bytes),
+            _ => open_response(limit, bytes),
+        };
+
+        // Single `data:` line filling the raised limit exactly (> 1 MiB) is delivered.
+        let exact_payload = "r".repeat(raised);
+        let mut s_exact = open(raised, format!("data:{exact_payload}\n\n").into_bytes());
+        let events = collect_ok_events(&mut s_exact);
+        assert_eq!(events.len(), 1, "{label}");
+        assert_eq!(events[0].data.len(), raised, "{label}");
+
+        // Single `data:` line 1 byte over the raised limit fails with EventTooLarge.
+        let over_payload = "r".repeat(raised + 1);
+        let mut s_over = open(raised, format!("data:{over_payload}\n\n").into_bytes());
+        let (ev, err) = collect_until_error(&mut s_over);
+        assert!(ev.is_empty(), "{label}");
+        assert_eq!(err, EventStreamError::EventTooLarge, "{label}");
+
+        // Comment line filling `raised + 16` bytes is allowed; 1 byte over is LineTooLong.
+        let ok_comment = format!(":{}\ndata: ok\n\n", "c".repeat(raised + LINE_OVERHEAD - 1));
+        let mut s_comment_ok = open(raised, ok_comment.into_bytes());
+        let events = collect_ok_events(&mut s_comment_ok);
+        assert_eq!(events.len(), 1, "{label}");
+        assert_eq!(events[0].data, "ok", "{label}");
+
+        let over_comment = format!(":{}\ndata: nope\n\n", "c".repeat(raised + LINE_OVERHEAD));
+        let mut s_comment_over = open(raised, over_comment.into_bytes());
+        let (ev, err) = collect_until_error(&mut s_comment_over);
+        assert!(ev.is_empty(), "{label}");
+        assert_eq!(err, EventStreamError::LineTooLong, "{label}");
+
+        // 16 MiB is accepted without sending 16 MiB.
+        let mut s_max = open(MAX_LIMIT, b"data: max-ok\n\n".to_vec());
+        let events = collect_ok_events(&mut s_max);
+        assert_eq!(events.len(), 1, "{label}");
+        assert_eq!(events[0].data, "max-ok", "{label}");
+
+        // 1 byte minimum limit: exact 1-byte event delivered, 2-byte event fails.
+        let mut s_min_ok = open(1, b"data:a\n\n".to_vec());
+        let events = collect_ok_events(&mut s_min_ok);
+        assert_eq!(events.len(), 1, "{label}");
+        assert_eq!(events[0].data, "a", "{label}");
+
+        let mut s_min_over = open(1, b"data:ab\n\n".to_vec());
+        let (ev, err) = collect_until_error(&mut s_min_over);
+        assert!(ev.is_empty(), "{label}");
+        assert_eq!(err, EventStreamError::EventTooLarge, "{label}");
+
+        // Raised event > 1 MiB followed by a second event arrives with a late reader.
+        let (mut late_stream, late_sender) = if label == "get" {
+            let connector = Arc::new(ScriptedSseConnector::new());
+            let s_sender = connector.push_ok_scripted();
+            let stream = block_on_timeout(
+                client.open_event_stream_with_connector_for_test(
+                    EventStreamOptions::new("https://sse.test/late-big").max_event_bytes(raised),
+                    connector,
+                ),
+                WAIT,
+            )
+            .unwrap()
+            .expect("late-big GET stream opens");
+            (stream, s_sender)
+        } else {
+            let (body, sender) = scripted_body();
+            let response = sse_response(
+                StatusCode::OK,
+                &[("content-type", "text/event-stream")],
+                async_body_from_tokio(body),
+            );
+            let stream = client
+                .read_event_stream(response, raised)
+                .expect("late-big response stream opens");
+            (stream, sender)
+        };
+        // Push the > 1 MiB event and wait until it is drained into the queue before ever
+        // calling `next()`, proving the raised queue accepts one largest event.
+        late_sender.push(format!("data:{}\n\n", "b".repeat(raised)).as_bytes());
+        assert!(
+            late_sender.wait_bytes_drained(WAIT),
+            "{label}: > 1 MiB event must be queued while reader has not started"
+        );
+        late_sender.push(b"data: after-big\n\n");
+        late_sender.close_eof();
+
+        let first = block_on_timeout(late_stream.next(), WAIT)
+            .unwrap()
+            .expect("first > 1 MiB event")
+            .expect("first > 1 MiB event must succeed");
+        assert_eq!(first.data.len(), raised, "{label}");
+        let second = block_on_timeout(late_stream.next(), WAIT)
+            .unwrap()
+            .expect("event after > 1 MiB event")
+            .expect("second event must succeed");
+        assert_eq!(second.data, "after-big", "{label}");
+        assert!(
+            block_on_timeout(late_stream.next(), WAIT)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // Two concurrent streams with different limits do not affect each other.
+    let (small_body, small_sender) = scripted_body();
+    let (big_body, big_sender) = scripted_body();
+    let mut small_stream = client
+        .read_event_stream(
+            sse_response(
+                StatusCode::OK,
+                &[("content-type", "text/event-stream")],
+                async_body_from_tokio(small_body),
+            ),
+            small,
+        )
+        .unwrap();
+    let mut big_stream = client
+        .read_event_stream(
+            sse_response(
+                StatusCode::OK,
+                &[("content-type", "text/event-stream")],
+                async_body_from_tokio(big_body),
+            ),
+            raised,
+        )
+        .unwrap();
+
+    let medium = format!("data:{}\n\n", "m".repeat(small + 1));
+    big_sender.push(medium.as_bytes());
+    small_sender.push(medium.as_bytes());
+    let big_ev = block_on_timeout(big_stream.next(), WAIT)
+        .unwrap()
+        .expect("big stream event")
+        .unwrap();
+    assert_eq!(big_ev.data.len(), small + 1);
+    let small_err = block_on_timeout(small_stream.next(), WAIT)
+        .unwrap()
+        .expect("small stream error")
+        .expect_err("small stream must refuse > 1024");
+    assert_eq!(small_err, EventStreamError::EventTooLarge);
+    big_sender.push(format!("data:{}\n\n", "w".repeat(raised)).as_bytes());
+    big_sender.close_eof();
+    let big_full = block_on_timeout(big_stream.next(), WAIT)
+        .unwrap()
+        .expect("big stream full raised event")
+        .unwrap();
+    assert_eq!(big_full.data.len(), raised);
 }

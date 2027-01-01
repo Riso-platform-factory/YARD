@@ -1251,6 +1251,7 @@ fn websocket_client_group_results_trace_and_privacy() {
         WebSocketError::Transport,
         WebSocketError::QueueFull,
         WebSocketError::MessageTooLarge,
+        WebSocketError::InvalidLimit,
         WebSocketError::InvalidCloseCode,
         WebSocketError::CloseReasonTooLong,
         WebSocketError::Protocol,

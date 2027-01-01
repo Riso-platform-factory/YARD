@@ -430,6 +430,7 @@ cases!(window_bars_tour, "WINDOW_BARS_TOUR",
 cases!(websocket_tour, "WEBSOCKET_TOUR",
     echo => "echo",
     events => "events",
+    post => "post",
     limits => "limits",
     disconnect => "disconnect",
 );

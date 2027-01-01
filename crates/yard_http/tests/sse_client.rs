@@ -1540,7 +1540,7 @@ fn reconnect_stops_on_204_tls_wrong_content_type_refusals_limits_and_close() {
         ),
         (
             "line-too-long",
-            |c| c.push_ok_bytes(format!("data:{}\n\n", "z".repeat(64 * 1024)).into_bytes()),
+            |c| c.push_ok_bytes(format!(":{}\n\n", "z".repeat(256 * 1024 + 16)).into_bytes()),
             EventStreamError::LineTooLong,
         ),
     ];
@@ -2702,4 +2702,66 @@ fn sse_leaves_no_pooled_sockets_on_keep_alive_204_and_finite_200_while_finite_ht
         1,
         "ordinary finite HTTP requests must keep reusing their connection pool"
     );
+}
+
+#[test]
+fn invalid_max_event_bytes_refused_before_connecting_and_16_mib_accepted() {
+    let server = SseServer::start(|_, _, stream| {
+        write_sse_head(stream, "text/event-stream", &[]);
+        let _ = stream.write_all(b"data: max-ok\n\n");
+    });
+    let cap = cap_for(server.addr);
+    let client = test_client();
+    let connector = Arc::new(ScriptedSseConnector::new());
+
+    for bad_limit in [0usize, 16 * 1024 * 1024 + 1] {
+        let err = block_on_timeout(
+            client.open_event_stream(
+                EventStreamOptions::new(server.http_url("/bad-limit"))
+                    .loopback(cap.clone())
+                    .max_event_bytes(bad_limit),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect_err("invalid max_event_bytes must be refused");
+        assert_eq!(err, EventStreamError::InvalidLimit);
+
+        let fake_err = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/bad-limit").max_event_bytes(bad_limit),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .expect_err("invalid max_event_bytes must be refused on scripted connector");
+        assert_eq!(fake_err, EventStreamError::InvalidLimit);
+    }
+
+    assert_eq!(
+        server.accepted.load(Ordering::SeqCst),
+        0,
+        "invalid SSE limit must make no TCP connection attempt"
+    );
+    assert_eq!(server.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(connector.request_count(), 0);
+
+    // 16 MiB itself is accepted without sending 16 MiB.
+    let mut stream = block_on_timeout(
+        client.open_event_stream(
+            EventStreamOptions::new(server.http_url("/max-limit"))
+                .loopback(cap)
+                .max_event_bytes(16 * 1024 * 1024),
+        ),
+        WAIT,
+    )
+    .unwrap()
+    .expect("16 MiB max_event_bytes must be accepted");
+    let event = block_on_timeout(stream.next(), WAIT)
+        .unwrap()
+        .expect("expected event")
+        .unwrap();
+    assert_eq!(event.data, "max-ok");
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1);
 }

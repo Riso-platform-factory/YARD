@@ -1495,3 +1495,86 @@ async fn repeated_window_churn_cancels_all_scopes_and_leaves_no_leftovers(cx: &m
         ));
     }
 }
+
+#[gpui::test]
+async fn response_event_stream_ends_with_window_while_app_stream_lives_on(cx: &mut TestAppContext) {
+    use yard_shell::yard_http::http_client::{AsyncBody, HttpClient as _, Request};
+
+    cx.executor().allow_parking();
+
+    let sse_server = SsePushServer::start();
+    let mut app = cx.new_app();
+    let ext = setup_shell(&app, "sse-resp-owner");
+    let window = open_window(&app);
+
+    let http_win = window
+        .update(&mut app, |_, window, cx| {
+            ext.http_client_for_window(window, cx)
+        })
+        .unwrap();
+    let http_app = app.read(|cx| ext.http_client(cx));
+
+    let win_req = Request::builder()
+        .method("POST")
+        .uri(sse_server.http_url("/resp-win"))
+        .body(AsyncBody::empty())
+        .unwrap();
+    let win_resp = with_timeout(http_win.send(win_req), WAIT)
+        .await
+        .unwrap()
+        .expect("window POST response");
+    let mut sse_win = http_win
+        .read_event_stream(win_resp, 256 * 1024)
+        .expect("window read_event_stream opens");
+
+    let app_req = Request::builder()
+        .method("POST")
+        .uri(sse_server.http_url("/resp-app"))
+        .body(AsyncBody::empty())
+        .unwrap();
+    let app_resp = with_timeout(http_app.send(app_req), WAIT)
+        .await
+        .unwrap()
+        .expect("app POST response");
+    let mut sse_app = http_app
+        .read_event_stream(app_resp, 256 * 1024)
+        .expect("app read_event_stream opens");
+
+    sse_server.broadcast(b"data: before-close\n\n");
+    for sse in [&mut sse_win, &mut sse_app] {
+        let ev = with_timeout(sse.next(), WAIT)
+            .await
+            .unwrap()
+            .expect("expected event")
+            .unwrap();
+        assert_eq!(ev.data, "before-close");
+    }
+    assert_eq!(sse_server.active(), 2);
+
+    // Closing the window ends only the window's response stream.
+    close_window(&mut app, window);
+    assert!(
+        sse_server.wait_closed(1, WAIT),
+        "closing window must close its response SSE stream on the wire"
+    );
+    assert_eq!(
+        with_timeout(sse_win.next(), WAIT).await.unwrap(),
+        None,
+        "window response SSE stream must end when its window closes"
+    );
+    assert_eq!(sse_server.active(), 1);
+
+    // The application's response stream continues receiving events.
+    sse_server.broadcast(b"data: after-close\n\n");
+    let ev = with_timeout(sse_app.next(), WAIT)
+        .await
+        .unwrap()
+        .expect("app response SSE stream must stay alive after window close")
+        .unwrap();
+    assert_eq!(ev.data, "after-close");
+
+    app.quit();
+    app.run_until_parked();
+    assert!(sse_server.wait_closed(2, WAIT));
+    assert_eq!(with_timeout(sse_app.next(), WAIT).await.unwrap(), None);
+}

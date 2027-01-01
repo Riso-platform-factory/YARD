@@ -25,9 +25,11 @@ The research behind this contract is kept by the lead. Its sources:
 - **Application defaults:** `Application::window_defaults(WindowDefaults { initial_size, min_size })` at startup, in logical pixels, both optional. Without them, windows open as today.
 - **Per window:** `Extension::open_window(cx, WindowOptions { initial_size, min_size, title, always_on_top })`, all optional, through the shell's normal opening path (session, layout, title, close guards). Per-window values override the application's. Invalid options are refused at once; otherwise it returns a task that resolves when the window exists, with its handle or the platform's refusal (as a typed error without the system's text). Production startup installs it.
 - **Application code:** `yard_app::open_window` returns a `Task` that resolves to the window's handle once the window exists (GPUI opens windows asynchronously), and `yard_app::try_open_window` is its fallible form, a `Task` of the handle or a `WindowOpenError`. Startup reports an invalid configured size as a `WARN` and opens with the defaults instead of panicking.
-- **Which size a window gets:** explicit bounds from the application, then its saved placement, then the per-window initial size, then the application's, then GPUI's default. An invalid size (zero, negative, not finite) is refused with a typed error; an invalid saved placement is ignored.
+- **Which size a window gets:** explicit bounds from the application, then its saved placement, then the per-window initial size, then the size of the active window, then the application's initial size, then GPUI's default. So a new window looks like the one it was opened from. When neither explicit bounds, a saved placement, nor a per-window size say otherwise, it is also maximized when the active window is, with that window's restored size as its own; full screen is never taken over. An invalid size (zero, negative, not finite) is refused with a typed error; an invalid saved placement is ignored.
 - **Nothing configured, nothing changed:** with no application default and no per-window value, every opening path (first window, new window, session restore of several windows, reopening a kept window, explicit bounds with a saved display) passes the same bounds and display to GPUI as before. The one exception is a saved placement whose display is gone or not named: it is fitted (next rule).
 - **Fitting the screen:** a configured size, or a restored one when a minimum is configured or its display is gone, is fitted to the visible area of its display (computed from the free space, so fractional scale factors never invert the bounds); a saved size below the minimum grows to it, keeping the title bar reachable. A minimum larger than the visible area is reduced to it, with a `WARN`. The first window opens centred; later ones cascade from the active window as today. Wayland chooses the placement itself.
+
+- **A new application** from `cargo xtask new-app` sets a minimum of 360 × 240, as Zed does, so its windows cannot shrink to almost nothing. YARD itself sets none.
 
 ## Full screen
 
@@ -60,7 +62,7 @@ The research behind this contract is kept by the lead. Its sources:
 
 | Group | When |
 |---|---|
-| `window-open` | a window opens (the group starts before its placement is chosen and the bounds restored); one `debug` line inside it carries `source`, `width`, and `height` once they are known, since the lifecycle trace keeps a group's fields as they were when it opened (`source` is where its size came from: `explicit`, `saved`, `window`, `application`, `default`); fitting or a reduced minimum is a `WARN` with a fixed reason |
+| `window-open` | a window opens (the group starts before its placement is chosen and the bounds restored); one `debug` line inside it carries `source`, `width`, and `height` once they are known, since the lifecycle trace keeps a group's fields as they were when it opened (`source` is where its size came from: `explicit`, `saved`, `window`, `active`, `application`, `default`); fitting or a reduced minimum is a `WARN` with a fixed reason |
 | `window-fullscreen{window, entering}` | full screen is asked for; it ends with a `debug` line carrying the result |
 | `window-always-on-top{window, on}` | always on top is asked for; it ends with a `debug` line carrying `result` (`on`, `off`, `unavailable`, `failed`) |
 | `window-title-set{window, own}` | a window's title is set or reset |
@@ -69,7 +71,7 @@ No title set by the application or an extension appears in any line: titles can 
 
 ## Tests
 
-- **Sizes:** each source in order, per-window over application, invalid sizes refused, saved placement smaller than the minimum, a minimum larger than the screen, a missing display, cascades, and the no-configuration baseline unchanged.
+- **Sizes:** each source in order, per-window over the active window over the application, a maximized and a full-screen active window, invalid sizes refused, saved placement smaller than the minimum, a minimum larger than the screen, a missing display, cascades, and the no-configuration baseline unchanged.
 - **Full screen:** the action and its keys on one of two windows, the menu item and its text from the state, a change in progress, saving and restoring a full-screen window (including X11's ordinary bounds).
 - **Always on top:** on, off, unavailable, and failure through a fake native seam; a read-back that differs from the request; the checked and disabled menu states and their accessibility; the check following the active window, in the drawn menu and in the menus given to GPUI (`get_menus`); no item and no command without the part; the X11 support rule (with and without `_NET_WM_ACTION_ABOVE`); `Menu::description` in `yard_ui`; nothing saved; and, in the logging file, `failed` as a `WARN` with no `ERROR`, and the open-time request logged without its title.
 - **Title:** own title, reset, blank, the application title changing underneath, a page that takes the drawn centre, the accessible name, two windows apart, and no title in any log line.

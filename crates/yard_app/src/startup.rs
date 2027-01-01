@@ -1347,6 +1347,56 @@ struct WindowGeometry {
     fitted: bool,
 }
 
+enum WindowOpenState {
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+fn window_state_of(bounds: WindowBounds) -> WindowOpenState {
+    match bounds {
+        WindowBounds::Maximized(_) => WindowOpenState::Maximized,
+        WindowBounds::Fullscreen(_) => WindowOpenState::Fullscreen,
+        WindowBounds::Windowed(_) => WindowOpenState::Windowed,
+    }
+}
+
+/// Decides a new window's initial size, state, and source in contract order.
+/// Full screen is never inherited from the active window.
+fn choose_window_initial(
+    explicit: Option<WindowBounds>,
+    saved: Option<WindowBounds>,
+    window_initial: Option<Size<Pixels>>,
+    active: Option<WindowBounds>,
+    app_initial: Option<Size<Pixels>>,
+) -> (Option<Size<Pixels>>, WindowOpenState, &'static str) {
+    if let Some(bounds) = explicit {
+        (
+            Some(bounds.get_bounds().size),
+            window_state_of(bounds),
+            "explicit",
+        )
+    } else if let Some(bounds) = saved {
+        (
+            Some(bounds.get_bounds().size),
+            window_state_of(bounds),
+            "saved",
+        )
+    } else if let Some(size) = window_initial {
+        (Some(size), WindowOpenState::Windowed, "window")
+    } else if let Some(bounds) = active {
+        let state = match bounds {
+            WindowBounds::Maximized(_) => WindowOpenState::Maximized,
+            WindowBounds::Windowed(_) | WindowBounds::Fullscreen(_) => WindowOpenState::Windowed,
+        };
+        (Some(bounds.get_bounds().size), state, "active")
+    } else if let Some(size) = app_initial {
+        (Some(size), WindowOpenState::Windowed, "application")
+    } else {
+        (None, WindowOpenState::Windowed, "default")
+    }
+}
+
 fn resolve_window_geometry(
     cx: &mut App,
     explicit: Option<WindowBounds>,
@@ -1362,42 +1412,38 @@ fn resolve_window_geometry(
             })
             .ok()
     });
-    let active_bounds = active.as_ref().map(|(bounds, _)| bounds.get_bounds());
+    let active_window_bounds = active.as_ref().map(|(bounds, _)| *bounds);
+    let active_bounds = active_window_bounds.map(|bounds| bounds.get_bounds());
     let placement = explicit.or(saved);
-    let (initial, source) = if let Some(bounds) = placement {
-        let source = if explicit.is_some() {
-            "explicit"
-        } else {
-            "saved"
-        };
-        (Some(bounds.get_bounds().size), source)
-    } else if let Some(size) = window.initial_size {
-        (Some(size), "window")
-    } else if let Some(size) = app.initial_size {
-        (Some(size), "application")
-    } else {
-        (None, "default")
-    };
+    let (initial, state, source) = choose_window_initial(
+        explicit,
+        saved,
+        window.initial_size,
+        active_window_bounds,
+        app.initial_size,
+    );
     let requested_minimum = window.min_size.or(app.min_size);
 
     // Explicit bounds without configured sizes, saved placements with a
-    // display, and unconfigured defaults are passed on as they are.
+    // display, and unconfigured defaults (unless the active window is full
+    // screen, which is never inherited) are passed on as they are.
+    let active_fullscreen =
+        placement.is_none() && matches!(active_window_bounds, Some(WindowBounds::Fullscreen(_)));
     let fit = requested_minimum.is_some()
+        || active_fullscreen
         || (explicit.is_none() && saved.is_some() && saved_display.is_none())
         || ((explicit.is_some() || saved.is_none())
             && (window.initial_size.is_some() || app.initial_size.is_some()));
     if !fit {
-        let size = initial
-            .or(active_bounds.map(|bounds| bounds.size))
-            .unwrap_or_else(|| {
-                let display = match saved_display {
-                    Some(id) => cx.find_display(id),
-                    None => cx.primary_display(),
-                };
-                display.map_or(gpui::DEFAULT_WINDOW_SIZE, |display| {
-                    display.default_bounds().size
-                })
-            });
+        let size = initial.unwrap_or_else(|| {
+            let display = match saved_display {
+                Some(id) => cx.find_display(id),
+                None => cx.primary_display(),
+            };
+            display.map_or(gpui::DEFAULT_WINDOW_SIZE, |display| {
+                display.default_bounds().size
+            })
+        });
         return WindowGeometry {
             bounds: placement,
             display: saved_display,
@@ -1433,7 +1479,6 @@ fn resolve_window_geometry(
             })
         });
     let requested_size = initial
-        .or(active_bounds.map(|bounds| bounds.size))
         .or_else(|| {
             display
                 .as_ref()
@@ -1478,10 +1523,10 @@ fn resolve_window_geometry(
         )
     });
     let bounds = Bounds::new(fitted_origin, size);
-    let bounds = match placement {
-        Some(WindowBounds::Maximized(_)) => WindowBounds::Maximized(bounds),
-        Some(WindowBounds::Fullscreen(_)) => WindowBounds::Fullscreen(bounds),
-        _ => WindowBounds::Windowed(bounds),
+    let bounds = match state {
+        WindowOpenState::Maximized => WindowBounds::Maximized(bounds),
+        WindowOpenState::Fullscreen => WindowBounds::Fullscreen(bounds),
+        WindowOpenState::Windowed => WindowBounds::Windowed(bounds),
     };
     WindowGeometry {
         bounds: Some(bounds),

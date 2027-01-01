@@ -65,11 +65,16 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
     let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     DIAGNOSTICS.lock().unwrap().clear();
     let fixture = Fixture::new();
+    let app_only_fixture = Fixture::new();
     let mut cx = root.new_app();
+    let app_only = root.new_app();
     let mut baseline = root.new_app();
     let app = application().window_defaults(WindowDefaults {
         initial_size: Some(dimensions(740., 490.)),
         min_size: None,
+    });
+    app_only.update(|cx| {
+        app_only_fixture.init(cx, app);
     });
     baseline.update(yard_ui::init);
     let minima = Rc::new(RefCell::new(Vec::new()));
@@ -90,18 +95,33 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
     });
     let trace = capture::Trace::default();
     let fallback_size = tracing::subscriber::with_default(trace.clone(), || {
-        for (file, explicit) in [
-            (
+        let explicit_task = cx.update(|cx| {
+            open_window(
+                cx,
+                app,
                 Some(file.clone()),
                 Some(WindowBounds::Windowed(rect(40., 60., 900., 700.))),
-            ),
-            (Some(file), None),
-            (None, None),
-        ] {
-            let pending = cx.update(|cx| open_window(cx, app, file, explicit));
-            cx.run_until_parked();
-            let _ = pending.now_or_never().expect("window open completed");
-        }
+            )
+        });
+        cx.run_until_parked();
+        let _ = explicit_task.now_or_never().expect("window open completed");
+
+        let saved_task = cx.update(|cx| open_window(cx, app, Some(file), None));
+        cx.run_until_parked();
+        let saved_window = saved_task.now_or_never().expect("window open completed");
+
+        // Resize the active saved window so the next unconfigured open uses `active`.
+        cx.update(|cx| {
+            saved_window
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        cx.simulate_window_resize(saved_window, dimensions(960., 640.));
+        cx.run_until_parked();
+        let active_task = cx.update(|cx| open_window(cx, app, None, None));
+        cx.run_until_parked();
+        let _ = active_task.now_or_never().expect("window open completed");
+
         for (initial_size, min_size, expected_size) in [
             (
                 dimensions(640., 480.),
@@ -132,6 +152,12 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
             let window = pending.now_or_never().expect("opening completed").unwrap();
             assert_eq!(bounds(&mut cx, window).size, expected_size);
         }
+
+        // Open with no active window so `application` supplies the size.
+        let app_task = app_only.update(|cx| open_window(cx, app, None, None));
+        app_only.run_until_parked();
+        let _ = app_task.now_or_never().expect("window open completed");
+
         let pending = baseline.update(|cx| open_window(cx, application(), None, None));
         baseline.run_until_parked();
         let window = pending.now_or_never().expect("window open completed");
@@ -152,10 +178,11 @@ fn window_open_records_size_sources_and_warns_when_the_effective_minimum_is_capp
     let expected = [
         ("explicit", dimensions(900., 700.)),
         ("saved", dimensions(820., 620.)),
-        ("application", dimensions(740., 490.)),
+        ("active", dimensions(960., 640.)),
         ("window", Size::new(visible.size.width, gpui::px(480.))),
         ("window", Size::new(gpui::px(640.), visible.size.height)),
         ("window", visible.size),
+        ("application", dimensions(740., 490.)),
         ("default", fallback_size),
     ];
     let captured = trace.0.lock().unwrap();

@@ -932,3 +932,84 @@ fn unconfigured_reopen_keeps_bounds_with_and_without_a_recorded_display(cx: &mut
         );
     }
 }
+
+#[gpui::test]
+fn new_window_after_resizing_active_window_uses_active_size_over_application_size(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let mut cx = cx.new_app();
+    let app = application().window_defaults(WindowDefaults {
+        initial_size: Some(dimensions(800., 600.)),
+        min_size: None,
+    });
+    let first_task = cx.update(|cx| {
+        fixture.init(cx, app);
+        open_window(cx, app, None, None)
+    });
+    cx.run_until_parked();
+    let first = first_task.now_or_never().expect("first window opened");
+    let first_origin = bounds(&mut cx, first).origin;
+    cx.update(|cx| {
+        first
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+    });
+    cx.simulate_window_resize(first, dimensions(1024., 700.));
+    cx.run_until_parked();
+    assert_eq!(bounds(&mut cx, first).size, dimensions(1024., 700.));
+
+    let second_task = cx.update(|cx| open_window(cx, app, None, None));
+    cx.run_until_parked();
+    let second = second_task.now_or_never().expect("second window opened");
+    let second_bounds = bounds(&mut cx, second);
+    assert_eq!(second_bounds.size, dimensions(1024., 700.));
+    assert_eq!(second_bounds.origin, first_origin + point(px(25.), px(25.)));
+}
+
+#[gpui::test]
+fn per_window_initial_size_wins_over_resized_active_window_and_application_size(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let mut cx = cx.new_app();
+    let app = application().window_defaults(WindowDefaults {
+        initial_size: Some(dimensions(800., 600.)),
+        min_size: None,
+    });
+    let (extension, first_task) = cx.update(|cx| {
+        let extension = fixture.init(cx, app);
+        (extension, open_window(cx, app, None, None))
+    });
+    cx.run_until_parked();
+    let first = first_task.now_or_never().expect("first window opened");
+    cx.update(|cx| {
+        first
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+    });
+    cx.simulate_window_resize(first, dimensions(1024., 700.));
+    cx.run_until_parked();
+
+    let second_task = first
+        .update(&mut cx, |_, _, cx| {
+            extension
+                .open_window(
+                    cx,
+                    WindowOptions {
+                        initial_size: Some(dimensions(640., 480.)),
+                        min_size: None,
+                        title: None,
+                        always_on_top: None,
+                    },
+                )
+                .unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let second = second_task
+        .now_or_never()
+        .expect("second window opened")
+        .unwrap();
+    assert_eq!(bounds(&mut cx, second).size, dimensions(640., 480.));
+}

@@ -705,11 +705,14 @@ fn makes_the_application_and_updates_the_workspace() {
         startup_rs.contains("pub fn application()"),
         "src/startup.rs must define `pub fn application()`:\n{startup_rs}"
     );
+    let compact_startup: String = startup_rs
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
     assert!(
-        startup_rs
-            .lines()
-            .any(|line| line.trim() == "yard_app::application!()"),
-        "src/startup.rs must build the application with yard_app::application!():\n{startup_rs}"
+        compact_startup.contains("yard_app::application!().window_defaults(yard_app::WindowDefaults{initial_size:None,min_size:Some(gpui::size(gpui::px(360.),gpui::px(240.))),})")
+            || compact_startup.contains("yard_app::application!().window_defaults(yard_app::WindowDefaults{initial_size:None,min_size:Some(gpui::size(gpui::px(360.),gpui::px(240.)))})"),
+        "src/startup.rs must build the application with yard_app::application!() and a 360x240 minimum window size:\n{startup_rs}"
     );
 
     // app/north-star/src/main.rs

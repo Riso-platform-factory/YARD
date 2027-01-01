@@ -634,7 +634,7 @@ impl Render for JobsList {
             self.pending_announcements.clear();
             &[]
         };
-        raised_frame(v_flex(), cx)
+        v_flex()
             // Keep the shell's focus-lost fallback from taking focus before the deferred move.
             .when_some(retiring, |surface, focus| surface.track_focus(&focus))
             .relative()

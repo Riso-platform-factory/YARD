@@ -1967,3 +1967,477 @@ fn menu_popover_dropdown_and_toast_paint_the_same_level_two_frame() {
     })
     .unwrap();
 }
+
+type FrameSignature = (
+    gpui::Corners<gpui::ScaledPixels>,
+    Vec<(Point<f32>, f32, gpui::Hsla, u32)>,
+);
+
+struct PaintedFrame {
+    bounds: Bounds<Pixels>,
+    signature: FrameSignature,
+}
+
+fn shadows_near(
+    recorder: &RecordShadows,
+    surface_bounds: Bounds<gpui::ScaledPixels>,
+    scale: f32,
+    corner_radii: gpui::Corners<gpui::ScaledPixels>,
+    name: &str,
+) -> Vec<(Point<f32>, f32, gpui::Hsla, u32)> {
+    recorder
+        .shadows
+        .borrow()
+        .iter()
+        .filter(|shadow| {
+            // GPUI 0.3 stores `(bounds + offset).dilate(spread)` in `shape_bounds`
+            // (covered to integer pixels) and `shape_bounds.dilate(blur * 3)` in `bounds`.
+            let outer = shadow.shape_bounds;
+            outer.left() <= surface_bounds.right()
+                && outer.right() >= surface_bounds.left()
+                && outer.top() <= surface_bounds.bottom()
+                && outer.bottom() >= surface_bounds.top()
+                && (outer.left() - surface_bounds.left()).as_f32().abs() <= 20.
+                && (outer.top() - surface_bounds.top()).as_f32().abs() <= 20.
+                && (outer.size.width - surface_bounds.size.width)
+                    .as_f32()
+                    .abs()
+                    <= 2.
+                && (outer.size.height - surface_bounds.size.height)
+                    .as_f32()
+                    .abs()
+                    <= 2.
+        })
+        .map(|shadow| {
+            let offset = (shadow.shape_bounds.origin - surface_bounds.origin)
+                .map(|coordinate| coordinate.as_f32() / scale);
+            assert_eq!(
+                shadow.bounds,
+                shadow.shape_bounds.dilate(shadow.blur_radius * 3.),
+                "{name}"
+            );
+            assert_eq!(shadow.shape_corner_radii, corner_radii, "{name}");
+            (
+                offset,
+                shadow.blur_radius.as_f32() / scale,
+                shadow.color,
+                u32::from(shadow.inset.as_bool()),
+            )
+        })
+        .collect()
+}
+
+fn draw_with_shadows(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
+    window.render_to_image().unwrap();
+}
+
+fn painted_frames_in(
+    window: &mut Window,
+    cx: &mut App,
+    recorder: &RecordShadows,
+    name: &str,
+    in_region: impl Fn(Bounds<Pixels>) -> bool,
+) -> Vec<PaintedFrame> {
+    draw_with_shadows(window, cx);
+    let scale = window.scale_factor();
+    let background = yard_ui::color("elevated_surface_background", cx).unwrap();
+    let border = yard_ui::color("border_variant", cx).unwrap();
+    let quads = quads::reconstruct_quads(&window.painted_quads());
+    quads
+        .iter()
+        .filter_map(|surface| {
+            let logical = surface.bounds.map(|pixel| px(pixel.as_f32() / scale));
+            if !in_region(logical) || surface.background != gpui::Background::from(background) {
+                return None;
+            }
+            let edge = quads
+                .iter()
+                .find(|quad| quad.bounds == surface.bounds && quad.border_color == border)?;
+            assert_eq!(edge.corner_radii, surface.corner_radii, "{name}");
+            for width in [
+                edge.border_widths.top,
+                edge.border_widths.right,
+                edge.border_widths.bottom,
+                edge.border_widths.left,
+            ] {
+                assert_eq!(width.as_f32() / scale, 1., "{name}");
+            }
+            let shadows = shadows_near(recorder, surface.bounds, scale, surface.corner_radii, name);
+            Some(PaintedFrame {
+                bounds: logical,
+                signature: (surface.corner_radii, shadows),
+            })
+        })
+        .collect()
+}
+
+fn assert_bounds_near(actual: Bounds<Pixels>, expected: Bounds<Pixels>, name: &str) {
+    assert!(
+        (actual.origin.x - expected.origin.x).abs() <= px(1.)
+            && (actual.origin.y - expected.origin.y).abs() <= px(1.)
+            && (actual.size.width - expected.size.width).abs() <= px(1.)
+            && (actual.size.height - expected.size.height).abs() <= px(1.),
+        "{name}: frame bounds {actual:?} did not match popup surface bounds {expected:?}"
+    );
+}
+
+struct BarePopupContent {
+    focus: FocusHandle,
+    width: f32,
+    height: f32,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    far_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+}
+
+impl EventEmitter<DismissEvent> for BarePopupContent {}
+
+impl Focusable for BarePopupContent {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for BarePopupContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let bounds_slot = self.bounds.clone();
+        let mut root = div()
+            .id("bare-popup-content")
+            .track_focus(&self.focus)
+            .relative()
+            .w(px(self.width))
+            .h(px(self.height))
+            .flex_shrink_0()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        bounds_slot.set(Some(bounds));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            );
+        if let Some(far_slot) = &self.far_bounds {
+            let far_slot = far_slot.clone();
+            root = root.flex().flex_col().justify_end().child(
+                div().h(px(16.)).w_full().child(
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            far_slot.set(Some(bounds));
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .size_full(),
+                ),
+            );
+        }
+        root
+    }
+}
+
+struct ReferenceFrameBody {
+    focus: FocusHandle,
+}
+
+impl Render for ReferenceFrameBody {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().relative().track_focus(&self.focus).child(
+            yard_ui::raised_frame(div(), cx)
+                .absolute()
+                .top(px(40.))
+                .left(px(420.))
+                .w(px(110.))
+                .h(px(70.)),
+        )
+    }
+}
+
+fn open_shell_with_shadows(
+    viewport: Size<Pixels>,
+    configure: impl FnOnce(&mut App, &Extension),
+) -> (
+    gpui::HeadlessAppContext,
+    gpui::WindowHandle<Shell>,
+    RecordShadows,
+    FocusHandle,
+) {
+    let recorder = RecordShadows::default();
+    let capture = recorder.clone();
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        std::sync::Arc::new(gpui::NoopTextSystem),
+        std::sync::Arc::new(()),
+        move || Ok(Some(Box::new(capture.clone()))),
+    );
+    let body_focus = cx.update(|cx| {
+        yard_ui::init(cx);
+        yard_shell::init(cx);
+        yard_shell::bind_default_keys(cx);
+        yard_shell::configure_bars(cx, Bars::default());
+        cx.set_reduce_motion(true);
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let body_focus = focus.clone();
+        let ext = Extension::new(cx, "frame-probe").unwrap();
+        ext.register(cx, "frame-probe.body", &[], move |_, _, _, cx| {
+            let focus = body_focus.clone();
+            cx.new(|_| ReferenceFrameBody { focus }).into()
+        });
+        ext.place_root(cx, "root", "frame-probe.body");
+        configure(cx, &ext);
+        focus
+    });
+    let window = cx.open_window(viewport, yard_shell::new_shell).unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.activate_window();
+        window.set_rem_size(yard_ui::ui_font_size(cx));
+        draw_with_shadows(window, cx);
+    })
+    .unwrap();
+    (cx, window, recorder, body_focus)
+}
+
+fn dispatch_key(window: &mut Window, cx: &mut App, key: &'static str) {
+    window.dispatch_event(
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui::PlatformInput::KeyUp(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        }),
+        cx,
+    );
+}
+
+fn open_bar_popup_by_keyboard(
+    window: &mut Window,
+    cx: &mut App,
+    body_focus: &FocusHandle,
+    opened: &Rc<Cell<Option<Bounds<Pixels>>>>,
+) {
+    body_focus.focus(window, cx);
+    draw_with_shadows(window, cx);
+    dispatch_key(window, cx, "f6");
+    draw_with_shadows(window, cx);
+    assert_ne!(
+        window.focused(cx).as_ref(),
+        Some(body_focus),
+        "FocusNextRegion must move focus onto the status bar item"
+    );
+    dispatch_key(window, cx, "enter");
+    draw_with_shadows(window, cx);
+    assert!(
+        opened.get().is_some(),
+        "activating the bar item must open and draw its popup"
+    );
+}
+
+#[test]
+fn bar_item_popup_paints_the_same_level_two_frame_as_raised_frame() {
+    let popup_bounds = Rc::new(Cell::new(None));
+    let capture = popup_bounds.clone();
+    let (mut cx, window, recorder, body_focus) =
+        open_shell_with_shadows(size(px(640.), px(420.)), move |cx, ext| {
+            ext.register_item(
+                cx,
+                Item::new("bare-popup")
+                    .at(Bar::Status(Side::Left))
+                    .text("Details")
+                    .on_click(Click::popup(move |_, cx| {
+                        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                        let bounds = capture.clone();
+                        cx.new(|_| BarePopupContent {
+                            focus,
+                            width: 180.,
+                            height: 90.,
+                            bounds,
+                            far_bounds: None,
+                        })
+                        .into()
+                    })),
+            );
+        });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let reference_frames = painted_frames_in(window, cx, &recorder, "raised_frame", |area| {
+            area.left() >= px(400.)
+        });
+        assert_eq!(reference_frames.len(), 1, "expected one reference frame");
+        let reference = &reference_frames[0];
+        assert_eq!(
+            reference.signature.0.top_left.as_f32() / window.scale_factor(),
+            8.
+        );
+        assert_eq!(
+            reference.signature.1,
+            [
+                (point(0., 2.), 3., gpui::hsla(0., 0., 0., 0.12), 0),
+                (point(0., 1.), 0., gpui::hsla(0., 0., 0., 0.06), 0),
+            ],
+        );
+
+        open_bar_popup_by_keyboard(window, cx, &body_focus, &popup_bounds);
+        let content_bounds = popup_bounds.get().expect("popup content bounds");
+
+        let popup_frames = painted_frames_in(window, cx, &recorder, "bar item popup", |area| {
+            area.left() < px(400.)
+        });
+        assert_eq!(
+            popup_frames.len(),
+            1,
+            "bar item popup must paint exactly one level-two raised frame"
+        );
+        assert_eq!(popup_frames[0].signature, reference.signature);
+        assert_bounds_near(popup_frames[0].bounds, content_bounds, "bar item popup");
+    })
+    .unwrap();
+}
+
+#[test]
+fn background_jobs_popup_paints_exactly_one_level_two_frame() {
+    let (mut cx, window, recorder, body_focus) =
+        open_shell_with_shadows(size(px(800.), px(600.)), |cx, _| {
+            yard_settings::init(cx);
+            yard_i18n::init(cx);
+            yard_shell::install_background_jobs_status(cx);
+        });
+
+    let reference = cx
+        .update_window(window.into(), |_, window, cx| {
+            body_focus.focus(window, cx);
+            let reference_frames =
+                painted_frames_in(window, cx, &recorder, "raised_frame", |area| {
+                    area.left() >= px(400.) && area.top() < px(150.)
+                });
+            assert_eq!(reference_frames.len(), 1, "expected one reference frame");
+            let show_jobs = window
+                .available_actions(cx)
+                .into_iter()
+                .find(|action| action.name().rsplit("::").next() == Some("ShowBackgroundJobs"))
+                .expect("ShowBackgroundJobs action");
+            window.dispatch_action(show_jobs, cx);
+            (
+                reference_frames[0].bounds,
+                reference_frames[0].signature.clone(),
+            )
+        })
+        .unwrap();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        draw_with_shadows(window, cx);
+        let all_frames =
+            painted_frames_in(window, cx, &recorder, "background jobs popup", |area| {
+                area != reference.0
+            });
+        assert_eq!(
+            all_frames.len(),
+            1,
+            "background jobs popup must paint exactly one level-two raised frame, got {}",
+            all_frames.len()
+        );
+        assert_eq!(all_frames[0].signature, reference.1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn oversized_bar_item_popup_keeps_its_frame_inside_the_window_while_content_scrolls() {
+    let popup_bounds = Rc::new(Cell::new(None));
+    let far_bounds = Rc::new(Cell::new(None));
+    let capture = popup_bounds.clone();
+    let capture_far = far_bounds.clone();
+    let viewport = size(px(640.), px(320.));
+    let (mut cx, window, recorder, body_focus) =
+        open_shell_with_shadows(viewport, move |cx, ext| {
+            ext.register_item(
+                cx,
+                Item::new("tall-bare-popup")
+                    .at(Bar::Status(Side::Left))
+                    .text("Tall")
+                    .on_click(Click::popup(move |_, cx| {
+                        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                        let bounds = capture.clone();
+                        let far_bounds = capture_far.clone();
+                        cx.new(|_| BarePopupContent {
+                            focus,
+                            width: 180.,
+                            height: 600.,
+                            bounds,
+                            far_bounds: Some(far_bounds),
+                        })
+                        .into()
+                    })),
+            );
+        });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let reference_frames = painted_frames_in(window, cx, &recorder, "raised_frame", |area| {
+            area.left() >= px(400.)
+        });
+        assert_eq!(reference_frames.len(), 1, "expected one reference frame");
+        let reference = &reference_frames[0];
+
+        open_bar_popup_by_keyboard(window, cx, &body_focus, &popup_bounds);
+        let frames_before = painted_frames_in(window, cx, &recorder, "oversized popup", |area| {
+            area.left() < px(400.)
+        });
+        assert_eq!(
+            frames_before.len(),
+            1,
+            "oversized bar item popup must paint exactly one level-two raised frame"
+        );
+        let frame_before = &frames_before[0];
+        assert_eq!(frame_before.signature, reference.signature);
+        let window_bounds = Bounds::new(point(px(0.), px(0.)), viewport);
+        assert_eq!(
+            window_bounds.intersect(&frame_before.bounds),
+            frame_before.bounds,
+            "popup frame must stay inside the window: {:?}",
+            frame_before.bounds
+        );
+
+        let far_before = far_bounds.get().expect("far content bounds before scroll");
+        assert!(
+            far_before.top() >= frame_before.bounds.bottom(),
+            "far content {far_before:?} should start below frame {:?}",
+            frame_before.bounds
+        );
+
+        window.dispatch_event(
+            gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                position: frame_before.bounds.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-600.))),
+                ..Default::default()
+            }),
+            cx,
+        );
+        draw_with_shadows(window, cx);
+
+        let frames_after =
+            painted_frames_in(window, cx, &recorder, "scrolled oversized popup", |area| {
+                area.left() < px(400.)
+            });
+        assert_eq!(
+            frames_after.len(),
+            1,
+            "scrolled bar item popup must still paint exactly one level-two raised frame"
+        );
+        assert_eq!(frames_after[0].signature, reference.signature);
+        assert_eq!(frames_after[0].bounds, frame_before.bounds);
+
+        let far_after = far_bounds.get().expect("far content bounds after scroll");
+        assert_eq!(
+            far_after.intersect(&frames_after[0].bounds),
+            far_after,
+            "far content {far_after:?} must scroll inside frame {:?}",
+            frames_after[0].bounds
+        );
+    })
+    .unwrap();
+}

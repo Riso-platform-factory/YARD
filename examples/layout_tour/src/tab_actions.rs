@@ -113,7 +113,7 @@ impl Render for Options {
         } else {
             "tab-actions-hide-count"
         };
-        yard_ui::raised_frame(div(), cx)
+        div()
             .id("tab-actions-options")
             .track_focus(&self.focus)
             .child(

@@ -1128,17 +1128,21 @@ fn show_popup(
                 side_bars::control_handle(cx, window_id, &control)
                     .is_some_and(|item| item.is_focused(window))
             }),
-            wrap_surface: Rc::new(move |surface, view, _, _, _| {
+            wrap_surface: Rc::new(move |surface, view, _, _, cx| {
                 tracing::trace!(id = trace_id, "rendering popup");
                 let selector = debug_id.clone();
-                surface
+                let inner = surface
                     .debug_selector(move || selector.clone())
                     .overflow_scroll()
                     .key_context("ItemPopup")
                     .on_action(|_: &CloseItemPopup, window, cx| {
                         close_popup(window, cx, PopupCloseReason::Escape)
                     })
-                    .child(view)
+                    .child(view);
+                div()
+                    .relative()
+                    .child(yard_ui::raised_frame(div(), cx).absolute().inset_0())
+                    .child(inner)
                     .into_any_element()
             }),
             on_close: Rc::new(move |reason, _, window, cx| {

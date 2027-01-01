@@ -163,7 +163,7 @@ ext.set_item_hidden(cx, "sync", true);
 - **Updates** reach every window, and redraw only the bars. An update that changes nothing does nothing, so an item may be updated as often as its source changes. An open popup stays open, with its content and focus, when the icon, text, tooltip, or order changes; a new popup given to the click is used at the next opening.
 - **A click:**
   - `Click::action` dispatches the action from the item;
-  - `Click::popup` opens or closes the item's popup.
+  - `Click::popup` opens or closes the item's popup. The shell draws the popup's raised frame; the content draws none.
 
 **A popup:**
 - **Placement:** it opens toward the inside of the window, attached to its item:

@@ -2,8 +2,8 @@
 
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, WindowId,
-    div, rems,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, WindowId, div, rems,
 };
 use std::{collections::BTreeMap, time::Duration};
 use yard_shell::{
@@ -242,11 +242,12 @@ impl EventEmitter<DismissEvent> for TourPopup {}
 
 impl Render for TourPopup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = yard_ui::palette(cx);
         let popup = cx.entity().downgrade();
         let rows = self.rows.iter().map(|&row| {
             let popup = popup.clone();
             ListItem::new(row)
+                .aria_role(Role::ListBoxOption)
+                .aria_label(row)
                 .child(Label::new(row))
                 .on_click(move |_, cx| {
                     let _group = tracing::info_span!("window-bars-tour-choose", row).entered();
@@ -259,14 +260,13 @@ impl Render for TourPopup {
             .track_focus(&self.focus)
             .w(rems(14.))
             .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.background)
+            .child(ListHeader::new(self.title))
             .child(
-                List::new()
-                    .header(ListHeader::new(self.title))
-                    .children(rows),
+                div()
+                    .id("window-bars-tour-popup-list")
+                    .role(Role::ListBox)
+                    .aria_label(self.title)
+                    .child(List::new().children(rows)),
             )
     }
 }

@@ -197,7 +197,7 @@ ext.set_item_hidden(cx, "sync", true);
 
 **Clicks:**
 - **`Click::action`** dispatches an action from the item.
-- **`Click::popup`** opens the item's popup.
+- **`Click::popup`** opens the item's popup. The shell draws its frame (surface, border, radius, shadow) and scrolls it when the window is small; the content draws no frame of its own.
 
 **Popups:**
 - **Position:** a popup opens toward the inside of the window and stays at least `0.5rem` inside its edges. Content that does not fit scrolls.

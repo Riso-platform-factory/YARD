@@ -55,7 +55,7 @@ The slice is built and committed in two parts.
 - **Drawn only after keyboard use:** a focused control draws a ring in the theme's new `Palette::border_focused` (from Zed's `ThemeColors::border_focused`). GPUI's `focus_visible` or `last_input_was_keyboard` decides, so a mouse click shows no ring.
 - **The layout never shifts:** the ring is drawn without changing the control's size, by keeping a transparent border of the same width or by an overlay.
 - **One element per control** tracks the focus handle, the one that has the accessibility role (#19). The ring is drawn by that element or around it, never by a second element tracking the same handle.
-- **Mouse clicks do not move focus:** a click on a toolbar or tab bar button keeps the focus where it is, as Zed's buttons do (`prevent_default` on mouse down).
+- **Mouse clicks do not move focus:** a click on a toolbar or tab bar button keeps the focus where it is, as Zed's buttons do (`prevent_default` on mouse down), also when the button is disabled or has no click handler.
 
 ### Modals
 

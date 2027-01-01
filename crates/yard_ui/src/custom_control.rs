@@ -85,13 +85,18 @@ impl Styled for CustomControl {
 
 impl RenderOnce for CustomControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let clickable = self.on_click.is_some();
         let click = self.activation();
         let enabled = !self.disabled;
         let write_a11y = move |node: &mut Node| {
             node.set_label(self.label.to_string());
             if enabled {
                 node.add_action(Action::Focus);
-                node.add_action(Action::Click);
+                if clickable {
+                    node.add_action(Action::Click);
+                } else {
+                    node.remove_action(Action::Click);
+                }
             } else {
                 node.set_disabled();
                 node.remove_action(Action::Focus);

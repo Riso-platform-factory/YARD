@@ -474,6 +474,7 @@ impl Button {
                 .track_focus(shell.focus())
                 .child(content),
             disabled: self.disabled,
+            clickable,
             style: self.style,
             selected: self.toggled,
         };
@@ -497,6 +498,7 @@ pub(crate) struct ButtonControl {
     field: FieldAccessibility,
     inner: ui::ButtonLike,
     disabled: bool,
+    clickable: bool,
     style: ButtonStyle,
     selected: bool,
 }
@@ -547,6 +549,7 @@ impl RenderOnce for ButtonControl {
                 field: self.field,
                 element,
                 disabled: self.disabled,
+                block_pointer: self.disabled || !self.clickable,
                 forced_style,
             },
             |_, _, _, _| Vec::new(),
@@ -559,6 +562,7 @@ struct ButtonAccessibility<E, F> {
     field: FieldAccessibility,
     element: E,
     disabled: bool,
+    block_pointer: bool,
     forced_style: Option<F>,
 }
 
@@ -585,10 +589,22 @@ impl<E: Element, F: FnOnce(&mut gpui::Stateful<Div>) + 'static> Element
     ) -> (LayoutId, Self::RequestLayoutState) {
         // Zed's opaque render result borrows the App. Check with layout's fresh
         // borrow so the producer can still expose the concrete button's metadata.
-        if let Some(apply_style) = self.forced_style.take()
+        if (self.forced_style.is_some() || self.block_pointer)
             && let Some(root) = stateful_div_mut(&mut self.element, "button", cx)
         {
-            apply_style(root);
+            if let Some(apply_style) = self.forced_style.take() {
+                apply_style(root);
+            }
+            if std::mem::take(&mut self.block_pointer) {
+                let disabled = self.disabled;
+                root.interactivity()
+                    .capture_any_mouse_down(move |_, window, _| {
+                        window.prevent_default();
+                        if disabled {
+                            tracing::trace!(reason = "disabled", "button pointer refused");
+                        }
+                    });
+            }
         }
         self.element.request_layout(id, inspector_id, window, cx)
     }
@@ -905,6 +921,7 @@ impl RenderOnce for IconButton {
                 field: self.field,
                 inner: button,
                 disabled: self.disabled,
+                clickable,
                 style: self.style,
                 selected: self.toggled,
             }
@@ -928,6 +945,7 @@ impl RenderOnce for IconButton {
             field: self.field,
             inner: button.track_focus(shell.focus()),
             disabled: self.disabled,
+            clickable,
             style: self.style,
             selected: self.toggled,
         }

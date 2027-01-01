@@ -345,18 +345,8 @@ fn disabled_a11y_click_does_not_activate() {
 }
 
 #[gpui::test]
-fn disabled_pointer_press_focus_movement_matches_current_behavior(cx: &mut TestAppContext) {
-    // Today, disabled Button and IconButton still move focus on pointer press,
-    // while disabled Checkbox, Switch, RadioOption, and CustomControl prevent it.
-    let table = [
-        (ControlKind::Checkbox, false),
-        (ControlKind::Switch, false),
-        (ControlKind::RadioOption, false),
-        (ControlKind::Button, true),
-        (ControlKind::IconButton, true),
-        (ControlKind::CustomControl, false),
-    ];
-    for (kind, moves_focus) in table {
+fn disabled_pointer_press_keeps_focus(cx: &mut TestAppContext) {
+    for kind in ControlKind::ALL {
         let mut harness = Harness::open(cx, kind, true, true);
         assert_eq!(harness.focused(), Some(harness.before.clone()));
         click_selector(&mut harness.visual, kind.selector());
@@ -366,22 +356,75 @@ fn disabled_pointer_press_focus_movement_matches_current_behavior(cx: &mut TestA
             "disabled {} must not activate on pointer click",
             kind.name()
         );
-        if moves_focus {
+        assert_eq!(
+            harness.focused(),
+            Some(harness.before.clone()),
+            "pointer press on disabled {} must not move focus",
+            kind.name()
+        );
+    }
+}
+
+#[gpui::test]
+fn button_pointer_press_without_handler_and_in_toolbar_keeps_focus(cx: &mut TestAppContext) {
+    let cases = [(true, false), (false, false)];
+    for kind in [ControlKind::Button, ControlKind::IconButton] {
+        for (disabled, with_handler) in cases {
+            let mut harness = Harness::open(cx, kind, disabled, with_handler);
+            assert_eq!(harness.focused(), Some(harness.before.clone()));
+            click_selector(&mut harness.visual, kind.selector());
             assert_eq!(
-                harness.focused(),
-                Some(harness.control.clone()),
-                "pointer press on disabled {} moves focus today",
+                harness.activations.get(),
+                0,
+                "{} (disabled={disabled}, with_handler={with_handler}) must not activate",
                 kind.name()
             );
-        } else {
             assert_eq!(
                 harness.focused(),
                 Some(harness.before.clone()),
-                "pointer press on disabled {} must not move focus",
+                "pointer press on {} (disabled={disabled}, with_handler={with_handler}) must not move focus",
+                kind.name()
+            );
+        }
+
+        for (disabled, with_handler) in [(true, true), (true, false), (false, false)] {
+            let (mut visual, before, _start, _end, _after) =
+                open_toolbar(cx, kind, disabled, with_handler);
+            assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(before.clone()));
+            click_selector(&mut visual, kind.selector());
+            assert_eq!(
+                visual.update(|w, cx| w.focused(cx)),
+                Some(before),
+                "toolbar pointer press on {} (disabled={disabled}, with_handler={with_handler}) must not move focus",
                 kind.name()
             );
         }
     }
+}
+
+#[gpui::test]
+fn loading_button_pointer_press_does_not_activate(cx: &mut TestAppContext) {
+    let mut harness = RingHarness::open(cx, ControlKind::Button, true, ActionEffect::Load);
+    press_key(&mut harness.visual, "tab");
+    press_key(&mut harness.visual, "enter");
+    assert_eq!(harness.activations.get(), 1);
+
+    let before = harness.before.clone();
+    harness
+        .visual
+        .update(|window, cx| window.focus(&before, cx));
+    draw(&mut harness.visual);
+    click_selector(&mut harness.visual, ControlKind::Button.selector());
+    assert_eq!(
+        harness.activations.get(),
+        1,
+        "pointer press on loading Button must not activate"
+    );
+    assert_eq!(
+        harness.focused(),
+        Some(before),
+        "pointer press on loading Button must leave focus where it was"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +449,7 @@ fn enabled_control_without_handler_tab_stop_and_actions(cx: &mut TestAppContext)
         Spec {
             kind: ControlKind::Switch,
             tab_stop: false,
-            has_focus_action: true,
+            has_focus_action: false,
             has_click_action: false,
         },
         Spec {
@@ -431,7 +474,7 @@ fn enabled_control_without_handler_tab_stop_and_actions(cx: &mut TestAppContext)
             kind: ControlKind::CustomControl,
             tab_stop: true,
             has_focus_action: true,
-            has_click_action: true,
+            has_click_action: false,
         },
     ];
 
@@ -478,6 +521,102 @@ fn enabled_control_without_handler_tab_stop_and_actions(cx: &mut TestAppContext)
                 spec.kind.name()
             );
         }
+    }
+}
+
+#[test]
+fn enabled_control_with_handler_offers_focus_and_click_actions() {
+    for kind in ControlKind::ALL {
+        let (_, node) = run_a11y_action(kind, false, true, false, None);
+        assert!(
+            !node.is_disabled(),
+            "{} with handler is enabled",
+            kind.name()
+        );
+        assert!(
+            node.supports_action(A11yAction::Focus),
+            "enabled {} with handler must advertise Action::Focus",
+            kind.name()
+        );
+        assert!(
+            node.supports_action(A11yAction::Click),
+            "enabled {} with handler must advertise Action::Click",
+            kind.name()
+        );
+    }
+}
+
+struct MarkedTooltip {
+    view: gpui::AnyView,
+}
+
+impl Render for MarkedTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "CP-TOOLTIP".into())
+            .child(self.view.clone())
+    }
+}
+
+struct DisabledTooltipHost {
+    kind: ControlKind,
+}
+
+impl Render for DisabledTooltipHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tooltip = |window: &mut Window, cx: &mut gpui::App| {
+            let view = yard_ui::Tooltip::text("Unavailable")(window, cx);
+            cx.new(|_| MarkedTooltip { view }).into()
+        };
+        let control = match self.kind {
+            ControlKind::Button => Button::new("cp-tip-button", "Apply")
+                .disabled(true)
+                .on_click(|_, _| {})
+                .tooltip(tooltip)
+                .into_any_element(),
+            ControlKind::IconButton => IconButton::new("cp-tip-icon-button", IconName::Check)
+                .aria_label("Pin item")
+                .disabled(true)
+                .on_click(|_, _| {})
+                .tooltip(tooltip)
+                .into_any_element(),
+            other => panic!("unexpected tooltip test control {}", other.name()),
+        };
+        v_flex().size_full().p_4().items_start().child(
+            div()
+                .debug_selector(|| "CP-TIP-TARGET".into())
+                .child(control),
+        )
+    }
+}
+
+#[gpui::test]
+fn disabled_button_tooltip_shows_on_hover(cx: &mut TestAppContext) {
+    cx.update(yard_ui::init);
+    for kind in [ControlKind::Button, ControlKind::IconButton] {
+        let window = cx.open_window(size(px(360.), px(200.)), move |_, _| DisabledTooltipHost {
+            kind,
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut visual);
+        let center = visual
+            .debug_bounds("CP-TIP-TARGET")
+            .unwrap_or_else(|| panic!("missing bounds for disabled {}", kind.name()))
+            .center();
+        visual.simulate_mouse_move(center, None, Modifiers::default());
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        visual.run_until_parked();
+        draw(&mut visual);
+        let tip = visual
+            .debug_bounds("CP-TOOLTIP")
+            .unwrap_or_else(|| panic!("disabled {} tooltip did not show on hover", kind.name()));
+        assert!(
+            tip.size.width > px(0.) && tip.size.height > px(0.),
+            "disabled {} tooltip must have non-zero size: {tip:?}",
+            kind.name()
+        );
     }
 }
 
@@ -612,6 +751,7 @@ struct ToolbarMembershipHost {
     after: FocusHandle,
     kind: ControlKind,
     disabled: bool,
+    with_handler: bool,
 }
 
 impl Render for ToolbarMembershipHost {
@@ -620,7 +760,7 @@ impl Render for ToolbarMembershipHost {
             self.kind,
             BuildOptions {
                 disabled: self.disabled,
-                with_handler: true,
+                with_handler: self.with_handler,
                 focus: None,
                 on_activate: Rc::new(|| {}),
             },
@@ -672,6 +812,7 @@ fn open_toolbar(
     cx: &mut TestAppContext,
     kind: ControlKind,
     disabled: bool,
+    with_handler: bool,
 ) -> (
     VisualTestContext,
     FocusHandle,
@@ -688,6 +829,7 @@ fn open_toolbar(
             after: cx.focus_handle(),
             kind,
             disabled,
+            with_handler,
         }
     });
     let (before, start, end, after) = window
@@ -710,7 +852,8 @@ fn open_toolbar(
 #[gpui::test]
 fn checkbox_toolbar_membership_enabled_and_disabled(cx: &mut TestAppContext) {
     // Enabled checkbox is a tab stop and a toolbar arrow member.
-    let (mut visual, _before, start, end, after) = open_toolbar(cx, ControlKind::Checkbox, false);
+    let (mut visual, _before, start, end, after) =
+        open_toolbar(cx, ControlKind::Checkbox, false, true);
     press_key(&mut visual, "tab");
     assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(start.clone()));
     press_key(&mut visual, "right");
@@ -732,7 +875,8 @@ fn checkbox_toolbar_membership_enabled_and_disabled(cx: &mut TestAppContext) {
     assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(after));
 
     // Disabled checkbox is skipped by both Tab and toolbar arrows.
-    let (mut visual, _before, start, end, after) = open_toolbar(cx, ControlKind::Checkbox, true);
+    let (mut visual, _before, start, end, after) =
+        open_toolbar(cx, ControlKind::Checkbox, true, true);
     press_key(&mut visual, "tab");
     assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(start.clone()));
     press_key(&mut visual, "right");
@@ -748,7 +892,7 @@ fn checkbox_toolbar_membership_enabled_and_disabled(cx: &mut TestAppContext) {
 #[gpui::test]
 fn radio_option_does_not_join_toolbar_arrow_group(cx: &mut TestAppContext) {
     let (mut visual, _before, start, end, _after) =
-        open_toolbar(cx, ControlKind::RadioOption, false);
+        open_toolbar(cx, ControlKind::RadioOption, false, true);
     press_key(&mut visual, "tab");
     assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(start.clone()));
     press_key(&mut visual, "right");
@@ -1133,6 +1277,7 @@ impl Render for FocusRingHost {
 
 struct RingHarness {
     visual: VisualTestContext,
+    before: FocusHandle,
     control: FocusHandle,
     activations: Rc<Cell<usize>>,
 }
@@ -1170,6 +1315,7 @@ impl RingHarness {
         draw(&mut visual);
         Self {
             visual,
+            before,
             control,
             activations,
         }
@@ -1187,8 +1333,6 @@ impl RingHarness {
 
 #[gpui::test]
 fn button_disabled_by_own_action_keeps_focus_ring(cx: &mut TestAppContext) {
-    // Before the control shell refactor, `with_focus_ring` drew the ring whenever
-    // the button held focus and the last input was keyboard, without checking `disabled`.
     let kind = ControlKind::Button;
     let mut harness = RingHarness::open(cx, kind, true, ActionEffect::Disable);
     press_key(&mut harness.visual, "tab");
@@ -1207,8 +1351,6 @@ fn button_disabled_by_own_action_keeps_focus_ring(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn icon_button_disabled_by_own_action_keeps_focus_ring(cx: &mut TestAppContext) {
-    // Before the control shell refactor, `IconButton::render` wrapped the button in
-    // `with_focus_ring`, which did not check `disabled`.
     let kind = ControlKind::IconButton;
     let mut harness = RingHarness::open(cx, kind, true, ActionEffect::Disable);
     press_key(&mut harness.visual, "tab");
@@ -1227,8 +1369,6 @@ fn icon_button_disabled_by_own_action_keeps_focus_ring(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn button_loading_by_own_action_keeps_focus_ring(cx: &mut TestAppContext) {
-    // Before the control shell refactor, `Button` kept focus and drew its ring via
-    // `with_focus_ring` when `loading` became true.
     let kind = ControlKind::Button;
     let mut harness = RingHarness::open(cx, kind, true, ActionEffect::Load);
     press_key(&mut harness.visual, "tab");
@@ -1247,8 +1387,6 @@ fn button_loading_by_own_action_keeps_focus_ring(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn button_without_handler_given_focus_draws_focus_ring(cx: &mut TestAppContext) {
-    // Before the control shell refactor, `with_focus_ring` did not check whether
-    // `Button` had a click handler.
     let kind = ControlKind::Button;
     let mut harness = RingHarness::open(cx, kind, false, ActionEffect::None);
     press_key(&mut harness.visual, "tab");
@@ -1267,8 +1405,6 @@ fn button_without_handler_given_focus_draws_focus_ring(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn icon_button_without_handler_given_focus_draws_focus_ring(cx: &mut TestAppContext) {
-    // Before the control shell refactor, `IconButton::render` used `with_focus_ring`,
-    // which did not check `clickable`.
     let kind = ControlKind::IconButton;
     let mut harness = RingHarness::open(cx, kind, false, ActionEffect::None);
     press_key(&mut harness.visual, "tab");
@@ -1287,8 +1423,6 @@ fn icon_button_without_handler_given_focus_draws_focus_ring(cx: &mut TestAppCont
 
 #[gpui::test]
 fn other_controls_disabled_by_own_action_drop_focus_ring(cx: &mut TestAppContext) {
-    // Before the control shell refactor, Checkbox, Switch, RadioOption, and
-    // CustomControl all gated their focus ring on `enabled`.
     let cases = [
         ControlKind::Checkbox,
         ControlKind::Switch,
@@ -1333,12 +1467,7 @@ fn other_controls_disabled_by_own_action_drop_focus_ring(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn other_controls_without_handler_given_focus_ring_matches_previous_behavior(
-    cx: &mut TestAppContext,
-) {
-    // Before the control shell refactor, `enabled` ignored handler presence for
-    // Checkbox, RadioOption, and CustomControl (ring drawn), while Switch required
-    // `on_toggle` (no ring).
+fn other_controls_without_handler_draw_focus_ring_except_switch(cx: &mut TestAppContext) {
     let table = [
         (ControlKind::Checkbox, true),
         (ControlKind::Switch, false),

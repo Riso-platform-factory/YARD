@@ -13,9 +13,9 @@ mod platform;
 
 use control_support::{BuildOptions, ControlKind, build_control, run_a11y_action};
 use gpui::{
-    Context, FocusHandle, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window,
-    accesskit::Action as A11yAction, px, size,
+    Context, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window,
+    accesskit::Action as A11yAction, div, px, size,
 };
 use std::{
     collections::BTreeMap,
@@ -161,6 +161,7 @@ fn capture_a11y_action(kind: ControlKind, disabled: bool, action: A11yAction) ->
 struct Host {
     kind: ControlKind,
     disabled: bool,
+    with_handler: bool,
     focus: FocusHandle,
 }
 
@@ -170,7 +171,7 @@ impl Render for Host {
             self.kind,
             BuildOptions {
                 disabled: self.disabled,
-                with_handler: true,
+                with_handler: self.with_handler,
                 focus: Some(self.focus.clone()),
                 on_activate: Rc::new(|| {}),
             },
@@ -182,11 +183,13 @@ fn open_visual(
     cx: &mut TestAppContext,
     kind: ControlKind,
     disabled: bool,
+    with_handler: bool,
 ) -> (VisualTestContext, FocusHandle) {
     cx.update(yard_ui::init);
     let window = cx.open_window(size(px(360.), px(240.)), move |_, cx| Host {
         kind,
         disabled,
+        with_handler,
         focus: cx.focus_handle(),
     });
     let focus = window.read_with(cx, |host, _| host.focus.clone()).unwrap();
@@ -283,7 +286,7 @@ fn assert_refusal(
 }
 
 #[gpui::test]
-fn disabled_refusal_logs_match_current_behavior(cx: &mut TestAppContext) {
+fn disabled_refusal_logs(cx: &mut TestAppContext) {
     let _lock = lock();
     struct Spec {
         kind: ControlKind,
@@ -375,13 +378,13 @@ fn disabled_refusal_logs_match_current_behavior(cx: &mut TestAppContext) {
         },
         Spec {
             kind: ControlKind::Button,
-            pointer: None,
+            pointer: Some(("button pointer refused", &[("reason", "disabled")])),
             focus: None,
             click: Some(("button action refused", &[("reason", "disabled")])),
         },
         Spec {
             kind: ControlKind::IconButton,
-            pointer: None,
+            pointer: Some(("button pointer refused", &[("reason", "disabled")])),
             focus: None,
             click: Some(("button action refused", &[("reason", "disabled")])),
         },
@@ -398,7 +401,7 @@ fn disabled_refusal_logs_match_current_behavior(cx: &mut TestAppContext) {
 
     assert_eq!(table.len(), ControlKind::ALL.len());
     for spec in table {
-        let (mut visual, _focus) = open_visual(cx, spec.kind, true);
+        let (mut visual, _focus) = open_visual(cx, spec.kind, true, true);
         let pointer_trace = Trace::default();
         tracing::subscriber::with_default(pointer_trace.clone(), || {
             click_control(&mut visual, spec.kind);
@@ -416,6 +419,68 @@ fn disabled_refusal_logs_match_current_behavior(cx: &mut TestAppContext) {
         let click_snap = capture_a11y_action(spec.kind, true, A11yAction::Click);
         assert_refusal(&click_snap, spec.kind, "a11y click", spec.click);
     }
+}
+
+#[gpui::test]
+fn disabled_button_without_handler_pointer_refusal_logs(cx: &mut TestAppContext) {
+    let _lock = lock();
+    for kind in [ControlKind::Button, ControlKind::IconButton] {
+        let (mut visual, _focus) = open_visual(cx, kind, true, false);
+        let pointer_trace = Trace::default();
+        tracing::subscriber::with_default(pointer_trace.clone(), || {
+            click_control(&mut visual, kind);
+        });
+        assert_refusal(
+            &pointer_trace.snapshot(),
+            kind,
+            "pointer without handler",
+            Some(("button pointer refused", &[("reason", "disabled")])),
+        );
+    }
+}
+
+struct LoadingButtonHost;
+
+impl Render for LoadingButtonHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex().size_full().p_4().child(
+            div()
+                .debug_selector(|| ControlKind::Button.selector().into())
+                .child(
+                    yard_ui::Button::new(ControlKind::Button.id(), ControlKind::Button.label())
+                        .loading(true)
+                        .on_click(|_, _| {}),
+                ),
+        )
+    }
+}
+
+#[gpui::test]
+fn loading_button_pointer_refusal_logs(cx: &mut TestAppContext) {
+    let _lock = lock();
+    cx.update(yard_ui::init);
+    let window = cx.open_window(size(px(360.), px(240.)), |_, _| LoadingButtonHost);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let pointer_trace = Trace::default();
+    tracing::subscriber::with_default(pointer_trace.clone(), || {
+        click_control(&mut visual, ControlKind::Button);
+    });
+    let snap = pointer_trace.snapshot();
+    assert_refusal(
+        &snap,
+        ControlKind::Button,
+        "loading pointer",
+        Some(("button action refused", &[("reason", "loading")])),
+    );
+    assert!(
+        snap.spans.values().all(|span| span.name != "button-click"),
+        "loading button must not open button-click span"
+    );
 }
 
 #[gpui::test]
@@ -524,7 +589,7 @@ fn activation_groups_and_fields_match_current_behavior(cx: &mut TestAppContext) 
         };
 
         // Pointer click (checks exact count == 1 for form controls; Button/IconButton checked for parity).
-        let (mut visual, focus) = open_visual(cx, spec.kind, false);
+        let (mut visual, focus) = open_visual(cx, spec.kind, false, true);
         let pointer_trace = Trace::default();
         tracing::subscriber::with_default(pointer_trace.clone(), || {
             click_control(&mut visual, spec.kind);

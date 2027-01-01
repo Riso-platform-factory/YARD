@@ -98,13 +98,12 @@ impl Switch {
         });
         if self.disabled {
             node.set_disabled();
-            node.remove_action(Action::Focus);
-        } else {
-            node.add_action(Action::Focus);
         }
         if self.disabled || self.on_toggle.is_none() {
+            node.remove_action(Action::Focus);
             node.remove_action(Action::Click);
         } else {
+            node.add_action(Action::Focus);
             node.add_action(Action::Click);
         }
     }

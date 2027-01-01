@@ -654,7 +654,7 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "a30332aa4b4cad6d",
+      "crates/yard_ui/src/button.rs": "5d2392252b03ada1",
       "crates/yard_ui/src/button/zed_root.rs": "9efc37797e87f669"
     },
     "promoted": "2027-01-01"
@@ -694,7 +694,7 @@
   },
   "yard_ui/custom_control": {
     "files": {
-      "crates/yard_ui/src/custom_control.rs": "a87682825b0b6af0"
+      "crates/yard_ui/src/custom_control.rs": "add7c33650038e8a"
     },
     "promoted": "2027-01-01"
   },
@@ -912,7 +912,7 @@
   },
   "yard_ui/switch": {
     "files": {
-      "crates/yard_ui/src/switch.rs": "937a8b9b3cde2ccc"
+      "crates/yard_ui/src/switch.rs": "e31db9e656200099"
     },
     "promoted": "2027-01-01"
   },

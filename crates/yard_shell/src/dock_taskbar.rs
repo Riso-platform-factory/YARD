@@ -14,7 +14,9 @@ use std::{
 use tracing::{Instrument as _, Span};
 
 mod backend;
-pub use backend::{DockTaskbarBackend, DockTaskbarNativeDetails, DockTaskbarOp};
+pub use backend::DockTaskbarBackend;
+#[cfg(any(test, feature = "test-support"))]
+pub use backend::{DockTaskbarNativeDetails, DockTaskbarOp};
 mod attention;
 pub use attention::{DOCK_ATTENTION_TIMEOUT, DockAttentionRequest, DockAttentionResult};
 

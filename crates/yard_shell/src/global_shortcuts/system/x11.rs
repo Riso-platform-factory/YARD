@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::X11Stats;
 use super::{
     super::{
         GlobalShortcutError, GlobalShortcutUnavailable,
@@ -9,7 +11,7 @@ use super::{
         logging::Cause,
     },
     Command, NO_SERVICE, NativeResult, NativeWorker, PendingGlobalShortcutRegister, Releases,
-    Shutdown, X11Stats, mark_lost,
+    Shutdown, mark_lost,
 };
 use futures::channel::{mpsc, oneshot};
 use gpui::OperatingSystem;
@@ -46,6 +48,7 @@ use xkeysym::key;
 pub(super) struct X11 {
     display: String,
     worker: Option<WorkerHandle>,
+    #[cfg(any(test, feature = "test-support"))]
     stats: Option<Arc<X11Stats>>,
 }
 
@@ -107,10 +110,14 @@ impl WorkerHandle {
 }
 
 impl X11 {
-    pub(super) fn new(display: String, stats: Option<Arc<X11Stats>>) -> Self {
+    pub(super) fn new(
+        display: String,
+        #[cfg(any(test, feature = "test-support"))] stats: Option<Arc<X11Stats>>,
+    ) -> Self {
         Self {
             display,
             worker: None,
+            #[cfg(any(test, feature = "test-support"))]
             stats,
         }
     }
@@ -163,10 +170,12 @@ impl X11 {
         let abort = Arc::<AbortConnection>::default();
         let worker_abort = abort.clone();
         let display = self.display.clone();
+        #[cfg(any(test, feature = "test-support"))]
         let stats = self.stats.clone();
         thread::Builder::new()
             .name("yard-global-shortcuts-x11".into())
             .spawn(move || {
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some(stats) = &stats {
                     stats.running.store(true, Ordering::Release);
                 }
@@ -177,8 +186,10 @@ impl X11 {
                     events,
                     &lost,
                     &worker_abort,
+                    #[cfg(any(test, feature = "test-support"))]
                     stats.as_deref(),
                 );
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some(stats) = &stats {
                     stats.running.store(false, Ordering::Release);
                 }
@@ -219,7 +230,7 @@ fn run_worker(
     events: mpsc::UnboundedSender<u64>,
     lost: &AtomicBool,
     abort: &AbortConnection,
-    stats: Option<&X11Stats>,
+    #[cfg(any(test, feature = "test-support"))] stats: Option<&X11Stats>,
 ) {
     // The first register group also covers opening the connection and reading its keymap.
     let Ok(first) = commands.recv() else { return };
@@ -250,6 +261,7 @@ fn run_worker(
                     {
                         break;
                     }
+                    #[cfg(any(test, feature = "test-support"))]
                     if let Some(stats) = stats {
                         stats.wakeups.fetch_add(1, Ordering::Relaxed);
                     }

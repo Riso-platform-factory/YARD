@@ -72,6 +72,7 @@ impl Cause {
     }
 }
 
+#[cfg(any(windows, test, feature = "test-support"))]
 pub(super) fn owner_teardown_failed() {
     tracing::warn!("global shortcut owner window could not be destroyed");
     log::warn!("global shortcut owner window could not be destroyed");

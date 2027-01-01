@@ -88,7 +88,7 @@ ext.on_tray_status(cx, move |status, cx| {
 ## Setup and tests
 
 - **`yard_shell::set_tray_backend(cx, TrayBackend::system(product_name))`** is called once at startup. The product name is the Linux item's title and the tooltip default.
-- **`TrayBackend::memory()`** is for tests. It records the current icon (its size and template flag), tooltip, and menu (labels, action names, separators, submenus). `simulate_activate()`, `simulate_menu(path)`, and `simulate_status(TrayStatus)` deliver events through the same path as the system backends, and `fail_next(TrayError)` injects a failure. It is `Clone`, and clones share one state.
+- **`TrayBackend::memory()`** is for tests. It records the current icon (its size and template flag), tooltip, and menu (labels, action names, separators, submenus). `simulate_activate()`, `simulate_menu(path)`, and `simulate_status(TrayStatus)` deliver events through the same path as the system backends, and `fail_next(TrayError)` injects a failure. It is `Clone`, and clones share one state. It exists only with `yard_shell`'s `test-support` feature, which `yard_test` turns on; a released application does not hold it.
 - **While the part is under review**, `review.rs` sets the system backend. **At promotion:**
   - `yard_app/startup` sets it from the product;
   - `yard_test/harness` sets a memory backend in `TestApp::boot`, through `yard_app::init_with_backends`, which replaced `init_with_secret_store`.

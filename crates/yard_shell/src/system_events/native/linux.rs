@@ -59,12 +59,15 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn start(cx: &App, backend: &SystemEventsBackend, sender: Sender) -> Self {
+    pub(super) fn start(cx: &App, _backend: &SystemEventsBackend, sender: Sender) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
         let address = cx
             .is_test()
-            .then(|| backend.linux_address())
+            .then(|| _backend.linux_address())
             .flatten()
             .map(str::to_owned);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let address: Option<String> = None;
         let (refresh, requests) = mpsc::channel(0);
         let (shutdown, stop) = oneshot::channel();
         let (done, completed) = oneshot::channel();

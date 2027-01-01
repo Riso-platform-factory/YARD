@@ -76,7 +76,8 @@ ext.set_launch_at_login(true, cx).await?; // returns the status after the change
 ## Setup and tests
 
 - **`yard_shell::set_autostart_backend(cx, AutostartBackend::system(identifier, product_name))`** is called once at startup. Before it, both calls return `Err(Failed)` with one `ERROR` per application.
-- **`AutostartBackend::memory()`** is for tests. It answers through the same queue, starts `Disabled`, follows `set_launch_at_login`, and offers `set_status(AutostartStatus)` and `fail_next(AutostartError)`. Clones share one state.
+- **`AutostartBackend::memory()`** is for tests. It answers through the same queue, starts `Disabled`, follows `set_launch_at_login`, and offers `set_status(AutostartStatus)` and `fail_next(AutostartError)`. Clones share one state. It exists only with `yard_shell`'s `test-support` feature, which `yard_test` turns on; a released application does not hold it.
+- **`AutostartBackend::unsupported()`** is for an application whose package owns its autostart: the status is `NotSupported`, and turning it on or off fails with `NotSupported`. `yard_app` sets it in a packaged Windows application.
 - **`yard_app/startup` sets the system backend from the product.** `yard_app::Backends` has an `autostart_backend` field: `None` means the system one.
 - **`yard_test`'s `TestApp` sets a memory backend**, so an extension's tests never touch the login items of the machine running them.
 - **Creating the system backend** takes the running program's path and touches nothing else. Only a read or a change reaches the system, so an application that never calls either leaves the login items alone.

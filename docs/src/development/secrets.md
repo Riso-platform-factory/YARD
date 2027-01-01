@@ -83,7 +83,7 @@ ext.delete_secret("api-token", cx).detach(); // a missing entry is not an error;
 ## Setup and tests
 
 - **`yard_shell::set_secret_store(cx, SecretStore::system(identifier, product_name))`** is called once at startup, next to `set_data_file`. A second call is refused with an `ERROR`.
-- **`SecretStore::memory()`** is an in-memory store for tests. It holds what is set, per extension and key, honours every rule above, and can be told to fail the next call with a chosen `SecretError` (`fail_next`). `SecretStore` is `Clone`, and clones share one store, so a test keeps a handle after giving one to `set_secret_store`.
+- **`SecretStore::memory()`** is an in-memory store for tests. It holds what is set, per extension and key, honours every rule above, and can be told to fail the next call with a chosen `SecretError` (`fail_next`). `SecretStore` is `Clone`, and clones share one store, so a test keeps a handle after giving one to `set_secret_store`. It exists only with `yard_shell`'s `test-support` feature, which `yard_test` turns on; a released application does not hold it.
 - **While the part is under review**, `review.rs` sets the system store. **At promotion:**
   - `yard_app/startup` sets the system store from the product;
   - `yard_test/harness` sets a memory store in `TestApp::boot`, so an extension's tests never touch the real store. It does so through `yard_app::init_with_backends` (with `Backends { secret_store, tray_backend }`), which is `init` with stores given in place of the system ones, set before any extension starts.

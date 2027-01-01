@@ -1,10 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    fmt,
-    io::Cursor,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, Mutex};
+use std::{collections::BTreeMap, fmt, io::Cursor, rc::Rc};
 
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
@@ -132,15 +128,18 @@ pub struct TrayBackend {
 #[derive(Clone)]
 enum BackendKind {
     System(String),
+    #[cfg(any(test, feature = "test-support"))]
     Memory(Arc<Mutex<Memory>>),
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct Memory {
     current: Option<MemoryItem>,
     next_error: Option<TrayError>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct MemoryItem {
     size: (u32, u32),
     template: bool,
@@ -194,7 +193,10 @@ impl TrayBackend {
             kind: BackendKind::System(product_name.into()),
         }
     }
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl TrayBackend {
     pub fn memory() -> Self {
         Self {
             kind: BackendKind::Memory(Arc::default()),
@@ -289,6 +291,7 @@ impl Global for TrayState {}
 impl TrayState {
     fn clear(&mut self) -> Option<gpui::Task<()>> {
         self.shown.take()?;
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(TrayBackend {
             kind: BackendKind::Memory(memory),
         }) = &self.backend
@@ -354,6 +357,7 @@ impl TrayState {
                 .clone(),
         };
         let backend_status = match &backend.kind {
+            #[cfg(any(test, feature = "test-support"))]
             BackendKind::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 if let Some(error) = memory.next_error.take() {

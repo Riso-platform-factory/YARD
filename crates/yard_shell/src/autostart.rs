@@ -1,12 +1,14 @@
 use crate::Extension;
 use futures::{FutureExt, channel::oneshot, future::Shared};
 use gpui::{App, AppContext, Global, Task};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
 use std::{
     cell::RefCell,
     collections::HashMap,
     fmt,
     rc::{Rc, Weak},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 #[cfg(any(test, target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -59,6 +61,8 @@ pub struct AutostartBackend {
 #[derive(Clone)]
 enum BackendKind {
     System(Arc<SystemBackend>),
+    Unsupported,
+    #[cfg(any(test, feature = "test-support"))]
     Memory(Arc<Mutex<Memory>>),
 }
 
@@ -71,6 +75,7 @@ struct SystemBackend {
     product_name: String,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct Memory {
     status: AutostartStatus,
     failure: Option<AutostartError>,
@@ -126,6 +131,13 @@ impl AutostartBackend {
         }
     }
 
+    pub fn unsupported() -> Self {
+        Self {
+            kind: BackendKind::Unsupported,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn memory() -> Self {
         Self {
             kind: BackendKind::Memory(Arc::new(Mutex::new(Memory {
@@ -135,12 +147,14 @@ impl AutostartBackend {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_status(&self, status: AutostartStatus) {
         if let BackendKind::Memory(memory) = &self.kind {
             memory.lock().unwrap().status = status;
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next(&self, error: AutostartError) {
         if let BackendKind::Memory(memory) = &self.kind {
             memory.lock().unwrap().failure = Some(error);
@@ -150,6 +164,11 @@ impl AutostartBackend {
     fn operate(&self, enabled: Option<bool>) -> Operation {
         match &self.kind {
             BackendKind::System(system) => system.operate(enabled),
+            BackendKind::Unsupported => match enabled {
+                Some(_) => Err(AutostartError::NotSupported.into()),
+                None => Ok(AutostartStatus::NotSupported),
+            },
+            #[cfg(any(test, feature = "test-support"))]
             BackendKind::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 if let Some(error) = memory.failure.take() {

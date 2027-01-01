@@ -1,12 +1,8 @@
 use crate::Extension;
 use gpui::{App, AppContext, Global, Task};
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    fmt,
-    str::Utf8Error,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, fmt, str::Utf8Error, sync::Arc};
+#[cfg(any(test, feature = "test-support"))]
+use std::{collections::HashMap, sync::Mutex};
 use tracing::Instrument as _;
 use zeroize::Zeroizing;
 
@@ -56,12 +52,14 @@ impl std::error::Error for SecretError {}
 
 type Address = (String, String);
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct MemoryStore {
     values: HashMap<Address, Zeroizing<Vec<u8>>>,
     next_error: Option<SecretError>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MemoryStore {
     fn access<T>(
         store: &Mutex<Self>,
@@ -80,6 +78,7 @@ enum Backend {
         identifier: String,
         product_name: String,
     },
+    #[cfg(any(test, feature = "test-support"))]
     Memory(Mutex<MemoryStore>),
     InvalidSystemNames,
 }
@@ -103,11 +102,13 @@ impl SecretStore {
         }))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn memory() -> Self {
         Self(Arc::new(Backend::Memory(Mutex::default())))
     }
 
     /// Makes the next call to the memory store fail with the given error.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next(&self, error: SecretError) {
         if let Backend::Memory(store) = self.0.as_ref() {
             store
@@ -126,6 +127,7 @@ impl SecretStore {
                 let names = platform::entry_names(identifier, product_name, &address.0, &address.1);
                 platform::set(names, value).await
             }
+            #[cfg(any(test, feature = "test-support"))]
             Backend::Memory(store) => MemoryStore::access(store, |values| {
                 values.insert(address, value);
             }),
@@ -142,6 +144,7 @@ impl SecretStore {
                 let names = platform::entry_names(identifier, product_name, &address.0, &address.1);
                 platform::get(names).await
             }
+            #[cfg(any(test, feature = "test-support"))]
             Backend::Memory(store) => {
                 MemoryStore::access(store, |values| values.get(&address).cloned().map(Secret))
             }
@@ -158,6 +161,7 @@ impl SecretStore {
                 let names = platform::entry_names(identifier, product_name, &address.0, &address.1);
                 platform::delete(names).await
             }
+            #[cfg(any(test, feature = "test-support"))]
             Backend::Memory(store) => MemoryStore::access(store, |values| {
                 values.remove(&address);
             }),

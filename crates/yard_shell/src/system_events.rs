@@ -17,10 +17,14 @@ use std::{
 use tracing::Span;
 
 use crate::Extension;
-pub use backend::{NativeDetails, SystemEventsBackend};
+#[cfg(any(test, feature = "test-support"))]
+pub use backend::NativeDetails;
+pub use backend::SystemEventsBackend;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use keep_awake::{FakeKeepAwakeAssertion, FakeKeepAwakeMode, PendingKeepAwake};
 pub use keep_awake::{KeepAwake, KeepAwakeError, KeepAwakeRequest};
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use native::scripted::{MacPathFactory, ScriptedDriver, ScriptedField, WindowsPowerInputs};
 
@@ -311,7 +315,7 @@ impl Service {
         }
     }
 
-    fn event(&self, event: SystemEvent, backend: &SystemEventsBackend, cx: &mut App) {
+    fn event(&self, event: SystemEvent, _backend: &SystemEventsBackend, cx: &mut App) {
         if self.status.get() != Status::Running {
             return;
         }
@@ -323,9 +327,12 @@ impl Service {
         }
         self.publish(event, cx);
         if event == SystemEvent::DidWake && self.status.get() == Status::Running {
-            if let Some(readings) = backend.read_memory() {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(readings) = _backend.read_memory() {
                 self.commit(readings.into(), cx);
-            } else if let Some(native) = self.native.borrow().as_ref() {
+                return;
+            }
+            if let Some(native) = self.native.borrow().as_ref() {
                 native.refresh(cx);
             }
         }
@@ -381,6 +388,7 @@ impl Readings {
 
 /// Installs a backend once per application, before the extensions are initialized.
 pub fn set_system_events_backend(cx: &mut App, backend: SystemEventsBackend) {
+    #[cfg(any(test, feature = "test-support"))]
     if backend.test_only() && !cx.is_test() {
         return;
     }
@@ -395,11 +403,17 @@ pub fn set_system_events_backend(cx: &mut App, backend: SystemEventsBackend) {
     let (sender, mut receiver) = mpsc::unbounded();
     {
         let _entered = start.enter();
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(state) = backend.attach_memory(sender.clone()) {
             let readings = Readings::from(state);
             log_initial_readings(&readings.first(SystemState::default()));
             readings.apply(&service);
         } else {
+            let native = native::Registration::start(cx, &service, &backend, sender);
+            *service.native.borrow_mut() = Some(native);
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
             let native = native::Registration::start(cx, &service, &backend, sender);
             *service.native.borrow_mut() = Some(native);
         }

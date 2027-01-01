@@ -64,6 +64,7 @@ pub(super) enum SystemConfig {
     #[cfg(target_os = "linux")]
     X11 {
         display: String,
+        #[cfg(any(test, feature = "test-support"))]
         stats: Option<Arc<X11Stats>>,
     },
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -81,6 +82,7 @@ impl SystemConfig {
             match X11::display_from_environment() {
                 Ok(display) => Self::X11 {
                     display,
+                    #[cfg(any(test, feature = "test-support"))]
                     stats: None,
                 },
                 Err(GlobalShortcutUnavailable::Wayland) => Self::Portal {
@@ -113,7 +115,7 @@ impl SystemConfig {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 #[derive(Default)]
 pub(super) struct X11Stats {
     pub(super) running: AtomicBool,
@@ -140,11 +142,16 @@ impl System {
     ) -> Self {
         let lost = Arc::<AtomicBool>::default();
         #[cfg(target_os = "linux")]
-        let next_id = match config {
-            SystemConfig::X11 {
-                stats: Some(stats), ..
-            } => stats.next_id.clone(),
-            _ => Arc::default(),
+        let next_id: Arc<std::sync::atomic::AtomicU64> = {
+            #[cfg(any(test, feature = "test-support"))]
+            match config {
+                SystemConfig::X11 {
+                    stats: Some(stats), ..
+                } => stats.next_id.clone(),
+                _ => Arc::default(),
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            Arc::default()
         };
         let platform = match config {
             #[cfg(target_os = "macos")]
@@ -166,9 +173,15 @@ impl System {
                 *deadline,
             )),
             #[cfg(target_os = "linux")]
-            SystemConfig::X11 { display, stats } => {
-                Platform::X11(X11::new(display.clone(), stats.clone()))
-            }
+            SystemConfig::X11 {
+                display,
+                #[cfg(any(test, feature = "test-support"))]
+                stats,
+            } => Platform::X11(X11::new(
+                display.clone(),
+                #[cfg(any(test, feature = "test-support"))]
+                stats.clone(),
+            )),
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             SystemConfig::Unavailable(reason) => Platform::Unavailable(*reason),
         };

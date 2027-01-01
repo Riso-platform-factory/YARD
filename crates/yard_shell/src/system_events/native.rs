@@ -4,8 +4,11 @@ use futures::channel::oneshot;
 const RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
 mod path_monitor;
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod scripted;
+#[cfg(any(windows, test, feature = "test-support"))]
 mod windows_power;
 
 #[cfg(target_os = "linux")]
@@ -22,6 +25,7 @@ use self::macos as platform;
 #[cfg(windows)]
 use self::windows as platform;
 
+#[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
 pub(super) fn gpui_callback(
     service: &Rc<Service>,
     backend: &SystemEventsBackend,
@@ -45,6 +49,7 @@ pub(super) struct Registration {
 enum Worker {
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Unsupported,
+    #[cfg(any(test, feature = "test-support"))]
     Scripted(scripted::Worker),
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Desktop(platform::Worker),
@@ -57,6 +62,7 @@ impl Registration {
         backend: &SystemEventsBackend,
         sender: Sender,
     ) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(driver) = backend.scripted_driver()
             && cx.is_test()
         {
@@ -126,6 +132,7 @@ impl Registration {
 
     pub(super) fn stop(self) -> Option<oneshot::Receiver<()>> {
         match self.worker {
+            #[cfg(any(test, feature = "test-support"))]
             Worker::Scripted(worker) => Some(worker.stop()),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Worker::Desktop(worker) => Some(worker.stop()),
@@ -135,6 +142,7 @@ impl Registration {
     }
 
     pub(super) fn refresh(&self, cx: &App) {
+        #[cfg(any(test, feature = "test-support"))]
         if let Worker::Scripted(worker) = &self.worker {
             worker.refresh();
             return;
@@ -147,8 +155,10 @@ impl Registration {
         };
         let _ = self.sender.unbounded_send(Signal::Readings(readings));
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if let Worker::Desktop(worker) = &self.worker {
-            worker.refresh();
+        match &self.worker {
+            Worker::Desktop(worker) => worker.refresh(),
+            #[cfg(any(test, feature = "test-support"))]
+            Worker::Scripted(_) => {}
         }
     }
 }

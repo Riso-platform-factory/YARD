@@ -30,15 +30,15 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "155de32698f5d168",
-      "crates/yard_app/src/startup/dock_taskbar.rs": "d56bd8e79f21c8bf",
-      "crates/yard_app/src/startup/global_shortcuts.rs": "b48673dad1234df7",
+      "crates/yard_app/src/startup.rs": "554a73a760dc710f",
+      "crates/yard_app/src/startup/dock_taskbar.rs": "75b89c4d33aee483",
+      "crates/yard_app/src/startup/global_shortcuts.rs": "5db5975f8d594326",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",
       "crates/yard_app/src/startup/managed_config.rs": "69f56a00334719a3",
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
-      "crates/yard_app/src/startup/system_events.rs": "4a6a5b534cfaa58c"
+      "crates/yard_app/src/startup/system_events.rs": "a411d2bc8003c3ad"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_app/window_creation": {
     "files": {
@@ -307,12 +307,12 @@
   },
   "yard_shell/autostart": {
     "files": {
-      "crates/yard_shell/src/autostart.rs": "a72f0e30ae01be0e",
+      "crates/yard_shell/src/autostart.rs": "b1dc36f656087c3c",
       "crates/yard_shell/src/autostart/linux.rs": "ac9dcb4f584354dc",
       "crates/yard_shell/src/autostart/macos.rs": "9fc7fb0d4eb3eeaa",
       "crates/yard_shell/src/autostart/windows.rs": "62c001302ec0bac3"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_shell/background_jobs": {
     "files": {
@@ -356,9 +356,10 @@
   },
   "yard_shell/dock_taskbar": {
     "files": {
-      "crates/yard_shell/src/dock_taskbar.rs": "85e197380dd1d050",
+      "crates/yard_shell/src/dock_taskbar.rs": "366755d2148bbbe7",
       "crates/yard_shell/src/dock_taskbar/attention.rs": "a5098b02f2761552",
-      "crates/yard_shell/src/dock_taskbar/backend.rs": "64c3a2fac1eef2bf",
+      "crates/yard_shell/src/dock_taskbar/backend.rs": "17379e55e10dd403",
+      "crates/yard_shell/src/dock_taskbar/backend/memory.rs": "03c591aeede32aa3",
       "crates/yard_shell/src/dock_taskbar/dock_taskbar_adapters.rs": "6e64110af3f6202c",
       "crates/yard_shell/src/dock_taskbar/dock_taskbar_adapters/linux.rs": "f75f3268f02bdb1e",
       "crates/yard_shell/src/dock_taskbar/dock_taskbar_adapters/macos.rs": "38d0ddf3ebc2a117",
@@ -368,7 +369,7 @@
       "crates/yard_shell/src/dock_taskbar/native/linux_x11.rs": "c8c8d0bb0b58e2f1",
       "crates/yard_shell/src/dock_taskbar/native/macos.rs": "47f7f98f0fe73c3b"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2027-01-01"
   },
   "yard_shell/documents": {
     "files": {
@@ -428,18 +429,19 @@
   },
   "yard_shell/global_shortcuts": {
     "files": {
-      "crates/yard_shell/src/global_shortcuts.rs": "83bdad3ff6068dad",
-      "crates/yard_shell/src/global_shortcuts/backend.rs": "d1ea601e5544a21c",
+      "crates/yard_shell/src/global_shortcuts.rs": "e281b5cfb3633ede",
+      "crates/yard_shell/src/global_shortcuts/backend.rs": "753954b2380639ee",
+      "crates/yard_shell/src/global_shortcuts/backend/memory.rs": "0921bf3e9bc75af1",
       "crates/yard_shell/src/global_shortcuts/chord.rs": "a6ad5d852f1c7f56",
       "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "a6d840205886e6a2",
-      "crates/yard_shell/src/global_shortcuts/logging.rs": "56ba8864a5453a87",
-      "crates/yard_shell/src/global_shortcuts/system.rs": "4a2e3f68de1c002d",
+      "crates/yard_shell/src/global_shortcuts/logging.rs": "1561e85b88b82d16",
+      "crates/yard_shell/src/global_shortcuts/system.rs": "a97deb3fe0102630",
       "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "65a390c0dd80a455",
       "crates/yard_shell/src/global_shortcuts/system/portal.rs": "6b73bf284033e8ca",
       "crates/yard_shell/src/global_shortcuts/system/windows.rs": "7d92955af083c4b5",
-      "crates/yard_shell/src/global_shortcuts/system/x11.rs": "3c9c61006b223245"
+      "crates/yard_shell/src/global_shortcuts/system/x11.rs": "8b7b524ddb848e3c"
     },
-    "promoted": "2026-12-27"
+    "promoted": "2027-01-01"
   },
   "yard_shell/http": {
     "files": {
@@ -519,9 +521,9 @@
   },
   "yard_shell/secrets": {
     "files": {
-      "crates/yard_shell/src/secrets.rs": "39554d5761b6e7f7"
+      "crates/yard_shell/src/secrets.rs": "65911ce2f1e04d89"
     },
-    "promoted": "2026-11-27"
+    "promoted": "2027-01-01"
   },
   "yard_shell/session": {
     "files": {
@@ -552,12 +554,13 @@
   },
   "yard_shell/system_events": {
     "files": {
-      "crates/yard_shell/src/system_events.rs": "c370f11728da830b",
-      "crates/yard_shell/src/system_events/backend.rs": "521ce61f597693d6",
-      "crates/yard_shell/src/system_events/keep_awake.rs": "fb9d125a1aedacfa",
+      "crates/yard_shell/src/system_events.rs": "6ab0cbc804576827",
+      "crates/yard_shell/src/system_events/backend.rs": "2e713d53d990b11b",
+      "crates/yard_shell/src/system_events/backend/memory.rs": "542064116e0c245d",
+      "crates/yard_shell/src/system_events/keep_awake.rs": "d47f78dece15967b",
       "crates/yard_shell/src/system_events/keep_awake/fake.rs": "44d02fa70692a73e",
-      "crates/yard_shell/src/system_events/native.rs": "452c0a28a19e977a",
-      "crates/yard_shell/src/system_events/native/linux.rs": "7960ad820e4e6fd7",
+      "crates/yard_shell/src/system_events/native.rs": "974a195a54cee9db",
+      "crates/yard_shell/src/system_events/native/linux.rs": "e5f1e83a3a7d8006",
       "crates/yard_shell/src/system_events/native/macos.rs": "849f8fca5c65713c",
       "crates/yard_shell/src/system_events/native/path_monitor.rs": "472008969cbe5008",
       "crates/yard_shell/src/system_events/native/scripted.rs": "b30ec75307a45e4f",
@@ -565,16 +568,16 @@
       "crates/yard_shell/src/system_events/native/windows_power.rs": "e1ec3d7316bfc561",
       "crates/yard_shell/src/system_events/parsers.rs": "af986ce7baff6455"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_shell/tray": {
     "files": {
-      "crates/yard_shell/src/tray.rs": "6b90d36220b560c9",
+      "crates/yard_shell/src/tray.rs": "a7410aca94877e74",
       "crates/yard_shell/src/tray/linux.rs": "7b87c0ac4b45a4e7",
       "crates/yard_shell/src/tray/macos.rs": "e0e58311bdd5bc45",
       "crates/yard_shell/src/tray/windows.rs": "e93b64098b722341"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_shell/undo_stack": {
     "files": {

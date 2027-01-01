@@ -709,9 +709,7 @@ fn init_app(
                 tracing::debug!("set the supplied autostart backend");
             }
             None if packaging.is_packaged() => {
-                let backend = AutostartBackend::memory();
-                backend.set_status(yard_shell::AutostartStatus::NotSupported);
-                yard_shell::set_autostart_backend(cx, backend);
+                yard_shell::set_autostart_backend(cx, AutostartBackend::unsupported());
                 tracing::debug!("set the unavailable autostart backend");
             }
             None => {

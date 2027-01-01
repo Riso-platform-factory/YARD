@@ -55,6 +55,7 @@ ctor.workspace = true
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 raw-window-handle = "0.6.2"
+yard_app = { workspace = true, default-features = false, features = ["test-support"] }
 
 [[test]]
 name = "spellcheck_startup"

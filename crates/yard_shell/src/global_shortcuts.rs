@@ -9,9 +9,11 @@ mod system;
 #[cfg(test)]
 mod tests;
 
+pub use backend::{GlobalShortcutBackend, PendingGlobalShortcutRegister};
+#[cfg(any(test, feature = "test-support"))]
 pub use backend::{
-    GlobalShortcutBackend, GlobalShortcutNativeDetails, GlobalShortcutNativeEvent,
-    GlobalShortcutOp, PendingGlobalShortcutRegister, PendingGlobalShortcutUnregister,
+    GlobalShortcutNativeDetails, GlobalShortcutNativeEvent, GlobalShortcutOp,
+    PendingGlobalShortcutUnregister,
 };
 pub use chord::{GlobalShortcutChord, GlobalShortcutChordError};
 

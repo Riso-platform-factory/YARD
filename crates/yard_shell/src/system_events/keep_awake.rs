@@ -1,3 +1,4 @@
+#[cfg(any(test, feature = "test-support"))]
 mod fake;
 
 use super::{Installed, Service, Status};
@@ -15,7 +16,9 @@ use std::{
 };
 use tracing::{Instrument as _, Span};
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use fake::FakeKeepAwake;
+#[cfg(any(test, feature = "test-support"))]
 pub use fake::{FakeKeepAwakeAssertion, FakeKeepAwakeMode, PendingKeepAwake};
 
 const MAX_REASON_BYTES: usize = 256;
@@ -85,6 +88,7 @@ impl Drop for Requests {
 pub(super) enum Failure {
     InvalidReason,
     Unavailable,
+    #[cfg(any(test, feature = "test-support"))]
     Refused,
 }
 
@@ -93,6 +97,7 @@ impl Failure {
         match self {
             Self::InvalidReason => "invalid",
             Self::Unavailable => "unavailable",
+            #[cfg(any(test, feature = "test-support"))]
             Self::Refused => "refused",
         }
     }
@@ -100,7 +105,9 @@ impl Failure {
     fn public_error(self) -> KeepAwakeError {
         match self {
             Self::InvalidReason => KeepAwakeError::InvalidReason,
-            Self::Unavailable | Self::Refused => KeepAwakeError::Unavailable,
+            Self::Unavailable => KeepAwakeError::Unavailable,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Refused => KeepAwakeError::Unavailable,
         }
     }
 }

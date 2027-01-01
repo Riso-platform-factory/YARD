@@ -9469,6 +9469,7 @@ dependencies = [
  "tracing",
  "windows",
  "x11rb",
+ "yard_app",
  "yard_i18n",
  "yard_keymap",
  "yard_log",

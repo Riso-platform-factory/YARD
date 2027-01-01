@@ -148,13 +148,11 @@ impl Command {
                 let tray = Tray::new(TrayIcon::png(&card.png).template(true))
                     .tooltip(tooltip)
                     .menu(menu);
-                card.extension.set_tray(tray, cx).map(|()| {
-                    if changed {
-                        "Menu changed"
-                    } else {
-                        "Tray shown"
-                    }
-                })
+                card.extension.set_tray(tray, cx).map(
+                    |()| {
+                        if changed { "Menu changed" } else { "" }
+                    },
+                )
             }
             Self::Remove => {
                 card.extension.remove_tray(cx);
@@ -163,7 +161,7 @@ impl Command {
             Self::Invalid => card
                 .extension
                 .set_tray(Tray::new(TrayIcon::png(b"invalid PNG")), cx)
-                .map(|()| "Tray shown"),
+                .map(|()| ""),
         };
         let succeeded = result.is_ok();
         let status = match result {

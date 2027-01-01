@@ -206,7 +206,8 @@ impl PromptHost {
                 if cx.windows().is_empty() {
                     cx.set_global(LostLastWindowPrompt);
                 }
-                let _ = sender.send(());
+                // Fails only when the caller stopped waiting.
+                sender.send(()).ok();
             }
         });
         Self {
@@ -484,7 +485,8 @@ pub fn pending_window_opens_settled(cx: &mut App) -> Option<oneshot::Receiver<()
 
 pub(crate) async fn wait_for_window_opens(cx: &mut AsyncApp) {
     while let Some(wait) = cx.update(pending_window_opens_settled) {
-        let _ = wait.await;
+        // Fails only when the sender dropped before settling.
+        wait.await.ok();
     }
 }
 
@@ -508,7 +510,8 @@ fn settle_pending_window_open(cx: &mut App) {
         }
     };
     for waiter in waiters {
-        let _ = waiter.send(());
+        // Fails only when the caller stopped waiting.
+        waiter.send(()).ok();
     }
     if let Some(on_settled) = notify {
         on_settled(cx);
@@ -793,7 +796,8 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     // Keep the last window available for prompts and recheck after each wait.
                     match step {
                         QuitStep::WaitOpens(wait) => {
-                            let _ = wait.await;
+                            // Fails only when the sender dropped before settling.
+                            wait.await.ok();
                             drained = false;
                         }
                         QuitStep::CheckApp(allowed, commit) => {
@@ -1046,7 +1050,8 @@ fn quit(cx: &mut App) {
                         windows = unchecked;
                     }
                     QuitStep::WaitOpens(wait) => {
-                        let _ = wait.await;
+                        // Fails only when the sender dropped before settling.
+                        wait.await.ok();
                         drained = false;
                         windows = Vec::new();
                     }
@@ -1282,7 +1287,8 @@ pub(crate) async fn prompt_answer(
                 if closed_id == id
                     && let Some(closed) = closed.take()
                 {
-                    let _ = closed.send(());
+                    // Fails only when the caller stopped waiting.
+                    closed.send(()).ok();
                 }
             });
             if let Some(attempt) = cx.default_global::<CloseGuards>().attempts.get_mut(&id) {
@@ -1290,7 +1296,10 @@ pub(crate) async fn prompt_answer(
             }
             crate::activate_window(window, cx);
             let readiness = owner.prompt_with_readiness(prompt, window, cx, move |answer, cx| {
-                let _ = sender.send(answer.map(|index| (index, cx.background_executor().now())));
+                // Fails only when the caller stopped waiting.
+                sender
+                    .send(answer.map(|index| (index, cx.background_executor().now())))
+                    .ok();
             });
             if let Some(readiness) = readiness {
                 let guards = cx.global_mut::<CloseGuards>();

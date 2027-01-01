@@ -77,7 +77,8 @@ impl Worker {
             run(address.as_deref(), sender, requests, stop, executor)
                 .with_subscriber(tracing::subscriber::NoSubscriber::default())
                 .await;
-            let _ = done.send(());
+            // Fails only when the caller stopped waiting.
+            done.send(()).ok();
         });
         Self {
             task: Some(task),
@@ -88,12 +89,14 @@ impl Worker {
     }
 
     pub(super) fn refresh(&self) {
-        let _ = self.refresh.borrow_mut().try_send(());
+        // One signal is sufficient while the worker has not drained the slot.
+        self.refresh.borrow_mut().try_send(()).ok();
     }
 
     pub(super) fn stop(mut self) -> oneshot::Receiver<()> {
         if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
+            // Fails only when the worker already exited.
+            shutdown.send(()).ok();
         }
         if let Some(task) = self.task.take() {
             task.detach();
@@ -133,12 +136,14 @@ async fn run(
                     _ = stop => true,
                 }
             };
-            let _ = connection.close().await;
+            // Fails only if the D-Bus connection is already closed.
+            connection.close().await.ok();
             if stopping {
                 return;
             }
         }
-        let _ = sender.unbounded_send(Signal::SleepSourceChanged);
+        // Fails only when the receiver has gone.
+        sender.unbounded_send(Signal::SleepSourceChanged).ok();
         if sender
             .unbounded_send(Signal::Readings(unavailable()))
             .is_err()
@@ -264,7 +269,8 @@ async fn observe(
                         observation.retry_at = None;
                     }
                     if provider == Provider::Login {
-                        let _ = sender.unbounded_send(Signal::SleepSourceChanged);
+                        // Fails only when the receiver has gone.
+                        sender.unbounded_send(Signal::SleepSourceChanged).ok();
                         login_owner = (!new_owner.is_empty()).then_some(new_owner);
                         if observation.owner_match && observation.signal_match {
                             publish(sender, Outcome::Login(login_owner.clone()), &mut profiles, provider);
@@ -282,7 +288,8 @@ async fn observe(
                     let observation = &observations[Provider::Login as usize];
                     if observation.owner_match && observation.signal_match {
                         let event = if asleep { SystemEvent::WillSleep } else { SystemEvent::DidWake };
-                        let _ = sender.unbounded_send(Signal::Event(event));
+                        // Fails only when the receiver has gone.
+                        sender.unbounded_send(Signal::Event(event)).ok();
                     }
                 }
             },
@@ -304,7 +311,8 @@ async fn observe(
                 } else if epoch == observation.epoch {
                     if let Outcome::Login(owner) = &outcome {
                         if login_owner.is_some() && login_owner != *owner {
-                            let _ = sender.unbounded_send(Signal::SleepSourceChanged);
+                            // Fails only when the receiver has gone.
+                            sender.unbounded_send(Signal::SleepSourceChanged).ok();
                         }
                         login_owner.clone_from(owner);
                     }
@@ -364,7 +372,8 @@ fn publish(
         Outcome::Login(owner) => readings.sleep_events = Some(owner.as_ref().map(|_| ()).into()),
         Outcome::Registered { .. } => return,
     }
-    let _ = sender.unbounded_send(Signal::Readings(readings));
+    // Fails only when the receiver has gone.
+    sender.unbounded_send(Signal::Readings(readings)).ok();
 }
 
 async fn register(

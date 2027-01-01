@@ -290,7 +290,8 @@ impl ConnectedBackend {
             let result = registration
                 .release_info
                 .release(&mut state, registration.id, cause);
-            let _ = reply.send(result);
+            // Fails only when the caller stopped waiting.
+            reply.send(result).ok();
         }
         Some(response)
     }
@@ -330,7 +331,8 @@ impl Memory {
 
     pub(super) fn drain_releases(&mut self, cause: Cause) {
         for (id, info) in mem::take(&mut self.failed_releases) {
-            let _ = info.release(self, id, cause);
+            // release_with already logged any failure.
+            info.release(self, id, cause).ok();
         }
         if self.failed_releases.is_empty() {
             return;
@@ -357,7 +359,8 @@ impl Memory {
         if event == GlobalShortcutNativeEvent::Press
             && let Some(events) = &self.events
         {
-            let _ = events.unbounded_send(id);
+            // Fails only when the event receiver has gone.
+            events.unbounded_send(id).ok();
         }
     }
 
@@ -467,7 +470,8 @@ impl PendingGlobalShortcutUnregister {
         if memory.stopped {
             memory.drain_releases(pending.cause);
         }
-        let _ = pending.reply.send(result);
+        // Fails only when the caller stopped waiting.
+        pending.reply.send(result).ok();
     }
 }
 

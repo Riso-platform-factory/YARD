@@ -193,7 +193,8 @@ impl X11 {
                 if let Some(stats) = &stats {
                     stats.running.store(false, Ordering::Release);
                 }
-                let _ = done.send(());
+                // Fails only when the caller stopped waiting.
+                done.send(()).ok();
             })?;
         Ok(WorkerHandle {
             commands,
@@ -214,7 +215,8 @@ impl X11 {
         let worker = self.worker.take()?;
         worker.send(Command::Stop(cause));
         // Closing the wake socket wakes poll even if the stop byte could not be sent.
-        let _ = worker.wake.shutdown(std::net::Shutdown::Both);
+        // Fails only when the socket is already closed.
+        worker.wake.shutdown(std::net::Shutdown::Both).ok();
         let WorkerHandle { done, abort, .. } = worker;
         Some(Shutdown::Worker {
             done,
@@ -573,7 +575,8 @@ impl Worker<'_> {
                             time: event.time,
                         });
                         if self.pressed.insert(event.detail) {
-                            let _ = self.events.unbounded_send(id);
+                            // Fails only when the event receiver has gone.
+                            self.events.unbounded_send(id).ok();
                         }
                     }
                 }

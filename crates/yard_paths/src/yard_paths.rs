@@ -1,5 +1,7 @@
 //! The application's config, data, and logs directories.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod data_file;
 mod directories;
 mod file_check;

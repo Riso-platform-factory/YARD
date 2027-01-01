@@ -66,10 +66,13 @@ impl Registration {
         if let Some(driver) = backend.scripted_driver()
             && cx.is_test()
         {
-            let _ = sender.unbounded_send(Signal::Readings(Readings {
-                display_events: Some(SystemReading::Unavailable),
-                ..Readings::default()
-            }));
+            // Fails only when the receiver has gone.
+            sender
+                .unbounded_send(Signal::Readings(Readings {
+                    display_events: Some(SystemReading::Unavailable),
+                    ..Readings::default()
+                }))
+                .ok();
             return Self {
                 sender: sender.clone(),
                 _subscriptions: Vec::new(),
@@ -92,7 +95,8 @@ impl Registration {
                     }
                     _ => return,
                 };
-                let _ = sender.unbounded_send(Signal::Event(event));
+                // Fails only when the receiver has gone.
+                sender.unbounded_send(Signal::Event(event)).ok();
             }));
         }
 
@@ -113,14 +117,16 @@ impl Registration {
                 });
             }
         }
-        let _ = sender.unbounded_send(Signal::Readings(ui_readings));
+        // Fails only when the receiver has gone.
+        sender.unbounded_send(Signal::Readings(ui_readings)).ok();
 
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let worker = Worker::Desktop(platform::Worker::start(cx, backend, sender.clone()));
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let worker = {
             let _ = backend;
-            let _ = sender.unbounded_send(Signal::Readings(unavailable()));
+            // Fails only when the receiver has gone.
+            sender.unbounded_send(Signal::Readings(unavailable())).ok();
             Worker::Unsupported
         };
         Self {
@@ -153,7 +159,8 @@ impl Registration {
             sleep_events: Some(sleep_capability(cx)),
             ..Readings::default()
         };
-        let _ = self.sender.unbounded_send(Signal::Readings(readings));
+        // Fails only when the receiver has gone.
+        self.sender.unbounded_send(Signal::Readings(readings)).ok();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         match &self.worker {
             Worker::Desktop(worker) => worker.refresh(),

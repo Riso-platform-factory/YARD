@@ -80,10 +80,12 @@ impl Desktop {
                         let (resume, ready) = futures::channel::oneshot::channel();
                         executor
                             .spawn(async move {
-                                let _ = resume.send(());
+                                // Fails only when the caller stopped waiting.
+                                resume.send(()).ok();
                             })
                             .detach();
-                        let _ = ready.await;
+                        // Fails only when the resume sender dropped early.
+                        ready.await.ok();
                     }
                 })
                 .detach();
@@ -153,7 +155,8 @@ impl Owner {
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(&event.id)
                 {
-                    let _ = sender.unbounded_send(*id);
+                    // Fails only when the event receiver has gone.
+                    sender.unbounded_send(*id).ok();
                 }
             }));
         });

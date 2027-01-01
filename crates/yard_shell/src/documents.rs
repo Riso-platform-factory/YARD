@@ -64,8 +64,10 @@ pub fn install_recent_documents(cx: &mut App) {
                 shell::reopen(cx);
             }
             if let Some(window) = current_window(cx) {
-                let _ = gpui::AnyWindowHandle::from(window)
-                    .update(cx, |_, window, cx| picker::toggle(window, cx));
+                // Fails only when the window has gone.
+                gpui::AnyWindowHandle::from(window)
+                    .update(cx, |_, window, cx| picker::toggle(window, cx))
+                    .ok();
             } else if reopened && crate::has_pending_window_open(cx) {
                 let span = span.clone();
                 cx.spawn(async move |cx| {
@@ -73,8 +75,10 @@ pub fn install_recent_documents(cx: &mut App) {
                     span.in_scope(|| {
                         cx.update(|cx| {
                             if let Some(window) = current_window(cx) {
-                                let _ = gpui::AnyWindowHandle::from(window)
-                                    .update(cx, |_, window, cx| picker::toggle(window, cx));
+                                // Fails only when the window has gone.
+                                gpui::AnyWindowHandle::from(window)
+                                    .update(cx, |_, window, cx| picker::toggle(window, cx))
+                                    .ok();
                             }
                         })
                     });

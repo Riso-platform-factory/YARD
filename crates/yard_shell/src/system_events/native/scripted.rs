@@ -153,7 +153,8 @@ impl ScriptedDriver {
 
     fn send(&self, field: ScriptedField, command: Command) {
         if let Some(requests) = &self.0.lock().unwrap().requests[field as usize] {
-            let _ = requests.unbounded_send(command);
+            // Fails only when the worker receiver has gone.
+            requests.unbounded_send(command).ok();
         }
     }
 
@@ -165,7 +166,8 @@ impl ScriptedDriver {
             } else {
                 SystemEvent::DidWake
             };
-            let _ = sender.unbounded_send(Signal::Event(event));
+            // Fails only when the event receiver has gone.
+            sender.unbounded_send(Signal::Event(event)).ok();
         }
     }
 
@@ -239,12 +241,13 @@ impl Worker {
         let finished = driver.clone();
         clock
             .spawn(async move {
-                let _ = future::select(stop, future::join_all(tasks)).await;
+                let _outcome = future::select(stop, future::join_all(tasks)).await;
                 let mut state = finished.0.lock().unwrap();
                 state.sender.take();
                 state.requests = Default::default();
                 state.stopped = true;
-                let _ = done.send(());
+                // Fails only when the caller stopped waiting.
+                done.send(()).ok();
             })
             .detach();
         Self {
@@ -261,7 +264,8 @@ impl Worker {
     }
 
     pub(super) fn stop(self) -> oneshot::Receiver<()> {
-        let _ = self.shutdown.send(());
+        // Fails only when the worker already exited.
+        self.shutdown.send(()).ok();
         self.completed
     }
 }
@@ -308,8 +312,10 @@ async fn run_field(
                         None => return,
                     },
                 };
-                let _ =
-                    sender.unbounded_send(Signal::Readings(field.readings(snapshot, available)));
+                // Fails only when the receiver has gone.
+                sender
+                    .unbounded_send(Signal::Readings(field.readings(snapshot, available)))
+                    .ok();
                 match requests.next().await {
                     Some(Command::Lost) => break,
                     Some(_) => {}
@@ -317,9 +323,12 @@ async fn run_field(
                 }
             }
         }
-        let _ = sender.unbounded_send(Signal::Readings(
-            field.readings(SystemState::default(), false),
-        ));
+        // Fails only when the receiver has gone.
+        sender
+            .unbounded_send(Signal::Readings(
+                field.readings(SystemState::default(), false),
+            ))
+            .ok();
         // Wake and changes cannot bypass the registration delay.
         clock.timer(RETRY).await;
         while requests.try_recv().is_ok() {}
@@ -375,7 +384,8 @@ impl MacPathFactory {
         if delivery.is_some_and(|delivery| delivery.publish(status))
             && let Some(requests) = requests
         {
-            let _ = requests.unbounded_send(Command::Read);
+            // Fails only when the worker receiver has gone.
+            requests.unbounded_send(Command::Read).ok();
         }
     }
 }
@@ -407,10 +417,13 @@ async fn run_path(
             paths.monitors.push(delivery);
             Some(Path(factory.clone()))
         }) {
-            let _ = sender.unbounded_send(Signal::Readings(Readings {
-                network: Some(network),
-                ..Readings::default()
-            }));
+            // Fails only when the receiver has gone.
+            sender
+                .unbounded_send(Signal::Readings(Readings {
+                    network: Some(network),
+                    ..Readings::default()
+                }))
+                .ok();
         }
         match next_command(&clock, observation.next(), &mut requests).await {
             Some(command) => wake = matches!(command, Command::Wake),
@@ -474,7 +487,8 @@ impl WindowsPowerInputs {
         if let Some(active) = &script.active_source {
             active.lock().unwrap().source = Some(value);
             if let Some(requests) = &script.requests {
-                let _ = requests.unbounded_send(Command::Read);
+                // Fails only when the worker receiver has gone.
+                requests.unbounded_send(Command::Read).ok();
             }
         }
     }
@@ -484,7 +498,8 @@ impl WindowsPowerInputs {
         if let Some(active) = &script.active_saver {
             active.lock().unwrap().saver = Some(value);
             if let Some(requests) = &script.requests {
-                let _ = requests.unbounded_send(Command::Read);
+                // Fails only when the worker receiver has gone.
+                requests.unbounded_send(Command::Read).ok();
             }
         }
     }
@@ -575,7 +590,8 @@ async fn run_power(
             |setting| inputs.register(setting),
             || inputs.0.lock().unwrap().status,
         ) {
-            let _ = sender.unbounded_send(Signal::Readings(readings));
+            // Fails only when the receiver has gone.
+            sender.unbounded_send(Signal::Readings(readings)).ok();
         }
         match next_command(&clock, observation.next(), &mut requests).await {
             Some(command) => wake = matches!(command, Command::Wake),

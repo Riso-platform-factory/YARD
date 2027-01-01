@@ -928,7 +928,8 @@ mod unix {
             Err(error) => {
                 drop(listener);
                 #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
-                let _ = fs::remove_file(&staging);
+                // Best-effort rollback after socket setup failed; caller reports the error.
+                fs::remove_file(&staging).ok();
                 return alone(format!(
                     "the instance socket cannot be made private ({error})"
                 ));
@@ -970,7 +971,8 @@ mod unix {
         #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
         if fs::symlink_metadata(staging).is_ok_and(|metadata| SocketId::of(&metadata) == id) {
             #[allow(clippy::disallowed_methods, reason = "startup, before the event loop")]
-            let _ = fs::remove_file(staging);
+            // Best-effort cleanup of the verified staging socket.
+            fs::remove_file(staging).ok();
         }
     }
 
@@ -1360,7 +1362,8 @@ mod windows {
     impl Drop for Handle {
         fn drop(&mut self) {
             // SAFETY: the handle was opened by this module and is closed once.
-            let _ = unsafe { CloseHandle(self.0) };
+            // Fails only if the kernel handle is already invalid during Drop.
+            unsafe { CloseHandle(self.0) }.ok();
         }
     }
 
@@ -1481,7 +1484,8 @@ mod windows {
         // as long as this process runs unless the pipe fails, so that the
         // installer's `AppMutex` sees the app. It waits until this send or
         // the sender's drop, so the send reaches it.
-        let _ = expose.send((pipe, mutex));
+        // Fails only when the listener thread already exited.
+        expose.send((pipe, mutex)).ok();
         tracing::debug!("listening");
         Instance::Listening(InstanceListener { inner })
     }
@@ -1506,7 +1510,8 @@ mod windows {
         let token = Handle(token);
         let mut len = 0;
         // SAFETY: asks only for the size, which fails with that size.
-        let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) };
+        // Expected ERROR_INSUFFICIENT_BUFFER; the second call validates the result.
+        unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) }.ok();
         // `u64`s, so the `TOKEN_USER` at the start is aligned.
         let mut buffer = vec![0_u64; (len as usize).div_ceil(8)];
         // SAFETY: `buffer` holds at least `len` writable bytes.
@@ -1921,7 +1926,8 @@ mod windows {
                         format!("the write could not be waited for ({error})")
                     };
                     // SAFETY: cancels only this write.
-                    let _ = unsafe { CancelIoEx(client.0, Some(&raw const write.overlapped)) };
+                    // Fails only if the write already completed; WaitForSingleObject checks below.
+                    unsafe { CancelIoEx(client.0, Some(&raw const write.overlapped)) }.ok();
                     // The deadline has passed, so the cancel is not waited
                     // for. Unless the write ended already, the system may
                     // still use the buffer and the `OVERLAPPED`: they and
@@ -2127,7 +2133,8 @@ mod windows {
                     // two seconds.
                     // SAFETY: cancels only this read, whose end is waited
                     // for below.
-                    let _ = unsafe { CancelIoEx(pipe, Some(&raw const overlapped)) };
+                    // Fails only if the read already completed; GetOverlappedResult reports it.
+                    unsafe { CancelIoEx(pipe, Some(&raw const overlapped)) }.ok();
                 }
             }
             Err(error) => return read_error(error),

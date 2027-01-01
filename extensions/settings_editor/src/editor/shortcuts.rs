@@ -221,7 +221,8 @@ impl SettingsEditor {
             .disabled(disabled);
         let view = cx.weak_entity();
         let button = button.on_click(move |window, cx| {
-            let _ = view.update(cx, |this, cx| match &operation {
+            // Fails only when the view has gone.
+            view.update(cx, |this, cx| match &operation {
                 Operation::Change(binding) => {
                     this.capture_shortcut(action.clone(), binding.clone(), &focus, window, cx)
                 }
@@ -240,7 +241,8 @@ impl SettingsEditor {
                     },
                     cx,
                 ),
-            });
+            })
+            .ok();
         });
         div()
             .relative()

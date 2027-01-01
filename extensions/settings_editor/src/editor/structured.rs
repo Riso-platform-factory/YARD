@@ -65,7 +65,9 @@ impl SettingsEditor {
         let button = Button::new(control_id.clone(), label)
             .with_focus_handle(focus.clone())
             .on_click(move |window, cx| {
-                let _ = view.update(cx, |this, cx| click_action(this, window, cx));
+                // Fails only when the view has gone.
+                view.update(cx, |this, cx| click_action(this, window, cx))
+                    .ok();
             });
         self.controls.insert(selector.clone(), focus.clone());
         let view = cx.weak_entity();
@@ -75,7 +77,8 @@ impl SettingsEditor {
             .child(anchor)
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                    let _ = view.update(cx, |this, cx| action(this, window, cx));
+                    // Fails only when the view has gone.
+                    view.update(cx, |this, cx| action(this, window, cx)).ok();
                     cx.stop_propagation();
                 }
             })
@@ -368,7 +371,8 @@ impl SettingsEditor {
                     .with_focus_handle(focus)
                     .field_accessibility(description, invalid)
                     .on_toggle(move |on, window, cx| {
-                        let _ = view.update(cx, |this, cx| {
+                        // Fails only when the view has gone.
+                        view.update(cx, |this, cx| {
                             this.apply_structured(
                                 &path,
                                 ScalarEdit::Value(Value::Bool(on)),
@@ -376,7 +380,8 @@ impl SettingsEditor {
                                 window,
                                 cx,
                             )
-                        });
+                        })
+                        .ok();
                     })
                     .into_any_element()
             });
@@ -414,7 +419,8 @@ impl SettingsEditor {
                     .field_accessibility(description, invalid)
                     .on_select(move |index, window, cx| {
                         if let Some(value) = options.get(index) {
-                            let _ = view.update(cx, |this, cx| {
+                            // Fails only when the view has gone.
+                            view.update(cx, |this, cx| {
                                 this.apply_structured(
                                     &path,
                                     ScalarEdit::Value(value.clone()),
@@ -422,7 +428,8 @@ impl SettingsEditor {
                                     window,
                                     cx,
                                 )
-                            });
+                            })
+                            .ok();
                         }
                     })
                     .into_any_element()
@@ -1076,7 +1083,8 @@ impl SettingsEditor {
                     let task = yard_settings::repair_value(cx, key, None);
                     cx.spawn_in(window, async move |view, cx| {
                         let outcome = task.await;
-                        let _ = view.update_in(cx, |this, window, cx| {
+                        // Fails only when the view or window has gone.
+                        view.update_in(cx, |this, window, cx| {
                             if let WriteOutcome::Refused(reason) = outcome {
                                 tracing::info!(?reason, "refused");
                                 this.ext.show_toast(
@@ -1108,7 +1116,8 @@ impl SettingsEditor {
                                 this.focus_target = Some(FocusTarget::SectionNav(key));
                             }
                             cx.notify();
-                        });
+                        })
+                        .ok();
                     })
                     .detach();
                 },

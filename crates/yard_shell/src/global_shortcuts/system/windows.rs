@@ -84,7 +84,8 @@ impl Desktop {
             .name("yard-global-shortcuts-win32".into())
             .spawn(move || {
                 run_worker(receive, &worker_wake, &events, &lost, HKL(layout as _));
-                let _ = done.send(());
+                // Fails only when the caller stopped waiting.
+                done.send(()).ok();
             })?;
         Ok(WorkerHandle {
             commands: send,
@@ -103,7 +104,9 @@ impl Desktop {
             return;
         }
         // SAFETY: The owner still holds the event handle.
-        let _ = unsafe { SetEvent(HANDLE(worker.wake.as_raw_handle())) };
+        if unsafe { SetEvent(HANDLE(worker.wake.as_raw_handle())) }.is_err() {
+            log::warn!("could not signal global shortcuts worker");
+        }
     }
 
     pub(super) fn stop(&mut self, cause: Cause) -> Option<Shutdown> {
@@ -213,7 +216,8 @@ impl Owner {
             if message.hwnd == self.window && message.message == WM_HOTKEY {
                 let id = message.wParam.0 as u64;
                 if self.keys.contains_key(&id) {
-                    let _ = events.unbounded_send(id);
+                    // Fails only when the event receiver has gone.
+                    events.unbounded_send(id).ok();
                 }
             } else {
                 // SAFETY: The initialized message came from this thread's queue.

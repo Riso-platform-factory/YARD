@@ -200,7 +200,8 @@ struct Request {
 impl Request {
     fn reply(&mut self, result: Outcome) {
         if let Some(reply) = self.reply.take() {
-            let _ = reply.send(result);
+            // Fails only when the caller stopped waiting.
+            reply.send(result).ok();
         }
     }
 }

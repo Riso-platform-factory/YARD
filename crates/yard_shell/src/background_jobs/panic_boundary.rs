@@ -65,7 +65,8 @@ impl<T, F: Future<Output = JobResult<T>>> Future for JobFuture<F> {
         // whose poll and destructor both panic gets one terminal outcome.
         let future = self.0.take();
         if catch(|| drop(future)).is_err() {
-            let _ = catch(|| drop(result));
+            // A panicking destructor inside a job is absorbed.
+            catch(|| drop(result)).ok();
             return Poll::Ready(JobResult::Panicked);
         }
         Poll::Ready(result)
@@ -75,7 +76,8 @@ impl<T, F: Future<Output = JobResult<T>>> Future for JobFuture<F> {
 impl<F> Drop for JobFuture<F> {
     fn drop(&mut self) {
         if let Some(future) = self.0.take() {
-            let _ = catch(|| drop(future));
+            // A panicking destructor inside a job is absorbed.
+            catch(|| drop(future)).ok();
         }
     }
 }

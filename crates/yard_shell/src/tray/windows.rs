@@ -131,7 +131,8 @@ impl NativeTray {
                 if message == 0 {
                     return Err(TrayError::Failed);
                 }
-                let _ = TASKBAR_CREATED.set(message);
+                // OnceLock::set fails only when the message ID is already registered.
+                TASKBAR_CREATED.set(message).ok();
             }
             let module = GetModuleHandleW(PCWSTR::null()).map_err(|_| TrayError::Failed)?;
             let instance = HINSTANCE(module.0);
@@ -178,7 +179,8 @@ impl Drop for NativeTray {
             configuration.notify(self.0, NIM_DELETE, icon);
         }
         // SAFETY: This window was created on the current thread and is owned by self.
-        let _ = unsafe { DestroyWindow(self.0) };
+        // Fails only if the hidden tray window is already destroyed during Drop.
+        unsafe { DestroyWindow(self.0) }.ok();
     }
 }
 
@@ -203,7 +205,7 @@ impl Configuration {
         // SAFETY: We hold the popup and its native menu throughout the modal
         // call. The tracking flags return the command ID without WM_COMMAND.
         let command = unsafe {
-            let _ = SetForegroundWindow(hwnd);
+            let _foreground = SetForegroundWindow(hwnd);
             let command = TrackPopupMenuEx(
                 popup.menu.0,
                 (TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD).0,
@@ -213,7 +215,8 @@ impl Configuration {
                 None,
             )
             .0;
-            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            // Standard TrackPopupMenuEx dismissal postlude; fails only if the queue is gone.
+            PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)).ok();
             command
         };
         if command > 0 {
@@ -403,7 +406,8 @@ fn enabled(disabled: bool) -> MENU_ITEM_FLAGS {
 impl Drop for Menu {
     fn drop(&mut self) {
         // SAFETY: The menu is owned by this wrapper.
-        let _ = unsafe { DestroyMenu(self.0) };
+        // Fails only if the menu handle is already invalid during Drop.
+        unsafe { DestroyMenu(self.0) }.ok();
     }
 }
 
@@ -412,7 +416,7 @@ struct Bitmap(HBITMAP);
 impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: This handle belongs to the wrapper and is not selected into a DC.
-        let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
+        let _deleted = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
     }
 }
 
@@ -505,6 +509,7 @@ impl Icon {
 impl Drop for Icon {
     fn drop(&mut self) {
         // SAFETY: This icon was created by CreateIconIndirect and is owned by the wrapper.
-        let _ = unsafe { DestroyIcon(self.0) };
+        // Fails only if the icon handle is already invalid during Drop.
+        unsafe { DestroyIcon(self.0) }.ok();
     }
 }

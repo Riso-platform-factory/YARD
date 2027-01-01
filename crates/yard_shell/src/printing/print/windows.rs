@@ -206,7 +206,7 @@ impl Drop for DrawingDc<'_> {
         } else {
             // SAFETY: this guard exclusively owns the printer HDC. The fonts
             // field is dropped only after this DC teardown attempt and AbortDoc.
-            let _ = unsafe { DeleteDC(self.dc) };
+            let _deleted = unsafe { DeleteDC(self.dc) };
         }
     }
 }
@@ -215,7 +215,8 @@ impl Drop for DialogOwner {
     fn drop(&mut self) {
         // SAFETY: this worker exclusively owns this HWND, and the modal dialog has returned.
         unsafe {
-            let _ = DestroyWindow(self.0);
+            // Fails only if the hidden dialog owner window is already destroyed.
+            DestroyWindow(self.0).ok();
         }
     }
 }
@@ -300,7 +301,8 @@ pub(super) async fn submit(
                 hooks.finished();
             }
             WindowsFontCleanup::retry_retired();
-            let _ = send.send(outcome);
+            // Fails only when the caller stopped waiting.
+            send.send(outcome).ok();
         })
         .is_err()
     {
@@ -372,14 +374,16 @@ fn dialog(request: WindowsDialogRequest) -> WindowsDialogAnswer {
     let data = unsafe { GlobalLock(memory) } as *mut DEVMODEW;
     if data.is_null() {
         // SAFETY: memory is our GlobalAlloc allocation; the failed lock acquired no pointer or lock.
-        let _ = unsafe { GlobalFree(Some(memory)) };
+        // Fails only if the allocation handle is already invalid.
+        unsafe { GlobalFree(Some(memory)) }.ok();
         return WindowsDialogAnswer::Failed;
     }
 
     // SAFETY: GlobalLock returned a non-null aligned pointer into our DEVMODEW-sized allocation, held locked here.
     unsafe { data.write(devmode(request.paper)) };
     // SAFETY: the owned allocation was successfully locked and the pointer is no longer used.
-    let _ = unsafe { GlobalUnlock(memory) };
+    // Fails with NO_ERROR when the lock count drops to zero.
+    unsafe { GlobalUnlock(memory) }.ok();
     let mut dialog = PRINTDLGEXW {
         lStructSize: std::mem::size_of::<PRINTDLGEXW>() as u32,
         hwndOwner: owner.0,
@@ -394,15 +398,17 @@ fn dialog(request: WindowsDialogRequest) -> WindowsDialogAnswer {
     // SAFETY: the owner guard keeps its worker-owned HWND valid throughout the call; the initialized structure and global handles remain live.
     let result = unsafe { PrintDlgExW(&mut dialog) };
     // SAFETY: the dialog-returned global handle is owned here and is no longer locked or in use.
-    let _ = unsafe { GlobalFree(Some(dialog.hDevMode)) };
+    // Fails only if the allocation handle is already invalid.
+    unsafe { GlobalFree(Some(dialog.hDevMode)) }.ok();
     if !dialog.hDevNames.is_invalid() {
         // SAFETY: the dialog-returned global handle is owned here and is no longer locked or in use.
-        let _ = unsafe { GlobalFree(Some(dialog.hDevNames)) };
+        // Fails only if the allocation handle is already invalid.
+        unsafe { GlobalFree(Some(dialog.hDevNames)) }.ok();
     }
     if result.is_err() {
         if !dialog.hDC.is_invalid() {
             // SAFETY: the dialog returned an owned, unselected HDC that is not handed to draw on this path.
-            let _ = unsafe { DeleteDC(dialog.hDC) };
+            let _deleted = unsafe { DeleteDC(dialog.hDC) };
         }
         return WindowsDialogAnswer::Failed;
     }
@@ -411,7 +417,7 @@ fn dialog(request: WindowsDialogRequest) -> WindowsDialogAnswer {
     } else {
         if !dialog.hDC.is_invalid() {
             // SAFETY: the dialog returned an owned, unselected HDC that is not handed to draw on this path.
-            let _ = unsafe { DeleteDC(dialog.hDC) };
+            let _deleted = unsafe { DeleteDC(dialog.hDC) };
         }
         WindowsDialogAnswer::Cancel
     }
@@ -677,7 +683,7 @@ unsafe fn draw(
                     }
                 }
                 // SAFETY: brush is owned here; FillRect borrows it without selecting it into dc.
-                let _ = unsafe { DeleteObject(brush.into()) };
+                let _deleted = unsafe { DeleteObject(brush.into()) };
                 if !ok {
                     return PrintOutcome::Failed;
                 }

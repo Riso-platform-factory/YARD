@@ -1,5 +1,7 @@
 //! The window shell and extension component registry.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod autostart;
 pub use autostart::*;
 

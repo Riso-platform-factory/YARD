@@ -27,7 +27,8 @@ pub fn set_data_file(cx: &mut App, file: PathBuf) {
     let data_dir = file.parent().map(PathBuf::from).unwrap_or_default();
     let (sender, mut receiver) = mpsc::unbounded();
     let database = Database::with_open_failure(file.clone(), move || {
-        let _ = sender.unbounded_send(());
+        // Fails only when the notice receiver has gone.
+        sender.unbounded_send(()).ok();
     });
     let notice = cx.spawn(async move |cx| {
         if receiver.next().await.is_some() {

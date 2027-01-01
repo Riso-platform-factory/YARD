@@ -153,7 +153,8 @@ impl Request {
         let previous = std::mem::replace(&mut *state, next);
         drop(state);
         if let State::Pending(sender) = previous {
-            let _ = sender.send(result);
+            // Fails only when the caller stopped waiting.
+            sender.send(result).ok();
         }
     }
 

@@ -173,9 +173,10 @@ enum Event {
 
 impl Events {
     fn send(&self, event: Event) {
-        let _ = self
-            .sender
-            .unbounded_send((self.icon_id, self.revision, event));
+        // Fails only when the event receiver has gone.
+        self.sender
+            .unbounded_send((self.icon_id, self.revision, event))
+            .ok();
     }
 
     fn send_status(&self, status: TrayStatus, reason: Option<String>, no_watcher: bool) {
@@ -501,7 +502,10 @@ pub fn set_tray_backend(cx: &mut App, backend: TrayBackend) {
             .iter()
             .filter_map(|window| window.downcast::<Shell>())
         {
-            let _ = window.update(cx, |_, window, cx| observe_shell_window(window, cx));
+            // Fails only when the window has gone.
+            window
+                .update(cx, |_, window, cx| observe_shell_window(window, cx))
+                .ok();
         }
     });
     let delivery = cx.spawn(async move |cx| {

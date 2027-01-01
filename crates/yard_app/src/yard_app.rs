@@ -1,5 +1,7 @@
 //! Application startup for YARD.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod startup;
 pub use startup::*;
 

@@ -67,7 +67,8 @@ impl Commands {
 
     fn signal(&self, flags: u8) {
         self.flags.fetch_or(flags, Ordering::Release);
-        let _ = self.notify.try_send(());
+        // One signal is sufficient while the worker has not drained the slot.
+        self.notify.try_send(()).ok();
     }
 
     fn take(&self) -> u8 {
@@ -101,26 +102,30 @@ impl Worker {
         let power_control = power.clone();
         let power_sender = sender.clone();
         let power_clock = executor.clone();
-        if thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("yard-system-power".into())
             .spawn(move || {
                 run_power(&power_control, &power_requests, &power_sender, &power_clock);
-                let _ = power_done.send(());
+                // Fails only when the caller stopped waiting.
+                power_done.send(()).ok();
             })
-            .is_err()
         {
-            let _ = sender.unbounded_send(Signal::Readings(Readings {
-                power_source: Some(SystemReading::Unavailable),
-                power_saver: Some(SystemReading::Unavailable),
-                ..Readings::default()
-            }));
+            log::warn!("could not start system power thread ({:?})", error.kind());
+            // Fails only when the receiver has gone.
+            sender
+                .unbounded_send(Signal::Readings(Readings {
+                    power_source: Some(SystemReading::Unavailable),
+                    power_saver: Some(SystemReading::Unavailable),
+                    ..Readings::default()
+                }))
+                .ok();
         }
 
         let (network_done, network_complete) = oneshot::channel();
         let network_control = network.clone();
         let network_sender = sender.clone();
         let network_calls = calls.clone();
-        if thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("yard-system-network".into())
             .spawn(move || {
                 run_network(
@@ -129,18 +134,20 @@ impl Worker {
                     &network_sender,
                     &network_calls,
                 );
-                let _ = network_done.send(());
+                // Fails only when the caller stopped waiting.
+                network_done.send(()).ok();
             })
-            .is_err()
         {
+            log::warn!("could not start system network thread ({:?})", error.kind());
             publish_network(&sender, None);
         }
 
         let (done, completed) = oneshot::channel();
         executor
             .spawn(async move {
-                let _ = future::join(power_complete, network_complete).await;
-                let _ = done.send(());
+                let _joined = future::join(power_complete, network_complete).await;
+                // Fails only when the caller stopped waiting.
+                done.send(()).ok();
             })
             .detach();
         Self {
@@ -300,7 +307,8 @@ fn run_power(
             },
         );
         if let Some(readings) = readings {
-            let _ = sender.unbounded_send(Signal::Readings(readings));
+            // Fails only when the receiver has gone.
+            sender.unbounded_send(Signal::Readings(readings)).ok();
         }
         wait(requests, observation.next(), clock);
     }
@@ -308,9 +316,13 @@ fn run_power(
 
 fn wait(requests: &sync_channel::Receiver<()>, retry: Option<Instant>, clock: &BackgroundExecutor) {
     if let Some(retry) = retry {
-        let _ = requests.recv_timeout(retry.saturating_duration_since(clock.now()));
+        // Timeout or closed sender simply wakes the retry loop.
+        requests
+            .recv_timeout(retry.saturating_duration_since(clock.now()))
+            .ok();
     } else {
-        let _ = requests.recv();
+        // Fails only when the sender dropped during shutdown.
+        requests.recv().ok();
     }
 }
 
@@ -358,7 +370,8 @@ impl Network {
 
 impl Drop for Network {
     fn drop(&mut self) {
-        let _ = unsafe { self.connection.Unadvise(self.cookie) };
+        // Fails only if the event sink is already unadvised during Drop.
+        unsafe { self.connection.Unadvise(self.cookie) }.ok();
     }
 }
 
@@ -381,7 +394,8 @@ impl Drop for ComApartment {
     fn drop(&mut self) {
         unsafe {
             if self.cancellation {
-                let _ = CoDisableCallCancellation(None);
+                // CoUninitialize runs on the next line; failure has no further effect.
+                CoDisableCallCancellation(None).ok();
             }
             CoUninitialize();
         }
@@ -421,7 +435,8 @@ impl NetworkCalls {
                 && let Some((thread, _)) = active.take()
             {
                 publish_network(&sender, None);
-                let _ = unsafe { CoCancelCall(thread, 0) };
+                // Fails only if the COM call already finished.
+                unsafe { CoCancelCall(thread, 0) }.ok();
             }
         });
 
@@ -436,16 +451,20 @@ impl NetworkCalls {
 
     fn cancel(&self) {
         if let Some((thread, _)) = self.active.lock().unwrap().take() {
-            let _ = unsafe { CoCancelCall(thread, 0) };
+            // Fails only if the COM call already finished.
+            unsafe { CoCancelCall(thread, 0) }.ok();
         }
     }
 }
 
 fn publish_network(sender: &Sender, value: Option<NetworkStatus>) {
-    let _ = sender.unbounded_send(Signal::Readings(Readings {
-        network: Some(value.into()),
-        ..Readings::default()
-    }));
+    // Fails only when the receiver has gone.
+    sender
+        .unbounded_send(Signal::Readings(Readings {
+            network: Some(value.into()),
+            ..Readings::default()
+        }))
+        .ok();
 }
 
 fn run_network(

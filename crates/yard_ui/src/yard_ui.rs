@@ -1,5 +1,7 @@
 //! The UI boundary, theme colors, and fonts.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod forced_colors;
 pub use forced_colors::init;
 #[cfg(feature = "test-support")]

@@ -867,7 +867,8 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                     scroll.scroll_to_item(index);
                     let handle = window.window_handle();
                     cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                        // Fails only when the window has gone.
+                        handle.update(cx, |_, window, _| window.refresh()).ok();
                     });
                 }
             })

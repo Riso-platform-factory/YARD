@@ -245,7 +245,9 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
     }
 
     pub fn register_window(&mut self, hwnd: WinHwnd, dpi: u32, high_contrast: bool) {
-        let _ = self.update_registration(hwnd, dpi, high_contrast);
+        if self.update_registration(hwnd, dpi, high_contrast).is_err() {
+            log::warn!("could not update taskbar window registration");
+        }
     }
 
     fn update_registration(
@@ -273,7 +275,9 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
     }
 
     pub fn on_taskbar_button_created(&mut self, hwnd: WinHwnd) {
-        let _ = self.taskbar_button_created(hwnd);
+        if self.taskbar_button_created(hwnd).is_err() {
+            log::warn!("could not handle taskbar button creation");
+        }
     }
 
     #[doc(hidden)]
@@ -282,7 +286,9 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
         hwnd: WinHwnd,
         delivery: WinEarlyMessageDelivery,
     ) {
-        let _ = self.early_taskbar_button_message(hwnd, delivery);
+        if self.early_taskbar_button_message(hwnd, delivery).is_err() {
+            log::warn!("could not handle early taskbar button message");
+        }
     }
 
     fn early_taskbar_button_message(
@@ -308,7 +314,9 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
 
     #[doc(hidden)]
     pub fn on_taskbar_button_lost(&mut self, hwnd: WinHwnd) {
-        let _ = self.taskbar_button_lost(hwnd);
+        if self.taskbar_button_lost(hwnd).is_err() {
+            log::warn!("could not handle taskbar button loss");
+        }
     }
 
     fn taskbar_button_lost(&mut self, hwnd: WinHwnd) -> Result<(), DockTaskbarFailure> {
@@ -329,7 +337,9 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
     }
 
     pub fn on_window_destroyed(&mut self, hwnd: WinHwnd) {
-        let _ = self.window_destroyed(hwnd);
+        if self.window_destroyed(hwnd).is_err() {
+            log::warn!("could not handle taskbar window destruction");
+        }
     }
 
     fn window_destroyed(&mut self, hwnd: WinHwnd) -> Result<(), DockTaskbarFailure> {

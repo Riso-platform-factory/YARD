@@ -122,7 +122,7 @@ fn begin(window: Option<AnyWindowHandle>, last_window: bool, cx: &mut App) -> Op
             };
 
             let remaining = deadline.saturating_duration_since(registry.executor.now());
-            let _ = select(drained, registry.executor.timer(remaining)).await;
+            let _outcome = select(drained, registry.executor.timer(remaining)).await;
             let in_time = registry
                 .schedule
                 .lock()

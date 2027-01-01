@@ -333,7 +333,8 @@ impl Command {
                 pending.finish(Err(NO_SERVICE));
             }
             Self::Release { reply, .. } => {
-                let _ = reply.send(Ok(()));
+                // Fails only when the caller stopped waiting.
+                reply.send(Ok(())).ok();
             }
             Self::Stop(_) => {}
         }
@@ -373,7 +374,8 @@ impl Releases {
 
     fn drain(&mut self, worker: &mut impl NativeWorker, cause: Cause) {
         for (id, info) in mem::take(&mut self.0) {
-            let _ = self.release(worker, id, info, cause);
+            // release_with already logged any failure.
+            self.release(worker, id, info, cause).ok();
         }
     }
 
@@ -394,7 +396,8 @@ impl Releases {
                 } else {
                     Ok(())
                 };
-                let _ = reply.send(result);
+                // Fails only when the caller stopped waiting.
+                reply.send(result).ok();
             }
             Command::Stop(_) => unreachable!("the worker owns shutdown"),
         }

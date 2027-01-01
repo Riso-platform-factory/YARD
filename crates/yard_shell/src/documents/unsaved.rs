@@ -445,7 +445,8 @@ impl TrackedDocument {
                 // A handle may be used inside a callback that already borrows the window.
                 let handle = self.window;
                 cx.defer(move |cx| {
-                    let _ = handle.update(cx, update);
+                    // Fails only when the window has gone.
+                    handle.update(cx, update).ok();
                 });
             }
         }

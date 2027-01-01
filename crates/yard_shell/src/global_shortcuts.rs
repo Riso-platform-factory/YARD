@@ -276,7 +276,8 @@ impl GlobalShortcutRegistration {
 
 impl Drop for GlobalShortcutRegistration {
     fn drop(&mut self) {
-        let _ = self.release(Cause::Drop);
+        // Async release logs any unregister failure; callers await close().
+        drop(self.release(Cause::Drop));
     }
 }
 

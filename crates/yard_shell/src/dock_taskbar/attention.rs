@@ -143,7 +143,10 @@ impl Attention {
                 .borrow()
                 .contains_key(&handle.window_id())
             {
-                let _ = handle.update(cx, |_, window, cx| Self::observe(window, cx));
+                // Fails only when the window has gone.
+                handle
+                    .update(cx, |_, window, cx| Self::observe(window, cx))
+                    .ok();
             }
         }
     }
@@ -222,12 +225,15 @@ impl Attention {
                 && current.submitted
                 && let Some(clears) = clears
             {
-                let _ = clears.unbounded_send(Request::cancel(
-                    current.token.extension.clone(),
-                    code,
-                    current.token.clone(),
-                    None,
-                ));
+                // Fails only when the clear receiver has gone.
+                clears
+                    .unbounded_send(Request::cancel(
+                        current.token.extension.clone(),
+                        code,
+                        current.token.clone(),
+                        None,
+                    ))
+                    .ok();
             }
         }
     }
@@ -454,12 +460,10 @@ impl Attention {
             let code = worker.code;
             current.retry = Some(cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let _ = clears.unbounded_send(Request::cancel(
-                    token.extension.clone(),
-                    code,
-                    token,
-                    None,
-                ));
+                // Fails only when the clear receiver has gone.
+                clears
+                    .unbounded_send(Request::cancel(token.extension.clone(), code, token, None))
+                    .ok();
             }));
         }
         result
@@ -512,7 +516,8 @@ impl Request {
                     };
                     result.report(&worker.diagnostics);
                     if let Some(reply) = reply.take() {
-                        let _ = reply.send(result);
+                        // Fails only when the caller stopped waiting.
+                        reply.send(result).ok();
                     }
                 }
                 Operation::Cancel(token, reply) => {
@@ -525,7 +530,8 @@ impl Request {
                     };
                     worker.diagnostics.report(result, "cleared");
                     if let Some(reply) = reply.take() {
-                        let _ = reply.send(result);
+                        // Fails only when the caller stopped waiting.
+                        reply.send(result).ok();
                     }
                 }
             }
@@ -544,14 +550,16 @@ impl Drop for Request {
                     if let Some(reply) = reply.take() {
                         let result = DockAttentionResult::Unavailable(ShuttingDown);
                         result.report(&diagnostics);
-                        let _ = reply.send(result);
+                        // Fails only when the caller stopped waiting.
+                        reply.send(result).ok();
                     }
                 }
                 Operation::Cancel(_, reply) => {
                     if let Some(reply) = reply.take() {
                         let result = Unavailable(ShuttingDown);
                         diagnostics.report(result, "cleared");
-                        let _ = reply.send(result);
+                        // Fails only when the caller stopped waiting.
+                        reply.send(result).ok();
                     }
                 }
             }
@@ -595,7 +603,8 @@ fn enqueue<R: 'static>(
     writes: &mpsc::UnboundedSender<Work>,
     closed: R,
 ) -> Task<R> {
-    let _ = writes.unbounded_send(Work::Attention(request));
+    // Fails only when the write receiver has gone; caller gets ShuttingDown.
+    writes.unbounded_send(Work::Attention(request)).ok();
     cx.spawn(async move |_| reply.await.unwrap_or(closed))
 }
 
@@ -659,12 +668,16 @@ impl crate::Extension {
                 });
         }
         let (reply, response) = oneshot::channel();
-        let _ = installed.clears.unbounded_send(Request::cancel(
-            self.name.clone(),
-            code,
-            request,
-            Some(reply),
-        ));
+        // Fails only when the clear receiver has gone; caller gets ShuttingDown.
+        installed
+            .clears
+            .unbounded_send(Request::cancel(
+                self.name.clone(),
+                code,
+                request,
+                Some(reply),
+            ))
+            .ok();
         cx.spawn(async move |_| response.await.unwrap_or(Unavailable(ShuttingDown)))
     }
 }

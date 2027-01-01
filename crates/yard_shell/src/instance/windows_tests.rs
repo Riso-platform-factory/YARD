@@ -92,7 +92,7 @@ fn open_raw(pipe: &str) -> HANDLE {
             Err(error) if started.elapsed() > LIMIT => panic!("the pipe did not open: {error}"),
             Err(error) if error.code() == ERROR_PIPE_BUSY.to_hresult() => {
                 // SAFETY: the name is a valid string.
-                let _ = unsafe { WaitNamedPipeW(&name, 100) };
+                let _waited = unsafe { WaitNamedPipeW(&name, 100) };
             }
             Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -115,7 +115,8 @@ fn try_write_raw(pipe: &str, message: &[u8]) -> bool {
         // SAFETY: `client` is an open pipe, and `written` a valid place.
         let result = unsafe { WriteFile(client, Some(&message), Some(&mut written), None) };
         close(client);
-        let _ = done.send(result.map(|()| written as usize));
+        // Fails only when the test thread timed out and stopped waiting.
+        done.send(result.map(|()| written as usize)).ok();
     });
     let written = wait.recv_timeout(LIMIT).expect("the raw write did not end");
     written.is_ok_and(|written| written == len)
@@ -245,7 +246,7 @@ fn the_listener_takes_what_the_codec_takes_and_no_more() {
     let mut first = check(&names, &[]);
     assert!(matches!(first, Instance::Listening(_)), "{first:?}");
     // The listener may drop the pipe before the writer is done.
-    let _ = try_write_raw(&names.pipe, &vec![1; MAX_REQUEST_LEN + 1]);
+    let _written = try_write_raw(&names.pipe, &vec![1; MAX_REQUEST_LEN + 1]);
     // The largest request the codec writes arrives whole.
     let largest = encode_request(&["a".repeat(MAX_REQUEST_LEN - 2)]).unwrap();
     assert_eq!(largest.len(), MAX_REQUEST_LEN);

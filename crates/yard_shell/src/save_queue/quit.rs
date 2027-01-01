@@ -151,7 +151,8 @@ async fn wait_for_database(
             .name("quit-database".into())
             .spawn(move || {
                 let remaining = DRAIN_TIMEOUT.saturating_sub(start.elapsed());
-                let _ = send.send(database.flush_timeout(remaining));
+                // Fails only when the caller stopped waiting.
+                send.send(database.flush_timeout(remaining)).ok();
             })
             .map_err(|_| DrainError::Failed)?;
         Ok(slot.insert(receive.shared()).clone())
@@ -220,14 +221,17 @@ fn warn_when_reopened(cx: &mut App) {
                 return;
             };
             // show_toast reads the root, so update the window without borrowing its Shell.
-            let _ = window.update(cx, |_, window, cx| {
-                if cx.global_mut::<SaveQueues>().warning.take().is_some() {
-                    let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Warning, |cx| {
-                        t(cx, "yard_shell.quit.save_warning")
-                    });
-                    Extension::shell().show_toast(toast, window, cx);
-                }
-            });
+            // Fails only when the window has gone.
+            window
+                .update(cx, |_, window, cx| {
+                    if cx.global_mut::<SaveQueues>().warning.take().is_some() {
+                        let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Warning, |cx| {
+                            t(cx, "yard_shell.quit.save_warning")
+                        });
+                        Extension::shell().show_toast(toast, window, cx);
+                    }
+                })
+                .ok();
         });
     });
     cx.global_mut::<SaveQueues>().warning = Some(subscription);

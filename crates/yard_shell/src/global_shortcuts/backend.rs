@@ -401,7 +401,8 @@ impl NativeRegistration {
                         "global shortcut registration cancelled"
                     ),
                 });
-                let _ = sender.send(Err(error));
+                // Fails only when the caller stopped waiting.
+                sender.send(Err(error)).ok();
                 true
             }
             Phase::Granted => {
@@ -453,7 +454,8 @@ impl NativeRegistration {
                 if result.is_ok() {
                     *phase = Phase::Granted;
                 }
-                let _ = sender.send(result);
+                // Fails only when the caller stopped waiting.
+                sender.send(result).ok();
             }
             Phase::Retired(_cause) => {
                 // No fresh registration can observe this transient grant.
@@ -464,7 +466,8 @@ impl NativeRegistration {
                         .and_then(|()| memory.grant(self.id, &self.chord))
                         .is_ok()
                     {
-                        let _ = self.release_info.release(&mut memory, self.id, _cause);
+                        // release_with already logged any failure.
+                        self.release_info.release(&mut memory, self.id, _cause).ok();
                         if memory.stopped {
                             memory.drain_releases(_cause);
                         }

@@ -76,7 +76,8 @@ impl Drop for Transport {
                         // Proxy cleanup can leave queued tasks holding the
                         // connection. Shut down the socket so the portal ends
                         // any interaction belonging to this peer.
-                        let _ = drive(&connection, connection.clone().close()).await;
+                        // Fails only if the connection is already closed during Drop cleanup.
+                        drive(&connection, connection.clone().close()).await.ok();
                         let executor = connection.executor().clone();
                         drop(connection);
                         while !executor.is_empty() {
@@ -111,7 +112,8 @@ impl PortalTransport for Transport {
                         let proxy = PrintProxy::with_connection(connection.clone())
                             .await
                             .map_err(transport_error)?;
-                        let _ = slot.set(Arc::new(proxy));
+                        // OnceLock::set fails only when the proxy is already initialized.
+                        slot.set(Arc::new(proxy)).ok();
                         Ok(true)
                     }
                     Ok(0) => Ok(false),

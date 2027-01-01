@@ -286,7 +286,8 @@ impl SaveWriteGate {
     /// Releases every held background save write and removes the gate.
     pub fn release(self, cx: &mut App) {
         if let Some(sender) = self.gate.release.borrow_mut().take() {
-            let _ = sender.send(());
+            // Fails only when the gated write already exited.
+            sender.send(()).ok();
         }
         if cx
             .try_global::<WriteGateGlobal>()
@@ -300,7 +301,8 @@ impl SaveWriteGate {
 impl Drop for SaveWriteGate {
     fn drop(&mut self) {
         if let Some(sender) = self.gate.release.borrow_mut().take() {
-            let _ = sender.send(());
+            // Fails only when the gated write already exited.
+            sender.send(()).ok();
             let gate = self.gate.clone();
             self.app
                 .spawn(async move |cx| {
@@ -366,7 +368,8 @@ impl Queue {
                     }
                 }
                 if let Some(gate) = gate {
-                    let _ = gate.await;
+                    // Fails only when the gate sender dropped to unblock the write.
+                    gate.await.ok();
                 }
                 write.is_none_or(|write| write())
             })

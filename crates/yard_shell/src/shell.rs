@@ -1123,8 +1123,10 @@ impl Render for BodyFrame {
                 |_, (), window, cx| {
                     let handle = window.window_handle();
                     cx.defer(move |cx| {
-                        let _ =
-                            handle.update(cx, |_, window, cx| pages::run_transition(window, cx));
+                        // Fails only when the window has gone.
+                        handle
+                            .update(cx, |_, window, cx| pages::run_transition(window, cx))
+                            .ok();
                     });
                 },
             )
@@ -2205,12 +2207,14 @@ impl Default for Registry {
                 let _place =
                     tracing::info_span!("root-place", node = "window", component = "yard.window",)
                         .entered();
-                let _ = tree.place_root(Node {
+                // Fresh empty tree; builtin window frame cannot violate placement rules.
+                tree.place_root(Node {
                     id: window_id.clone(),
                     component: ComponentId::parse("yard.window").unwrap(),
                     extension: "yard".into(),
                     props: Props::new(),
-                });
+                })
+                .ok();
             }
             {
                 let _place = tracing::info_span!(
@@ -2221,7 +2225,8 @@ impl Default for Registry {
                     slot = "title_bar",
                 )
                 .entered();
-                let _ = tree.place(
+                // Fresh builtin frame; cannot violate placement rules.
+                tree.place(
                     Node {
                         id: NodeId::parse("title_bar").unwrap(),
                         component: ComponentId::parse("yard.title_bar").unwrap(),
@@ -2230,7 +2235,8 @@ impl Default for Registry {
                     },
                     &window_id,
                     SlotName::parse("title_bar").unwrap(),
-                );
+                )
+                .ok();
             }
             {
                 let _place = tracing::info_span!(
@@ -2241,7 +2247,8 @@ impl Default for Registry {
                     slot = "body",
                 )
                 .entered();
-                let _ = tree.place(
+                // Fresh builtin frame; cannot violate placement rules.
+                tree.place(
                     Node {
                         id: NodeId::parse("body").unwrap(),
                         component: ComponentId::parse("yard.body").unwrap(),
@@ -2250,7 +2257,8 @@ impl Default for Registry {
                     },
                     &window_id,
                     SlotName::parse("body").unwrap(),
-                );
+                )
+                .ok();
             }
             {
                 let _place = tracing::info_span!(
@@ -2261,7 +2269,8 @@ impl Default for Registry {
                     slot = "status_bar"
                 )
                 .entered();
-                let _ = tree.place(
+                // Fresh builtin frame; cannot violate placement rules.
+                tree.place(
                     Node {
                         id: NodeId::parse("status_bar").unwrap(),
                         component: ComponentId::parse("yard.status_bar").unwrap(),
@@ -2270,7 +2279,8 @@ impl Default for Registry {
                     },
                     &window_id,
                     SlotName::parse("status_bar").unwrap(),
-                );
+                )
+                .ok();
             }
         }
         Self {
@@ -3745,18 +3755,21 @@ impl Render for TabsView {
         content
             .on_children_prepainted(move |children_bounds, window, cx| {
                 let _window_scope = window_context(window, cx);
-                let _ = bar_entity.update(cx, |tabs, _| {
-                    if let Some(&bounds) = children_bounds.first() {
-                        tabs.bar_bounds = Some(bounds);
-                    }
-                    let offset = tabs.scroll.offset();
-                    if let Some((node, before)) = &into_view
-                        && offset != *before
-                    {
-                        tracing::debug!(tabs = %tabs.node, node = %node, "tab scrolled into view");
-                    }
-                    tabs.seen_offset = offset;
-                });
+                // Fails only when the tab bar view has gone.
+                bar_entity
+                    .update(cx, |tabs, _| {
+                        if let Some(&bounds) = children_bounds.first() {
+                            tabs.bar_bounds = Some(bounds);
+                        }
+                        let offset = tabs.scroll.offset();
+                        if let Some((node, before)) = &into_view
+                            && offset != *before
+                        {
+                            tracing::debug!(tabs = %tabs.node, node = %node, "tab scrolled into view");
+                        }
+                        tabs.seen_offset = offset;
+                    })
+                    .ok();
             })
             .on_scroll(cx.listener(|tabs, _: &ScrollEvent, _, _| {
                 let offset = tabs.scroll.offset();
@@ -4268,8 +4281,9 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
                 let owns_title = session_window_state(cx, id)
                     .is_some_and(|state| state.borrow().own_title.is_some());
                 if !owns_title && titled_windows.get(&id) != Some(&title) {
-                    let _ =
-                        cx.update_window(handle, |_, window, _| window.set_window_title(&title));
+                    // Fails only when the window has gone.
+                    cx.update_window(handle, |_, window, _| window.set_window_title(&title))
+                        .ok();
                 }
             }
             cx.refresh_windows();
@@ -4347,7 +4361,8 @@ pub fn init(cx: &mut App) {
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
-        let _ = yard_i18n::register(cx, "yard_shell", locale, catalog);
+        // register logs a catalog it cannot read.
+        yard_i18n::register(cx, "yard_shell", locale, catalog).ok();
     }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     crate::menu_bar::register_menu_bar(cx);
@@ -5781,13 +5796,16 @@ fn schedule_registration_items(cx: &mut App) {
     let registration = tracing::Span::current();
     cx.defer(move |cx| {
         for window in windows {
-            let _ = window.update(cx, |_, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                let _registration = registration.enter();
-                sync_items(window, cx, true);
-                reconcile_containers(cx, ContainerMode::Keep);
-                window.refresh();
-            });
+            // Fails only when the window has gone.
+            window
+                .update(cx, |_, window, cx| {
+                    let _window_scope = window_scope(window, cx);
+                    let _registration = registration.enter();
+                    sync_items(window, cx, true);
+                    reconcile_containers(cx, ContainerMode::Keep);
+                    window.refresh();
+                })
+                .ok();
         }
     });
 }
@@ -5955,7 +5973,7 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
     }
     // A template moved out of an item slot becomes an ordinary view again.
     if let Some(root) = root {
-        let _ = create_view(&root, None, window, cx);
+        let _view = create_view(&root, None, window, cx);
     }
     let mut desired = BTreeSet::new();
     let mut active = BTreeSet::new();
@@ -6093,7 +6111,7 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                     .entry(&node.id)
                     .copy
                     .replace(node.clone());
-                let _ = create_view(&node, None, window, cx);
+                let _view = create_view(&node, None, window, cx);
                 let changed = previous.as_ref().is_some_and(|old| old.props != node.props);
                 if changed {
                     defer_props(&node.id, cx, tracing::Span::current());
@@ -7027,7 +7045,8 @@ fn post_saved_files_warning(cx: &mut App, window: gpui::AnyWindowHandle) -> bool
         .localized_action(
             |cx| yard_i18n::t(cx, "yard_shell.show_data_folder"),
             move |_, cx| {
-                let _ = extension.reveal_path(&data_dir, cx);
+                // reveal_path logs its refusal in its own group.
+                extension.reveal_path(&data_dir, cx).ok();
             },
         );
         layer.update(cx, |layer, cx| layer.show_toast(toast, cx));
@@ -8028,10 +8047,13 @@ impl Extension {
                     let window = window.window_handle();
                     cx.observe(&entity, move |entity, cx| {
                         let model = entity.entity_id();
-                        let _ = window.update(cx, |_, window, cx| {
-                            let _window_scope = window_scope(window, cx);
-                            item_model_notified(model, window, cx);
-                        });
+                        // Fails only when the window has gone.
+                        window
+                            .update(cx, |_, window, cx| {
+                                let _window_scope = window_scope(window, cx);
+                                item_model_notified(model, window, cx);
+                            })
+                            .ok();
                     })
                 }),
             },
@@ -8689,7 +8711,8 @@ impl Extension {
             tracing::info!("{reason}");
             return;
         }
-        let _ = window_state(cx)
+        // place_at logs its refusal as INFO.
+        window_state(cx)
             .borrow()
             .tree
             .borrow_mut()
@@ -8705,7 +8728,8 @@ impl Extension {
                 &parent,
                 slot,
                 at,
-            );
+            )
+            .ok();
     }
 
     /// Binds default keys for actions in the given key contexts. The keymap
@@ -9165,12 +9189,14 @@ pub fn create_shell(
     // has none yet waits for its container's first layout.
     let tabs = owned_state.borrow().tabs.clone();
     for tabs in tabs {
-        let _ = tabs.update(cx, |tabs, cx| {
+        // Fails only when the tab view has gone.
+        tabs.update(cx, |tabs, cx| {
             if tabs.pending.is_some() {
                 let nodes = tabs.shown(cx, Emptiness::Ask);
                 tabs.give_pending(&nodes, false);
             }
-        });
+        })
+        .ok();
     }
     state_changed(cx);
     side_bars::open_window(window, cx);
@@ -9397,8 +9423,9 @@ fn filter_unshown_layer(
             .filter_map(|operation| operation.as_ref().ok())
         {
             if !retired.rejects(state.tree.borrow().current(), operation) {
-                let _ =
-                    apply_replayed_operation(cx, &state, &named.extension, operation, &mut retired);
+                // Expected refusal; apply_named_layout reports it as INFO "skipped" when shown.
+                apply_replayed_operation(cx, &state, &named.extension, operation, &mut retired)
+                    .ok();
             }
         }
     }
@@ -9846,7 +9873,7 @@ fn create_node(
     });
     for (slot, nodes) in children {
         for child in &nodes {
-            let _ = create_view(
+            let _view = create_view(
                 child,
                 Some((&node.id, &node.component, &component.slots, &slot)),
                 window,
@@ -10458,12 +10485,15 @@ fn new_window(cx: &mut App) {
 /// Shows a failed New Window request in the active window, if one is open.
 pub fn show_window_open_error(cx: &mut App) {
     if let Some(active) = cx.active_window() {
-        let _ = active.update(cx, |_, window, cx| {
-            let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Error, |cx| {
-                yard_i18n::t(cx, "yard_shell.window_open_failed")
-            });
-            Extension::shell().show_toast(toast, window, cx);
-        });
+        // Fails only when the window has gone.
+        active
+            .update(cx, |_, window, cx| {
+                let toast = yard_ui::Toast::localized(yard_ui::ToastKind::Error, |cx| {
+                    yard_i18n::t(cx, "yard_shell.window_open_failed")
+                });
+                Extension::shell().show_toast(toast, window, cx);
+            })
+            .ok();
     }
 }
 

@@ -95,7 +95,8 @@ impl Staging {
             ) {
                 Ok(private) => private,
                 Err(error) => {
-                    let _ = unlink(directory.fd(), &name, libc::AT_REMOVEDIR);
+                    // Best-effort rollback after open_at failed; original error is returned below.
+                    unlink(directory.fd(), &name, libc::AT_REMOVEDIR).ok();
                     return Err(error);
                 }
             };
@@ -170,7 +171,8 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        let _ = self.cleanup();
+        // Best-effort staging cleanup during Drop; files may already be moved or removed.
+        self.cleanup().ok();
     }
 }
 

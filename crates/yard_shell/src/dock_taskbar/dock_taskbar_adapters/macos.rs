@@ -119,8 +119,8 @@ impl<T: MacDockTileApi> MacDockAdapter<T> {
             self.tile.install_progress_view()?;
         }
         let result = self.tile.draw_progress(progress, 0.0, reduced_motion);
-        if result.is_err() && !has_view {
-            let _ = self.tile.restore_default_view();
+        if result.is_err() && !has_view && self.tile.restore_default_view().is_err() {
+            log::warn!("could not restore default Dock tile view");
         }
         result
     }
@@ -133,7 +133,7 @@ impl<T: MacDockTileApi> MacDockAdapter<T> {
         if self.reduced_motion != reduced_motion {
             self.reduced_motion = reduced_motion;
             if self.progress == TaskbarProgress::Indeterminate && reduced_motion {
-                let _ = self.redraw(0.0);
+                let _redrawn = self.redraw(0.0);
             }
         }
     }

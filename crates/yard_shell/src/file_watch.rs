@@ -334,7 +334,7 @@ impl Delivery {
         }
         self.pending = Some((batch, finished));
         // One signal is sufficient while the UI has not drained the slot.
-        let _ = self.wake.try_send(());
+        self.wake.try_send(()).ok();
     }
 
     fn close(&mut self) {

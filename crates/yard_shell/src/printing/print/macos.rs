@@ -81,7 +81,8 @@ impl Ready {
             let outcome = print.run(&sheets, completion.clone(), mtm).await;
             completion.record(outcome.into());
             drop((print, document, data, lock));
-            let _ = send.send(outcome);
+            // Fails only when the caller stopped waiting.
+            send.send(outcome).ok();
         })
         .detach();
         completed.await.unwrap_or(PrintOutcome::Incomplete)
@@ -315,7 +316,8 @@ define_class!(
                     PrintOutcome::Incomplete
                 };
                 self.ivars().completion.record(outcome.into());
-                let _ = send.send(outcome);
+                // Fails only when the caller stopped waiting.
+            send.send(outcome).ok();
             }
         }
     }
@@ -328,7 +330,8 @@ impl PrintDelegate {
             if let Err(outcome) = result {
                 self.ivars().completion.record(outcome.into());
             }
-            let _ = send.send(result);
+            // Fails only when the caller stopped waiting.
+            send.send(result).ok();
         }
     }
 }

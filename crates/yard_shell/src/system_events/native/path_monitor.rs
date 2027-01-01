@@ -17,10 +17,13 @@ impl PathDelivery {
         let Some((sender, received)) = delivery.as_mut() else {
             return false;
         };
-        let _ = sender.unbounded_send(Signal::Readings(Readings {
-            network: Some(status.into()),
-            ..Readings::default()
-        }));
+        // Fails only when the receiver has gone.
+        sender
+            .unbounded_send(Signal::Readings(Readings {
+                network: Some(status.into()),
+                ..Readings::default()
+            }))
+            .ok();
         !std::mem::replace(received, true)
     }
 

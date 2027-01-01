@@ -1,5 +1,7 @@
 //! Typed settings sections and their published values.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod edit;
 mod schema;
 pub use schema::*;

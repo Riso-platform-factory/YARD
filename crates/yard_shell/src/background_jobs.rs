@@ -196,7 +196,8 @@ impl CancellationToken {
 
     pub async fn cancelled(&self) {
         if !self.is_cancelled() {
-            let _ = self.receiver.clone().await;
+            // Fails only when the sender was dropped without cancelling.
+            self.receiver.clone().await.ok();
         }
     }
 
@@ -213,7 +214,8 @@ impl CancellationToken {
             sender.take()
         };
         if let Some(sender) = sender {
-            let _ = sender.send(());
+            // Fails only when the caller stopped waiting.
+            sender.send(()).ok();
         }
     }
 }
@@ -488,7 +490,8 @@ impl UiChanges {
 // A registry without a shell has no UI observer to wake.
 fn notify_ui(changed: Option<mpsc::UnboundedSender<()>>) {
     if let Some(changed) = changed {
-        let _ = changed.unbounded_send(());
+        // Fails only when the UI receiver has gone.
+        changed.unbounded_send(()).ok();
     }
 }
 
@@ -651,7 +654,8 @@ impl Registry {
             )
         };
         if let Some(drained) = drained {
-            let _ = drained.send(());
+            // Fails only when the caller stopped waiting.
+            drained.send(()).ok();
         }
         notify_ui(notify);
         drop(finished);
@@ -671,7 +675,8 @@ impl Registry {
         self.signal_cancel(cancelled, group);
         notify_ui(notify);
         if let Some(drained) = drained {
-            let _ = drained.send(());
+            // Fails only when the caller stopped waiting.
+            drained.send(()).ok();
         }
     }
 
@@ -696,7 +701,8 @@ impl Registry {
         }
         notify_ui(notify);
         if let Some(drained) = drained {
-            let _ = drained.send(());
+            // Fails only when the caller stopped waiting.
+            drained.send(()).ok();
         }
     }
 
@@ -847,12 +853,15 @@ where
                             tracing::error!(reason, "background job failed");
                         }
                         tracing::debug!(result = reason, "finished");
-                        let _ = result.send(Delivery {
-                            outcome: Some(outcome),
-                            completion: finish_on_delivery.then_some((registry, job, state)),
-                            executor: cleanup_executor,
-                            trace,
-                        });
+                        // Fails only when the caller stopped waiting.
+                        result
+                            .send(Delivery {
+                                outcome: Some(outcome),
+                                completion: finish_on_delivery.then_some((registry, job, state)),
+                                executor: cleanup_executor,
+                                trace,
+                            })
+                            .ok();
                     }
                     .instrument(span)
                     .await;
@@ -879,15 +888,18 @@ where
             subscriber.clone(),
             "factory-drop-panicked",
         );
-        let _ = result.send(Delivery {
-            outcome: Some(JobResult::Cancelled),
-            completion,
-            executor: executor.clone(),
-            trace: Arc::new(JobTrace {
-                span: group,
-                subscriber,
-            }),
-        });
+        // Fails only when the caller stopped waiting.
+        result
+            .send(Delivery {
+                outcome: Some(JobResult::Cancelled),
+                completion,
+                executor: executor.clone(),
+                trace: Arc::new(JobTrace {
+                    span: group,
+                    subscriber,
+                }),
+            })
+            .ok();
     }
 }
 

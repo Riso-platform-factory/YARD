@@ -1,5 +1,7 @@
 //! App-local translation catalogs and language settings.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod catalog;
 mod formats;
 

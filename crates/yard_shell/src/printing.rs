@@ -278,7 +278,8 @@ impl Extension {
                 && closed.cancel()
                 && let Some(sender) = sender.take()
             {
-                let _ = sender.send(());
+                // Fails only when the caller stopped waiting.
+                sender.send(()).ok();
             }
         });
 
@@ -467,7 +468,8 @@ impl ExportWork {
                 }
                 .instrument(self.span)
                 .await;
-                let _ = send.send((result, pages));
+                // Fails only when the caller stopped waiting.
+                send.send((result, pages)).ok();
                 match result {
                     PdfExportResult::Cancelled => JobResult::Cancelled,
                     PdfExportResult::Failed(error) => JobResult::Failed(Box::new(error)),
@@ -562,7 +564,8 @@ async fn confirm_existing_target(
             )
             .detail(display_path.to_owned());
             extension.prompt(prompt, window, cx, move |answer, _| {
-                let _ = send.send(answer == Some(1));
+                // Fails only when the caller stopped waiting.
+                send.send(answer == Some(1)).ok();
             });
         })
     })

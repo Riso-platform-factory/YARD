@@ -130,8 +130,12 @@ impl Staging {
             let lock = match open_directory(&private) {
                 Ok(lock) => lock,
                 Err(error) => {
-                    #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-                    let _ = fs::remove_dir(&private);
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "runs on the background executor"
+                    )]
+                    // Best-effort rollback after open_directory failed; original error is returned below.
+                    fs::remove_dir(&private).ok();
                     return Err(error);
                 }
             };
@@ -295,14 +299,15 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
             bInheritHandle: false.into(),
         };
         let result = CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&attributes));
-        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        let _freed = LocalFree(Some(HLOCAL(descriptor.0)));
         result.map_err(win_error)
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        let _ = self.cleanup();
+        // Best-effort staging cleanup during Drop; files may already be moved or removed.
+        self.cleanup().ok();
     }
 }
 

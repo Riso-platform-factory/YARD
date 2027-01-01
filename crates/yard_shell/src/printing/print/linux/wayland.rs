@@ -118,7 +118,8 @@ impl Drop for Export {
             Some(Exported::V2(object)) => object.destroy(),
             None => {}
         }
-        let _ = self.queue.flush();
+        // Fails only if the Wayland connection is already closed during Drop.
+        self.queue.flush().ok();
     }
 }
 

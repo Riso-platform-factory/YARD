@@ -161,7 +161,10 @@ impl System {
                 .into_iter()
                 .filter_map(|window| window.downcast::<Shell>())
             {
-                let _ = window.update(cx, |_, window, _| register_shell(window));
+                // Fails only when the window has gone.
+                window
+                    .update(cx, |_, window, _| register_shell(window))
+                    .ok();
             }
         });
 
@@ -193,7 +196,10 @@ impl System {
         self.0.stopping.store(true, Ordering::Release);
         if let Some(dispatch) = &self.0.dispatch {
             let (reply, result) = oneshot::channel();
-            let _ = dispatch.unbounded_send((Command::Quit(span, reply), None));
+            // Fails only when the worker receiver has gone.
+            dispatch
+                .unbounded_send((Command::Quit(span, reply), None))
+                .ok();
             self.0.quit.replace(Some(result));
         }
     }
@@ -278,17 +284,23 @@ fn run(
                 let result = adapter.clear();
                 drop(adapter);
                 drop(com);
-                let _ = reply.send(if attention_result == Submitted {
-                    result
-                } else {
-                    attention_result
-                });
+                // Fails only when the caller stopped waiting.
+                reply
+                    .send(if attention_result == Submitted {
+                        result
+                    } else {
+                        attention_result
+                    })
+                    .ok();
                 return;
             }
             Command::Write(_, reply) | Command::Attention(_, reply)
                 if stopping.load(Ordering::Acquire) =>
             {
-                let _ = reply.send(Unavailable(DockTaskbarUnavailable::ShuttingDown));
+                // Fails only when the caller stopped waiting.
+                reply
+                    .send(Unavailable(DockTaskbarUnavailable::ShuttingDown))
+                    .ok();
                 Ok(())
             }
             _ if stopping.load(Ordering::Acquire) => Ok(()),
@@ -342,7 +354,8 @@ fn run(
                     Write::Badge(count) => adapter.set_badge(count),
                     Write::Progress(progress) => adapter.set_progress(progress),
                 };
-                let _ = reply.send(result);
+                // Fails only when the caller stopped waiting.
+                reply.send(result).ok();
                 Ok(())
             }
             Command::Attention(window, reply) => {
@@ -353,7 +366,8 @@ fn run(
                     Some(_) => Unavailable(DockTaskbarUnavailable::NoSurface),
                     None => attention.clear(),
                 };
-                let _ = reply.send(result);
+                // Fails only when the caller stopped waiting.
+                reply.send(result).ok();
                 Ok(())
             }
         };
@@ -454,7 +468,9 @@ impl MessageHook {
             ) {
                 Ok(posted) => posted,
                 Err(_) => {
-                    let _ = UnhookWindowsHookEx(sent);
+                    if UnhookWindowsHookEx(sent).is_err() {
+                        log::warn!("could not unhook sent window hook");
+                    }
                     return None;
                 }
             };
@@ -475,13 +491,16 @@ impl Drop for MessageHook {
     fn drop(&mut self) {
         // SAFETY: The hook and subclasses were installed on this UI thread.
         unsafe {
-            let _ = UnhookWindowsHookEx(self.sent);
-            let _ = UnhookWindowsHookEx(self.posted);
+            // Fails only if the hook is already gone during teardown.
+            UnhookWindowsHookEx(self.sent).ok();
+            // Fails only if the hook is already gone during teardown.
+            UnhookWindowsHookEx(self.posted).ok();
         }
         if let Some(state) = NOTIFICATIONS.with(|state| state.take()) {
             for window in state.registered {
                 // SAFETY: The subclass ID matches the callback installed by register_shell.
-                let _ = unsafe { RemoveWindowSubclass(hwnd(window), Some(window_subclass), 0) };
+                let _removed =
+                    unsafe { RemoveWindowSubclass(hwnd(window), Some(window_subclass), 0) };
             }
         }
     }
@@ -508,7 +527,8 @@ fn register_shell(window: &Window) {
         // SAFETY: The subclass uses no pointer as context and is installed on the HWND's thread.
         if unsafe { SetWindowSubclass(hwnd(window), Some(window_subclass), 0, 0) }.as_bool() {
             state.registered.insert(window);
-            let _ = state.queue.unbounded_send(Command::Register(window));
+            // Fails only when the worker receiver has gone.
+            state.queue.unbounded_send(Command::Register(window)).ok();
         }
     });
 }
@@ -569,7 +589,7 @@ pub fn probe_early_taskbar_button_message(
         };
         if matches!(delivery, WinEarlyMessageDelivery::Posted { removed: false }) {
             // SAFETY: Remove the private message after recording what the peek did.
-            let _ = unsafe {
+            let _removed = unsafe {
                 PeekMessageW(
                     &mut MSG::default(),
                     Some(window),
@@ -630,7 +650,8 @@ fn early_message(window: HWND, message: u32, delivery: WinEarlyMessageDelivery) 
                 None
             };
             if let Some(command) = command {
-                let _ = state.queue.unbounded_send(command);
+                // Fails only when the worker receiver has gone.
+                state.queue.unbounded_send(command).ok();
             }
         }
     });
@@ -666,12 +687,13 @@ unsafe extern "system" fn window_subclass(
             _ => None,
         };
         if let Some(command) = command {
-            let _ = state.queue.unbounded_send(command);
+            // Fails only when the worker receiver has gone.
+            state.queue.unbounded_send(command).ok();
         }
     });
     if message == WM_NCDESTROY {
         // SAFETY: This callback is currently the subclass with ID 0.
-        let _ = unsafe { RemoveWindowSubclass(window, Some(window_subclass), 0) };
+        let _removed = unsafe { RemoveWindowSubclass(window, Some(window_subclass), 0) };
     }
     // SAFETY: Forward all messages to the next subclass or GPUI's window procedure.
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
@@ -801,7 +823,9 @@ impl WinTaskbarApi for Taskbar {
 
     fn destroy_icon(&mut self, icon: WinIconHandle) {
         // SAFETY: The adapter releases exactly the temporary icon it created.
-        let _ = unsafe { DestroyIcon(HICON(icon as usize as *mut _)) };
+        if unsafe { DestroyIcon(HICON(icon as usize as *mut _)) }.is_err() {
+            log::warn!("could not destroy taskbar overlay icon");
+        }
     }
 
     fn is_window_eligible(&self, window: WinHwnd) -> bool {
@@ -823,7 +847,7 @@ struct Bitmap(HBITMAP);
 impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: This is a GDI bitmap not selected into a device context.
-        let _ = unsafe { DeleteObject(self.0.into()) };
+        let _deleted = unsafe { DeleteObject(self.0.into()) };
     }
 }
 

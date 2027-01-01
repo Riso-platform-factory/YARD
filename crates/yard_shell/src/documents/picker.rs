@@ -73,7 +73,9 @@ impl RecentPicker {
         let entries = recent_documents(cx);
         cx.spawn_in(window, async move |view, cx| {
             let mut entries = entries.await;
-            let _ = cx.update(|window, cx| {
+            // Fails only when the view or window has gone.
+            cx.update(|window, cx| {
+                // Fails only when the picker view has gone.
                 view.update(cx, |view, cx| {
                     entries.retain(|entry| {
                         shell::document_file_handler(cx, &entry.extension, &entry.path).is_some()
@@ -97,7 +99,9 @@ impl RecentPicker {
                     }
                     cx.notify();
                 })
-            });
+                .ok();
+            })
+            .ok();
         })
         .detach();
         Self {
@@ -334,7 +338,8 @@ fn escaped_name(name: &OsStr) -> String {
     for chunk in name.as_bytes().utf8_chunks() {
         escaped.push_str(&chunk.valid().replace('\\', "\\\\"));
         for byte in chunk.invalid() {
-            let _ = write!(escaped, "\\x{byte:02x}");
+            // Writing to a String cannot fail.
+            write!(escaped, "\\x{byte:02x}").ok();
         }
     }
     escaped
@@ -350,7 +355,8 @@ fn escaped_name(name: &OsStr) -> String {
             Ok('\\') => escaped.push_str("\\\\"),
             Ok(character) => escaped.push(character),
             Err(error) => {
-                let _ = write!(escaped, "\\u{{{:04x}}}", error.unpaired_surrogate());
+                // Writing to a String cannot fail.
+                write!(escaped, "\\u{{{:04x}}}", error.unpaired_surrogate()).ok();
             }
         }
     }

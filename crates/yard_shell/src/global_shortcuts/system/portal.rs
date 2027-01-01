@@ -48,24 +48,33 @@ impl Portal {
             let app_id = self.app_id.clone();
             let events = events.clone();
             let (abort, registration) = futures::future::AbortHandle::new_pair();
-            if std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("yard-global-shortcuts-portal".into())
                 .spawn(move || {
                     #[allow(
                         clippy::disallowed_methods,
                         reason = "yard-global-shortcuts-portal worker"
                     )]
-                    let _ = futures::executor::block_on(futures::future::Abortable::new(
+                    // Fails only when shutdown aborted the portal worker.
+                    futures::executor::block_on(futures::future::Abortable::new(
                         run(address, app_id, deadline, receive, events),
                         registration,
-                    ));
-                    let _ = done.send(());
-                })
-                .is_ok()
-            {
-                self.commands = Some(commands);
-                self.done = Some(response);
-                self.abort = Some(abort);
+                    ))
+                    .ok();
+                    // Fails only when the caller stopped waiting.
+                    done.send(()).ok();
+                }) {
+                Ok(_) => {
+                    self.commands = Some(commands);
+                    self.done = Some(response);
+                    self.abort = Some(abort);
+                }
+                Err(error) => {
+                    log::warn!(
+                        "could not start global shortcuts portal thread ({:?})",
+                        error.kind()
+                    );
+                }
             }
         }
         self.send(Command::Register(pending));
@@ -105,7 +114,8 @@ async fn bounded<T>(
             reason = "runs on the portal timeout thread"
         )]
         std::thread::sleep(deadline);
-        let _ = send.send(());
+        // Fails only when the timeout receiver already dropped.
+        send.send(()).ok();
     });
     futures::pin_mut!(work);
     match select(work, receive).await {
@@ -153,15 +163,18 @@ async fn run(
             }) => {
                 if let Some(cancel) = cancels.remove(&registration.id) {
                     if let Err((_, Some(reply))) = cancel.send((cause, Some(reply))) {
-                        let _ = reply.send(Ok(()));
+                        // Fails only when the caller stopped waiting.
+                        reply.send(Ok(())).ok();
                     }
                 } else {
-                    let _ = reply.send(Ok(()));
+                    // Fails only when the caller stopped waiting.
+                    reply.send(Ok(())).ok();
                 }
             }
             Some(Command::Stop(cause)) => {
                 for (_, cancel) in cancels.drain() {
-                    let _ = cancel.send((cause, None));
+                    // Fails only when the session task already exited.
+                    cancel.send((cause, None)).ok();
                 }
                 while tasks.next().await.is_some() {}
                 break;
@@ -187,8 +200,12 @@ async fn connect(
             None => Connection::session().await,
         }
         .map_err(|_| FAILED)?;
-        if let Some(app_id) = app_id.and_then(|id| id.parse().ok()) {
-            let _ = ashpd::register_host_app_with_connection(connection.clone(), app_id).await;
+        if let Some(app_id) = app_id.and_then(|id| id.parse().ok())
+            && ashpd::register_host_app_with_connection(connection.clone(), app_id)
+                .await
+                .is_err()
+        {
+            log::warn!("could not register global shortcuts host app");
         }
         let proxy = GlobalShortcuts::with_connection(connection.clone())
             .await
@@ -279,7 +296,8 @@ async fn session(
         Either::Right((cancel, _)) => {
             pending.finish(Err(NO_SERVICE));
             if let Ok((_, Some(reply))) = cancel {
-                let _ = reply.send(Ok(()));
+                // Fails only when the caller stopped waiting.
+                reply.send(Ok(())).ok();
             }
             return;
         }
@@ -401,8 +419,14 @@ async fn session(
                             let result = native.release_info.release_async("portal", cause,
                                 close(&connection, &session_path, "org.freedesktop.portal.Session")).await;
                             // Retain this owner until the failed Close is replaced by disconnect.
-                            if result.is_err() { let _ = connection.clone().close().await; }
-                            if let Some(reply) = reply { let _ = reply.send(result); }
+                            // Fails only if the connection already closed after the logged Close failure.
+                            if result.is_err() {
+                                connection.clone().close().await.ok();
+                            }
+                            if let Some(reply) = reply {
+                                // Fails only when the caller stopped waiting.
+                                reply.send(result).ok();
+                            }
                         }
                         break;
                     },
@@ -414,7 +438,11 @@ async fn session(
                         let Some(message) = message else { revoked(&native); break; };
                         if !matches_signal(&message, &session_path, &id) { continue; }
                         match message.header().member().map(|name| name.as_str()) {
-                            Some("Activated") if !pressed && native.holds_slot() => { pressed = true; let _ = events.unbounded_send(native.id); }
+                            Some("Activated") if !pressed && native.holds_slot() => {
+                                pressed = true;
+                                // Fails only when the event receiver has gone.
+                                events.unbounded_send(native.id).ok();
+                            }
                             Some("Deactivated") => pressed = false,
                             _ => {}
                         }
@@ -431,7 +459,8 @@ async fn session(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            let _ = native
+            // release_async already logged any failure.
+            native
                 .release_info
                 .release_async("portal", Cause::Setup, async {
                     let mut result = cleanup(
@@ -465,7 +494,8 @@ async fn session(
                     }
                     result.and(connection.clone().close().await.map_err(|_| FAILED))
                 })
-                .await;
+                .await
+                .ok();
             return;
         }
         Either::Right((cancel, _)) => {
@@ -482,12 +512,14 @@ async fn session(
                 .await;
             pending.finish(Err(NO_SERVICE));
             if let Some(reply) = reply {
-                let _ = reply.send(result);
+                // Fails only when the caller stopped waiting.
+                reply.send(result).ok();
             }
             return;
         }
     }
-    let _ = connection.clone().close().await;
+    // Fails only if the connection is already closed at task exit.
+    connection.clone().close().await.ok();
 }
 
 async fn cleanup(
@@ -555,8 +587,9 @@ fn trigger(chord: &GlobalShortcutChord) -> String {
 fn revoked(native: &NativeRegistration) {
     native.retire(Cause::Revoked);
     native.release_info.in_scope(|| {
-        let _ = native
-            .release_info
-            .release_with("portal", Cause::Revoked, false, || Ok(()));
+        let _released =
+            native
+                .release_info
+                .release_with("portal", Cause::Revoked, false, || Ok(()));
     });
 }

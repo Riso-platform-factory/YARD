@@ -102,15 +102,17 @@ impl Worker {
         let worker_sender = sender.clone();
         let clock = cx.background_executor().clone();
         let (done, completed) = oneshot::channel();
-        if thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("yard-system-events".into())
             .spawn(move || {
                 run(&worker_control, &worker_sender, &clock);
-                let _ = done.send(());
+                // Fails only when the caller stopped waiting.
+                done.send(()).ok();
             })
-            .is_err()
         {
-            let _ = sender.unbounded_send(Signal::Readings(unavailable()));
+            log::warn!("could not start system events thread ({:?})", error.kind());
+            // Fails only when the receiver has gone.
+            sender.unbounded_send(Signal::Readings(unavailable())).ok();
         }
         Self {
             control,
@@ -165,7 +167,9 @@ fn run(control: &Arc<Control>, sender: &Sender, clock: &gpui::BackgroundExecutor
     autoreleasepool(|_| {
         let (Some(run_loop), Some(mode)) = (CFRunLoop::current(), unsafe { kCFRunLoopDefaultMode })
         else {
-            let _ = sender.unbounded_send(Signal::Readings(unavailable()));
+            log::warn!("system events thread has no run loop");
+            // Fails only when the receiver has gone.
+            sender.unbounded_send(Signal::Readings(unavailable())).ok();
             return;
         };
         let mut context = CFRunLoopSourceContext {
@@ -182,7 +186,9 @@ fn run(control: &Arc<Control>, sender: &Sender, clock: &gpui::BackgroundExecutor
         };
         // The wake source carries no callback data.
         let Some(wake_source) = (unsafe { CFRunLoopSource::new(None, 0, &mut context) }) else {
-            let _ = sender.unbounded_send(Signal::Readings(unavailable()));
+            log::warn!("could not create system events wake source");
+            // Fails only when the receiver has gone.
+            sender.unbounded_send(Signal::Readings(unavailable())).ok();
             return;
         };
         run_loop.add_source(Some(&wake_source), Some(mode));
@@ -269,7 +275,8 @@ fn run(control: &Arc<Control>, sender: &Sender, clock: &gpui::BackgroundExecutor
                     || readings.power_saver.is_some()
                     || readings.network.is_some()
                 {
-                    let _ = sender.unbounded_send(Signal::Readings(readings));
+                    // Fails only when the receiver has gone.
+                    sender.unbounded_send(Signal::Readings(readings)).ok();
                 }
             });
             let next = [

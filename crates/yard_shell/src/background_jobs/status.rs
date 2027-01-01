@@ -378,23 +378,28 @@ fn update_views(events: Vec<JobEvent>, cx: &mut App) {
     if !messages.is_empty()
         && let Some(active) = cx.active_window()
     {
-        let _ = active.update(cx, |_, window, cx| {
-            if !window.is_window_active() || !items::shell_popup_open(ID, window, cx) {
-                return;
-            }
-            let Some(list) = cx
-                .global::<JobViews>()
-                .lists
-                .get(&active.window_id())
-                .cloned()
-            else {
-                return;
-            };
-            let _ = list.update(cx, |list, cx| {
-                list.pending_announcements.extend(messages);
-                cx.notify();
-            });
-        });
+        // Fails only when the window has gone.
+        active
+            .update(cx, |_, window, cx| {
+                if !window.is_window_active() || !items::shell_popup_open(ID, window, cx) {
+                    return;
+                }
+                let Some(list) = cx
+                    .global::<JobViews>()
+                    .lists
+                    .get(&active.window_id())
+                    .cloned()
+                else {
+                    return;
+                };
+                // Fails only when the view has gone.
+                list.update(cx, |list, cx| {
+                    list.pending_announcements.extend(messages);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .ok();
     }
     if !failures.is_empty() {
         queue_failure_toast(failures, cx);
@@ -424,7 +429,10 @@ fn queue_failure_toast(failures: Vec<Rc<Cell<Delivery>>>, cx: &mut App) {
             if views.toast_ready
                 && let Some(window) = cx.active_window()
             {
-                let _ = window.update(cx, |_, window, cx| deliver_failure_toast(window, cx));
+                // Fails only when the window has gone.
+                window
+                    .update(cx, |_, window, cx| deliver_failure_toast(window, cx))
+                    .ok();
             }
         });
     })
@@ -436,16 +444,21 @@ fn activation_changed(window: &mut Window, cx: &mut App) {
     if window.is_window_active() {
         // The shell entity is still borrowed by its activation observer.
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| deliver_failure_toast(window, cx));
+            // Fails only when the window has gone.
+            handle
+                .update(cx, |_, window, cx| deliver_failure_toast(window, cx))
+                .ok();
         });
     } else if let Some(list) = cx
         .try_global::<JobViews>()
         .and_then(|views| views.lists.get(&handle.window_id()).cloned())
     {
-        let _ = list.update(cx, |list, cx| {
+        // Fails only when the view has gone.
+        list.update(cx, |list, cx| {
             list.pending_announcements.clear();
             cx.notify();
-        });
+        })
+        .ok();
     }
 }
 
@@ -469,7 +482,10 @@ fn deliver_failure_toast(window: &mut Window, cx: &mut App) {
         // The second defer runs after that restoration.
         cx.defer(move |cx| {
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| items::show_shell_popup(ID, window, cx));
+                // Fails only when the window has gone.
+                handle
+                    .update(cx, |_, window, cx| items::show_shell_popup(ID, window, cx))
+                    .ok();
             })
         });
     });

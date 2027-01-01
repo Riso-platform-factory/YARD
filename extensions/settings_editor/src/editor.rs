@@ -38,7 +38,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
-        let _ = ext.register_strings(cx, locale, catalog);
+        // register_strings reports catalog errors and reserved namespaces.
+        ext.register_strings(cx, locale, catalog).ok();
     }
     yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
     ext.bind_keys(cx, &[(OPEN_KEY, Box::new(Open), "Shell")]);
@@ -343,10 +344,12 @@ impl SettingsEditor {
         let sections = yard_settings::described_sections(cx);
         let view = cx.weak_entity();
         let mut observe = vec![yard_settings::observe_described_sections(cx, move |cx| {
-            let _ = view.update(cx, |this, cx| {
+            // Fails only when the view has gone.
+            view.update(cx, |this, cx| {
                 this.sync_described(&yard_settings::described_sections(cx), cx);
                 cx.notify();
-            });
+            })
+            .ok();
         })];
         observe.push(
             cx.observe_global::<yard_keymap::KeymapProblems>(|this, cx| {
@@ -587,10 +590,12 @@ impl SettingsEditor {
         cx.spawn_in(window, async move |view, cx| {
             async move {
                 let outcome = task.await;
-                let _ = view.update_in(cx, |this, window, cx| {
+                // Fails only when the view or window has gone.
+                view.update_in(cx, |this, window, cx| {
                     this.record_outcome(&path, token, outcome, window, cx);
                     finish(this, outcome, window, cx);
-                });
+                })
+                .ok();
             }
             .instrument(span)
             .await
@@ -904,9 +909,11 @@ impl SettingsEditor {
                     field = %path.field
                 );
                 let task = span.in_scope(|| save(path.section, &path.field, value, cx));
-                let _ = view.update(cx, |this, cx| {
+                // Fails only when the view has gone.
+                view.update(cx, |this, cx| {
                     this.await_write(path.clone(), task, span, window, cx, |_, _, _, _| {});
-                });
+                })
+                .ok();
             }
         };
         let error = self.fields.get(&path).and_then(|state| {
@@ -1068,13 +1075,15 @@ impl SettingsEditor {
                                                 ensure_settings_file(&path).is_ok()
                                                     && ext.open_path(&path, cx).is_ok()
                                             });
-                                        let _ = view.update(cx, |this, cx| {
+                                        // Fails only when the view has gone.
+                                        view.update(cx, |this, cx| {
                                             let state =
                                                 this.fields.entry(path.clone()).or_default();
                                             state.error = (!opened).then_some(FieldError::OpenFile);
                                             this.sync_error_a11y(&path, cx);
                                             cx.notify();
-                                        });
+                                        })
+                                        .ok();
                                     }
                                 }),
                         )
@@ -1096,9 +1105,11 @@ impl SettingsEditor {
                         let path = path.clone();
                         move |window, cx| {
                             let task = save(path.section, &path.field, None, cx);
-                            let _ = view.update(cx, |this, cx| {
+                            // Fails only when the view has gone.
+                            view.update(cx, |this, cx| {
                                 this.reset_field(path.clone(), task, window, cx);
-                            });
+                            })
+                            .ok();
                         }
                     }),
             )
@@ -1809,7 +1820,8 @@ impl SettingsEditor {
                             }),
                     )
                     .on_click(move |window, cx| {
-                        let _ = view.update(cx, |this, cx| {
+                        // Fails only when the view has gone.
+                        view.update(cx, |this, cx| {
                             let _group =
                                 tracing::info_span!("settings-page-select", page = key).entered();
                             this.commit_focused(window, cx);
@@ -1825,7 +1837,8 @@ impl SettingsEditor {
                                 this.sync_advanced(&Screen::new(this, &sections, cx), cx);
                             }
                             cx.notify();
-                        });
+                        })
+                        .ok();
                     });
                 rows.push(
                     div()
@@ -2044,7 +2057,8 @@ impl SettingsEditor {
                                     yard_ui::IconName::ChevronRight
                                 })
                                 .on_click(move |_, cx| {
-                                    let _ = view.update(cx, |this, cx| {
+                                    // Fails only when the view has gone.
+                                    view.update(cx, |this, cx| {
                                         let expanded = !expanded;
                                         this.advanced
                                             .entry(toggle_key.clone())
@@ -2056,7 +2070,8 @@ impl SettingsEditor {
                                             "advanced toggled"
                                         );
                                         cx.notify();
-                                    });
+                                    })
+                                    .ok();
                                 }),
                         )
                         .into_any_element(),

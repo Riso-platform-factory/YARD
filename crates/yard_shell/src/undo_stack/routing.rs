@@ -78,7 +78,10 @@ impl Extension {
         let on_focus_out = window.on_focus_out(focus, cx, {
             let stack = stack.clone();
             move |_, _, cx| {
-                let _ = stack.update(cx, |stack, _| stack.break_group(UndoBreak::FocusLeft));
+                // Fails only when the undo stack view has gone.
+                stack
+                    .update(cx, |stack, _| stack.break_group(UndoBreak::FocusLeft))
+                    .ok();
             }
         });
         let target = Rc::new(Target {
@@ -93,16 +96,19 @@ impl Extension {
                 move |command, cx| command.label(stack.upgrade()?.read(cx))
             }),
             run: Box::new(move |command, cx| {
-                let _ = stack.update(cx, |stack, cx| {
-                    let changed = match command {
-                        Command::Undo => stack.undo(),
-                        Command::Redo => stack.redo(),
-                    };
-                    if changed {
-                        stack.sync(cx);
-                        cx.notify();
-                    }
-                });
+                // Fails only when the undo stack view has gone.
+                stack
+                    .update(cx, |stack, cx| {
+                        let changed = match command {
+                            Command::Undo => stack.undo(),
+                            Command::Redo => stack.redo(),
+                        };
+                        if changed {
+                            stack.sync(cx);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
             }),
         });
         targets.borrow_mut().push(target.clone());
@@ -116,7 +122,8 @@ impl Extension {
                     .retain(|entry| !Rc::ptr_eq(entry, &target));
                 window
                     .spawn(async move |window| {
-                        let _ = window.update(|window, _| window.refresh());
+                        // Fails only when the window has gone.
+                        window.update(|window, _| window.refresh()).ok();
                     })
                     .detach();
             }

@@ -1,4 +1,5 @@
 #![allow(clippy::disallowed_methods, reason = "test harness setup and teardown")]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 //! Headless application and logging helpers for extension tests.
 

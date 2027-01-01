@@ -240,6 +240,7 @@ impl<'a> Scan<'a> {
             let file = path.strip_prefix(dir).unwrap_or(&path);
             let mut warnings = Warnings::default();
             let entries = load_file(&root, &path, file, &mut read, bases, &mut warnings);
+            batch.unused.append(&mut warnings.unused);
             let mut diagnostics = Vec::new();
             let mut active_warnings = BTreeMap::new();
             let mut record = |warning: WarningKey, version, message| {
@@ -410,6 +411,7 @@ struct Batch {
     files: BTreeMap<PathBuf, Option<FileState>>,
     updates: Vec<(Source, Vec<ThemeEntry>)>,
     loaded: Vec<(PathBuf, Option<usize>, Vec<String>)>,
+    unused: BTreeSet<(PathBuf, String)>,
     scan_error: Option<String>,
     missing: bool,
     count: usize,
@@ -424,6 +426,7 @@ impl Batch {
         if self.missing {
             tracing::debug!("no themes folder");
         }
+        crate::theme_catalog::log_unused(self.unused);
         for (file, count, warnings) in self.loaded {
             for warning in warnings {
                 log::warn!("{warning}");

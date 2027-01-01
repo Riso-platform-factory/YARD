@@ -8,8 +8,9 @@
 
 const ONE: &[u8] = include_bytes!("../../assets/themes/one/one.json");
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, Refineable, Rgba};
+use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use serde_json::{Map, Value};
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use theme::{
     AccentColors, Appearance, PlayerColor, PlayerColors, StatusColors, StatusColorsRefinement,
     SyntaxTheme, SystemColors, Theme, ThemeColors, ThemeColorsRefinement, ThemeRegistry,
@@ -19,6 +20,66 @@ use theme::{
 use crate::theme_catalog::{
     Catalog, Format, Source, ThemeEntry, Warnings, YardColors, bundled_vscode, overlay_yard_colors,
 };
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Style {
+    #[serde(deserialize_with = "lenient")]
+    accents: Vec<Value>,
+    #[serde(rename = "background.appearance", deserialize_with = "present")]
+    background_appearance: bool,
+    #[serde(deserialize_with = "lenient")]
+    players: Vec<Value>,
+    #[serde(deserialize_with = "lenient")]
+    syntax: Map<String, Value>,
+    #[serde(flatten)]
+    colors: Map<String, Value>,
+}
+
+fn lenient<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(T::deserialize(d).unwrap_or_default())
+}
+
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    IgnoredAny::deserialize(d).map(|_| true)
+}
+
+#[derive(Deserialize)]
+struct Tables {
+    #[serde(flatten)]
+    colors: ThemeColorsRefinement,
+    #[serde(flatten)]
+    status: StatusColorsRefinement,
+    #[serde(flatten)]
+    unused: BTreeMap<String, IgnoredAny>,
+}
+
+impl Style {
+    fn tables(&self, file: &Path, warnings: &mut Warnings) -> Option<Tables> {
+        // Keep invalid keys for the schema to classify, without shadowing a valid spelling.
+        let mut values = Map::new();
+        for (key, value) in &self.colors {
+            let key = key.replace('.', "_");
+            if color(value).is_some() {
+                values.insert(key, value.clone());
+            } else {
+                values.entry(key).or_insert(Value::Null);
+            }
+        }
+        let tables = Tables::deserialize(Value::Object(values)).ok()?;
+        for key in self.colors.keys() {
+            if tables.unused.contains_key(&key.replace('.', "_")) {
+                warnings.unused.insert((file.to_owned(), key.clone()));
+            }
+        }
+        if self.background_appearance {
+            warnings
+                .unused
+                .insert((file.to_owned(), "background.appearance".into()));
+        }
+        Some(tables)
+    }
+}
 
 fn color(value: &Value) -> Option<Hsla> {
     Rgba::try_from(value.as_str()?).ok().map(Into::into)
@@ -57,97 +118,66 @@ fn derive_colors(colors: &mut ThemeColorsRefinement, player: &PlayerColors) {
 fn theme(content: &Value, file: &Path, warnings: &mut Warnings) -> Option<Theme> {
     let name = content["name"].as_str()?;
     let light = content["appearance"] == "light";
-    let style = content["style"].as_object()?;
-    // Only colors: a value of another kind would fail the whole table.
-    let colors: Map<String, Value> = style
-        .iter()
-        .filter(|(_, value)| color(value).is_some())
-        .map(|(key, value)| (key.replace('.', "_"), value.clone()))
-        .collect();
-
-    let mut status_refinement: StatusColorsRefinement =
-        serde_json::from_value(Value::Object(colors.clone())).ok()?;
-    theme::apply_status_color_defaults(&mut status_refinement);
+    let style = Style::deserialize(&content["style"]).ok()?;
+    let mut tables = style.tables(file, warnings)?;
+    theme::apply_status_color_defaults(&mut tables.status);
     let mut status = if light {
         StatusColors::light()
     } else {
         StatusColors::dark()
     };
-    status.refine(&status_refinement);
+    status.refine(&tables.status);
 
     let mut player = if light {
         PlayerColors::light()
     } else {
         PlayerColors::dark()
     };
-    for (index, listed) in style
-        .get("players")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let base = player.0.get(index).copied().unwrap_or(PlayerColor {
-            cursor: Hsla::default(),
-            background: Hsla::default(),
-            selection: Hsla::default(),
-        });
-        let merged = PlayerColor {
-            cursor: color(&listed["cursor"]).unwrap_or(base.cursor),
-            background: color(&listed["background"]).unwrap_or(base.background),
-            selection: color(&listed["selection"]).unwrap_or(base.selection),
-        };
-        match player.0.get_mut(index) {
-            Some(existing) => *existing = merged,
-            None => player.0.push(merged),
-        }
+    if style.players.len() > player.0.len() {
+        player.0.resize(style.players.len(), PlayerColor::default());
+    }
+    for (base, listed) in player.0.iter_mut().zip(style.players) {
+        base.cursor = color(&listed["cursor"]).unwrap_or(base.cursor);
+        base.background = color(&listed["background"]).unwrap_or(base.background);
+        base.selection = color(&listed["selection"]).unwrap_or(base.selection);
     }
 
-    let mut colors_refinement: ThemeColorsRefinement =
-        serde_json::from_value(Value::Object(colors)).ok()?;
-    prepare_colors(&mut colors_refinement, &player);
+    prepare_colors(&mut tables.colors, &player);
     let mut theme_colors = if light {
         ThemeColors::light()
     } else {
         ThemeColors::dark()
     };
-    theme_colors.refine(&colors_refinement);
+    theme_colors.refine(&tables.colors);
 
     let mut accents = Vec::new();
-    if let Some(listed) = style.get("accents").and_then(Value::as_array) {
-        for (index, value) in listed.iter().enumerate() {
-            if let Some(accent) = color(value) {
-                accents.push(accent);
-            } else {
-                warnings.invalid_color(file, "accents", &index.to_string());
-            }
+    for (index, value) in style.accents.iter().enumerate() {
+        if let Some(accent) = color(value) {
+            accents.push(accent);
+        } else {
+            warnings.invalid_color(file, "accents", &index.to_string());
         }
     }
 
-    let syntax = style
-        .get("syntax")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .map(|(token, highlight)| {
-            (
-                token.clone(),
-                HighlightStyle {
-                    color: color(&highlight["color"]),
-                    background_color: color(&highlight["background_color"]),
-                    font_style: match highlight["font_style"].as_str() {
-                        Some("italic") => Some(FontStyle::Italic),
-                        Some("oblique") => Some(FontStyle::Oblique),
-                        Some("normal") => Some(FontStyle::Normal),
-                        _ => None,
-                    },
-                    font_weight: highlight["font_weight"]
-                        .as_f64()
-                        .map(|weight| FontWeight(weight as f32)),
-                    ..Default::default()
+    let syntax = style.syntax.into_iter().map(|(token, highlight)| {
+        (
+            token,
+            HighlightStyle {
+                color: color(&highlight["color"]),
+                background_color: color(&highlight["background_color"]),
+                font_style: match highlight["font_style"].as_str() {
+                    Some("italic") => Some(FontStyle::Italic),
+                    Some("oblique") => Some(FontStyle::Oblique),
+                    Some("normal") => Some(FontStyle::Normal),
+                    _ => None,
                 },
-            )
-        });
+                font_weight: highlight["font_weight"]
+                    .as_f64()
+                    .map(|weight| FontWeight(weight as f32)),
+                ..Default::default()
+            },
+        )
+    });
 
     Some(Theme {
         id: format!("bundled:{name}"),

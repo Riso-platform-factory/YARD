@@ -191,19 +191,28 @@ pub(crate) fn low_contrast(theme: &Theme) -> Option<f32> {
 pub(crate) type WarningKey = (PathBuf, String);
 
 #[derive(Default)]
-pub(crate) struct Warnings(BTreeMap<WarningKey, String>);
+pub(crate) struct Warnings {
+    messages: BTreeMap<WarningKey, String>,
+    pub unused: BTreeSet<(PathBuf, String)>,
+}
+
+pub(crate) fn log_unused(keys: BTreeSet<(PathBuf, String)>) {
+    for (file, key) in keys {
+        tracing::debug!(file = %file.display(), %key, "unused Zed theme key");
+    }
+}
 
 impl Warnings {
     pub fn warn(&mut self, file: &Path, reason: impl Into<String>) {
         let reason = reason.into();
         let message = format!("the theme file {} cannot be read: {reason}", file.display());
-        self.0.insert((file.to_owned(), reason), message);
+        self.messages.insert((file.to_owned(), reason), message);
     }
 
     pub fn invalid_color(&mut self, file: &Path, section: &str, key: &str) {
         let reason = format!("invalid color for {section} key {key:?}");
         let message = format!("the theme file {} has an {reason}", file.display());
-        self.0.insert((file.to_owned(), reason), message);
+        self.messages.insert((file.to_owned(), reason), message);
     }
 
     pub fn low_contrast(&mut self, file: &Path, name: &str, ratio: f32) {
@@ -217,7 +226,7 @@ impl Warnings {
             "the theme file {} is hard to read: {reason}",
             file.display()
         );
-        self.0.insert((file.to_owned(), reason), message);
+        self.messages.insert((file.to_owned(), reason), message);
     }
 
     pub fn emit(self, level: log::Level) {
@@ -225,11 +234,12 @@ impl Warnings {
     }
 
     pub fn into_entries(self) -> BTreeMap<WarningKey, String> {
-        self.0
+        self.messages
     }
 
     pub fn emit_once(self, level: log::Level, seen: &mut BTreeSet<WarningKey>) {
-        for (key, message) in self.0 {
+        log_unused(self.unused);
+        for (key, message) in self.messages {
             if seen.insert(key) {
                 log::log!(level, "{message}");
             }

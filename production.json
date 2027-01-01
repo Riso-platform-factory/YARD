@@ -30,7 +30,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "6eb9bdbaaff60506",
+      "crates/yard_app/src/startup.rs": "caa19be37492a282",
       "crates/yard_app/src/startup/dock_taskbar.rs": "75b89c4d33aee483",
       "crates/yard_app/src/startup/global_shortcuts.rs": "5db5975f8d594326",
       "crates/yard_app/src/startup/limits.rs": "90e127c0e259664a",

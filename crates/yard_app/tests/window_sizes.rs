@@ -934,6 +934,35 @@ fn unconfigured_reopen_keeps_bounds_with_and_without_a_recorded_display(cx: &mut
 }
 
 #[gpui::test]
+fn unconfigured_new_window_from_windowed_active_window_passes_defaults_to_gpui(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let cx = cx.new_app();
+    let app = application();
+    let (observed, first_task) = cx.update(|cx| {
+        fixture.init(cx, app);
+        let observed = observe_placements(cx);
+        (observed, open_window(cx, app, None, None))
+    });
+    cx.run_until_parked();
+    let first = first_task.now_or_never().expect("first window opened");
+    let second_task = cx.update(|cx| {
+        first
+            .update(cx, |_, window, _| {
+                assert!(matches!(window.window_bounds(), WindowBounds::Windowed(_)));
+                window.activate_window();
+            })
+            .unwrap();
+        assert_eq!(cx.active_window(), Some(first));
+        open_window(cx, app, None, None)
+    });
+    cx.run_until_parked();
+    let _second = second_task.now_or_never().expect("second window opened");
+    assert_eq!(*observed.borrow(), [(None, None), (None, None)]);
+}
+
+#[gpui::test]
 fn new_window_after_resizing_active_window_uses_active_size_over_application_size(
     cx: &mut TestAppContext,
 ) {

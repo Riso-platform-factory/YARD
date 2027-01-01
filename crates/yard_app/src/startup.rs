@@ -1425,12 +1425,15 @@ fn resolve_window_geometry(
     let requested_minimum = window.min_size.or(app.min_size);
 
     // Explicit bounds without configured sizes, saved placements with a
-    // display, and unconfigured defaults (unless the active window is full
-    // screen, which is never inherited) are passed on as they are.
-    let active_fullscreen =
-        placement.is_none() && matches!(active_window_bounds, Some(WindowBounds::Fullscreen(_)));
+    // display, and unconfigured defaults are passed on as they are, except
+    // when fitting must preserve maximization or avoid inheriting full screen.
+    let active_non_windowed = placement.is_none()
+        && matches!(
+            active_window_bounds,
+            Some(WindowBounds::Maximized(_) | WindowBounds::Fullscreen(_))
+        );
     let fit = requested_minimum.is_some()
-        || active_fullscreen
+        || active_non_windowed
         || (explicit.is_none() && saved.is_some() && saved_display.is_none())
         || ((explicit.is_some() || saved.is_none())
             && (window.initial_size.is_some() || app.initial_size.is_some()));

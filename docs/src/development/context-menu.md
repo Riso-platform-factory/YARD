@@ -43,7 +43,7 @@ Menu::new("file-actions")
 - a check item;
 - a header;
 - a separator;
-- one level of submenu.
+- one level of submenu. A submenu inside a submenu is left out when the menu is built, with one `ERROR` that names the menu.
 
 **Each item may have:**
 - a label;
@@ -56,7 +56,8 @@ Menu::new("file-actions")
 - `home`/`end` go to the first or last item.
 - `enter` and `space` run the item and close the menu, or open a submenu.
 - `right` opens a submenu, and `left` closes it.
-- A printable character moves to the next item whose label starts with it.
+- Letters move to the next item whose label starts with them, without regard to case. Letters typed within 700 ms of each other are one prefix, as in the tree; the same letter again goes to the next match; any other move drops the prefix. `space` always runs the item.
+- In a menu opened with the pointer no row is selected: `down`, `home`, and the letters start at the first item, `up` and `end` at the last, and `enter`, `space`, and `right` do nothing until a row is selected.
 - `escape` closes the submenu or the menu without reaching an enclosing modal.
 - `tab` closes the menu.
 
@@ -83,13 +84,13 @@ The selected row scrolls into view in a long menu.
 - The accessibility action `ShowContextMenu` opens it too. The target's node carries the action, but AccessKit at the pin (`accesskit_macos` 0.26.3, `accesskit_windows` 0.34.0, `accesskit_atspi_common` 0.19.1) does not pass it on to any system: VoiceOver's `AXShowMenu` does nothing. A screen reader user opens the menu with `shift-f10` or the Menu key (`TODO(context-menu)`: check again after an AccessKit update).
 
 **Menu buttons and popovers:**
-- `MenuButton::new(id, label)` opens a menu on click, `enter`, `space`, or `down`. Its node has a popup flag and its expanded state.
-- `Popover::new(id, trigger, |window, cx| view)` anchors any `ManagedView` to its trigger. Focus moves into it, and returns to the trigger when it closes. It closes on `escape`, a click outside, or its `DismissEvent`.
+- `MenuButton::new(id, label)` is drawn as a `Button` in its default style, and opens a menu on click, `enter`, `space`, or `down`. Its node has a popup flag and its expanded state.
+- `Popover::new(id, trigger, |window, cx| view)` anchors any `ManagedView` to its trigger. Focus moves into it, and returns to the trigger when it closes. It closes on `escape`, a click outside, or its `DismissEvent`, and with the reason `trigger-removed` when its trigger is no longer drawn.
 
 **Placement:**
 - A right-click menu opens at the pointer.
 - A keyboard-opened menu opens at the caret in a text input, or at the focused element's corner.
-- A button's menu or popover attaches to its trigger.
+- A button's menu or popover attaches to its trigger. A popover follows it when it moves, scrolls, or the window is resized; a context menu stays where it was opened.
 - Near a window edge, it flips to the other side of the pointer or the trigger, keeping an 8-pixel margin. It never slides under the pointer.
 - It is limited to the window, and scrolls when taller.
 

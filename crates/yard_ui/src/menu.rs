@@ -1,7 +1,7 @@
-use super::popover::popover_contains_point;
+use super::popover::{PopupTrigger, popover_contains_point};
 use crate::{
-    Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, OverlayFrame, Space,
-    TextColor, WindowOverlay, close_top_window_overlay, close_window_overlay,
+    Button, Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, OverlayFrame,
+    Space, TextColor, WindowOverlay, close_top_window_overlay, close_window_overlay,
     focus_window_overlay_origin, may_restore_overlay_focus, raised_frame, set_window_overlay,
     set_window_overlay_above, theming::*, type_ahead::TypeAhead, window_overlay_contains_focus,
     window_overlay_has_child, window_overlay_origin, window_overlay_origin_for,
@@ -2166,7 +2166,8 @@ impl MenuButton {
 
 impl RenderOnce for MenuButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let node = self.a11y_node(window, cx);
+        let expanded = active(window, cx)
+            .is_some_and(|state| state.borrow().trigger.as_ref() == Some(&self.id));
         let focus = window
             .use_keyed_state(self.id.clone(), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
@@ -2192,41 +2193,26 @@ impl RenderOnce for MenuButton {
         if self.initially_open {
             open_on_mount(self.id.clone(), window, cx, action.clone());
         }
+        let button = Button::new(self.id, self.label)
+            .with_focus_handle(focus)
+            .on_click(action.clone())
+            .render_control(window, cx, move |button, window, cx| {
+                PopupTrigger::new(
+                    button
+                        .aria_expanded(expanded)
+                        .render(window, cx)
+                        .into_element(),
+                    HasPopup::Menu,
+                )
+                .into_any_element()
+            });
         div()
-            .id(self.id)
             .relative()
             .flex_none()
             .self_start()
-            .role(Role::Button)
-            .aria_label(self.label.clone())
-            .track_focus(&focus)
             .key_context("YardMenuButton")
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(cx.theme().colors().element_background)
-            .a11y_synthetic_children(move |tree| {
-                tree.parent_node().set_has_popup(HasPopup::Menu);
-                tree.parent_node()
-                    .set_expanded(node.is_expanded().unwrap_or(false));
-            })
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click({
-                let action = action.clone();
-                move |_, w, cx| action(w, cx)
-            })
-            .on_action({
-                let action = action.clone();
-                move |_: &OpenMenuButton, w, cx| action(w, cx)
-            })
-            .on_a11y_action(gpui::accesskit::Action::Click, move |_, w, cx| {
-                action(w, cx)
-            })
-            .child(Label::new(self.label))
+            .on_action(move |_: &OpenMenuButton, w, cx| action(w, cx))
+            .child(button)
             .child(bounds_probe(probe))
-            .when(
-                focus.is_focused(window) && window.last_input_was_keyboard(),
-                |button| button.child(crate::button::focus_ring(cx)),
-            )
     }
 }

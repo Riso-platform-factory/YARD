@@ -65,23 +65,31 @@ impl PopoverTrigger for Button {
     ) -> impl IntoElement {
         self.on_click(open)
             .render_control(window, cx, move |button, window, cx| {
-                DialogTrigger {
-                    element: button
+                PopupTrigger::new(
+                    button
                         .aria_expanded(expanded)
                         .render(window, cx)
                         .into_element(),
-                }
+                    HasPopup::Dialog,
+                )
                 .into_any_element()
             })
     }
 }
 
 // Add popup metadata to the same element that handles focus and activation.
-struct DialogTrigger<E: Element> {
+pub(super) struct PopupTrigger<E: Element> {
     element: E,
+    popup: HasPopup,
 }
 
-impl<E: Element> Element for DialogTrigger<E> {
+impl<E: Element> PopupTrigger<E> {
+    pub(super) fn new(element: E, popup: HasPopup) -> Self {
+        Self { element, popup }
+    }
+}
+
+impl<E: Element> Element for PopupTrigger<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;
 
@@ -136,7 +144,7 @@ impl<E: Element> Element for DialogTrigger<E> {
 
     fn write_a11y_info(&self, node: &mut Node) {
         self.element.write_a11y_info(node);
-        node.set_has_popup(HasPopup::Dialog);
+        node.set_has_popup(self.popup);
     }
 }
 

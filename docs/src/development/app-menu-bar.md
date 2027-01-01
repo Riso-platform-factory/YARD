@@ -60,7 +60,7 @@ The research behind this contract is kept by the lead. Its sources:
 - an access-key letter opens its menu;
 - `escape`, or `alt` or `f10` again, leaves the bar and returns focus to where it was.
 
-**In an open menu** (`yard_ui::Menu`'s keys, plus):
+**In an open menu** (`yard_ui::Menu`'s keys; a menu opened with the pointer starts with no row selected):
 - `left` and `right` on a row without a submenu open the previous or next top-level menu;
 - an access-key letter runs its item, or moves between items when several share it; without a match, type-ahead applies;
 - `escape` closes the menu and leaves focus on its top-level menu in the bar. A second `escape` leaves the bar.

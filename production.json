@@ -796,7 +796,7 @@
   },
   "yard_ui/menu": {
     "files": {
-      "crates/yard_ui/src/menu.rs": "fb8b055585ac2b3e"
+      "crates/yard_ui/src/menu.rs": "d4bf502b124793a7"
     },
     "promoted": "2026-12-31"
   },
@@ -826,7 +826,7 @@
   },
   "yard_ui/popover": {
     "files": {
-      "crates/yard_ui/src/popover.rs": "2788aa9fd877e6be"
+      "crates/yard_ui/src/popover.rs": "d664819d876f1a60"
     },
     "promoted": "2026-12-31"
   },

@@ -366,7 +366,15 @@ impl Menu {
     }
 
     pub fn submenu(self, label: impl Into<SharedString>, build: impl FnOnce(Menu) -> Menu) -> Self {
-        let menu = build(Self::new("submenu"));
+        let mut menu = build(Self::new("submenu"));
+        let before = menu.items.len();
+        menu.items
+            .retain(|item| !matches!(item.kind, ItemKind::Submenu(_)));
+        let removed = before - menu.items.len();
+        if removed > 0 {
+            tracing::error!(id = %self.id, removed, "submenu inside submenu omitted");
+            log::error!("submenu inside submenu omitted in menu {}", self.id);
+        }
         self.push(label, ItemKind::Submenu(menu), false)
     }
 

@@ -795,7 +795,9 @@ fn bar_collapses_when_narrow_and_keeps_nested_submenus_and_commands_reachable(
         );
     }
 
-    // Opening File's submenu shows the nested "Recent" submenu inline under a header.
+    // Opening the button lists top-level menus as submenus with no row selected yet.
+    // `down` selects "File" before `right` opens its submenu.
+    press_key(&mut harness.visual, "down");
     press_key(&mut harness.visual, "right");
     bounds(&mut harness.visual, "menu-submenu");
     let (_, _, sub_rows) = submenu_a11y(&mut harness.visual);
@@ -817,12 +819,15 @@ fn bar_collapses_when_narrow_and_keeps_nested_submenus_and_commands_reachable(
     assert!(harness.visual.debug_bounds("menu-surface").is_none());
 
     click(&mut harness.visual, "yard-menu-bar-overflow");
+    press_key(&mut harness.visual, "down");
     press_key(&mut harness.visual, "right");
     press_key(&mut harness.visual, "down");
     press_key(&mut harness.visual, "enter");
     assert!(harness.visual.debug_bounds("menu-surface").is_none());
 
     click(&mut harness.visual, "yard-menu-bar-overflow");
+    // First `down` selects "File"; second moves to "Edit".
+    press_key(&mut harness.visual, "down");
     press_key(&mut harness.visual, "down");
     press_key(&mut harness.visual, "right");
     press_key(&mut harness.visual, "enter");
@@ -1232,6 +1237,8 @@ fn collapsed_menu_bar_accessibility_exposes_expand_collapse_through_file_submenu
     assert!(!tools_row.supports_action(A11yAction::Expand));
     assert!(!tools_row.supports_action(A11yAction::Collapse));
 
+    // Pointer-opened overflow menu has no row selected until `down` selects "File".
+    press_key(&mut harness.visual, "down");
     press_key(&mut harness.visual, "right");
     bounds(&mut harness.visual, "menu-submenu");
     let (_, _, sub_rows) = submenu_a11y(&mut harness.visual);

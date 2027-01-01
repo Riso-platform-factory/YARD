@@ -2,6 +2,9 @@
 //! through the fake native seam (`SystemEventsBackend::memory`) and the real
 //! `Extension` handle (`system_state`, `observe_system_events`).
 
+#[path = "support/retry_time.rs"]
+mod retry_time;
+
 use gpui::{Subscription, TestAppContext};
 use std::{
     cell::{Cell, RefCell},
@@ -862,48 +865,55 @@ fn restarted_sleep_source_delivers_standalone_wake_and_rereads_fields(cx: &mut T
 fn quit_during_pending_read_completes_within_shutdown_timeout_and_stops_handlers(
     cx: &mut TestAppContext,
 ) {
-    let backend = SystemEventsBackend::memory();
-    let ext = cx.update(|cx| {
-        shell::set_system_events_backend(cx, backend.clone());
-        Extension::new(cx, "sync").unwrap()
-    });
-    assert_eq!(
-        cx.read(|cx| ext.system_state(cx)),
-        SystemState::default(),
-        "every field must still be Pending when quit begins"
-    );
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let app = cx.new_app();
+        let backend = SystemEventsBackend::memory();
+        let ext = app.update(|cx| {
+            shell::set_system_events_backend(cx, backend.clone());
+            Extension::new(cx, "sync").unwrap()
+        });
+        assert_eq!(
+            app.read(|cx| ext.system_state(cx)),
+            SystemState::default(),
+            "every field must still be Pending when quit begins"
+        );
 
-    let received = Rc::new(RefCell::new(Vec::new()));
-    let _sub = cx.update(|cx| {
-        let received = received.clone();
-        ext.observe_system_events(cx, move |event, _| {
-            received.borrow_mut().push(event);
-        })
-    });
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let _sub = app.update(|cx| {
+            let received = received.clone();
+            ext.observe_system_events(cx, move |event, _| {
+                received.borrow_mut().push(event);
+            })
+        });
 
-    let started = Instant::now();
-    cx.quit();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed <= gpui::SHUTDOWN_TIMEOUT,
-        "quit during pending read took {elapsed:?}, exceeding GPUI SHUTDOWN_TIMEOUT {:?}",
-        gpui::SHUTDOWN_TIMEOUT
-    );
+        let started = Instant::now();
+        app.quit();
+        let elapsed = started.elapsed();
 
-    // Late readings and events arriving after quit must never invoke any handler.
-    backend.emit_power_source(SystemReading::Available(PowerSource::Battery));
-    backend.emit_power_saver(SystemReading::Available(true));
-    backend.emit_network(SystemReading::Available(NetworkStatus::Online));
-    backend.emit_will_sleep();
-    backend.emit_did_wake();
-    backend.emit_display_added();
-    cx.run_until_parked();
+        // Late readings and events arriving after quit must never invoke any handler.
+        backend.emit_power_source(SystemReading::Available(PowerSource::Battery));
+        backend.emit_power_saver(SystemReading::Available(true));
+        backend.emit_network(SystemReading::Available(NetworkStatus::Online));
+        backend.emit_will_sleep();
+        backend.emit_did_wake();
+        backend.emit_display_added();
+        app.run_until_parked();
 
-    assert!(
-        received.borrow().is_empty(),
-        "no handler may run during or after quit: {:?}",
-        received.borrow()
-    );
+        assert!(
+            received.borrow().is_empty(),
+            "no handler may run during or after quit: {:?}",
+            received.borrow()
+        );
+
+        if elapsed <= gpui::SHUTDOWN_TIMEOUT {
+            return;
+        }
+        retries.fail_or_retry(format_args!(
+            "quit during pending read took {elapsed:?}, exceeding GPUI SHUTDOWN_TIMEOUT {:?}",
+            gpui::SHUTDOWN_TIMEOUT
+        ));
+    }
 }
 
 #[gpui::test]
@@ -1304,69 +1314,76 @@ fn native_call_held_past_5s_does_not_block_other_fields_or_sleep_signals(cx: &mu
 fn quit_during_pending_native_read_acknowledges_teardown_within_shutdown_timeout_and_stops_handlers(
     cx: &mut TestAppContext,
 ) {
-    let driver = ScriptedDriver::default();
-    driver.set_readings(full_available_state());
-    driver.set_read_delay(ScriptedField::PowerSource, None);
-    driver.set_read_delay(ScriptedField::Network, None);
-    let backend = SystemEventsBackend::scripted_for_tests(driver.clone());
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let app = cx.new_app();
+        let driver = ScriptedDriver::default();
+        driver.set_readings(full_available_state());
+        driver.set_read_delay(ScriptedField::PowerSource, None);
+        driver.set_read_delay(ScriptedField::Network, None);
+        let backend = SystemEventsBackend::scripted_for_tests(driver.clone());
 
-    let ext = cx.update(|cx| {
-        shell::set_system_events_backend(cx, backend.clone());
-        Extension::new(cx, "sync").unwrap()
-    });
-    cx.run_until_parked();
+        let ext = app.update(|cx| {
+            shell::set_system_events_backend(cx, backend.clone());
+            Extension::new(cx, "sync").unwrap()
+        });
+        app.run_until_parked();
 
-    let state = cx.read(|cx| ext.system_state(cx));
-    assert_eq!(state.power_source, SystemReading::Pending);
-    assert_eq!(state.network, SystemReading::Pending);
-    assert!(driver.read_attempts(ScriptedField::PowerSource) >= 1);
-    assert!(driver.read_attempts(ScriptedField::Network) >= 1);
-    assert!(!driver.stopped());
+        let state = app.read(|cx| ext.system_state(cx));
+        assert_eq!(state.power_source, SystemReading::Pending);
+        assert_eq!(state.network, SystemReading::Pending);
+        assert!(driver.read_attempts(ScriptedField::PowerSource) >= 1);
+        assert!(driver.read_attempts(ScriptedField::Network) >= 1);
+        assert!(!driver.stopped());
 
-    let received = Rc::new(RefCell::new(Vec::new()));
-    let _sub = cx.update(|cx| {
-        let received = received.clone();
-        ext.observe_system_events(cx, move |event, _| {
-            received.borrow_mut().push(event);
-        })
-    });
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let _sub = app.update(|cx| {
+            let received = received.clone();
+            ext.observe_system_events(cx, move |event, _| {
+                received.borrow_mut().push(event);
+            })
+        });
 
-    let started = Instant::now();
-    cx.quit();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed <= gpui::SHUTDOWN_TIMEOUT,
-        "quit during pending native read took {elapsed:?}, exceeding GPUI SHUTDOWN_TIMEOUT {:?}",
-        gpui::SHUTDOWN_TIMEOUT
-    );
-    assert!(
-        driver.stopped(),
-        "native worker must acknowledge teardown during quit while reads are pending"
-    );
-    assert!(
-        received.borrow().is_empty(),
-        "no handler may run during quit: {:?}",
-        received.borrow()
-    );
+        let started = Instant::now();
+        app.quit();
+        let elapsed = started.elapsed();
+        assert!(
+            driver.stopped(),
+            "native worker must acknowledge teardown during quit while reads are pending"
+        );
+        assert!(
+            received.borrow().is_empty(),
+            "no handler may run during quit: {:?}",
+            received.borrow()
+        );
 
-    // Late readings and sleep/wake signals after quit must never invoke any handler.
-    driver.set_read_delay(ScriptedField::PowerSource, Some(Duration::ZERO));
-    driver.set_read_delay(ScriptedField::Network, Some(Duration::ZERO));
-    driver.refresh_field(ScriptedField::PowerSource);
-    driver.refresh_field(ScriptedField::Network);
-    driver.emit_sleep(true);
-    driver.emit_sleep(false);
-    cx.update(|cx| {
-        backend.simulate_gpui_sleep_for_tests(cx);
-        backend.simulate_gpui_wake_for_tests(cx);
-    });
-    cx.run_until_parked();
+        // Late readings and sleep/wake signals after quit must never invoke any handler.
+        driver.set_read_delay(ScriptedField::PowerSource, Some(Duration::ZERO));
+        driver.set_read_delay(ScriptedField::Network, Some(Duration::ZERO));
+        driver.refresh_field(ScriptedField::PowerSource);
+        driver.refresh_field(ScriptedField::Network);
+        driver.emit_sleep(true);
+        driver.emit_sleep(false);
+        app.update(|cx| {
+            backend.simulate_gpui_sleep_for_tests(cx);
+            backend.simulate_gpui_wake_for_tests(cx);
+        });
+        app.run_until_parked();
 
-    assert!(
-        received.borrow().is_empty(),
-        "no handler may run after quit: {:?}",
-        received.borrow()
-    );
+        assert!(
+            received.borrow().is_empty(),
+            "no handler may run after quit: {:?}",
+            received.borrow()
+        );
+
+        if elapsed <= gpui::SHUTDOWN_TIMEOUT {
+            return;
+        }
+        retries.fail_or_retry(format_args!(
+            "quit during pending native read took {elapsed:?}, exceeding GPUI SHUTDOWN_TIMEOUT {:?}",
+            gpui::SHUTDOWN_TIMEOUT
+        ));
+    }
 }
 
 #[gpui::test]

@@ -1,5 +1,7 @@
 #![cfg(feature = "dev")]
 
+#[path = "../../../crates/yard_shell/tests/support/retry_time.rs"]
+mod retry_time;
 mod tour_cards_support;
 
 use gpui::{
@@ -841,30 +843,48 @@ fn unrelated_https_image_uses_the_regular_client_while_the_tour_is_mounted() {
 fn offline_returns_promptly_while_a_client_leaves_headers_incomplete() {
     let _lock = lock_tests();
     capture_logs_on_all_threads(|trace| {
-        let mut tour = open_remote(&[]);
-        tour.redraw();
-        let address = server_address(trace).expect("mounted tour should start a listener");
-        let mut client = TcpStream::connect(address).unwrap();
-        client
-            .write_all(b"GET /good HTTP/1.1\r\nX-Incomplete: ")
-            .unwrap();
-        wait_until(&mut tour, trace, "partially read request headers", || {
-            trace
-                .records()
+        let mut retries = retry_time::RetryBudget::standard();
+        loop {
+            let line_start = trace.lines().len();
+            let record_start = trace.records().len();
+            let mut tour = open_remote(&[]);
+            tour.redraw();
+            let address = trace.lines()[line_start..]
                 .iter()
-                .any(|line| line.message == "images-tour-awaiting-headers")
-        });
-        let started = Instant::now();
-        click(&mut tour.visual(), OFFLINE);
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "Go offline waited for a client that had not finished its request"
-        );
-        wait_until(&mut tour, trace, "shutdown with incomplete headers", || {
-            server_stopped(trace)
-        });
-        assert!(TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err());
-        drop(client);
+                .find_map(|line| {
+                    (line.message == "images-tour-server-listening").then(|| {
+                        line.fields["address"]
+                            .parse()
+                            .expect("loopback socket address")
+                    })
+                })
+                .expect("mounted tour should start a listener");
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .write_all(b"GET /good HTTP/1.1\r\nX-Incomplete: ")
+                .unwrap();
+            wait_until(&mut tour, trace, "partially read request headers", || {
+                trace.records()[record_start..]
+                    .iter()
+                    .any(|line| line.message == "images-tour-awaiting-headers")
+            });
+            let started = Instant::now();
+            click(&mut tour.visual(), OFFLINE);
+            let elapsed = started.elapsed();
+            wait_until(&mut tour, trace, "shutdown with incomplete headers", || {
+                trace.lines()[line_start..]
+                    .iter()
+                    .any(|line| line.message == "images-tour-server-stopped")
+            });
+            assert!(TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err());
+            drop(client);
+            if elapsed < Duration::from_millis(500) {
+                return;
+            }
+            retries.fail_or_retry(format_args!(
+                "Go offline waited for a client that had not finished its request (took {elapsed:?})"
+            ));
+        }
     });
 }
 

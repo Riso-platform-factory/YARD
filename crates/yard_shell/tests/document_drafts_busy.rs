@@ -115,6 +115,38 @@ impl Drop for LockHolder {
     }
 }
 
+fn leave_wal(data_file: &Path) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let conn = rusqlite::Connection::open(data_file).unwrap();
+    conn.busy_timeout(Duration::from_millis(100)).unwrap();
+    loop {
+        // Leaving WAL does not honor SQLite's busy_timeout while the previous
+        // app's database threads are still closing their connections.
+        let problem = match conn.query_row("PRAGMA journal_mode = DELETE", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(mode) if mode.eq_ignore_ascii_case("delete") => return,
+            Ok(mode) => format!("journal_mode stayed {mode:?}"),
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                error.to_string()
+            }
+            Err(error) => panic!("unexpected SQLite error leaving WAL mode: {error}"),
+        };
+
+        assert!(
+            Instant::now() < deadline,
+            "timed out after {WAIT_LIMIT:?} waiting for {} to leave WAL mode: {problem}",
+            data_file.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn init_app(cx: &mut App, data_file: std::path::PathBuf) {
     yard_settings::init(cx);
     yard_i18n::init(cx);
@@ -510,14 +542,7 @@ fn busy_on_startup_recovery_delivers_drafts_once_after_release(cx: &mut TestAppC
             }
 
             // Switch to DELETE journal mode so BEGIN EXCLUSIVE blocks the next run's open/read.
-            {
-                let conn = rusqlite::Connection::open(&data_file).unwrap();
-                conn.busy_timeout(WAIT_LIMIT).unwrap();
-                let mode: String = conn
-                    .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
-                    .unwrap();
-                assert_eq!(mode, "delete");
-            }
+            leave_wal(&data_file);
             let locker = LockHolder::hold(&data_file, "BEGIN EXCLUSIVE");
 
             let mut app2 = cx.new_app();
@@ -675,14 +700,7 @@ fn busy_startup_recovery_excludes_current_run_write_and_save(cx: &mut TestAppCon
                 app.run_until_parked();
             }
 
-            {
-                let conn = rusqlite::Connection::open(&data_file).unwrap();
-                conn.busy_timeout(WAIT_LIMIT).unwrap();
-                let mode: String = conn
-                    .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
-                    .unwrap();
-                assert_eq!(mode, "delete");
-            }
+            leave_wal(&data_file);
             let locker = LockHolder::hold(&data_file, "BEGIN EXCLUSIVE");
 
             let mut app2 = cx.new_app();
@@ -808,14 +826,7 @@ fn busy_startup_recovery_skips_handler_when_no_untouched_draft_remains(cx: &mut 
                 app.run_until_parked();
             }
 
-            {
-                let conn = rusqlite::Connection::open(&data_file).unwrap();
-                conn.busy_timeout(WAIT_LIMIT).unwrap();
-                let mode: String = conn
-                    .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
-                    .unwrap();
-                assert_eq!(mode, "delete");
-            }
+            leave_wal(&data_file);
             let locker = LockHolder::hold(&data_file, "BEGIN EXCLUSIVE");
 
             let mut app2 = cx.new_app();

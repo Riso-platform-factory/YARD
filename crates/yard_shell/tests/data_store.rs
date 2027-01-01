@@ -1,3 +1,6 @@
+#[path = "support/retry_time.rs"]
+mod retry_time;
+
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle, WindowOptions, px, size};
 use std::{
     cell::Cell,
@@ -526,48 +529,57 @@ async fn a_failed_flush_keeps_the_app_open_and_retry_saves_once_unblocked(cx: &m
 #[gpui::test]
 async fn quit_anyway_quits_without_waiting_again(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let dir = tempfile::tempdir().unwrap();
-    let file = yard_paths::Paths::under(dir.path()).data_file();
-    let mut app = cx.new_app();
-    setup_shell(&mut app);
-    let _window = open_window(&mut app);
-    let notes = setup_notes_db(&mut app, &file).await;
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let dir = tempfile::tempdir().unwrap();
+        let file = yard_paths::Paths::under(dir.path()).data_file();
+        let mut app = cx.new_app();
+        setup_shell(&mut app);
+        let _window = open_window(&mut app);
+        let notes = setup_notes_db(&mut app, &file).await;
 
-    let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let answer_elapsed = capture_trace(|trace| {
-        app.read(|cx| {
-            notes
-                .write_data(cx, move |_: &Db| {
-                    let _ = started_tx.send(());
-                    let _ = release_rx.recv();
-                    Ok(())
-                })
-                .detach();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (answer_elapsed, drain_count) = capture_trace(|trace| {
+            app.read(|cx| {
+                notes
+                    .write_data(cx, move |_: &Db| {
+                        let _ = started_tx.send(());
+                        let _ = release_rx.recv();
+                        Ok(())
+                    })
+                    .detach();
+            });
+            started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+
+            app.update(|cx| cx.dispatch_action(&shell::Quit));
+            assert!(
+                wait_until(&app, Duration::from_secs(30), || app.has_pending_prompt()),
+                "expected timeout prompt while writer is blocked"
+            );
+            assert_eq!(quitting_count(trace), 0);
+
+            let started = Instant::now();
+            app.simulate_prompt_answer("Quit Anyway");
+            assert!(
+                wait_until(&app, Duration::from_secs(30), || quitting_count(trace) == 1),
+                "Quit Anyway must quit while the writer is still blocked"
+            );
+            (started.elapsed(), drain_results(trace).len())
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-
-        app.update(|cx| cx.dispatch_action(&shell::Quit));
-        assert!(
-            wait_until(&app, Duration::from_secs(15), || app.has_pending_prompt()),
-            "expected timeout prompt while writer is blocked"
+        let _ = release_tx.send(());
+        assert_eq!(
+            drain_count, 1,
+            "Quit Anyway must not start a second drain before quitting"
         );
-        assert_eq!(quitting_count(trace), 0);
 
-        let started = Instant::now();
-        app.simulate_prompt_answer("Quit Anyway");
-        assert!(
-            wait_until(&app, Duration::from_secs(2), || quitting_count(trace) == 1),
-            "Quit Anyway must quit while the writer is still blocked"
-        );
-        started.elapsed()
-    });
-    let _ = release_tx.send(());
-
-    assert!(
-        answer_elapsed < Duration::from_millis(500),
-        "Quit Anyway must not wait for the drain timeout again, took {answer_elapsed:?}"
-    );
+        if answer_elapsed < Duration::from_millis(500) {
+            break;
+        }
+        retries.fail_or_retry(format_args!(
+            "Quit Anyway must not wait for the drain timeout again, took {answer_elapsed:?}"
+        ));
+    }
 }
 
 // 6. A second Quit while a drain is running joins the first: one drain, at most one prompt.

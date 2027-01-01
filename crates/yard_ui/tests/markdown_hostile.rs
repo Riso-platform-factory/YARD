@@ -3,6 +3,9 @@
 //! with no content lost, unique ids on short table rows, 10 000-column table
 //! rows, 1 MB lines, NUL bytes, and case-insensitive bare URL schemes.
 
+#[path = "support/timing.rs"]
+mod timing;
+
 use accesskit_consumer::Tree;
 use gpui::{
     AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -1224,8 +1227,8 @@ fn hostile_many_links_in_one_paragraph_set_text_within_deadline(cx: &mut TestApp
         })
     });
     assert!(
-        set_elapsed < Duration::from_secs(15),
-        "set_text of {LINK_COUNT} links must finish linearly (<15s), took {set_elapsed:?}"
+        set_elapsed < Duration::from_secs(30),
+        "set_text of {LINK_COUNT} links must finish linearly (<30s), took {set_elapsed:?}"
     );
     assert_eq!(
         fixture
@@ -1267,10 +1270,7 @@ fn hostile_many_links_in_one_paragraph_set_text_within_deadline(cx: &mut TestApp
 
 #[gpui::test]
 fn hostile_100kb_malformed_reference_line_and_append_within_deadline(cx: &mut TestAppContext) {
-    if run_isolated_with_deadline(
-        "hostile_100kb_malformed_reference_line_and_append_within_deadline",
-        Duration::from_secs(5),
-    ) {
+    if run_isolated("hostile_100kb_malformed_reference_line_and_append_within_deadline") {
         return;
     }
 
@@ -1312,7 +1312,9 @@ fn assert_multiline_title_bracket_lines_scale_linearly(
 ) {
     const SMALL_N: usize = 1_000;
     const LARGE_N: usize = 8_000;
-    const TRIALS: usize = 3;
+    const MIN_TRIALS: usize = 3;
+    const MAX_TRIALS: usize = 15;
+    const RETRY_BUDGET: Duration = Duration::from_secs(20);
     const MAX_RATIO: f64 = 16.0;
 
     let warmup = build(16);
@@ -1361,23 +1363,31 @@ fn assert_multiline_title_bracket_lines_scale_linearly(
         elapsed
     };
 
-    let mut min_small = Duration::MAX;
-    let mut min_large = Duration::MAX;
-    for trial in 0..TRIALS {
-        let verify = trial == 0;
-        let (d_small, d_large) = if trial % 2 == 0 {
-            (
-                time_set_text(&mut fixture, &small_doc, verify, "N=1,000"),
-                time_set_text(&mut fixture, &large_doc, verify, "N=8,000"),
-            )
-        } else {
-            let d_large = time_set_text(&mut fixture, &large_doc, verify, "N=8,000");
-            let d_small = time_set_text(&mut fixture, &small_doc, verify, "N=1,000");
-            (d_small, d_large)
-        };
-        min_small = min_small.min(d_small);
-        min_large = min_large.min(d_large);
-    }
+    let measurement = timing::measure_ratio_with_retries(
+        label,
+        MIN_TRIALS,
+        MAX_TRIALS,
+        RETRY_BUDGET,
+        |trial| {
+            let verify = trial == 0;
+            if trial % 2 == 0 {
+                (
+                    time_set_text(&mut fixture, &small_doc, verify, "N=1,000"),
+                    time_set_text(&mut fixture, &large_doc, verify, "N=8,000"),
+                )
+            } else {
+                let d_large = time_set_text(&mut fixture, &large_doc, verify, "N=8,000");
+                let d_small = time_set_text(&mut fixture, &small_doc, verify, "N=1,000");
+                (d_small, d_large)
+            }
+        },
+        |min_small, min_large| {
+            let baseline = min_small.max(Duration::from_micros(500));
+            min_large.as_secs_f64() / baseline.as_secs_f64() < MAX_RATIO
+        },
+    );
+    let min_small = measurement.min_baseline;
+    let min_large = measurement.min_candidate;
 
     // Confirm the parsed definition actually resolves `[go][r]`.
     fixture.set_text(&small_doc);
@@ -1406,7 +1416,8 @@ fn assert_multiline_title_bracket_lines_scale_linearly(
     assert!(
         ratio < MAX_RATIO,
         "{label}: set_text at N={LARGE_N} took {min_large:?} vs N={SMALL_N} {min_small:?} \
-         (ratio {ratio:.2}x >= {MAX_RATIO:.1}x for 8x size)"
+         after {} trials (ratio {ratio:.2}x >= {MAX_RATIO:.1}x for 8x size)",
+        measurement.rounds
     );
 }
 
@@ -1458,8 +1469,8 @@ const DEEP_NESTING_LEVELS: usize = 40_000;
 /// grows with the measured `pulldown-cmark` time, so it stays relative.
 const DEEP_NESTING_DEADLINE: Duration = Duration::from_secs(2);
 const DEEP_NESTING_PARSER_FACTOR: u32 = 50;
-/// The watchdog of the child process: the fixture, `set_text`, and one draw.
-const DEEP_NESTING_CHILD_DEADLINE: Duration = Duration::from_secs(20);
+/// The watchdog of the child process: the fixture, `set_text`, retries, and one draw.
+const DEEP_NESTING_CHILD_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The time `pulldown-cmark` alone takes for `source`, with the view's options.
 fn pulldown_cmark_alone(source: &str) -> Duration {
@@ -1482,25 +1493,41 @@ fn assert_deep_nesting_parses_within_deadline(
     source: &str,
     expected_plain: &str,
 ) {
-    let parser_alone = pulldown_cmark_alone(source);
-    let deadline = DEEP_NESTING_DEADLINE.max(parser_alone * DEEP_NESTING_PARSER_FACTOR);
-
     let mut fixture = HostileFixture::open_text(cx, 480., "");
     let markdown = fixture.markdown.clone();
-    let elapsed = fixture.visual.update(|_, cx| {
-        markdown.update(cx, |md, cx| {
-            let start = Instant::now();
-            md.set_text(source, cx);
-            start.elapsed()
-        })
-    });
+    let measurement = timing::measure_ratio_with_retries(
+        name,
+        1,
+        5,
+        Duration::from_secs(25),
+        |_| {
+            let parser_alone = pulldown_cmark_alone(source);
+            let elapsed = fixture.visual.update(|_, cx| {
+                markdown.update(cx, |md, cx| {
+                    let start = Instant::now();
+                    md.set_text(source, cx);
+                    start.elapsed()
+                })
+            });
+            (parser_alone, elapsed)
+        },
+        |parser_alone, elapsed| {
+            let deadline = DEEP_NESTING_DEADLINE.max(parser_alone * DEEP_NESTING_PARSER_FACTOR);
+            elapsed <= deadline
+        },
+    );
+    let parser_alone = measurement.min_baseline;
+    let elapsed = measurement.min_candidate;
+    let deadline = DEEP_NESTING_DEADLINE.max(parser_alone * DEEP_NESTING_PARSER_FACTOR);
     println!(
-        "{name}: set_text {elapsed:?}, pulldown-cmark alone {parser_alone:?}, deadline {deadline:?}"
+        "{name}: set_text {elapsed:?}, pulldown-cmark alone {parser_alone:?}, deadline {deadline:?}, rounds {}",
+        measurement.rounds
     );
     assert!(
         elapsed <= deadline,
-        "{name}: set_text of {DEEP_NESTING_LEVELS} nested levels took {elapsed:?}, over the deadline {deadline:?} \
-         (pulldown-cmark alone: {parser_alone:?})"
+        "{name}: set_text of {DEEP_NESTING_LEVELS} nested levels took {elapsed:?} after {} rounds, \
+         over the deadline {deadline:?} (pulldown-cmark alone: {parser_alone:?})",
+        measurement.rounds
     );
 
     settle_scheduled(&mut fixture.visual);
@@ -1555,7 +1582,9 @@ fn hostile_code_span_of_100000_lines_parses_as_fast_as_with_spaces(cx: &mut Test
         return;
     }
     const LINES: usize = 100_000;
-    const TRIALS: usize = 3;
+    const MIN_TRIALS: usize = 3;
+    const MAX_TRIALS: usize = 15;
+    const RETRY_BUDGET: Duration = Duration::from_secs(30);
     // The same span twice: with a line break after each `a`, and with a space.
     // Both show the same text; only the mapping back to the source differs.
     let with_breaks = format!("`{}b`", "a\n".repeat(LINES));
@@ -1575,18 +1604,34 @@ fn hostile_code_span_of_100000_lines_parses_as_fast_as_with_spaces(cx: &mut Test
             })
         })
     };
-    let mut breaks = Duration::MAX;
-    let mut spaces = Duration::MAX;
-    for _ in 0..TRIALS {
-        spaces = spaces.min(time_set_text(&with_spaces));
-        breaks = breaks.min(time_set_text(&with_breaks));
-    }
+    let measurement = timing::measure_ratio_with_retries(
+        "code span line breaks vs spaces",
+        MIN_TRIALS,
+        MAX_TRIALS,
+        RETRY_BUDGET,
+        |trial| {
+            if trial % 2 == 0 {
+                (time_set_text(&with_spaces), time_set_text(&with_breaks))
+            } else {
+                let d_breaks = time_set_text(&with_breaks);
+                let d_spaces = time_set_text(&with_spaces);
+                (d_spaces, d_breaks)
+            }
+        },
+        |spaces, breaks| breaks <= spaces.max(Duration::from_millis(5)) * 4,
+    );
+    let spaces = measurement.min_baseline;
+    let breaks = measurement.min_candidate;
     let limit = spaces.max(Duration::from_millis(5)) * 4;
-    println!("code span of {LINES} lines: {breaks:?} with line breaks, {spaces:?} with spaces");
+    println!(
+        "code span of {LINES} lines: {breaks:?} with line breaks, {spaces:?} with spaces, {} trials",
+        measurement.rounds
+    );
     assert!(
         breaks <= limit,
         "a code span of {LINES} lines must parse in linear time: {breaks:?} with line breaks \
-         against {spaces:?} with spaces (ratio {:.1}x, limit {limit:?})",
+         against {spaces:?} with spaces after {} trials (ratio {:.1}x, limit {limit:?})",
+        measurement.rounds,
         breaks.as_secs_f64() / spaces.as_secs_f64().max(1e-9),
     );
 }

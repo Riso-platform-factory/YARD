@@ -7,6 +7,9 @@
 //! system bus. If `dbus-daemon` is not installed on the test machine, each test
 //! skips cleanly and reports why.
 
+#[path = "support/retry_time.rs"]
+mod retry_time;
+
 use futures::channel::oneshot;
 use gpui::TestAppContext;
 use std::{
@@ -887,79 +890,86 @@ async fn restarted_logind_delivers_standalone_wake_and_rereads_fields(cx: &mut T
 
 #[gpui::test]
 async fn quit_during_pending_dbus_read_completes_within_shutdown_timeout(cx: &mut TestAppContext) {
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
-    cx.executor().allow_parking();
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        app.executor().allow_parking();
 
-    let nm_state = Arc::new(Mutex::new((70u32, 4u32)));
-    let (nm_entered_tx, mut nm_entered_rx) = oneshot::channel();
-    let (nm_release_tx, nm_release_rx) = oneshot::channel();
-    let nm_gate = Arc::new(Mutex::new(Some((nm_entered_tx, nm_release_rx))));
+        let nm_state = Arc::new(Mutex::new((70u32, 4u32)));
+        let (nm_entered_tx, mut nm_entered_rx) = oneshot::channel();
+        let (nm_release_tx, nm_release_rx) = oneshot::channel();
+        let nm_gate = Arc::new(Mutex::new(Some((nm_entered_tx, nm_release_rx))));
 
-    let nm_conn = zbus::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .serve_at(
-            NM_PATH,
-            GatedNetworkManager {
-                state: nm_state,
-                first_gate: nm_gate,
-            },
-        )
-        .unwrap()
-        .build()
-        .await
-        .unwrap();
-    nm_conn.request_name(NM_SERVICE).await.unwrap();
+        let nm_conn = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .serve_at(
+                NM_PATH,
+                GatedNetworkManager {
+                    state: nm_state,
+                    first_gate: nm_gate,
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        nm_conn.request_name(NM_SERVICE).await.unwrap();
 
-    let ext = cx.update(|cx| {
-        shell::set_system_events_backend(
-            cx,
-            SystemEventsBackend::linux_bus_for_tests(&bus.address),
+        let ext = app.update(|cx| {
+            shell::set_system_events_backend(
+                cx,
+                SystemEventsBackend::linux_bus_for_tests(&bus.address),
+            );
+            Extension::new(cx, "sync").unwrap()
+        });
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let _sub = app.update(|cx| {
+            let received = received.clone();
+            ext.observe_system_events(cx, move |event, _| {
+                received.borrow_mut().push(event);
+            })
+        });
+
+        wait_until(&mut app, Duration::from_secs(10), |_| {
+            matches!(nm_entered_rx.try_recv(), Ok(Some(())))
+        });
+        received.borrow_mut().clear();
+
+        let started = Instant::now();
+        app.quit();
+        let elapsed = started.elapsed();
+
+        let _ = nm_release_tx.send(());
+        let _ = nm_conn
+            .emit_signal(
+                None::<&str>,
+                NM_PATH,
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                &(
+                    NM_SERVICE,
+                    HashMap::from([("State", zbus::zvariant::Value::from(20u32))]),
+                    Vec::<&str>::new(),
+                ),
+            )
+            .await;
+        app.run_until_parked();
+
+        assert!(
+            received.borrow().is_empty(),
+            "no handler may run after quit: {:?}",
+            received.borrow()
         );
-        Extension::new(cx, "sync").unwrap()
-    });
-    let received = Rc::new(RefCell::new(Vec::new()));
-    let _sub = cx.update(|cx| {
-        let received = received.clone();
-        ext.observe_system_events(cx, move |event, _| {
-            received.borrow_mut().push(event);
-        })
-    });
 
-    wait_until(cx, Duration::from_secs(10), |_| {
-        matches!(nm_entered_rx.try_recv(), Ok(Some(())))
-    });
-    received.borrow_mut().clear();
-
-    let started = Instant::now();
-    cx.quit();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed <= gpui::SHUTDOWN_TIMEOUT + Duration::from_millis(50),
-        "quit during pending D-Bus read took {elapsed:?}, exceeding GPUI SHUTDOWN_TIMEOUT {:?}",
-        gpui::SHUTDOWN_TIMEOUT
-    );
-
-    let _ = nm_release_tx.send(());
-    let _ = nm_conn
-        .emit_signal(
-            None::<&str>,
-            NM_PATH,
-            "org.freedesktop.DBus.Properties",
-            "PropertiesChanged",
-            &(
-                NM_SERVICE,
-                HashMap::from([("State", zbus::zvariant::Value::from(20u32))]),
-                Vec::<&str>::new(),
-            ),
-        )
-        .await;
-    cx.run_until_parked();
-
-    assert!(
-        received.borrow().is_empty(),
-        "no handler may run after quit: {:?}",
-        received.borrow()
-    );
+        if elapsed <= gpui::SHUTDOWN_TIMEOUT + Duration::from_millis(50) {
+            return;
+        }
+        retries.fail_or_retry(format_args!(
+            "quit during pending D-Bus read took {elapsed:?}, exceeding GPUI SHUTDOWN_TIMEOUT {:?}",
+            gpui::SHUTDOWN_TIMEOUT
+        ));
+    }
 }

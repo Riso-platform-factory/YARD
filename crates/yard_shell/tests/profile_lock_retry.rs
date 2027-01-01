@@ -1,4 +1,7 @@
 //! The profile wait owns the retry clock. A transport miss is a single probe.
+#[path = "support/retry_time.rs"]
+mod retry_time;
+
 use std::time::{Duration, Instant};
 use yard_paths::{Paths, ProfileLockError, take_profile_lock, take_profile_lock_waiting};
 
@@ -425,32 +428,42 @@ mod windows_retry {
 
     #[test]
     fn a_stalled_retry_uses_the_remaining_deadline_and_is_terminal() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = Paths::under(home.path());
-        let _owner = take_profile_lock(&paths).unwrap();
-        let _mutex = live_mutex(&paths);
-        // The one-byte inbound buffer fills and the server never reads.
-        let _pipe = pipe(&paths, PIPE_ACCESS_INBOUND);
-        let arguments = (vec!["a".repeat(MAX_REQUEST_LEN - 2)], vec![]);
-        yard_test::capture_logs(|trace| {
-            // Only the tail of the lock wait remains. Neither another
-            // 50 ms probe interval nor a new two-second timeout is correct.
-            let remaining = Duration::from_millis(300);
-            let start = Instant::now();
-            let result = retry_instance(&paths, ID, &arguments, None, start + remaining);
-            let elapsed = start.elapsed();
-            assert!(
-                (Duration::from_millis(275)..Duration::from_millis(500)).contains(&elapsed),
-                "{elapsed:?}: {result:?}"
-            );
-            // Cancellation may still be pending. Returning None here would
-            // authorize another send even though the first may be delivered.
-            let Some(Instance::Refused(reason)) = result else {
-                panic!("indeterminate write must end retries: {result:?}")
-            };
-            assert!(reason.contains("did not take the request"), "{reason}");
-            assert!(!reason.contains("within 2 seconds"), "{reason}");
-            assert_eq!(trace.warnings(), [reason]);
-        });
+        let mut retries = super::retry_time::RetryBudget::standard();
+        loop {
+            let home = tempfile::tempdir().unwrap();
+            let paths = Paths::under(home.path());
+            let _owner = take_profile_lock(&paths).unwrap();
+            let _mutex = live_mutex(&paths);
+            // The one-byte inbound buffer fills and the server never reads.
+            let _pipe = pipe(&paths, PIPE_ACCESS_INBOUND);
+            let arguments = (vec!["a".repeat(MAX_REQUEST_LEN - 2)], vec![]);
+            let elapsed = yard_test::capture_logs(|trace| {
+                // Only the tail of the lock wait remains. Neither another
+                // 50 ms probe interval nor a new two-second timeout is correct.
+                let remaining = Duration::from_millis(300);
+                let start = Instant::now();
+                let result = retry_instance(&paths, ID, &arguments, None, start + remaining);
+                let elapsed = start.elapsed();
+                assert!(
+                    elapsed >= Duration::from_millis(275),
+                    "retry returned before its remaining deadline: {elapsed:?}: {result:?}"
+                );
+                // Cancellation may still be pending. Returning None here would
+                // authorize another send even though the first may be delivered.
+                let Some(Instance::Refused(reason)) = result else {
+                    panic!("indeterminate write must end retries: {result:?}")
+                };
+                assert!(reason.contains("did not take the request"), "{reason}");
+                assert!(!reason.contains("within 2 seconds"), "{reason}");
+                assert_eq!(trace.warnings(), [reason]);
+                elapsed
+            });
+            if elapsed < Duration::from_millis(500) {
+                return;
+            }
+            retries.fail_or_retry(format_args!(
+                "stalled retry exceeded 500ms upper bound: {elapsed:?}"
+            ));
+        }
     }
 }

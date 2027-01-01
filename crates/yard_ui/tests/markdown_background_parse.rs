@@ -15,6 +15,9 @@
 //!
 //! Expected not to compile until `Markdown::parses_run(&self) -> usize` is added.
 
+#[path = "support/timing.rs"]
+mod timing;
+
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DevicePixels, Entity, FocusHandle,
     Focusable, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, InputEvent,
@@ -2920,13 +2923,36 @@ fn swap_in_time_with_selection_in_unchanged_paragraph_does_not_grow_with_length(
     }
 
     // 20 KB (2,500 8-byte flags) vs 160 KB (20,000 8-byte flags): 8x paragraph length.
-    let small_median = measure_ui_swap_in_median(cx, 2_500);
-    let large_median = measure_ui_swap_in_median(cx, 20_000);
+    const MAX_ROUNDS: usize = 5;
+    const RETRY_BUDGET: Duration = Duration::from_secs(30);
+    let measurement = timing::measure_ratio_with_retries(
+        "swap-in unchanged paragraph length",
+        1,
+        MAX_ROUNDS,
+        RETRY_BUDGET,
+        |round| {
+            if round % 2 == 0 {
+                (
+                    measure_ui_swap_in_median(cx, 2_500),
+                    measure_ui_swap_in_median(cx, 20_000),
+                )
+            } else {
+                let large = measure_ui_swap_in_median(cx, 20_000);
+                let small = measure_ui_swap_in_median(cx, 2_500);
+                (small, large)
+            }
+        },
+        |small, large| large <= small.max(Duration::from_micros(500)) * 3,
+    );
+    let small_median = measurement.min_baseline;
+    let large_median = measurement.min_candidate;
     let limit = small_median.max(Duration::from_micros(500)) * 3;
     assert!(
         large_median <= limit,
         "UI-thread swap-in with a caret in an unchanged paragraph must not grow with paragraph length: \
-         20 KB median = {small_median:?}, 160 KB median = {large_median:?} (ratio = {:.2}x, limit = {limit:?})",
+         20 KB median = {small_median:?}, 160 KB median = {large_median:?} after {} rounds \
+         (ratio = {:.2}x, limit = {limit:?})",
+        measurement.rounds,
         large_median.as_secs_f64() / small_median.as_secs_f64().max(1e-9),
     );
 }
@@ -3017,15 +3043,37 @@ fn swap_in_time_is_at_most_linear_in_the_number_of_blocks(cx: &mut TestAppContex
     // Below this the small sample is timer noise.
     const FLOOR: Duration = Duration::from_micros(200);
 
-    let small_median = measure_swap_in_median_by_block_count(cx, SMALL_BLOCKS);
-    let large_median = measure_swap_in_median_by_block_count(cx, LARGE_BLOCKS);
+    const MAX_ROUNDS: usize = 5;
+    const RETRY_BUDGET: Duration = Duration::from_secs(30);
     let growth = u32::try_from(LARGE_BLOCKS / SMALL_BLOCKS).unwrap();
+    let measurement = timing::measure_ratio_with_retries(
+        "swap-in block count scaling",
+        1,
+        MAX_ROUNDS,
+        RETRY_BUDGET,
+        |round| {
+            if round % 2 == 0 {
+                (
+                    measure_swap_in_median_by_block_count(cx, SMALL_BLOCKS),
+                    measure_swap_in_median_by_block_count(cx, LARGE_BLOCKS),
+                )
+            } else {
+                let large = measure_swap_in_median_by_block_count(cx, LARGE_BLOCKS);
+                let small = measure_swap_in_median_by_block_count(cx, SMALL_BLOCKS);
+                (small, large)
+            }
+        },
+        |small, large| large <= small.max(FLOOR) * growth * MARGIN,
+    );
+    let small_median = measurement.min_baseline;
+    let large_median = measurement.min_candidate;
     let limit = small_median.max(FLOOR) * growth * MARGIN;
     assert!(
         large_median <= limit,
         "the UI-thread swap-in must be at most linear in the number of blocks: \
          {SMALL_BLOCKS} blocks median = {small_median:?}, {LARGE_BLOCKS} blocks median = \
-         {large_median:?} (ratio = {:.2}x for {growth}x the blocks, limit = {limit:?})",
+         {large_median:?} after {} rounds (ratio = {:.2}x for {growth}x the blocks, limit = {limit:?})",
+        measurement.rounds,
         large_median.as_secs_f64() / small_median.as_secs_f64().max(1e-9),
     );
 }

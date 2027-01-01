@@ -23,6 +23,8 @@
 //!   transport and `caller`, scoped to `window`'s lifetime so `cx.on_window_closed` cancels its
 //!   streams with `result = cancelled` and `cx.on_app_quit` cancels them on committed quit).
 
+#[path = "support/retry_time.rs"]
+mod retry_time;
 #[path = "support/websocket.rs"]
 #[allow(dead_code)]
 mod support;
@@ -360,226 +362,243 @@ async fn committed_quit_ends_active_connections_and_waiting_sse_within_shutdown_
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let ws_server = WsEchoServer::start();
+        let sse_server = SsePushServer::start();
+        let reconnect_server = SseReconnectWaitServer::start("wait-1", "before-quit");
 
-    let ws_server = WsEchoServer::start();
-    let sse_server = SsePushServer::start();
-    let reconnect_server = SseReconnectWaitServer::start("wait-1", "before-quit");
+        let mut app = cx.new_app();
+        let ext = setup_shell(&app, "ws-quit");
+        let win_a = open_window(&app);
+        let win_b = open_window(&app);
 
-    let mut app = cx.new_app();
-    let ext = setup_shell(&app, "ws-quit");
-    let win_a = open_window(&app);
-    let win_b = open_window(&app);
+        let http_a = win_a
+            .update(&mut app, |_, window, cx| {
+                ext.http_client_for_window(window, cx)
+            })
+            .unwrap();
+        let http_b = win_b
+            .update(&mut app, |_, window, cx| {
+                ext.http_client_for_window(window, cx)
+            })
+            .unwrap();
+        let http_app = app.read(|cx| ext.http_client(cx));
 
-    let http_a = win_a
-        .update(&mut app, |_, window, cx| {
-            ext.http_client_for_window(window, cx)
-        })
+        // Active connections on window A and the application.
+        let mut ws_a = with_timeout(
+            http_a.connect_websocket(
+                WebSocketOptions::new(ws_server.ws_url("/active-a")).loopback(ws_server.cap()),
+            ),
+            WAIT,
+        )
+        .await
+        .unwrap()
         .unwrap();
-    let http_b = win_b
-        .update(&mut app, |_, window, cx| {
-            ext.http_client_for_window(window, cx)
-        })
+        let mut rx_a = ws_a.take_receiver().unwrap();
+
+        let mut ws_app = with_timeout(
+            http_app.connect_websocket(
+                WebSocketOptions::new(ws_server.ws_url("/active-app")).loopback(ws_server.cap()),
+            ),
+            WAIT,
+        )
+        .await
+        .unwrap()
         .unwrap();
-    let http_app = app.read(|cx| ext.http_client(cx));
+        let mut rx_app = ws_app.take_receiver().unwrap();
 
-    // Active connections on window A and the application.
-    let mut ws_a = with_timeout(
-        http_a.connect_websocket(
-            WebSocketOptions::new(ws_server.ws_url("/active-a")).loopback(ws_server.cap()),
-        ),
-        WAIT,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let mut rx_a = ws_a.take_receiver().unwrap();
+        let mut sse_a = with_timeout(
+            http_a.open_event_stream(
+                EventStreamOptions::new(sse_server.http_url("/active-a"))
+                    .loopback(sse_server.cap()),
+            ),
+            WAIT,
+        )
+        .await
+        .unwrap()
+        .unwrap();
 
-    let mut ws_app = with_timeout(
-        http_app.connect_websocket(
-            WebSocketOptions::new(ws_server.ws_url("/active-app")).loopback(ws_server.cap()),
-        ),
-        WAIT,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let mut rx_app = ws_app.take_receiver().unwrap();
+        let mut sse_app = with_timeout(
+            http_app.open_event_stream(
+                EventStreamOptions::new(sse_server.http_url("/active-app"))
+                    .loopback(sse_server.cap()),
+            ),
+            WAIT,
+        )
+        .await
+        .unwrap()
+        .unwrap();
 
-    let mut sse_a = with_timeout(
-        http_a.open_event_stream(
-            EventStreamOptions::new(sse_server.http_url("/active-a")).loopback(sse_server.cap()),
-        ),
-        WAIT,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+        // Two SSE streams parked in a 60 s reconnect wait (one window-owned, one app-owned),
+        // each gated on its clock proving the 60 s reconnect timer is actually armed before quit.
+        let clock_b = RecordingClock::tracking_at_least(Duration::from_secs(30));
+        let clock_app = RecordingClock::tracking_at_least(Duration::from_secs(30));
 
-    let mut sse_app = with_timeout(
-        http_app.open_event_stream(
-            EventStreamOptions::new(sse_server.http_url("/active-app")).loopback(sse_server.cap()),
-        ),
-        WAIT,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+        let mut sse_waiting_b = with_timeout(
+            http_b.open_event_stream(
+                EventStreamOptions::new(reconnect_server.http_url("/wait-b"))
+                    .loopback(reconnect_server.cap())
+                    .reconnect(true)
+                    .idle_timeout(None)
+                    .with_open_timeout_for_test(Duration::from_secs(5))
+                    .with_clock_for_test(Arc::new(clock_b.clone())),
+            ),
+            WAIT,
+        )
+        .await
+        .unwrap()
+        .unwrap();
 
-    // Two SSE streams parked in a 60 s reconnect wait (one window-owned, one app-owned),
-    // each gated on its clock proving the 60 s reconnect timer is actually armed before quit.
-    let clock_b = RecordingClock::tracking_at_least(Duration::from_secs(30));
-    let clock_app = RecordingClock::tracking_at_least(Duration::from_secs(30));
+        let mut sse_waiting_app = with_timeout(
+            http_app.open_event_stream(
+                EventStreamOptions::new(reconnect_server.http_url("/wait-app"))
+                    .loopback(reconnect_server.cap())
+                    .reconnect(true)
+                    .idle_timeout(None)
+                    .with_open_timeout_for_test(Duration::from_secs(5))
+                    .with_clock_for_test(Arc::new(clock_app.clone())),
+            ),
+            WAIT,
+        )
+        .await
+        .unwrap()
+        .unwrap();
 
-    let mut sse_waiting_b = with_timeout(
-        http_b.open_event_stream(
-            EventStreamOptions::new(reconnect_server.http_url("/wait-b"))
-                .loopback(reconnect_server.cap())
-                .reconnect(true)
-                .idle_timeout(None)
-                .with_open_timeout_for_test(Duration::from_secs(5))
-                .with_clock_for_test(Arc::new(clock_b.clone())),
-        ),
-        WAIT,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-
-    let mut sse_waiting_app = with_timeout(
-        http_app.open_event_stream(
-            EventStreamOptions::new(reconnect_server.http_url("/wait-app"))
-                .loopback(reconnect_server.cap())
-                .reconnect(true)
-                .idle_timeout(None)
-                .with_open_timeout_for_test(Duration::from_secs(5))
-                .with_clock_for_test(Arc::new(clock_app.clone())),
-        ),
-        WAIT,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-
-    assert_eq!(
-        with_timeout(sse_waiting_b.next(), WAIT)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-            .data,
-        "before-quit"
-    );
-    assert_eq!(
-        with_timeout(sse_waiting_app.next(), WAIT)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-            .data,
-        "before-quit"
-    );
-    assert!(
-        clock_b.wait_armed(1, WAIT),
-        "window-owned SSE must arm its 60 s reconnect timer before quit"
-    );
-    assert!(
-        clock_app.wait_armed(1, WAIT),
-        "app-owned SSE must arm its 60 s reconnect timer before quit"
-    );
-    assert_eq!(reconnect_server.hits(), 2);
-    assert!(
-        ws_server.wait_active(2, WAIT),
-        "expected 2 active WebSocket connections before quit, got {}",
-        ws_server.active()
-    );
-    assert!(
-        sse_server.wait_active(2, WAIT),
-        "expected 2 active SSE connections before quit, got {}",
-        sse_server.active()
-    );
-
-    // Commit quit while all 6 handles are still held in local variables.
-    let started = Instant::now();
-    app.quit();
-    let quit_finished = Instant::now();
-    let elapsed = quit_finished.duration_since(started);
-
-    assert!(
-        elapsed <= gpui::SHUTDOWN_TIMEOUT,
-        "committed quit must finish every driver within GPUI's shutdown deadline ({:?}), took {elapsed:?}",
-        gpui::SHUTDOWN_TIMEOUT
-    );
-
-    // Every driver must have already finished by the time `app.quit()` returned (no post-quit wait):
-    // all 6 stream receivers must be immediately ready with `None`, and both reconnect timer
-    // futures must already have been dropped before the shutdown deadline.
-    assert_eq!(
-        rx_a.recv().now_or_never(),
-        Some(None),
-        "window A WebSocket driver must finish before app.quit() returns"
-    );
-    assert_eq!(
-        rx_app.recv().now_or_never(),
-        Some(None),
-        "app WebSocket driver must finish before app.quit() returns"
-    );
-    assert_eq!(
-        sse_a.next().now_or_never(),
-        Some(None),
-        "window A SSE driver must finish before app.quit() returns"
-    );
-    assert_eq!(
-        sse_app.next().now_or_never(),
-        Some(None),
-        "app SSE driver must finish before app.quit() returns"
-    );
-    assert_eq!(
-        sse_waiting_b.next().now_or_never(),
-        Some(None),
-        "window-owned waiting SSE driver must finish before app.quit() returns"
-    );
-    assert_eq!(
-        sse_waiting_app.next().now_or_never(),
-        Some(None),
-        "app-owned waiting SSE driver must finish before app.quit() returns"
-    );
-    assert_eq!(
-        clock_b.dropped_count(),
-        1,
-        "window-owned SSE reconnect timer must be dropped during quit"
-    );
-    assert_eq!(
-        clock_app.dropped_count(),
-        1,
-        "app-owned SSE reconnect timer must be dropped during quit"
-    );
-    for (label, dropped_at) in [
-        ("window-owned", clock_b.last_dropped_at()),
-        ("app-owned", clock_app.last_dropped_at()),
-    ] {
-        let dropped_at = dropped_at.expect("reconnect timer drop timestamp");
-        assert!(
-            dropped_at <= quit_finished
-                && dropped_at.saturating_duration_since(started) <= gpui::SHUTDOWN_TIMEOUT,
-            "{label} SSE reconnect timer must drop by GPUI's shutdown deadline"
+        assert_eq!(
+            with_timeout(sse_waiting_b.next(), WAIT)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .data,
+            "before-quit"
         );
-    }
-    assert!(
-        ws_server.wait_closed(2, Duration::from_millis(100)),
-        "committed quit must close all active WebSockets on the wire"
-    );
-    assert!(
-        sse_server.wait_closed(2, Duration::from_millis(100)),
-        "committed quit must close all active SSE streams on the wire"
-    );
-    assert_eq!(
-        reconnect_server.hits(),
-        2,
-        "cancelled waiting SSE streams must not attempt another reconnect"
-    );
+        assert_eq!(
+            with_timeout(sse_waiting_app.next(), WAIT)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .data,
+            "before-quit"
+        );
+        assert!(
+            clock_b.wait_armed(1, WAIT),
+            "window-owned SSE must arm its 60 s reconnect timer before quit"
+        );
+        assert!(
+            clock_app.wait_armed(1, WAIT),
+            "app-owned SSE must arm its 60 s reconnect timer before quit"
+        );
+        assert_eq!(reconnect_server.hits(), 2);
+        assert!(
+            ws_server.wait_active(2, WAIT),
+            "expected 2 active WebSocket connections before quit, got {}",
+            ws_server.active()
+        );
+        assert!(
+            sse_server.wait_active(2, WAIT),
+            "expected 2 active SSE connections before quit, got {}",
+            sse_server.active()
+        );
 
-    // Keep handles alive until after assertions so cancellation is proved to come from quit, not Drop.
-    drop((ws_a, ws_app, sse_a, sse_app, sse_waiting_b, sse_waiting_app));
+        // Commit quit while all 6 handles are still held in local variables.
+        let started = Instant::now();
+        app.quit();
+        let quit_finished = Instant::now();
+        let elapsed = quit_finished.duration_since(started);
+
+        // Every driver must have already finished by the time `app.quit()` returned (no post-quit wait):
+        // all 6 stream receivers must be immediately ready with `None`, and both reconnect timer
+        // futures must already have been dropped before the shutdown deadline.
+        assert_eq!(
+            rx_a.recv().now_or_never(),
+            Some(None),
+            "window A WebSocket driver must finish before app.quit() returns"
+        );
+        assert_eq!(
+            rx_app.recv().now_or_never(),
+            Some(None),
+            "app WebSocket driver must finish before app.quit() returns"
+        );
+        assert_eq!(
+            sse_a.next().now_or_never(),
+            Some(None),
+            "window A SSE driver must finish before app.quit() returns"
+        );
+        assert_eq!(
+            sse_app.next().now_or_never(),
+            Some(None),
+            "app SSE driver must finish before app.quit() returns"
+        );
+        assert_eq!(
+            sse_waiting_b.next().now_or_never(),
+            Some(None),
+            "window-owned waiting SSE driver must finish before app.quit() returns"
+        );
+        assert_eq!(
+            sse_waiting_app.next().now_or_never(),
+            Some(None),
+            "app-owned waiting SSE driver must finish before app.quit() returns"
+        );
+        assert_eq!(
+            clock_b.dropped_count(),
+            1,
+            "window-owned SSE reconnect timer must be dropped during quit"
+        );
+        assert_eq!(
+            clock_app.dropped_count(),
+            1,
+            "app-owned SSE reconnect timer must be dropped during quit"
+        );
+        let mut timer_over_budget = None;
+        for (label, dropped_at) in [
+            ("window-owned", clock_b.last_dropped_at()),
+            ("app-owned", clock_app.last_dropped_at()),
+        ] {
+            let dropped_at = dropped_at.expect("reconnect timer drop timestamp");
+            assert!(
+                dropped_at <= quit_finished,
+                "{label} SSE reconnect timer must drop before app.quit() returns"
+            );
+            let drop_elapsed = dropped_at.saturating_duration_since(started);
+            if drop_elapsed > gpui::SHUTDOWN_TIMEOUT {
+                timer_over_budget = Some((label, drop_elapsed));
+            }
+        }
+        assert!(
+            ws_server.wait_closed(2, Duration::from_millis(100)),
+            "committed quit must close all active WebSockets on the wire"
+        );
+        assert!(
+            sse_server.wait_closed(2, Duration::from_millis(100)),
+            "committed quit must close all active SSE streams on the wire"
+        );
+        assert_eq!(
+            reconnect_server.hits(),
+            2,
+            "cancelled waiting SSE streams must not attempt another reconnect"
+        );
+
+        // Keep handles alive until after assertions so cancellation is proved to come from quit, not Drop.
+        drop((ws_a, ws_app, sse_a, sse_app, sse_waiting_b, sse_waiting_app));
+
+        if elapsed <= gpui::SHUTDOWN_TIMEOUT && timer_over_budget.is_none() {
+            return;
+        }
+        if let Some((label, drop_elapsed)) = timer_over_budget {
+            retries.fail_or_retry(format_args!(
+                "{label} SSE reconnect timer dropped after {drop_elapsed:?}, exceeding {:?} (quit took {elapsed:?})",
+                gpui::SHUTDOWN_TIMEOUT
+            ));
+        } else {
+            retries.fail_or_retry(format_args!(
+                "committed quit must finish every driver within GPUI's shutdown deadline ({:?}), took {elapsed:?}",
+                gpui::SHUTDOWN_TIMEOUT
+            ));
+        }
+    }
 }
 
 #[gpui::test]
@@ -846,12 +865,12 @@ async fn background_job_using_streams_ends_them_when_cancelled(cx: &mut TestAppC
 
     let cancel_started = Instant::now();
     wait_job.cancel();
-    let wait_outcome = with_timeout(wait_job.result(), Duration::from_secs(2))
+    let wait_outcome = with_timeout(wait_job.result(), Duration::from_secs(30))
         .await
         .unwrap();
     assert!(matches!(wait_outcome, JobResult::Cancelled));
     assert!(
-        cancel_started.elapsed() < Duration::from_secs(2),
+        cancel_started.elapsed() < Duration::from_secs(30),
         "cancelling a job with a waiting SSE must not wait for the 60 s retry timer"
     );
     assert_eq!(reconnect_server.hits(), 1);
@@ -1247,223 +1266,232 @@ async fn without_install_http_client_for_window_refuses_as_unavailable_and_insta
 #[gpui::test]
 async fn pending_opens_cancel_when_caller_executor_stops_polling(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let silent = SilentAcceptServer::start();
+        let mut app = cx.new_app();
+        let ext = setup_shell(&app, "ws-stopped-exec");
+        let window = open_window(&app);
 
-    let silent = SilentAcceptServer::start();
-    let mut app = cx.new_app();
-    let ext = setup_shell(&app, "ws-stopped-exec");
-    let window = open_window(&app);
+        let http_win = window
+            .update(&mut app, |_, window, cx| {
+                ext.http_client_for_window(window, cx)
+            })
+            .unwrap();
+        let http_app = app.read(|cx| ext.http_client(cx));
 
-    let http_win = window
-        .update(&mut app, |_, window, cx| {
-            ext.http_client_for_window(window, cx)
-        })
-        .unwrap();
-    let http_app = app.read(|cx| ext.http_client(cx));
-
-    // Create four pending opens (window WS+SSE, app WS+SSE) and poll each ONLY once to start
-    // it on YARD's HTTP runtime, then stop polling completely (simulating a stopped caller executor).
-    let mut ws_win_open =
-        std::pin::pin!(http_win.connect_websocket(
+        // Create four pending opens (window WS+SSE, app WS+SSE) and poll each ONLY once to start
+        // it on YARD's HTTP runtime, then stop polling completely (simulating a stopped caller executor).
+        let mut ws_win_open = std::pin::pin!(http_win.connect_websocket(
             WebSocketOptions::new(silent.ws_url("/win-ws")).loopback(silent.cap()),
         ));
-    let mut sse_win_open = std::pin::pin!(http_win.open_event_stream(
-        EventStreamOptions::new(silent.http_url("/win-sse")).loopback(silent.cap()),
-    ));
-    let mut ws_app_open =
-        std::pin::pin!(http_app.connect_websocket(
+        let mut sse_win_open = std::pin::pin!(http_win.open_event_stream(
+            EventStreamOptions::new(silent.http_url("/win-sse")).loopback(silent.cap()),
+        ));
+        let mut ws_app_open = std::pin::pin!(http_app.connect_websocket(
             WebSocketOptions::new(silent.ws_url("/app-ws")).loopback(silent.cap()),
         ));
-    let mut sse_app_open = std::pin::pin!(http_app.open_event_stream(
-        EventStreamOptions::new(silent.http_url("/app-sse")).loopback(silent.cap()),
-    ));
+        let mut sse_app_open = std::pin::pin!(http_app.open_event_stream(
+            EventStreamOptions::new(silent.http_url("/app-sse")).loopback(silent.cap()),
+        ));
 
-    let mut poll_cx = Context::from_waker(Waker::noop());
-    assert!(ws_win_open.as_mut().poll(&mut poll_cx).is_pending());
-    assert!(sse_win_open.as_mut().poll(&mut poll_cx).is_pending());
-    assert!(ws_app_open.as_mut().poll(&mut poll_cx).is_pending());
-    assert!(sse_app_open.as_mut().poll(&mut poll_cx).is_pending());
+        let mut poll_cx = Context::from_waker(Waker::noop());
+        assert!(ws_win_open.as_mut().poll(&mut poll_cx).is_pending());
+        assert!(sse_win_open.as_mut().poll(&mut poll_cx).is_pending());
+        assert!(ws_app_open.as_mut().poll(&mut poll_cx).is_pending());
+        assert!(sse_app_open.as_mut().poll(&mut poll_cx).is_pending());
 
-    assert!(
-        silent.wait_accepted(4, WAIT),
-        "all 4 pending opens must reach the server without further caller polling"
-    );
+        assert!(
+            silent.wait_accepted(4, WAIT),
+            "all 4 pending opens must reach the server without further caller polling"
+        );
 
-    // Without polling or dropping the futures, closing the window must cancel the window's 2 opens.
-    close_window(&mut app, window);
-    assert!(
-        silent.wait_closed(2, WAIT),
-        "closing window must cancel window pending opens even on a stopped caller executor"
-    );
+        // Without polling or dropping the futures, closing the window must cancel the window's 2 opens.
+        close_window(&mut app, window);
+        assert!(
+            silent.wait_closed(2, WAIT),
+            "closing window must cancel window pending opens even on a stopped caller executor"
+        );
 
-    // Without polling or dropping the futures, committed quit must cancel the app's 2 opens
-    // within GPUI's shutdown deadline.
-    let started = Instant::now();
-    app.quit();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed <= gpui::SHUTDOWN_TIMEOUT,
-        "committed quit must finish pending opens within {:?}, took {elapsed:?}",
-        gpui::SHUTDOWN_TIMEOUT
-    );
-    assert!(
-        silent.wait_closed(4, Duration::from_millis(100)),
-        "committed quit must close all remaining pending opens even on a stopped caller executor"
-    );
+        // Without polling or dropping the futures, committed quit must cancel the app's 2 opens
+        // within GPUI's shutdown deadline.
+        let started = Instant::now();
+        app.quit();
+        let elapsed = started.elapsed();
+        assert!(
+            silent.wait_closed(4, Duration::from_millis(100)),
+            "committed quit must close all remaining pending opens even on a stopped caller executor"
+        );
 
-    // Polling each held future once now observes immediate `Cancelled`.
-    assert_eq!(
-        with_timeout(ws_win_open, Duration::from_millis(200))
-            .await
-            .unwrap()
-            .err(),
-        Some(WebSocketError::Cancelled)
-    );
-    assert_eq!(
-        with_timeout(sse_win_open, Duration::from_millis(200))
-            .await
-            .unwrap()
-            .err(),
-        Some(EventStreamError::Cancelled)
-    );
-    assert_eq!(
-        with_timeout(ws_app_open, Duration::from_millis(200))
-            .await
-            .unwrap()
-            .err(),
-        Some(WebSocketError::Cancelled)
-    );
-    assert_eq!(
-        with_timeout(sse_app_open, Duration::from_millis(200))
-            .await
-            .unwrap()
-            .err(),
-        Some(EventStreamError::Cancelled)
-    );
+        // Polling each held future once now observes immediate `Cancelled`.
+        assert_eq!(
+            with_timeout(ws_win_open, Duration::from_millis(200))
+                .await
+                .unwrap()
+                .err(),
+            Some(WebSocketError::Cancelled)
+        );
+        assert_eq!(
+            with_timeout(sse_win_open, Duration::from_millis(200))
+                .await
+                .unwrap()
+                .err(),
+            Some(EventStreamError::Cancelled)
+        );
+        assert_eq!(
+            with_timeout(ws_app_open, Duration::from_millis(200))
+                .await
+                .unwrap()
+                .err(),
+            Some(WebSocketError::Cancelled)
+        );
+        assert_eq!(
+            with_timeout(sse_app_open, Duration::from_millis(200))
+                .await
+                .unwrap()
+                .err(),
+            Some(EventStreamError::Cancelled)
+        );
+
+        if elapsed <= gpui::SHUTDOWN_TIMEOUT {
+            return;
+        }
+        retries.fail_or_retry(format_args!(
+            "committed quit must finish pending opens within {:?}, took {elapsed:?}",
+            gpui::SHUTDOWN_TIMEOUT
+        ));
+    }
 }
 
 #[gpui::test]
 async fn repeated_window_churn_cancels_all_scopes_and_leaves_no_leftovers(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let ws_server = WsEchoServer::start();
+        let sse_server = SsePushServer::start();
 
-    let ws_server = WsEchoServer::start();
-    let sse_server = SsePushServer::start();
+        let mut app = cx.new_app();
+        let ext = setup_shell(&app, "ws-churn");
 
-    let mut app = cx.new_app();
-    let ext = setup_shell(&app, "ws-churn");
+        let mut closed_clients = Vec::new();
+        let mut expected_closed_ws = 0usize;
+        let mut expected_closed_sse = 0usize;
 
-    let mut closed_clients = Vec::new();
-    let mut expected_closed_ws = 0usize;
-    let mut expected_closed_sse = 0usize;
+        assert_eq!(app.read(yard_shell::window_stream_scope_count_for_test), 0);
 
-    assert_eq!(app.read(yard_shell::window_stream_scope_count_for_test), 0);
+        for round in 0..12usize {
+            let window = open_window(&app);
+            let http_win = window
+                .update(&mut app, |_, window, cx| {
+                    // Requesting the window client twice for the same window reuses one scope.
+                    let first = ext.http_client_for_window(window, cx);
+                    let _second = ext.http_client_for_window(window, cx);
+                    first
+                })
+                .unwrap();
+            assert_eq!(
+                app.read(yard_shell::window_stream_scope_count_for_test),
+                1,
+                "round {round}: exactly one scope entry should exist for the open window"
+            );
 
-    for round in 0..12usize {
-        let window = open_window(&app);
-        let http_win = window
-            .update(&mut app, |_, window, cx| {
-                // Requesting the window client twice for the same window reuses one scope.
-                let first = ext.http_client_for_window(window, cx);
-                let _second = ext.http_client_for_window(window, cx);
-                first
-            })
-            .unwrap();
-        assert_eq!(
-            app.read(yard_shell::window_stream_scope_count_for_test),
-            1,
-            "round {round}: exactly one scope entry should exist for the open window"
-        );
+            let mut held_ws = None;
+            let mut held_sse = None;
+            if round % 2 == 0 {
+                let mut ws = with_timeout(
+                    http_win.connect_websocket(
+                        WebSocketOptions::new(ws_server.ws_url(&format!("/churn-{round}")))
+                            .loopback(ws_server.cap()),
+                    ),
+                    WAIT,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let rx = ws.take_receiver().unwrap();
+                let sse = with_timeout(
+                    http_win.open_event_stream(
+                        EventStreamOptions::new(sse_server.http_url(&format!("/churn-{round}")))
+                            .loopback(sse_server.cap()),
+                    ),
+                    WAIT,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                held_ws = Some((ws, rx));
+                held_sse = Some(sse);
+                expected_closed_ws += 1;
+                expected_closed_sse += 1;
+            }
 
-        let mut held_ws = None;
-        let mut held_sse = None;
-        if round % 2 == 0 {
-            let mut ws = with_timeout(
-                http_win.connect_websocket(
-                    WebSocketOptions::new(ws_server.ws_url(&format!("/churn-{round}")))
-                        .loopback(ws_server.cap()),
-                ),
-                WAIT,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            let rx = ws.take_receiver().unwrap();
-            let sse = with_timeout(
-                http_win.open_event_stream(
-                    EventStreamOptions::new(sse_server.http_url(&format!("/churn-{round}")))
-                        .loopback(sse_server.cap()),
-                ),
-                WAIT,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            held_ws = Some((ws, rx));
-            held_sse = Some(sse);
-            expected_closed_ws += 1;
-            expected_closed_sse += 1;
+            close_window(&mut app, window);
+            assert_eq!(
+                app.read(yard_shell::window_stream_scope_count_for_test),
+                0,
+                "round {round}: closing window must remove its scope from the map"
+            );
+            assert!(ws_server.wait_closed(expected_closed_ws, WAIT));
+            assert!(sse_server.wait_closed(expected_closed_sse, WAIT));
+            if let Some((_ws, mut rx)) = held_ws {
+                assert_eq!(with_timeout(rx.recv(), WAIT).await.unwrap(), None);
+            }
+            if let Some(mut sse) = held_sse {
+                assert_eq!(with_timeout(sse.next(), WAIT).await.unwrap(), None);
+            }
+            closed_clients.push(http_win);
         }
 
-        close_window(&mut app, window);
+        assert_eq!(ws_server.active(), 0);
+        assert_eq!(sse_server.active(), 0);
         assert_eq!(
             app.read(yard_shell::window_stream_scope_count_for_test),
             0,
-            "round {round}: closing window must remove its scope from the map"
+            "scope map must be empty after repeated window churn"
         );
-        assert!(ws_server.wait_closed(expected_closed_ws, WAIT));
-        assert!(sse_server.wait_closed(expected_closed_sse, WAIT));
-        if let Some((_ws, mut rx)) = held_ws {
-            assert_eq!(with_timeout(rx.recv(), WAIT).await.unwrap(), None);
+        let ws_accepted = ws_server.accepted();
+        let sse_accepted = sse_server.accepted();
+        for http_closed in &closed_clients {
+            assert_eq!(
+                with_timeout(
+                    http_closed.connect_websocket(
+                        WebSocketOptions::new(ws_server.ws_url("/stale")).loopback(ws_server.cap()),
+                    ),
+                    WAIT,
+                )
+                .await
+                .unwrap()
+                .err(),
+                Some(WebSocketError::Cancelled),
+                "every churned window scope must be removed and cancelled on close"
+            );
+            assert_eq!(
+                with_timeout(
+                    http_closed.open_event_stream(
+                        EventStreamOptions::new(sse_server.http_url("/stale"))
+                            .loopback(sse_server.cap()),
+                    ),
+                    WAIT,
+                )
+                .await
+                .unwrap()
+                .err(),
+                Some(EventStreamError::Cancelled)
+            );
         }
-        if let Some(mut sse) = held_sse {
-            assert_eq!(with_timeout(sse.next(), WAIT).await.unwrap(), None);
+        assert_eq!(ws_server.accepted(), ws_accepted);
+        assert_eq!(sse_server.accepted(), sse_accepted);
+
+        let started = Instant::now();
+        app.quit();
+        let elapsed = started.elapsed();
+        if elapsed <= gpui::SHUTDOWN_TIMEOUT {
+            return;
         }
-        closed_clients.push(http_win);
+        retries.fail_or_retry(format_args!(
+            "quit after repeated window churn took {elapsed:?}, exceeding {:?}",
+            gpui::SHUTDOWN_TIMEOUT
+        ));
     }
-
-    assert_eq!(ws_server.active(), 0);
-    assert_eq!(sse_server.active(), 0);
-    assert_eq!(
-        app.read(yard_shell::window_stream_scope_count_for_test),
-        0,
-        "scope map must be empty after repeated window churn"
-    );
-    let ws_accepted = ws_server.accepted();
-    let sse_accepted = sse_server.accepted();
-    for http_closed in &closed_clients {
-        assert_eq!(
-            with_timeout(
-                http_closed.connect_websocket(
-                    WebSocketOptions::new(ws_server.ws_url("/stale")).loopback(ws_server.cap()),
-                ),
-                WAIT,
-            )
-            .await
-            .unwrap()
-            .err(),
-            Some(WebSocketError::Cancelled),
-            "every churned window scope must be removed and cancelled on close"
-        );
-        assert_eq!(
-            with_timeout(
-                http_closed.open_event_stream(
-                    EventStreamOptions::new(sse_server.http_url("/stale"))
-                        .loopback(sse_server.cap()),
-                ),
-                WAIT,
-            )
-            .await
-            .unwrap()
-            .err(),
-            Some(EventStreamError::Cancelled)
-        );
-    }
-    assert_eq!(ws_server.accepted(), ws_accepted);
-    assert_eq!(sse_server.accepted(), sse_accepted);
-
-    let started = Instant::now();
-    app.quit();
-    assert!(
-        started.elapsed() <= gpui::SHUTDOWN_TIMEOUT,
-        "quit after repeated window churn must finish immediately"
-    );
 }

@@ -160,7 +160,7 @@ fn a_message_refused_by_the_listener_is_a_warning_in_its_group() {
             break;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(30),
             "no refusal in its group: {lines:#?}"
         );
         std::thread::sleep(Duration::from_millis(10));

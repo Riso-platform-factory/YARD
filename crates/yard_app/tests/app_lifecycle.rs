@@ -129,6 +129,7 @@ struct EventRecord {
     level: tracing::Level,
     span_stack: Vec<u64>,
     message: String,
+    fields: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +227,7 @@ impl tracing::Subscriber for Trace {
             level,
             span_stack,
             message,
+            fields: fields.0,
         });
     }
 
@@ -275,6 +277,22 @@ impl Trace {
             .range((span_mark + 1)..)
             .filter(|(_, span)| span.name == name)
             .count()
+    }
+
+    fn events_in_span_since(&self, event_mark: usize, span_name: &str) -> Vec<EventRecord> {
+        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        captured.events[event_mark..]
+            .iter()
+            .filter(|event| {
+                event.span_stack.iter().any(|id| {
+                    captured
+                        .spans
+                        .get(id)
+                        .is_some_and(|span| span.name == span_name)
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     fn debug_messages_in_span_since(&self, event_mark: usize, span_name: &str) -> Vec<String> {
@@ -1345,6 +1363,57 @@ fn tray_new_window_with_no_window_open_opens_one(cx: &mut TestAppContext) {
     });
 }
 
+fn dispatch_quit_until_quitting(app: &mut TestAppContext, trace: &Trace, context: &str) {
+    const MAX_QUIT_ATTEMPTS: usize = 3;
+    let mut last_detail = String::new();
+    for attempt in 1..=MAX_QUIT_ATTEMPTS {
+        let (_, event_mark) = trace.mark();
+        let diag_mark = diagnostic_errors().len();
+        app.update(|cx| yard_shell::dispatch_action(cx, &Quit));
+        app.run_until_parked();
+
+        assert_no_errors_since(trace, event_mark, diag_mark, context);
+
+        let events = trace.events_in_span_since(event_mark, "app-quit");
+        let debug_messages: Vec<&str> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::DEBUG)
+            .map(|event| event.message.as_str())
+            .collect();
+        let drain_results: Vec<String> = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::DEBUG && event.message == "save drain finished"
+            })
+            .map(|event| {
+                event
+                    .fields
+                    .get("result")
+                    .cloned()
+                    .unwrap_or_else(|| "<missing>".to_owned())
+            })
+            .collect();
+        if debug_messages.contains(&"quitting") {
+            return;
+        }
+        let cancelled = events
+            .iter()
+            .any(|event| event.level == tracing::Level::INFO && event.message == "cancelled");
+        last_detail = format!(
+            "attempt {attempt}/{MAX_QUIT_ATTEMPTS}: debug={debug_messages:#?}, drain_results={drain_results:?}, cancelled={cancelled}"
+        );
+        if cancelled && drain_results.last().map(String::as_str) == Some("timeout") {
+            continue;
+        }
+        panic!(
+            "yard::Quit with no live window must reach the application and quit ({last_detail})"
+        );
+    }
+    panic!(
+        "yard::Quit with no live window was cancelled by drain timeout after {MAX_QUIT_ATTEMPTS} attempts ({last_detail})"
+    );
+}
+
 #[gpui::test]
 fn quit_with_no_window_open_reaches_application_without_error(cx: &mut TestAppContext) {
     captured(cx, |cx, trace| {
@@ -1365,22 +1434,7 @@ fn quit_with_no_window_open_reaches_application_without_error(cx: &mut TestAppCo
         request_close(initial, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
 
-        let (_, event_mark) = trace.mark();
-        let diag_mark = diagnostic_errors().len();
-        app.update(|cx| yard_shell::dispatch_action(cx, &Quit));
-        app.run_until_parked();
-
-        assert_no_errors_since(
-            trace,
-            event_mark,
-            diag_mark,
-            "direct Quit with stale active handle",
-        );
-        let quit_lines = trace.debug_messages_in_span_since(event_mark, "app-quit");
-        assert!(
-            quit_lines.iter().any(|msg| msg == "quitting"),
-            "yard::Quit with no live window must reach the application and quit: {quit_lines:#?}",
-        );
+        dispatch_quit_until_quitting(&mut app, trace, "direct Quit with stale active handle");
     });
 }
 

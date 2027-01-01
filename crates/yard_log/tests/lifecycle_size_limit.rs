@@ -179,6 +179,13 @@ fn child_runner() {
                 let prefix = payload_prefix(i);
                 tracing::info!("{prefix}{filler}");
             }
+            let old_path = logs_dir.join("lifecycle.old.jsonl");
+            let new_path = logs_dir.join("lifecycle.jsonl");
+            // Wait for the background writer to rotate before finish()'s short flush window.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !(old_path.exists() && new_path.exists()) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
             yard_log::finish();
         }
         other => panic!("unknown lifecycle size scenario {other:?}"),

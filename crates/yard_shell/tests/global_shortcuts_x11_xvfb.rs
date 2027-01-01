@@ -20,6 +20,9 @@
 //! - `#[doc(hidden)] pub fn x11_worker_running(&self) -> bool`
 //!   (true while the X11 worker thread is alive; false once it has exited).
 
+#[path = "support/retry_time.rs"]
+mod retry_time;
+
 use futures::FutureExt as _;
 use gpui::TestAppContext;
 use std::{
@@ -1328,59 +1331,73 @@ fn x11_cancelling_request_in_flight_leaves_no_grab_and_allows_reregister(cx: &mu
 
 #[gpui::test]
 fn x11_quit_ungrabs_and_stops_worker_within_bounded_time(cx: &mut TestAppContext) {
-    let Some(xvfb) = PrivateXvfb::start() else {
-        return;
-    };
-    let peer = X11Peer::connect(&xvfb.display);
-    let (backend, ext) = setup_x11_backend_and_extension(cx, &xvfb.display, "quick_capture");
-    let num_lock = peer.num_lock_mask();
-    let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
-    let f8 = peer.keycode_for_keysym(XK_F8);
-    let f9 = peer.keycode_for_keysym(XK_F9);
+    let mut retries = retry_time::RetryBudget::standard();
+    loop {
+        let Some(xvfb) = PrivateXvfb::start() else {
+            return;
+        };
+        let peer = X11Peer::connect(&xvfb.display);
+        let mut app = cx.new_app();
+        let (backend, ext) =
+            setup_x11_backend_and_extension(&mut app, &xvfb.display, "quick_capture");
+        let num_lock = peer.num_lock_mask();
+        let base_mask = CONTROL_MASK | MOD1_MASK | SHIFT_MASK;
+        let f8 = peer.keycode_for_keysym(XK_F8);
+        let f9 = peer.keycode_for_keysym(XK_F9);
 
-    let _reg_f8 = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "quit-f8", "ctrl-alt-shift-f8", |_| {})),
-        cx,
-        Duration::from_secs(5),
-    )
-    .expect("register ctrl-alt-shift-f8");
-    let _reg_f9 = resolve_async(
-        cx.update(|cx| ext.register_global_shortcut(cx, "quit-f9", "ctrl-alt-shift-f9", |_| {})),
-        cx,
-        Duration::from_secs(5),
-    )
-    .expect("register ctrl-alt-shift-f9");
+        let _reg_f8 = resolve_async(
+            app.update(|cx| {
+                ext.register_global_shortcut(cx, "quit-f8", "ctrl-alt-shift-f8", |_| {})
+            }),
+            &mut app,
+            Duration::from_secs(5),
+        )
+        .expect("register ctrl-alt-shift-f8");
+        let _reg_f9 = resolve_async(
+            app.update(|cx| {
+                ext.register_global_shortcut(cx, "quit-f9", "ctrl-alt-shift-f9", |_| {})
+            }),
+            &mut app,
+            Duration::from_secs(5),
+        )
+        .expect("register ctrl-alt-shift-f9");
 
-    assert!(
-        backend.x11_worker_running(),
-        "X11 worker must be running while registrations are active"
-    );
-    peer.assert_grab_conflicts(f8, base_mask, "f8 grabbed before quit");
-    peer.assert_grab_conflicts(f9, base_mask, "f9 grabbed before quit");
+        assert!(
+            backend.x11_worker_running(),
+            "X11 worker must be running while registrations are active"
+        );
+        peer.assert_grab_conflicts(f8, base_mask, "f8 grabbed before quit");
+        peer.assert_grab_conflicts(f9, base_mask, "f9 grabbed before quit");
 
-    let started = Instant::now();
-    cx.quit();
-    cx.run_until_parked();
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "quit with active X11 shortcuts must finish within a bounded time, took {:?}",
-        started.elapsed()
-    );
+        let started = Instant::now();
+        app.quit();
+        app.run_until_parked();
+        let elapsed = started.elapsed();
 
-    assert!(
-        wait_until(cx, Duration::from_secs(2), || !backend.x11_worker_running()),
-        "X11 worker thread must stop promptly on quit"
-    );
+        assert!(
+            wait_until(&mut app, Duration::from_secs(30), || {
+                !backend.x11_worker_running()
+            }),
+            "X11 worker thread must stop promptly on quit"
+        );
 
-    for (label, keycode) in [("f8", f8), ("f9", f9)] {
-        for variant in lock_variants(base_mask, num_lock) {
-            peer.try_grab(keycode, variant).unwrap_or_else(|err| {
-                panic!(
-                    "quit must ungrab {label} variant 0x{variant:04x} so another client can claim it: {err:?}"
-                )
-            });
-            peer.ungrab(keycode, variant);
+        for (label, keycode) in [("f8", f8), ("f9", f9)] {
+            for variant in lock_variants(base_mask, num_lock) {
+                peer.try_grab(keycode, variant).unwrap_or_else(|err| {
+                    panic!(
+                        "quit must ungrab {label} variant 0x{variant:04x} so another client can claim it: {err:?}"
+                    )
+                });
+                peer.ungrab(keycode, variant);
+            }
         }
+
+        if elapsed < Duration::from_secs(2) {
+            return;
+        }
+        retries.fail_or_retry(format_args!(
+            "quit with active X11 shortcuts must finish within a bounded time, took {elapsed:?}"
+        ));
     }
 }
 

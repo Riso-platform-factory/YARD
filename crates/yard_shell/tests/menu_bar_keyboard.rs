@@ -2019,3 +2019,55 @@ fn only_alt_access_key_changes_refresh_the_window_for_modifiers(cx: &mut TestApp
     );
     assert_no_bar_underlines(&mut harness.visual, "after alt released");
 }
+
+#[gpui::test]
+fn left_on_collapsed_submenu_row_stays_in_current_menu(cx: &mut TestAppContext) {
+    let mut harness = setup(cx, |cx, _| {
+        cx.on_action(|_: &FirstAction, _| {});
+        cx.on_action(|_: &SecondAction, _| {});
+        cx.on_action(|_: &ThirdAction, _| {});
+        cx.on_action(|_: &FourthAction, _| {});
+        yard_shell::set_menus(
+            cx,
+            vec![
+                gpui::Menu::new("&File").items(vec![
+                    gpui::MenuItem::action("&New", FirstAction),
+                    gpui::MenuItem::submenu(
+                        gpui::Menu::new("&Recent")
+                            .items(vec![gpui::MenuItem::action("&Report", FourthAction)]),
+                    ),
+                ]),
+                gpui::Menu::new("&Edit").items(vec![gpui::MenuItem::action("&Undo", SecondAction)]),
+                gpui::Menu::new("&View").items(vec![gpui::MenuItem::action("&Zoom", ThirdAction)]),
+            ],
+        );
+    });
+    focus_other(&mut harness);
+
+    let active_label = |visual: &mut VisualTestContext| -> Option<String> {
+        let (_, root, rows) = menu_a11y(visual);
+        let id = root.active_descendant()?;
+        rows.iter()
+            .find(|(row_id, _)| *row_id == id)
+            .and_then(|(_, node)| node.label())
+            .map(str::to_owned)
+    };
+
+    press_alt_char(&mut harness.visual, "f", "f");
+    press_key(&mut harness.visual, "down");
+    assert_eq!(active_label(&mut harness.visual).as_deref(), Some("Recent"));
+    assert!(harness.visual.debug_bounds("menu-submenu").is_none());
+
+    press_key(&mut harness.visual, "left");
+    assert_eq!(
+        bar_a11y(&mut harness.visual).2[0].1.is_expanded(),
+        Some(true),
+        "left on a collapsed submenu row must keep File open"
+    );
+    assert_eq!(
+        active_label(&mut harness.visual).as_deref(),
+        Some("Recent"),
+        "left on a collapsed submenu row must keep Recent selected"
+    );
+    assert!(harness.visual.debug_bounds("menu-submenu").is_none());
+}

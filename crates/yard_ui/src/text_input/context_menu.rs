@@ -81,7 +81,7 @@ pub(crate) struct EditorMenu {
 pub(crate) type BuildMenu =
     Box<dyn Fn(Option<Point<Pixels>>, &mut Window, &mut App) -> Option<EditorMenu>>;
 type AttachMenu = fn(Stateful<Div>, bool, BuildMenu) -> Stateful<Div>;
-type FocusedMenu = fn(&FocusHandle, &Window, &App) -> Option<[FocusHandle; 2]>;
+type FocusedMenu = fn(&FocusHandle, &Window, &App) -> Option<Vec<FocusHandle>>;
 
 pub(crate) struct Provider {
     pub attach: AttachMenu,
@@ -145,6 +145,6 @@ pub(crate) fn focused_menu(
     origin: &FocusHandle,
     window: &Window,
     cx: &App,
-) -> Option<[FocusHandle; 2]> {
+) -> Option<Vec<FocusHandle>> {
     (cx.try_global::<Provider>()?.focused)(origin, window, cx)
 }

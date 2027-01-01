@@ -197,7 +197,6 @@ pub struct ToastLayer {
     entrance_snapped: bool,
     duration_remaining: Duration,
     dismiss_timer: Option<DismissTimer>,
-    timer_generation: usize,
     hovered: bool,
     pointer: ToastPointer,
     focused: bool,
@@ -223,7 +222,6 @@ impl ToastLayer {
             entrance_snapped: false,
             duration_remaining: Duration::ZERO,
             dismiss_timer: None,
-            timer_generation: 0,
             hovered: false,
             pointer: ToastPointer::Untracked,
             focused: false,
@@ -490,15 +488,11 @@ impl ToastLayer {
     fn start_dismiss_timer(&mut self, duration: Duration, cx: &mut Context<Self>) {
         let instant_started = cx.background_executor().now();
         let id = self.id;
-        self.timer_generation += 1;
-        let generation = self.timer_generation;
         let deadline = cx.background_executor().timer(duration);
         let task = cx.spawn(async move |this, cx| {
             deadline.await;
             let _ = this.update(cx, |this, cx| {
-                if this.timer_generation == generation && this.dismiss_timer.is_some() {
-                    this.dismiss(id, ToastHideReason::Timeout.as_str(), cx);
-                }
+                this.dismiss(id, ToastHideReason::Timeout.as_str(), cx);
             });
         });
         self.duration_remaining = duration;

@@ -2,15 +2,20 @@ use super::popover::{PopupTrigger, popover_contains_point};
 use crate::{
     Button, Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, OverlayFrame,
     Space, TextColor, WindowOverlay, close_top_window_overlay, close_window_overlay,
-    focus_window_overlay_origin, may_restore_overlay_focus, raised_frame, set_window_overlay,
-    set_window_overlay_above, theming::*, type_ahead::TypeAhead, window_overlay_contains_focus,
-    window_overlay_has_child, window_overlay_origin, window_overlay_origin_for,
+    focus_window_overlay_origin, may_restore_overlay_focus,
+    modal_layer::{active_menu, set_menu_overlay, set_menu_overlay_focus},
+    raised_frame,
+    theming::*,
+    type_ahead::TypeAhead,
+    window_overlay_contains_focus, window_overlay_has_child, window_overlay_origin,
+    window_overlay_origin_for,
 };
 use gpui::{
-    Action, AnyElement, App, AppContext, Bounds, Display, Element, ElementId, FocusHandle,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    ParentElement, Pixels, Point, Position, RenderOnce, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement, Style, Styled, Subscription, Task, WeakEntity, Window,
+    Action, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Display, Element,
+    ElementId, Entity, EventEmitter, FocusHandle, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, Point, Position,
+    Render, RenderOnce, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Style,
+    Styled, Subscription, Task, WeakEntity, Window,
     accesskit::{Action as A11yAction, HasPopup, Node, NodeId, Role, Toggled},
     canvas, deferred, div, point,
     prelude::FluentBuilder,
@@ -20,7 +25,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     ops::Range,
-    rc::{Rc, Weak},
+    rc::Rc,
     time::Duration,
 };
 use theme::ActiveTheme;
@@ -549,7 +554,7 @@ impl Menu {
     #[doc(hidden)]
     pub fn open_bar_id(window: &Window, cx: &App) -> Option<ElementId> {
         let state = active(window, cx)?;
-        let state = state.borrow();
+        let state = state.read(cx);
         state.menu.from_bar.then(|| state.menu.id.clone())
     }
 
@@ -598,7 +603,7 @@ impl Menu {
     ) {
         let unmounted = dropdown_state(trigger, window, cx).is_some_and(|state| {
             state
-                .borrow()
+                .read(cx)
                 .menu
                 .dropdown
                 .as_ref()
@@ -681,7 +686,6 @@ impl Menu {
         };
         self.resolve_actions(previous.as_ref(), window, cx);
         let focus = cx.focus_handle();
-        let sub_focus = cx.focus_handle();
         let selected = self
             .dropdown
             .as_ref()
@@ -706,83 +710,69 @@ impl Menu {
             });
         let on_bar_close = self.bar_navigation.as_ref().map(|bar| bar.on_close.clone());
         let first_row_update = self.first_row_update.take();
-        let state = Rc::new(RefCell::new(OpenMenu {
-            menu: self,
-            anchor,
-            element_anchor: via.element_anchor(),
-            focus: focus.clone(),
-            sub_focus: sub_focus.clone(),
-            scroll: ScrollHandle::new(),
-            sub_scroll: ScrollHandle::new(),
-            selected,
-            pending_focus: dropdown,
-            sub: None,
-            type_ahead: TypeAhead::default(),
-            hover: 0,
-            trigger,
-        }));
-        if !cx.has_global::<Menus>() {
-            cx.set_global(Menus::default());
-            cx.on_window_closed(|cx, id| {
-                cx.global_mut::<Menus>().0.remove(&id);
-            })
-            .detach();
-        }
-        cx.global_mut::<Menus>()
-            .0
-            .insert(window.window_handle().window_id(), Rc::downgrade(&state));
-        let closing_focus = focus.clone();
-        let closing_trigger = dropdown_trigger.clone();
-        let opening = Rc::downgrade(&state);
-        let first_row_task = Cell::new(first_row_update.map(|rows| {
-            let pending = opening.clone();
-            window.spawn(cx, async move |cx| {
-                let rows = (*rows).await;
-                cx.update(|window, cx| {
-                    if let Some(state) = pending.upgrade()
-                        && active(window, cx).is_some_and(|current| Rc::ptr_eq(&current, &state))
-                    {
-                        state.borrow_mut().replace_first_row(rows, window, cx);
-                        window.refresh();
-                    }
-                })
-                .ok();
-            })
-        }));
-        let activation = cx.new(|cx: &mut gpui::Context<Subscription>| {
+        // Keep the activation observer in its own entity so its callback can close
+        // the menu synchronously without re-entering OpenMenu.
+        let activation = cx.new(|cx: &mut Context<Subscription>| {
             cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
                     close_top_window_overlay(window, cx, OverlayCloseReason::WindowInactive);
                 }
             })
         });
+        let entity = cx.new(|_| OpenMenu {
+            anchor,
+            element_anchor: via.element_anchor(),
+            pending_focus: dropdown,
+            activation: Some(activation),
+            trigger,
+            ..OpenMenu::new(self, focus.clone(), selected)
+        });
+        let opening = entity.downgrade();
+        if let Some(rows) = first_row_update {
+            let pending = opening.clone();
+            let task = window.spawn(cx, async move |cx| {
+                let rows = (*rows).await;
+                cx.update(|window, cx| {
+                    if let Some(state) = pending.upgrade()
+                        && active(window, cx).is_some_and(|current| current == state)
+                    {
+                        state.update(cx, |menu, cx| menu.replace_first_row(rows, window, cx));
+                    }
+                })
+                .ok();
+            });
+            entity.update(cx, |menu, _| menu.first_row_task = Some(task));
+        }
+        let closing_menu = opening.clone();
+        let draw_menu = opening.clone();
+        let closing_focus = focus.clone();
+        let closing_trigger = dropdown_trigger.clone();
         let overlay = WindowOverlay {
             owner: "menu",
             pending: false,
             origin: previous.clone(),
-            focus: vec![focus.clone(), sub_focus.clone()],
+            focus: vec![focus.clone()],
             render: Some(OverlayFrame {
-                draw: Some(Rc::new(move |window, cx| draw(&state, window, cx))),
+                draw: Some(Rc::new(move |_, _| {
+                    draw_menu.upgrade().map_or_else(
+                        || div().absolute().into_any_element(),
+                        IntoElement::into_any_element,
+                    )
+                })),
                 on_loss: menu_focus_lost,
             }),
             close: Rc::new(move |window, cx, reason| {
-                let _activation = &activation;
-                first_row_task.take();
                 tracing::debug!(reason = reason.as_str(), "closed menu");
                 if from_bar && on_bar_close.is_none() && reason != OverlayCloseReason::MenuBarSwitch
                 {
                     tracing::debug!(reason = reason.as_str(), "left application menu bar");
                 }
-                cx.default_global::<Menus>()
-                    .0
-                    .remove(&window.window_handle().window_id());
-                let may_restore = may_restore_overlay_focus(
-                    [&closing_focus, &sub_focus]
-                        .into_iter()
-                        .chain(closing_trigger.as_ref()),
-                    window,
-                    cx,
+                let mut handles = closing_menu.upgrade().map_or_else(
+                    || vec![closing_focus.clone()],
+                    |menu| menu.read(cx).focus_handles(cx),
                 );
+                handles.extend(closing_trigger.clone());
+                let may_restore = may_restore_overlay_focus(handles.iter(), window, cx);
                 let handled = on_bar_close
                     .as_ref()
                     .is_some_and(|close| close(reason, may_restore, window, cx));
@@ -802,11 +792,13 @@ impl Menu {
                 }
             }),
         };
-        if in_popover {
-            set_window_overlay_above(window, cx, "popover", overlay);
-        } else {
-            set_window_overlay(window, cx, overlay);
-        }
+        set_menu_overlay(
+            window,
+            cx,
+            overlay,
+            entity.clone(),
+            in_popover.then_some("popover"),
+        );
 
         if let Some(trigger) = dropdown_trigger {
             // Keep the trigger in the dispatch path until the deferred menu mounts.
@@ -814,21 +806,25 @@ impl Menu {
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
                     if let Some(state) = opening.upgrade()
-                        && active(window, cx).is_some_and(|current| Rc::ptr_eq(&current, &state))
+                        && active(window, cx).is_some_and(|current| current == state)
                     {
-                        state.borrow_mut().pending_focus = false;
-                        if trigger.is_focused(window) && focus.is_rendered(window) {
-                            focus.focus(window, cx);
-                        } else {
+                        let refresh = state.update(cx, |menu, cx| {
+                            menu.pending_focus = false;
+                            if trigger.is_focused(window) && menu.focus.is_rendered(window) {
+                                menu.focus.focus(window, cx);
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        if refresh {
                             window.refresh();
                         }
                     }
                 });
             });
-        } else if let Some(index) = initial_submenu
-            && let Some(state) = opening.upgrade()
-        {
-            open_sub(&mut state.borrow_mut(), index, window, cx);
+        } else if let Some(index) = initial_submenu {
+            entity.update(cx, |menu, cx| menu.open_sub(index, window, cx));
         } else {
             focus.focus(window, cx);
         }
@@ -837,12 +833,12 @@ impl Menu {
     #[doc(hidden)]
     pub fn a11y_nodes(window: &Window, cx: &App) -> Option<MenuAccessibility> {
         let state = active(window, cx)?;
-        let state = state.borrow();
+        let state = state.read(cx);
         Some(menu_nodes(
             &state.menu,
             state.selected,
-            state.sub.map(|(index, _)| index),
-            (&state.scroll, false),
+            state.submenu.as_ref().map(|sub| sub.row),
+            &state.scroll,
             window,
             cx,
         ))
@@ -851,16 +847,12 @@ impl Menu {
     #[doc(hidden)]
     pub fn submenu_a11y_nodes(window: &Window, cx: &App) -> Option<MenuAccessibility> {
         let state = active(window, cx)?;
-        let state = state.borrow();
-        let (parent, selected) = state.sub?;
-        let ItemKind::Submenu(menu) = &state.menu.items[parent].kind else {
-            return None;
-        };
+        let sub = state.read(cx).submenu.as_ref()?.entity.read(cx);
         Some(menu_nodes(
-            menu,
-            selected,
+            &sub.menu,
+            sub.selected,
             None,
-            (&state.sub_scroll, true),
+            &sub.scroll,
             window,
             cx,
         ))
@@ -883,7 +875,7 @@ fn menu_nodes(
     menu: &Menu,
     selected: Option<usize>,
     expanded: Option<usize>,
-    (scroll, submenu): (&ScrollHandle, bool),
+    scroll: &ScrollHandle,
     window: &Window,
     cx: &App,
 ) -> MenuAccessibility {
@@ -893,7 +885,7 @@ fn menu_nodes(
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let mut node = item_node(item, expanded == Some(index), submenu, window, cx);
+            let mut node = item_node(item, expanded == Some(index), window, cx);
             set_row_a11y_bounds(&mut node, scroll, index, window.scale_factor());
             (NodeId(item.id as u64 + 2), node)
         })
@@ -924,37 +916,45 @@ fn set_row_a11y_bounds(node: &mut Node, scroll: &ScrollHandle, index: usize, sca
     }
 }
 
-#[derive(Default)]
-struct Menus(std::collections::HashMap<gpui::WindowId, Weak<RefCell<OpenMenu>>>);
-impl gpui::Global for Menus {}
+struct OpenSubmenu {
+    row: usize,
+    entity: Entity<OpenMenu>,
+    _subscription: Subscription,
+}
 
-struct OpenMenu {
+pub(crate) struct OpenMenu {
     menu: Menu,
     anchor: Bounds<Pixels>,
     element_anchor: bool,
     focus: FocusHandle,
-    sub_focus: FocusHandle,
     scroll: ScrollHandle,
-    sub_scroll: ScrollHandle,
     selected: Option<usize>,
     pending_focus: bool,
-    sub: Option<(usize, Option<usize>)>,
     type_ahead: TypeAhead,
-    hover: usize,
+    hover_task: Option<Task<()>>,
+    first_row_task: Option<Task<()>>,
+    activation: Option<Entity<Subscription>>,
     trigger: Option<ElementId>,
+    parent: Option<WeakEntity<OpenMenu>>,
+    submenu: Option<OpenSubmenu>,
 }
+
+impl EventEmitter<DismissEvent> for OpenMenu {}
 
 pub(super) fn focused_text_menu(
     origin: &FocusHandle,
     window: &Window,
     cx: &App,
-) -> Option<[FocusHandle; 2]> {
+) -> Option<Vec<FocusHandle>> {
     let menu = active(window, cx)?;
-    let menu = menu.borrow();
-    if menu.menu.text_origin.as_ref() == Some(origin)
-        && (menu.focus.contains_focused(window, cx) || menu.sub_focus.contains_focused(window, cx))
+    let state = menu.read(cx);
+    let handles = state.focus_handles(cx);
+    if state.menu.text_origin.as_ref() == Some(origin)
+        && handles
+            .iter()
+            .any(|focus| focus.contains_focused(window, cx))
     {
-        Some([menu.focus.clone(), menu.sub_focus.clone()])
+        Some(handles)
     } else {
         None
     }
@@ -963,46 +963,58 @@ pub(super) fn focused_text_menu(
 pub(super) fn menu_contains_point(position: Point<Pixels>, window: &Window, cx: &App) -> bool {
     crate::text_input::completion::contains_point(position, window, cx)
         || active(window, cx).is_some_and(|state| {
-            let state = state.borrow();
+            let state = state.read(cx);
             state.scroll.bounds().contains(&position)
-                || (state.sub.is_some() && state.sub_scroll.bounds().contains(&position))
+                || state
+                    .submenu
+                    .as_ref()
+                    .is_some_and(|sub| sub.entity.read(cx).scroll.bounds().contains(&position))
         })
 }
 
-fn active(window: &Window, cx: &App) -> Option<Rc<RefCell<OpenMenu>>> {
-    cx.try_global::<Menus>()?
-        .0
-        .get(&window.window_handle().window_id())?
-        .upgrade()
+fn active(window: &Window, cx: &App) -> Option<Entity<OpenMenu>> {
+    active_menu(window, cx)
+}
+
+fn is_active_menu(menu: &Entity<OpenMenu>, window: &Window, cx: &App) -> bool {
+    let Some(root) = active(window, cx) else {
+        return false;
+    };
+    &root == menu
+        || root
+            .read(cx)
+            .submenu
+            .as_ref()
+            .is_some_and(|sub| &sub.entity == menu)
 }
 
 fn menu_focus_lost(reason: OverlayCloseReason, window: &mut Window, cx: &mut App) {
     if reason == OverlayCloseReason::FocusOut
         && let Some(state) = active(window, cx)
     {
-        let mut menu = state.borrow_mut();
-        if menu.pending_focus {
-            return;
-        }
-        if menu.sub.is_some()
-            && !menu.sub_focus.is_rendered(window)
-            && may_restore_overlay_focus([&menu.focus, &menu.sub_focus], window, cx)
-        {
-            close_sub(&mut menu, true, window, cx);
+        let close_sub = {
+            let menu = state.read(cx);
+            if menu.pending_focus {
+                return;
+            }
+            menu.submenu.as_ref().is_some_and(|sub| {
+                let child_focus = &sub.entity.read(cx).focus;
+                !child_focus.is_rendered(window)
+                    && may_restore_overlay_focus([&menu.focus, child_focus], window, cx)
+            })
+        };
+        if close_sub {
+            state.update(cx, |menu, cx| menu.close_sub(true, window, cx));
             return;
         }
     }
     close_top_window_overlay(window, cx, reason);
 }
 
-fn dropdown_state(
-    trigger: &FocusHandle,
-    window: &Window,
-    cx: &App,
-) -> Option<Rc<RefCell<OpenMenu>>> {
+fn dropdown_state(trigger: &FocusHandle, window: &Window, cx: &App) -> Option<Entity<OpenMenu>> {
     active(window, cx).filter(|state| {
         state
-            .borrow()
+            .read(cx)
             .menu
             .dropdown
             .as_ref()
@@ -1042,7 +1054,7 @@ fn shortcut_text<K>(
         .join(" ")
 }
 
-fn item_node(item: &Item, expanded: bool, submenu: bool, window: &Window, cx: &App) -> Node {
+fn item_node(item: &Item, expanded: bool, window: &Window, cx: &App) -> Node {
     let mut node = Node::new(match item.kind {
         ItemKind::Check(..) => Role::MenuItemCheckBox,
         ItemKind::Action(..) if item.checked.is_some() => Role::MenuItemCheckBox,
@@ -1072,7 +1084,7 @@ fn item_node(item: &Item, expanded: bool, submenu: bool, window: &Window, cx: &A
             Toggled::False
         });
     }
-    if !submenu && matches!(item.kind, ItemKind::Submenu(_)) {
+    if matches!(item.kind, ItemKind::Submenu(_)) {
         node.set_has_popup(HasPopup::Menu);
         node.set_expanded(expanded);
         if item.selectable() {
@@ -1083,29 +1095,71 @@ fn item_node(item: &Item, expanded: bool, submenu: bool, window: &Window, cx: &A
     node
 }
 
-fn open_sub(state: &mut OpenMenu, index: usize, window: &mut Window, cx: &mut App) {
-    if let ItemKind::Submenu(menu) = &state.menu.items[index].kind
-        && state.sub.is_none_or(|(parent, _)| parent != index)
-    {
-        state.type_ahead.reset();
-        state.selected = Some(index);
-        state.sub = Some((index, menu.items.iter().position(Item::selectable)));
-        state.sub_scroll = ScrollHandle::new();
-        state.sub_focus.focus(window, cx);
-    }
-}
-
-fn close_sub(state: &mut OpenMenu, return_to_parent: bool, window: &mut Window, cx: &mut App) {
-    if let Some((parent, _)) = state.sub.take() {
-        state.type_ahead.reset();
-        if return_to_parent {
-            state.selected = Some(parent);
-        }
-        state.focus.focus(window, cx);
-    }
+enum KeyOutcome {
+    None,
+    Close(OverlayCloseReason),
+    Activate(usize),
+    Edge(BarEdge, bool),
 }
 
 impl OpenMenu {
+    fn new(menu: Menu, focus: FocusHandle, selected: Option<usize>) -> Self {
+        Self {
+            menu,
+            anchor: Bounds::default(),
+            element_anchor: false,
+            focus,
+            scroll: ScrollHandle::new(),
+            selected,
+            pending_focus: false,
+            type_ahead: TypeAhead::default(),
+            hover_task: None,
+            first_row_task: None,
+            activation: None,
+            trigger: None,
+            parent: None,
+            submenu: None,
+        }
+    }
+
+    pub(crate) fn cancel_pending(&mut self) {
+        self.hover_task = None;
+        self.first_row_task = None;
+        self.activation = None;
+        self.submenu = None;
+    }
+
+    fn focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut handles = vec![self.focus.clone()];
+        if let Some(sub) = &self.submenu {
+            handles.push(sub.entity.read(cx).focus.clone());
+        }
+        handles
+    }
+
+    fn root_id(&self, cx: &App) -> ElementId {
+        self.parent
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map_or_else(
+                || self.menu.id.clone(),
+                |parent| parent.read(cx).root_id(cx),
+            )
+    }
+
+    fn bar_on_edge(&self, cx: &App) -> Option<BarEdge> {
+        self.parent
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .and_then(|parent| parent.read(cx).bar_on_edge(cx))
+            .or_else(|| {
+                self.menu
+                    .bar_navigation
+                    .as_ref()
+                    .map(|bar| bar.on_edge.clone())
+            })
+    }
+
     fn anchor(&self, cx: &App) -> Bounds<Pixels> {
         self.menu
             .dropdown
@@ -1115,7 +1169,72 @@ impl OpenMenu {
             .unwrap_or(self.anchor)
     }
 
-    fn replace_first_row(&mut self, mut rows: Menu, window: &Window, cx: &App) {
+    fn open_sub(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sub) = &self.submenu
+            && sub.row == index
+        {
+            let focus = sub.entity.read(cx).focus.clone();
+            focus.focus(window, cx);
+            return;
+        }
+        if !matches!(
+            self.menu.items.get(index).map(|item| &item.kind),
+            Some(ItemKind::Submenu(_))
+        ) {
+            return;
+        }
+        self.close_sub(false, window, cx);
+        let Some(ItemKind::Submenu(slot)) =
+            self.menu.items.get_mut(index).map(|item| &mut item.kind)
+        else {
+            return;
+        };
+        let submenu = std::mem::replace(slot, Menu::new("submenu"));
+        let selected = submenu.items.iter().position(Item::selectable);
+        let parent = cx.weak_entity();
+        let entity = cx.new(|cx| OpenMenu {
+            parent: Some(parent),
+            ..OpenMenu::new(submenu, cx.focus_handle(), selected)
+        });
+        let subscription =
+            cx.subscribe_in(&entity, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_sub(true, window, cx);
+            });
+        let child_focus = entity.read(cx).focus.clone();
+        self.type_ahead.reset();
+        self.selected = Some(index);
+        self.submenu = Some(OpenSubmenu {
+            row: index,
+            entity,
+            _subscription: subscription,
+        });
+        set_menu_overlay_focus(window, cx, vec![self.focus.clone(), child_focus.clone()]);
+        child_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_sub(&mut self, return_to_parent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sub) = self.submenu.take() else {
+            return;
+        };
+        let submenu = sub.entity.update(cx, |child, _| {
+            std::mem::replace(&mut child.menu, Menu::new("submenu"))
+        });
+        if let Some(ItemKind::Submenu(slot)) =
+            self.menu.items.get_mut(sub.row).map(|item| &mut item.kind)
+        {
+            *slot = submenu;
+        }
+        self.type_ahead.reset();
+        if return_to_parent {
+            self.selected = Some(sub.row);
+        }
+        set_menu_overlay_focus(window, cx, vec![self.focus.clone()]);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn replace_first_row(&mut self, mut rows: Menu, window: &Window, cx: &mut Context<Self>) {
         let count = rows.items.len();
         let first_new_id = self.menu.items.len();
         for (index, item) in rows.items.iter_mut().enumerate() {
@@ -1127,11 +1246,11 @@ impl OpenMenu {
             .filter(|index| *index > 0)
             .map(|index| index - 1 + count)
             .or_else(|| self.menu.items.iter().position(Item::selectable));
-        if let Some((parent, _)) = &mut self.sub {
-            *parent = *parent - 1 + count;
+        if let Some(sub) = &mut self.submenu {
+            sub.row = sub.row - 1 + count;
         }
-        self.hover += 1;
-        if let Some(index) = self.sub.map(|(parent, _)| parent).or(self.selected) {
+        self.hover_task = None;
+        if let Some(index) = self.submenu.as_ref().map(|sub| sub.row).or(self.selected) {
             let rows = MenuRows::new(window, cx);
             let main_height = self.scroll.bounds().size.height;
             let items = &self.menu.items;
@@ -1147,90 +1266,48 @@ impl OpenMenu {
                 .set_offset(point(Pixels::ZERO, y.clamp(min_scroll, Pixels::ZERO)));
             self.scroll.scroll_to_item(index);
         }
+        cx.notify();
     }
 
-    fn set_selected(&mut self, index: Option<usize>, submenu: bool) {
+    fn move_selection(&mut self, command: &str, cx: &mut Context<Self>) {
         self.type_ahead.reset();
-        if submenu {
-            if let Some((_, selected)) = self.sub.as_mut() {
-                *selected = index;
-            }
-        } else {
-            self.selected = index;
-        }
-    }
-
-    fn selection(
-        &mut self,
-    ) -> (
-        &[Item],
-        &mut Option<usize>,
-        &ScrollHandle,
-        bool,
-        &mut TypeAhead,
-    ) {
-        if let Some((parent, selected)) = self.sub.as_mut()
-            && let ItemKind::Submenu(menu) = &self.menu.items[*parent].kind
-        {
-            (
-                &menu.items,
-                selected,
-                &self.sub_scroll,
-                true,
-                &mut self.type_ahead,
-            )
-        } else {
-            (
-                &self.menu.items,
-                &mut self.selected,
-                &self.scroll,
-                false,
-                &mut self.type_ahead,
-            )
-        }
-    }
-}
-
-fn move_selection(state: &mut OpenMenu, command: &str) {
-    let (items, selected, scroll, _, type_ahead) = state.selection();
-    type_ahead.reset();
-    let len = items.len();
-    if len == 0 {
-        return;
-    }
-    *selected = match command {
-        "home" => (0..len).find(|i| items[*i].selectable()),
-        "end" => (0..len).rfind(|i| items[*i].selectable()),
-        "up" => {
-            let current = selected.unwrap_or(0);
-            (1..=len)
-                .map(|step| (current + len - step) % len)
-                .find(|i| items[*i].selectable())
-        }
-        "down" => {
-            let current = selected.unwrap_or(len - 1);
-            (1..=len)
-                .map(|step| (current + step) % len)
-                .find(|i| items[*i].selectable())
-        }
-        _ => *selected,
-    };
-    if let Some(index) = *selected {
-        scroll.scroll_to_item(index);
-    }
-    tracing::trace!("moved menu selection");
-}
-
-fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &mut App) {
-    let (index, submenu) = {
-        let mut state = state.borrow_mut();
-        let now = cx.background_executor().now();
-        let (items, selected, scroll, submenu, type_ahead) = state.selection();
-        let len = items.len();
+        let len = self.menu.items.len();
         if len == 0 {
             return;
         }
-        let current = selected.unwrap_or(len - 1);
+        let items = &self.menu.items;
+        self.selected = match command {
+            "home" => (0..len).find(|i| items[*i].selectable()),
+            "end" => (0..len).rfind(|i| items[*i].selectable()),
+            "up" => {
+                let current = self.selected.unwrap_or(0);
+                (1..=len)
+                    .map(|step| (current + len - step) % len)
+                    .find(|i| items[*i].selectable())
+            }
+            "down" => {
+                let current = self.selected.unwrap_or(len - 1);
+                (1..=len)
+                    .map(|step| (current + step) % len)
+                    .find(|i| items[*i].selectable())
+            }
+            _ => self.selected,
+        };
+        if let Some(index) = self.selected {
+            self.scroll.scroll_to_item(index);
+        }
+        tracing::trace!("moved menu selection");
+        cx.notify();
+    }
+
+    fn letter(&mut self, text: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let now = cx.background_executor().now();
+        let items = &self.menu.items;
+        let len = items.len();
+        if len == 0 {
+            return None;
+        }
+        let current = self.selected.unwrap_or(len - 1);
         let mut matches = (1..=len)
             .map(|step| (current + step) % len)
             .filter(|&index| {
@@ -1242,48 +1319,39 @@ fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &m
                         .is_some_and(|key| key.matches(text))
             });
         let Some(index) = matches.next() else {
-            type_ahead.push(text, now);
-            if let Some(index) = type_ahead.find(len, *selected, |index, prefix| {
+            self.type_ahead.push(text, now);
+            if let Some(index) = self.type_ahead.find(len, self.selected, |index, prefix| {
                 items[index].selectable() && items[index].label.to_lowercase().starts_with(prefix)
             }) {
-                *selected = Some(index);
-                scroll.scroll_to_item(index);
+                self.selected = Some(index);
+                self.scroll.scroll_to_item(index);
                 tracing::trace!("moved menu selection");
+                cx.notify();
             }
-            return;
+            return None;
         };
         if matches.next().is_some() {
-            type_ahead.reset();
-            *selected = Some(index);
-            scroll.scroll_to_item(index);
+            self.type_ahead.reset();
+            self.selected = Some(index);
+            self.scroll.scroll_to_item(index);
             tracing::trace!(index, "moved menu selection by access key");
-            return;
+            cx.notify();
+            return None;
         }
-        (index, submenu)
-    };
-    activate(state, index, submenu, window, cx);
-}
+        Some(index)
+    }
 
-fn activate(
-    state: &Rc<RefCell<OpenMenu>>,
-    index: usize,
-    submenu: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (id, run) = {
-        let mut state = state.borrow_mut();
-        let menu = if submenu
-            && let Some((parent, _)) = state.sub
-            && let ItemKind::Submenu(menu) = &state.menu.items[parent].kind
-        {
-            menu
-        } else {
-            &state.menu
-        };
-        let Some(item) = menu.items.get(index).filter(|item| item.selectable()) else {
-            return;
-        };
+    fn prepare_activate(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(ElementId, RunItem)> {
+        let item = self
+            .menu
+            .items
+            .get(index)
+            .filter(|item| item.selectable())?;
         let run: RunItem = match &item.kind {
             ItemKind::Entry(run) | ItemKind::Check(_, run) | ItemKind::Action(_, _, Some(run)) => {
                 let run = run.clone();
@@ -1306,14 +1374,164 @@ fn activate(
                     }
                 })
             }
-            ItemKind::Submenu(_) if !submenu => {
-                open_sub(&mut state, index, window, cx);
-                window.refresh();
-                return;
+            ItemKind::Submenu(_) => {
+                self.open_sub(index, window, cx);
+                return None;
             }
-            _ => return,
+            _ => return None,
         };
-        (state.menu.id.clone(), run)
+        Some((self.root_id(cx), run))
+    }
+
+    fn on_key(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> KeyOutcome {
+        match command {
+            "escape" if self.parent.is_some() => {
+                cx.emit(DismissEvent);
+                KeyOutcome::None
+            }
+            "escape" if self.submenu.is_some() => {
+                self.close_sub(true, window, cx);
+                KeyOutcome::None
+            }
+            "escape" => KeyOutcome::Close(OverlayCloseReason::Escape),
+            "tab" => KeyOutcome::Close(OverlayCloseReason::Tab),
+            "left" if self.parent.is_some() => {
+                cx.emit(DismissEvent);
+                KeyOutcome::None
+            }
+            "left" | "right" => {
+                let forward = command == "right";
+                if let Some(index) = self.selected
+                    && matches!(self.menu.items[index].kind, ItemKind::Submenu(_))
+                {
+                    if forward {
+                        self.open_sub(index, window, cx);
+                    }
+                    KeyOutcome::None
+                } else {
+                    self.bar_on_edge(cx)
+                        .map_or(KeyOutcome::None, |edge| KeyOutcome::Edge(edge, forward))
+                }
+            }
+            "run" => self.selected.map_or(KeyOutcome::None, KeyOutcome::Activate),
+            "up" | "down" | "home" | "end" => {
+                self.move_selection(command, cx);
+                KeyOutcome::None
+            }
+            other => self
+                .letter(other, cx)
+                .map_or(KeyOutcome::None, KeyOutcome::Activate),
+        }
+    }
+
+    fn hover_row(
+        &mut self,
+        index: usize,
+        over: bool,
+        expandable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !over {
+            if expandable && self.selected == Some(index) {
+                self.hover_task = None;
+            }
+            return;
+        }
+        self.type_ahead.reset();
+        self.selected = Some(index);
+        self.hover_task = None;
+        if expandable || self.submenu.is_some() {
+            self.hover_task = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.hover_task = None;
+                    if this.selected == Some(index) {
+                        if expandable {
+                            this.open_sub(index, window, cx);
+                        } else {
+                            this.close_sub(false, window, cx);
+                        }
+                    }
+                });
+            }));
+        }
+        tracing::trace!("hovered menu row");
+        cx.notify();
+    }
+
+    fn surface_bounds(&self, window: &Window, cx: &App) -> Option<(Point<Pixels>, Size<Pixels>)> {
+        let rows = MenuRows::new(window, cx);
+        let margin = Space::S8.px(window, cx);
+        let viewport = window.viewport_size();
+        let available = viewport.height - margin * 2.;
+        if let Some(parent_weak) = &self.parent {
+            let parent = parent_weak.upgrade()?;
+            let parent = parent.read(cx);
+            let sub = parent.submenu.as_ref()?;
+            let (parent_at, parent_size) = parent.surface_bounds(window, cx)?;
+            let top =
+                parent_at.y + rows.offset(&parent.menu.items[..sub.row]) + parent.scroll.offset().y;
+            let row = Bounds {
+                origin: point(parent_at.x, top),
+                size: gpui::size(parent_size.width, rows.height(&parent.menu.items[sub.row])),
+            };
+            let desired = gpui::size(
+                surface_width(&self.menu, window, cx),
+                rows.surface_height(&self.menu, available),
+            );
+            let bounds = submenu_bounds(row, desired, window, rows.entry, cx)?;
+            return Some((bounds.origin, bounds.size));
+        }
+        let anchor = self.anchor(cx);
+        let gap = Space::S2.px(window, cx);
+        let below = viewport.height - margin - (anchor.bottom() + gap).max(margin);
+        let above = (anchor.top() - gap).min(viewport.height - margin) - margin;
+        let outside = below.max(above);
+        let overlap = self.element_anchor
+            && (outside < rows.entry
+                || (outside < anchor.size.height
+                    && rows.surface_height(&self.menu, available) > outside));
+        let room = if overlap { available } else { outside };
+        if viewport.width <= margin * 2. || room <= Pixels::ZERO {
+            return None;
+        }
+        let width = surface_width(&self.menu, window, cx);
+        let height = rows.surface_height(&self.menu, room);
+        let at = if overlap {
+            let right = viewport.width - margin;
+            let bottom = viewport.height - margin;
+            point(
+                (anchor.left() + gap).clamp(margin, (right - width).max(margin)),
+                anchor.top().clamp(margin, (bottom - height).max(margin)),
+            )
+        } else {
+            placement(
+                anchor,
+                width,
+                height,
+                viewport,
+                self.trigger.is_some(),
+                margin,
+                gap,
+            )
+        };
+        Some((at, gpui::size(width, height)))
+    }
+}
+
+fn activate_item(entity: &WeakEntity<OpenMenu>, index: usize, window: &mut Window, cx: &mut App) {
+    let Some(menu) = entity.upgrade() else {
+        return;
+    };
+    if !is_active_menu(&menu, window, cx) {
+        return;
+    }
+    let Some((id, run)) = menu.update(cx, |this, cx| this.prepare_activate(index, window, cx))
+    else {
+        return;
     };
     let span = tracing::info_span!("menu-run", id = %id, item = index);
     let _group = span.enter();
@@ -1321,60 +1539,29 @@ fn activate(
     run(window, cx, &span);
 }
 
-fn key(command: &str, window: &mut Window, cx: &mut App) {
+fn handle_key(entity: &WeakEntity<OpenMenu>, command: &str, window: &mut Window, cx: &mut App) {
     cx.stop_propagation();
-    let Some(state) = active(window, cx) else {
+    let (Some(menu), Some(root)) = (entity.upgrade(), active(window, cx)) else {
         return;
     };
-    state.borrow_mut().hover += 1;
-    match command {
-        "escape" if state.borrow().sub.is_none() => {
-            close_top_window_overlay(window, cx, OverlayCloseReason::Escape)
-        }
-        "tab" => close_top_window_overlay(window, cx, OverlayCloseReason::Tab),
-        "escape" => close_sub(&mut state.borrow_mut(), true, window, cx),
-        "left" | "right" => {
-            let forward = command == "right";
-            let edge = {
-                let mut view = state.borrow_mut();
-                if view.sub.is_some() && !forward {
-                    close_sub(&mut view, true, window, cx);
-                    None
-                } else if view.sub.is_none()
-                    && let Some(index) = view.selected
-                    && matches!(view.menu.items[index].kind, ItemKind::Submenu(_))
-                {
-                    if forward {
-                        open_sub(&mut view, index, window, cx);
-                    }
-                    None
-                } else {
-                    view.menu
-                        .bar_navigation
-                        .as_ref()
-                        .map(|bar| bar.on_edge.clone())
-                }
-            };
-            if let Some(edge) = edge {
-                edge(forward, window, cx);
-            }
-        }
-        "run" => {
-            let (selected, submenu) = {
-                let state = state.borrow();
-                state
-                    .sub
-                    .map_or((state.selected, false), |(_, item)| (item, true))
-            };
-            if let Some(index) = selected {
-                activate(&state, index, submenu, window, cx);
-            }
-        }
-        "up" | "down" | "home" | "end" => move_selection(&mut state.borrow_mut(), command),
-        other => letter(&state, other, window, cx),
+    if root != menu
+        && !root
+            .read(cx)
+            .submenu
+            .as_ref()
+            .is_some_and(|sub| sub.entity == menu)
+    {
+        return;
+    }
+    root.update(cx, |root, _| root.hover_task = None);
+    let outcome = menu.update(cx, |this, cx| this.on_key(command, window, cx));
+    match outcome {
+        KeyOutcome::None => {}
+        KeyOutcome::Close(reason) => close_top_window_overlay(window, cx, reason),
+        KeyOutcome::Activate(index) => activate_item(entity, index, window, cx),
+        KeyOutcome::Edge(edge, forward) => edge(forward, window, cx),
     }
     cx.stop_propagation();
-    window.refresh();
 }
 
 pub(super) fn bounds_probe(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
@@ -1635,120 +1822,37 @@ fn submenu_bounds(
     })
 }
 
-fn draw(state: &Rc<RefCell<OpenMenu>>, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
-    let view = state.borrow();
-    let anchor = view.anchor(cx);
-    let viewport = window.viewport_size();
-    let rows = MenuRows::new(window, cx);
-    let margin = Space::S8.px(window, cx);
-    let gap = Space::S2.px(window, cx);
-    let available = viewport.height - margin * 2.;
-    let below = viewport.height - margin - (anchor.bottom() + gap).max(margin);
-    let above = (anchor.top() - gap).min(viewport.height - margin) - margin;
-    let outside = below.max(above);
-    let overlap = view.element_anchor
-        && (outside < rows.entry
-            || (outside < anchor.size.height
-                && rows.surface_height(&view.menu, available) > outside));
-    let room = if overlap { available } else { outside };
-    if viewport.width <= margin * 2. || room <= Pixels::ZERO {
-        return div().absolute().into_any_element();
-    }
-    let width = surface_width(&view.menu, window, cx);
-    let main_height = rows.surface_height(&view.menu, room);
-    let at = if overlap {
-        let right = viewport.width - margin;
-        let bottom = viewport.height - margin;
-        point(
-            (anchor.left() + gap).clamp(margin, (right - width).max(margin)),
-            anchor
-                .top()
-                .clamp(margin, (bottom - main_height).max(margin)),
-        )
-    } else {
-        placement(
-            anchor,
-            width,
-            main_height,
-            viewport,
-            view.trigger.is_some(),
-            margin,
-            gap,
-        )
-    };
-    let child = view.sub.and_then(|(parent, selected)| {
-        let ItemKind::Submenu(menu) = &view.menu.items[parent].kind else {
-            return None;
-        };
-        let top = at.y + rows.offset(&view.menu.items[..parent]) + view.scroll.offset().y;
-        let row = Bounds {
-            origin: point(at.x, top),
-            size: gpui::size(width, rows.height(&view.menu.items[parent])),
-        };
-        let desired = gpui::size(
-            surface_width(menu, window, cx),
-            rows.surface_height(menu, available),
-        );
-        let bounds = submenu_bounds(row, desired, window, rows.entry, cx)?;
-        Some(surface(
-            state,
-            menu,
-            selected,
-            true,
-            bounds.origin,
-            bounds.size,
-            rows,
-            window,
-            cx,
-        ))
-    });
-    let shell = div()
-        .absolute()
-        .inset_0()
-        .id("yard-menu-overlay")
-        .key_context("Menu YardOverlay")
-        .on_action(|_: &MenuUp, w, cx| key("up", w, cx))
-        .on_action(|_: &MenuDown, w, cx| key("down", w, cx))
-        .on_action(|_: &MenuHome, w, cx| key("home", w, cx))
-        .on_action(|_: &MenuEnd, w, cx| key("end", w, cx))
-        .on_action(|_: &MenuRun, w, cx| key("run", w, cx))
-        .on_action(|_: &MenuLeft, w, cx| key("left", w, cx))
-        .on_action(|_: &MenuRight, w, cx| key("right", w, cx))
-        .on_action(|_: &MenuEscape, w, cx| key("escape", w, cx))
-        .on_action(|_: &MenuTab, w, cx| key("tab", w, cx))
-        .on_key_down(|event, w, cx| {
-            let stroke = &event.keystroke;
-            if !stroke.modifiers.control
-                && !stroke.modifiers.alt
-                && !stroke.modifiers.platform
-                && let Some(text) = &stroke.key_char
-                && text.chars().count() == 1
-                && text.chars().all(|ch| !ch.is_whitespace())
-            {
-                key(&text.to_lowercase(), w, cx);
-            }
-        })
-        .child(surface(
-            state,
-            &view.menu,
-            view.selected,
-            false,
-            at,
-            gpui::size(width, main_height),
-            rows,
-            window,
-            cx,
-        ))
-        .children(child);
-    deferred(shell).with_priority(3).into_any_element()
+fn key_action<A: Action>(
+    entity: &WeakEntity<OpenMenu>,
+    command: &'static str,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    let entity = entity.clone();
+    move |_, w, cx| handle_key(&entity, command, w, cx)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn surface(
-    state: &Rc<RefCell<OpenMenu>>,
-    menu: &Menu,
-    selected: Option<usize>,
-    submenu: bool,
+impl Render for OpenMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((at, size)) = self.surface_bounds(window, cx) else {
+            return div().absolute().into_any_element();
+        };
+        let rows = MenuRows::new(window, cx);
+        let surface = render_surface(self, cx.weak_entity(), at, size, rows, window, cx);
+        if self.parent.is_some() {
+            return surface.into_any_element();
+        }
+        let shell = div()
+            .absolute()
+            .inset_0()
+            .id("yard-menu-overlay")
+            .child(surface)
+            .children(self.submenu.as_ref().map(|sub| sub.entity.clone()));
+        deferred(shell).with_priority(3).into_any_element()
+    }
+}
+
+fn render_surface(
+    view: &OpenMenu,
+    entity: WeakEntity<OpenMenu>,
     at: Point<Pixels>,
     size: gpui::Size<Pixels>,
     rows: MenuRows,
@@ -1756,22 +1860,11 @@ fn surface(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let colors = cx.theme().colors();
-    let (scroll, expanded, focus) = {
-        let view = state.borrow();
-        (
-            if submenu {
-                view.sub_scroll.clone()
-            } else {
-                view.scroll.clone()
-            },
-            view.sub.map(|(parent, _)| parent),
-            if submenu {
-                view.sub_focus.clone()
-            } else {
-                view.focus.clone()
-            },
-        )
-    };
+    let scroll = view.scroll.clone();
+    let focus = view.focus.clone();
+    let selected = view.selected;
+    let expanded = view.submenu.as_ref().map(|sub| sub.row);
+    let menu = &view.menu;
     // A new scroll handle has no viewport yet when GPUI consumes scroll_to_item.
     if scroll.bounds().size.height == Pixels::ZERO
         && let Some(index) = selected
@@ -1781,7 +1874,7 @@ fn surface(
             (row_bottom - size.height.max(rows.height(&menu.items[index]))).max(Pixels::ZERO);
         scroll.set_offset(point(Pixels::ZERO, -offset));
     }
-    let surface_id = if submenu {
+    let surface_id = if view.parent.is_some() {
         "menu-submenu"
     } else {
         "menu-surface"
@@ -1790,46 +1883,38 @@ fn surface(
         .items
         .iter()
         .enumerate()
-        .map(|(i, item)| {
-            (
-                item.id,
-                item_node(item, expanded == Some(i), submenu, window, cx),
-            )
-        })
+        .map(|(i, item)| (item.id, item_node(item, expanded == Some(i), window, cx)))
         .collect();
     let gap = Space::S8.px(window, cx);
     let padding = gap.min(size.width / 4.);
     let inset = Space::S4.px(window, cx).min(size.width / 8.);
     let text_width = menu_text_width(window);
     let (leading, trailing) = menu_slots(menu, window);
-    let main = state.clone();
-    let submenu_hover = state.clone();
     let scale = window.scale_factor();
     let row_ids = Rc::new(RefCell::new(Vec::new()));
     let accessibility_rows = row_ids.clone();
     let row_scroll = scroll.clone();
-    let row_menu = Rc::downgrade(state);
+    let row_menu = entity.clone();
     let actions = canvas(
         |_, _, _| {},
         move |_, (), window, _| {
             for (index, id, action) in row_ids.borrow_mut().drain(..) {
                 let row_menu = row_menu.clone();
                 window.on_a11y_action(id, action, move |_, window, cx| {
-                    if let (Some(state), Some(current)) = (row_menu.upgrade(), active(window, cx))
-                        && Rc::ptr_eq(&state, &current)
+                    if action == A11yAction::Click {
+                        activate_item(&row_menu, index, window, cx);
+                    } else if let Some(menu) = row_menu.upgrade()
+                        && is_active_menu(&menu, window, cx)
                     {
-                        if action == A11yAction::Click {
-                            activate(&state, index, submenu, window, cx);
-                        } else {
-                            let mut state = state.borrow_mut();
+                        menu.update(cx, |this, cx| {
                             if action == A11yAction::Expand {
-                                state.scroll.scroll_to_item(index);
-                                open_sub(&mut state, index, window, cx);
-                            } else if state.sub.is_some_and(|(parent, _)| parent == index) {
-                                close_sub(&mut state, true, window, cx);
+                                this.scroll.scroll_to_item(index);
+                                this.open_sub(index, window, cx);
+                                cx.notify();
+                            } else if this.submenu.as_ref().is_some_and(|sub| sub.row == index) {
+                                this.close_sub(true, window, cx);
                             }
-                            window.refresh();
-                        }
+                        });
                     }
                 });
             }
@@ -1842,6 +1927,31 @@ fn surface(
         .size_full()
         .occlude()
         .track_focus(&focus)
+        .key_context("Menu YardOverlay")
+        .on_action(key_action::<MenuUp>(&entity, "up"))
+        .on_action(key_action::<MenuDown>(&entity, "down"))
+        .on_action(key_action::<MenuHome>(&entity, "home"))
+        .on_action(key_action::<MenuEnd>(&entity, "end"))
+        .on_action(key_action::<MenuRun>(&entity, "run"))
+        .on_action(key_action::<MenuLeft>(&entity, "left"))
+        .on_action(key_action::<MenuRight>(&entity, "right"))
+        .on_action(key_action::<MenuEscape>(&entity, "escape"))
+        .on_action(key_action::<MenuTab>(&entity, "tab"))
+        .on_key_down({
+            let entity = entity.clone();
+            move |event, w, cx| {
+                let stroke = &event.keystroke;
+                if !stroke.modifiers.control
+                    && !stroke.modifiers.alt
+                    && !stroke.modifiers.platform
+                    && let Some(text) = &stroke.key_char
+                    && text.chars().count() == 1
+                    && text.chars().all(|ch| !ch.is_whitespace())
+                {
+                    handle_key(&entity, &text.to_lowercase(), w, cx);
+                }
+            }
+        })
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .role(Role::Menu)
@@ -1861,14 +1971,25 @@ fn surface(
                 }
             }
         })
-        .when(!submenu, |div| {
+        .when(view.parent.is_none(), |div| {
+            let main = entity.clone();
             div.on_mouse_down_out(move |event, window, cx| {
-                let view = main.borrow();
-                if (view.sub.is_some() && view.sub_scroll.bounds().contains(&event.position))
-                    || (event.button == MouseButton::Left
+                let Some(menu) = main.upgrade() else {
+                    return;
+                };
+                let ignore = {
+                    let view = menu.read(cx);
+                    view.submenu.as_ref().is_some_and(|sub| {
+                        sub.entity
+                            .read(cx)
+                            .scroll
+                            .bounds()
+                            .contains(&event.position)
+                    }) || (event.button == MouseButton::Left
                         && view.trigger.is_some()
                         && view.anchor(cx).contains(&event.position))
-                {
+                };
+                if ignore {
                     return;
                 }
                 if window_overlay_has_child("popover", window, cx)
@@ -1877,26 +1998,27 @@ fn surface(
                 {
                     focus_window_overlay_origin(Some(&origin), window, cx);
                 }
-                drop(view);
                 close_top_window_overlay(window, cx, OverlayCloseReason::Outside);
             })
         })
-        .when(submenu, |surface| {
-            surface.on_hover(move |entered, window, _| {
+        .when_some(view.parent.clone(), |surface, parent| {
+            surface.on_hover(move |entered, _, cx| {
                 if *entered {
-                    let mut menu = submenu_hover.borrow_mut();
-                    menu.hover += 1;
-                    if let Some((parent, _)) = menu.sub {
-                        menu.set_selected(Some(parent), false);
-                        window.refresh();
-                    }
+                    let _ = parent.update(cx, |parent, cx| {
+                        parent.hover_task = None;
+                        if let Some(row) = parent.submenu.as_ref().map(|sub| sub.row) {
+                            parent.type_ahead.reset();
+                            parent.selected = Some(row);
+                            cx.notify();
+                        }
+                    });
                 }
             })
         })
         .children(menu.items.iter().enumerate().map(|(index, item)| {
-            let click = state.clone();
-            let hover = state.clone();
-            let expandable = matches!(item.kind, ItemKind::Submenu(_)) && !submenu;
+            let click = entity.clone();
+            let hover = entity.clone();
+            let expandable = matches!(item.kind, ItemKind::Submenu(_));
             let mut keys = shortcut(item, window, cx);
             let indicator = item_indicator(item);
             let indicator_color = if let Some(p) = crate::forced_colors::active_palette(cx)
@@ -1955,53 +2077,11 @@ fn surface(
                 .flex()
                 .items_center()
                 .when(item.selectable(), |row| {
-                    row.on_click(move |_, w, cx| activate(&click, index, submenu, w, cx))
+                    row.on_click(move |_, w, cx| activate_item(&click, index, w, cx))
                         .on_hover(move |over, w, cx| {
-                            let mut view = hover.borrow_mut();
-                            if !over {
-                                if expandable && view.selected == Some(index) {
-                                    view.hover += 1;
-                                }
-                                return;
-                            }
-                            if submenu {
-                                view.hover += 1;
-                                view.set_selected(Some(index), true);
-                            } else {
-                                view.set_selected(Some(index), false);
-                                view.hover += 1;
-                                let generation = view.hover;
-                                if expandable || view.sub.is_some() {
-                                    let state = Rc::downgrade(&hover);
-                                    w.spawn(cx, async move |cx| {
-                                        cx.background_executor()
-                                            .timer(Duration::from_millis(150))
-                                            .await;
-                                        cx.update(|w, cx| {
-                                            if let Some(state) = state.upgrade()
-                                                && active(w, cx)
-                                                    .is_some_and(|menu| Rc::ptr_eq(&menu, &state))
-                                            {
-                                                let mut state = state.borrow_mut();
-                                                if state.hover == generation
-                                                    && state.selected == Some(index)
-                                                {
-                                                    if expandable {
-                                                        open_sub(&mut state, index, w, cx);
-                                                    } else {
-                                                        close_sub(&mut state, false, w, cx);
-                                                    }
-                                                    w.refresh();
-                                                }
-                                            }
-                                        })
-                                        .ok();
-                                    })
-                                    .detach();
-                                }
-                            }
-                            tracing::trace!("hovered menu row");
-                            w.refresh();
+                            let _ = hover.update(cx, |this, cx| {
+                                this.hover_row(index, *over, expandable, w, cx);
+                            });
                         })
                 });
             if matches!(item.kind, ItemKind::Separator) {
@@ -2268,7 +2348,7 @@ impl MenuButton {
         node.set_has_popup(HasPopup::Menu);
         node.set_expanded(
             active(window, cx)
-                .is_some_and(|state| state.borrow().trigger.as_ref() == Some(&self.id)),
+                .is_some_and(|state| state.read(cx).trigger.as_ref() == Some(&self.id)),
         );
         node
     }
@@ -2277,7 +2357,7 @@ impl MenuButton {
 impl RenderOnce for MenuButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let expanded = active(window, cx)
-            .is_some_and(|state| state.borrow().trigger.as_ref() == Some(&self.id));
+            .is_some_and(|state| state.read(cx).trigger.as_ref() == Some(&self.id));
         let focus = window
             .use_keyed_state(self.id.clone(), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
@@ -2289,7 +2369,7 @@ impl RenderOnce for MenuButton {
         let own_focus = focus.clone();
         let id = self.id.clone();
         let action = move |via: MenuOpen, w: &mut Window, cx: &mut App| {
-            if active(w, cx).is_some_and(|state| state.borrow().trigger.as_ref() == Some(&id)) {
+            if active(w, cx).is_some_and(|state| state.read(cx).trigger.as_ref() == Some(&id)) {
                 close_top_window_overlay(w, cx, OverlayCloseReason::Toggle);
             } else if let Some(build) = &self.build {
                 let before = window_overlay_origin(w, cx);

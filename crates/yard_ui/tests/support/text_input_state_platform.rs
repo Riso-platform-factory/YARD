@@ -18,7 +18,7 @@ use gpui::{
     PlatformWindow, Point, Priority, PromptButton, PromptLevel, RequestFrameOptions,
     RunnableVariant, Scene, Size, Task, TextInputStateChange, ThermalState, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
-    accesskit::{ActionRequest, TreeUpdate},
+    accesskit::{Action as A11yAction, ActionRequest, NodeId, TreeId, TreeUpdate},
     px, size,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -212,6 +212,7 @@ impl PlatformKeyboardLayout for DummyKeyboardLayout {
 pub struct WindowProbe {
     state_changes: Arc<Mutex<Vec<TextInputStateChange>>>,
     input_callback: Rc<RefCell<Option<InputCallback>>>,
+    frame_requested: Arc<AtomicBool>,
     dispatcher: Arc<ManualDispatcher>,
     mouse_position: Arc<Mutex<Point<Pixels>>>,
     modifiers: Arc<Mutex<Modifiers>>,
@@ -360,6 +361,21 @@ impl WindowProbe {
         let callbacks = guard.as_ref().expect("a11y callbacks present");
         (callbacks.action)(request);
     }
+
+    /// Sends an action without data to a node of the window's root tree.
+    pub fn a11y_action(&self, action: A11yAction, target_node: NodeId) {
+        self.dispatch_a11y_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        });
+    }
+
+    /// Returns whether the window requested a frame since the last check, clearing the flag.
+    pub fn take_frame_requested(&self) -> bool {
+        self.frame_requested.swap(false, Ordering::AcqRel)
+    }
 }
 
 struct StubWindow {
@@ -368,6 +384,7 @@ struct StubWindow {
     input_handler: Option<PlatformInputHandler>,
     state_changes: Arc<Mutex<Vec<TextInputStateChange>>>,
     input_callback: Rc<RefCell<Option<InputCallback>>>,
+    frame_requested: Arc<AtomicBool>,
     mouse_position: Arc<Mutex<Point<Pixels>>>,
     modifiers: Arc<Mutex<Modifiers>>,
     a11y_callbacks: Arc<Mutex<Option<A11yCallbacks>>>,
@@ -491,6 +508,13 @@ impl PlatformWindow for StubWindow {
         false
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let requested = self.frame_requested.clone();
+        Some(Rc::new(move || {
+            requested.store(true, Ordering::Release);
+        }))
+    }
+
     fn on_request_frame(&self, _callback: Box<dyn FnMut(RequestFrameOptions)>) {}
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
@@ -547,6 +571,7 @@ struct StubPlatform {
     active_window: RefCell<Option<AnyWindowHandle>>,
     state_changes: Arc<Mutex<Vec<TextInputStateChange>>>,
     input_callback: Rc<RefCell<Option<InputCallback>>>,
+    frame_requested: Arc<AtomicBool>,
     mouse_position: Arc<Mutex<Point<Pixels>>>,
     modifiers: Arc<Mutex<Modifiers>>,
     a11y_callbacks: Arc<Mutex<Option<A11yCallbacks>>>,
@@ -625,6 +650,7 @@ impl Platform for StubPlatform {
             input_handler: None,
             state_changes: self.state_changes.clone(),
             input_callback: self.input_callback.clone(),
+            frame_requested: self.frame_requested.clone(),
             mouse_position: self.mouse_position.clone(),
             modifiers: self.modifiers.clone(),
             a11y_callbacks: self.a11y_callbacks.clone(),
@@ -762,6 +788,7 @@ where
     let done = Arc::new(AtomicBool::new(false));
     let state_changes = Arc::new(Mutex::new(Vec::new()));
     let input_callback = Rc::new(RefCell::new(None));
+    let frame_requested = Arc::new(AtomicBool::new(false));
     let mouse_position = Arc::new(Mutex::new(Point::default()));
     let modifiers = Arc::new(Mutex::new(Modifiers::none()));
     let a11y_callbacks = Arc::new(Mutex::new(None));
@@ -771,6 +798,7 @@ where
     let probe = WindowProbe {
         state_changes: state_changes.clone(),
         input_callback: input_callback.clone(),
+        frame_requested: frame_requested.clone(),
         dispatcher: dispatcher.clone(),
         mouse_position: mouse_position.clone(),
         modifiers: modifiers.clone(),
@@ -786,6 +814,7 @@ where
         active_window: RefCell::new(None),
         state_changes,
         input_callback,
+        frame_requested,
         mouse_position,
         modifiers,
         a11y_callbacks,

@@ -584,6 +584,7 @@ impl gpui::Global for WindowOverlays {}
 struct OverlayState {
     active: Option<WindowOverlay>,
     underlay: Option<WindowOverlay>,
+    menu: Option<Entity<crate::menu::OpenMenu>>,
     closed: Option<ClosedOverlay>,
     root: Option<gpui::WeakFocusHandle>,
     fallback: Option<gpui::WeakFocusHandle>,
@@ -713,23 +714,6 @@ pub fn set_window_overlay(window: &mut Window, cx: &mut App, overlay: WindowOver
     window.refresh();
 }
 
-pub(crate) fn set_window_overlay_above(
-    window: &mut Window,
-    cx: &mut App,
-    parent: &'static str,
-    overlay: WindowOverlay,
-) {
-    let state = overlays_mut(window, cx);
-    state.underlay = Some(
-        state
-            .active
-            .replace(overlay)
-            .filter(|entry| entry.owner == parent)
-            .expect("the parent overlay must be active"),
-    );
-    window.refresh();
-}
-
 pub(crate) fn window_overlay_contains_focus(
     owner: &'static str,
     focus: &FocusHandle,
@@ -753,14 +737,59 @@ pub(crate) fn window_overlay_has_child(owner: &'static str, window: &Window, cx:
         .is_some_and(|entry| entry.owner == owner)
 }
 
+pub(crate) fn set_menu_overlay(
+    window: &mut Window,
+    cx: &mut App,
+    overlay: WindowOverlay,
+    menu: Entity<crate::menu::OpenMenu>,
+    above: Option<&'static str>,
+) {
+    if above.is_none() {
+        close_window_overlay(window, cx, OverlayCloseReason::Replaced);
+    }
+    let state = overlays_mut(window, cx);
+    if let Some(parent) = above {
+        state.underlay = Some(
+            state
+                .active
+                .replace(overlay)
+                .filter(|entry| entry.owner == parent)
+                .expect("the parent overlay must be active"),
+        );
+    } else {
+        state.active = Some(overlay);
+    }
+    state.menu = Some(menu);
+    window.refresh();
+}
+
+pub(crate) fn active_menu(window: &Window, cx: &App) -> Option<Entity<crate::menu::OpenMenu>> {
+    overlays(window, cx)?.menu.clone()
+}
+
+pub(crate) fn set_menu_overlay_focus(window: &Window, cx: &mut App, focus: Vec<FocusHandle>) {
+    if let Some(entry) = overlays_mut(window, cx)
+        .active
+        .as_mut()
+        .filter(|entry| entry.owner == "menu")
+    {
+        entry.focus = focus;
+    }
+}
+
 #[doc(hidden)]
 pub fn clear_window_overlay(window: &Window, cx: &mut App, owner: &'static str) {
     if overlays(window, cx)
         .and_then(|state| state.active.as_ref())
         .is_some_and(|entry| entry.owner == owner)
-        && let Some(entry) = overlays_mut(window, cx).active.take()
     {
-        record_dangling_overlay(entry, window, cx);
+        let state = overlays_mut(window, cx);
+        if let Some(entry) = state.active.take() {
+            if entry.owner == "menu" {
+                state.menu = None;
+            }
+            record_dangling_overlay(entry, window, cx);
+        }
     }
 }
 
@@ -797,7 +826,15 @@ fn finish_close(
     cx: &mut App,
     reason: OverlayCloseReason,
 ) {
+    let menu = if entry.owner == "menu" {
+        overlays_mut(window, cx).menu.take()
+    } else {
+        None
+    };
     (entry.close)(window, cx, reason);
+    if let Some(menu) = menu {
+        menu.update(cx, |menu, _| menu.cancel_pending());
+    }
     record_dangling_overlay(entry, window, cx);
     window.refresh();
 }

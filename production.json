@@ -808,9 +808,9 @@
   },
   "yard_ui/menu": {
     "files": {
-      "crates/yard_ui/src/menu.rs": "7dd22f15f7e45e7c"
+      "crates/yard_ui/src/menu.rs": "4074a62e7af7130e"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/modal": {
     "files": {
@@ -820,9 +820,9 @@
   },
   "yard_ui/modal_layer": {
     "files": {
-      "crates/yard_ui/src/modal_layer.rs": "dcabc3ab4ecef09d"
+      "crates/yard_ui/src/modal_layer.rs": "5759c040585fb74b"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/modal_surface": {
     "files": {
@@ -951,7 +951,7 @@
       "crates/yard_ui/src/text_input/blink.rs": "9181ab2c05261dc5",
       "crates/yard_ui/src/text_input/completion.rs": "7777ea0e8f41c992",
       "crates/yard_ui/src/text_input/completion/list.rs": "66ecaae952dabf56",
-      "crates/yard_ui/src/text_input/context_menu.rs": "e83cff4ec93e1ab7",
+      "crates/yard_ui/src/text_input/context_menu.rs": "b5dcac8df1b4aa8b",
       "crates/yard_ui/src/text_input/editing.rs": "3aeb2a3dd9d434e7",
       "crates/yard_ui/src/text_input/failure.rs": "ac76ae1ac650aa0d",
       "crates/yard_ui/src/text_input/number_keys.rs": "cd71212f9708ab14"
@@ -1010,9 +1010,9 @@
   },
   "yard_ui/toast_layer": {
     "files": {
-      "crates/yard_ui/src/toast_layer.rs": "712523e9b0008858"
+      "crates/yard_ui/src/toast_layer.rs": "b8843721f88748cc"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/toggle_button_group": {
     "files": {

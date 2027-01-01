@@ -1,4 +1,4 @@
-//! Regression tests for the five `spellcheck` (#78 part C) review findings:
+//! Spelling menu regressions, including events delivered before the next frame.
 //! 1. Left mouse-down on `Ignore` while loading must never turn into a
 //!    replacement when suggestions arrive before mouse-up at the same spot.
 //! 2. An `en-US` -> `vi-VN` -> `en-US` language round trip while the menu stays
@@ -26,6 +26,10 @@
 #[allow(dead_code)]
 #[path = "support/spellcheck_menu.rs"]
 mod support;
+
+#[allow(dead_code)]
+#[path = "support/text_input_state_platform.rs"]
+mod platform;
 
 use gpui::{Modifiers, MouseButton, SharedString, TestAppContext, px, size};
 use std::{cell::RefCell, fs, rc::Rc};
@@ -82,6 +86,201 @@ fn five_suggestion_backend() -> SpellcheckBackend {
     );
     backend.misspell("vi-VN", "speling", &["sua"]);
     backend
+}
+
+mod before_redraw {
+    use super::{Host, TIMEOUT, five_suggestion_backend, language, platform};
+    use gpui::{
+        AppContext as _, AsyncWindowContext, Entity, Focusable as _, Modifiers, PaddedBool32,
+        Pixels, Point, WindowOptions,
+        accesskit::{Action, Node, NodeId},
+        point, px,
+    };
+    use std::{sync::mpsc::Sender, time::Instant};
+    use yard_ui::{Menu, SPELLCHECK_DELAY, TextInput};
+
+    const LOADING: &str = "Loading spelling suggestions…";
+
+    // TestAppContext redraws dirty windows when it flushes effects. The probe lets
+    // the suggestion task finish while GPUI still dispatches to the loading frame.
+    struct Fixture {
+        probe: platform::WindowProbe,
+        cx: AsyncWindowContext,
+        input: Entity<TextInput>,
+    }
+
+    impl Fixture {
+        fn draw(&mut self) -> bool {
+            self.cx
+                .update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    window
+                        .painted_underlines()
+                        .iter()
+                        .any(|line| line.wavy == PaddedBool32::from(true))
+                })
+                .unwrap()
+        }
+
+        fn drawn_row(&self, label: &str) -> (NodeId, Node) {
+            self.probe
+                .a11y_tree()
+                .nodes
+                .into_iter()
+                .find(|(_, row)| row.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing drawn row {label:?}"))
+        }
+
+        fn center(&self, label: &str) -> Point<Pixels> {
+            let bounds = self.drawn_row(label).1.bounds().unwrap();
+            point(
+                px((bounds.x0 + bounds.x1) as f32 / 2.),
+                px((bounds.y0 + bounds.y1) as f32 / 2.),
+            )
+        }
+
+        async fn load_suggestions(&mut self, pause: Sender<()>) {
+            drop(pause);
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                self.probe.settle(&self.cx).await;
+                let (_, _, rows) = self
+                    .cx
+                    .update(|w, cx| Menu::a11y_nodes(w, cx).unwrap())
+                    .unwrap();
+                if rows[1].1.label() == Some("beta") {
+                    assert_eq!(rows[2].1.label(), Some("gamma"));
+                    assert_eq!(rows[5].1.label(), Some("Ignore"));
+                    assert!(self.drawn_row(LOADING).1.is_disabled());
+                    break;
+                }
+                assert!(Instant::now() < deadline, "waiting for suggestions");
+            }
+        }
+
+        async fn assert_ignored(&mut self) {
+            self.probe.settle(&self.cx).await;
+            self.cx
+                .update(|w, cx| {
+                    assert_eq!(self.input.read(cx).text(), "speling");
+                    assert!(Menu::a11y_nodes(w, cx).is_none());
+                })
+                .unwrap();
+            assert!(!self.draw(), "Ignore should remove the spelling underline");
+        }
+    }
+
+    fn with_loading_menu(test: impl AsyncFnOnce(&mut Fixture, Sender<()>) + 'static) {
+        let backend = five_suggestion_backend();
+        let installed = backend.clone();
+        platform::run_with_text_input_probe(
+            move |cx| {
+                yard_settings::init(cx);
+                yard_i18n::init(cx);
+                yard_i18n::set_system_locale_for_tests(cx, None);
+                yard_ui::init(cx);
+                yard_ui::register_text_menu_provider(cx);
+                yard_ui::bind_text_input_keys(cx);
+                yard_ui::set_spellcheck_backend(cx, installed);
+            },
+            move |probe, mut cx| async move {
+                let handle = cx
+                    .update(|cx| {
+                        cx.open_window(WindowOptions::default(), |window, cx| {
+                            cx.new(|cx| Host {
+                                root: cx.focus_handle(),
+                                editor: cx.new(|cx| {
+                                    TextInput::new(window, cx).spellcheck(language("en-US"))
+                                }),
+                                outside: cx.focus_handle(),
+                                outside_clicks: Default::default(),
+                            })
+                        })
+                    })
+                    .await
+                    .unwrap();
+                probe.activate_a11y();
+                let (input, cx) = handle
+                    .update(&mut cx, |host, window, cx| {
+                        host.editor.focus_handle(cx).focus(window, cx);
+                        host.editor
+                            .update(cx, |input, cx| input.set_text("speling", cx));
+                        (host.editor.clone(), window.to_async(cx))
+                    })
+                    .unwrap();
+                let mut fixture = Fixture { probe, cx, input };
+                let deadline = Instant::now() + TIMEOUT;
+                while !fixture.draw() {
+                    assert!(Instant::now() < deadline, "waiting for spelling underline");
+                    fixture
+                        .probe
+                        .advance_clock(SPELLCHECK_DELAY, &fixture.cx)
+                        .await;
+                }
+                let pause = backend.pause_worker();
+                fixture.probe.key("shift-f10");
+                fixture.probe.settle(&fixture.cx).await;
+                fixture.draw();
+                assert!(fixture.drawn_row("Ignore").1.supports_action(Action::Click));
+                test(&mut fixture, pause).await;
+            },
+        );
+    }
+
+    #[test]
+    fn mouse_release_on_ignore_accepts_the_word() {
+        with_loading_menu(async |f, pause| {
+            let at = f.center("Ignore");
+            f.probe.mouse_down(at, 1, Modifiers::default());
+            f.draw();
+            f.load_suggestions(pause).await;
+            f.probe.mouse_up(at, 1, Modifiers::default());
+            f.assert_ignored().await;
+        });
+    }
+
+    #[test]
+    fn accessibility_click_on_ignore_accepts_the_word() {
+        with_loading_menu(async |f, pause| {
+            let (ignore, _) = f.drawn_row("Ignore");
+            f.load_suggestions(pause).await;
+            f.probe.a11y_action(Action::Click, ignore);
+            f.assert_ignored().await;
+        });
+    }
+
+    #[test]
+    fn accessibility_click_on_removed_loading_row_leaves_menu_open() {
+        with_loading_menu(async |f, pause| {
+            let (loading, _) = f.drawn_row(LOADING);
+            f.load_suggestions(pause).await;
+            f.probe.a11y_action(Action::Click, loading);
+            f.probe.settle(&f.cx).await;
+            f.cx.update(|w, cx| {
+                assert!(Menu::a11y_nodes(w, cx).is_some());
+                assert_eq!(f.input.read(cx).text(), "speling");
+            })
+            .unwrap();
+            assert!(f.draw(), "word should still be marked");
+        });
+    }
+
+    #[test]
+    fn hover_selects_the_drawn_learn_row() {
+        with_loading_menu(async |f, pause| {
+            let at = f.center("Learn in this app");
+            f.load_suggestions(pause).await;
+            f.probe.mouse_move(at, None, Modifiers::default());
+            f.cx.update(|w, cx| {
+                let (_, menu, rows) = Menu::a11y_nodes(w, cx).unwrap();
+                let selected = menu.active_descendant().unwrap();
+                let (_, row) = rows.iter().find(|(id, _)| *id == selected).unwrap();
+                assert_eq!(row.label(), Some("Learn in this app"));
+            })
+            .unwrap();
+        });
+    }
 }
 
 #[gpui::test]

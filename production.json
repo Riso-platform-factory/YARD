@@ -808,7 +808,7 @@
   },
   "yard_ui/menu": {
     "files": {
-      "crates/yard_ui/src/menu.rs": "4074a62e7af7130e"
+      "crates/yard_ui/src/menu.rs": "21c9766262e07df4"
     },
     "promoted": "2027-01-01"
   },

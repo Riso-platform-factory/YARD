@@ -282,6 +282,7 @@ pub struct Menu {
     expand_first_submenu: bool,
     initial_submenu: Option<usize>,
     items: Vec<Item>,
+    next_id: usize,
     first_row_update: Option<Box<Task<Menu>>>,
     pub(super) text_origin: Option<FocusHandle>,
     dropdown: Option<DropdownMenu>,
@@ -339,6 +340,7 @@ impl Menu {
             expand_first_submenu: false,
             initial_submenu: None,
             items: Vec::new(),
+            next_id: 0,
             first_row_update: None,
             text_origin: None,
             dropdown: None,
@@ -352,8 +354,10 @@ impl Menu {
         } else {
             label
         };
+        let id = self.next_id;
+        self.next_id += 1;
         self.items.push(Item {
-            id: self.items.len(),
+            id,
             label,
             access_key: None,
             kind,
@@ -1234,9 +1238,14 @@ impl OpenMenu {
         cx.notify();
     }
 
+    fn row_index(&self, item_id: usize) -> Option<usize> {
+        self.menu.items.iter().position(|item| item.id == item_id)
+    }
+
     fn replace_first_row(&mut self, mut rows: Menu, window: &Window, cx: &mut Context<Self>) {
         let count = rows.items.len();
-        let first_new_id = self.menu.items.len();
+        let first_new_id = self.menu.next_id;
+        self.menu.next_id += count;
         for (index, item) in rows.items.iter_mut().enumerate() {
             item.id = first_new_id + index;
         }
@@ -1426,12 +1435,15 @@ impl OpenMenu {
 
     fn hover_row(
         &mut self,
-        index: usize,
+        item_id: usize,
         over: bool,
         expandable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(index) = self.row_index(item_id) else {
+            return;
+        };
         if !over {
             if expandable && self.selected == Some(index) {
                 self.hover_task = None;
@@ -1448,6 +1460,9 @@ impl OpenMenu {
                     .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.hover_task = None;
+                    let Some(index) = this.row_index(item_id) else {
+                        return;
+                    };
                     if this.selected == Some(index) {
                         if expandable {
                             this.open_sub(index, window, cx);
@@ -1522,13 +1537,20 @@ impl OpenMenu {
     }
 }
 
-fn activate_item(entity: &WeakEntity<OpenMenu>, index: usize, window: &mut Window, cx: &mut App) {
+fn activate_item(entity: &WeakEntity<OpenMenu>, item_id: usize, window: &mut Window, cx: &mut App) {
     let Some(menu) = entity.upgrade() else {
         return;
     };
     if !is_active_menu(&menu, window, cx) {
         return;
     }
+    let Some(index) = menu.read(cx).row_index(item_id) else {
+        return;
+    };
+    activate_index(&menu, index, window, cx);
+}
+
+fn activate_index(menu: &Entity<OpenMenu>, index: usize, window: &mut Window, cx: &mut App) {
     let Some((id, run)) = menu.update(cx, |this, cx| this.prepare_activate(index, window, cx))
     else {
         return;
@@ -1558,7 +1580,7 @@ fn handle_key(entity: &WeakEntity<OpenMenu>, command: &str, window: &mut Window,
     match outcome {
         KeyOutcome::None => {}
         KeyOutcome::Close(reason) => close_top_window_overlay(window, cx, reason),
-        KeyOutcome::Activate(index) => activate_item(entity, index, window, cx),
+        KeyOutcome::Activate(index) => activate_index(&menu, index, window, cx),
         KeyOutcome::Edge(edge, forward) => edge(forward, window, cx),
     }
     cx.stop_propagation();
@@ -1898,15 +1920,18 @@ fn render_surface(
     let actions = canvas(
         |_, _, _| {},
         move |_, (), window, _| {
-            for (index, id, action) in row_ids.borrow_mut().drain(..) {
+            for (row_id, node_id, action) in row_ids.borrow_mut().drain(..) {
                 let row_menu = row_menu.clone();
-                window.on_a11y_action(id, action, move |_, window, cx| {
+                window.on_a11y_action(node_id, action, move |_, window, cx| {
                     if action == A11yAction::Click {
-                        activate_item(&row_menu, index, window, cx);
+                        activate_item(&row_menu, row_id, window, cx);
                     } else if let Some(menu) = row_menu.upgrade()
                         && is_active_menu(&menu, window, cx)
                     {
                         menu.update(cx, |this, cx| {
+                            let Some(index) = this.row_index(row_id) else {
+                                return;
+                            };
                             if action == A11yAction::Expand {
                                 this.scroll.scroll_to_item(index);
                                 this.open_sub(index, window, cx);
@@ -1962,7 +1987,7 @@ fn render_surface(
                 set_row_a11y_bounds(&mut node, &row_scroll, index, scale);
                 for action in [A11yAction::Click, A11yAction::Expand, A11yAction::Collapse] {
                     if node.supports_action(action) {
-                        accessibility_rows.borrow_mut().push((index, id, action));
+                        accessibility_rows.borrow_mut().push((*row_id, id, action));
                     }
                 }
                 tree.push_child(id, node);
@@ -2066,8 +2091,9 @@ fn render_surface(
                     }
                 }
             }
+            let row_id = item.id;
             let row = div()
-                .id(item.id)
+                .id(row_id)
                 .debug_selector(move || format!("menu-row-{index}"))
                 .h(rows.height(item))
                 .flex_shrink_0()
@@ -2077,10 +2103,10 @@ fn render_surface(
                 .flex()
                 .items_center()
                 .when(item.selectable(), |row| {
-                    row.on_click(move |_, w, cx| activate_item(&click, index, w, cx))
+                    row.on_click(move |_, w, cx| activate_item(&click, row_id, w, cx))
                         .on_hover(move |over, w, cx| {
                             let _ = hover.update(cx, |this, cx| {
-                                this.hover_row(index, *over, expandable, w, cx);
+                                this.hover_row(row_id, *over, expandable, w, cx);
                             });
                         })
                 });

@@ -431,29 +431,3 @@ fn set_value_then_commit_in_the_update_that_built_the_field_returns_the_new_valu
     view.run_until_parked();
     assert_eq!(seen.borrow().as_slice(), []);
 }
-
-#[gpui::test]
-fn the_accessibility_node_of_a_field_never_rendered_reports_the_built_value(
-    cx: &mut TestAppContext,
-) {
-    let view = empty_window(cx);
-    let (whole, fraction) = view.update(|window, cx| {
-        let whole = cx.new(|cx| built(14., window, cx));
-        let fraction = cx.new(|cx| NumberField::new(window, cx).precision(2).value(1.5));
-        (
-            whole.read(cx).a11y_node(cx),
-            fraction.read(cx).a11y_node(cx),
-        )
-    });
-    assert_eq!(
-        (whole.numeric_value(), whole.value()),
-        (Some(14.), Some("14")),
-        "built with value(14.0) and read in the same update: the number and the value string"
-    );
-    assert_eq!(whole.label(), Some("Font size"));
-    assert_eq!(
-        (fraction.numeric_value(), fraction.value()),
-        (Some(1.5), Some("1.50")),
-        "precision 2, built with value(1.5)"
-    );
-}

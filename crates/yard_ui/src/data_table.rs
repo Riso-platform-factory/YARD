@@ -373,8 +373,6 @@ pub struct DataTable<Row, RowId> {
     sort: Option<(SharedString, TableSortDirection)>,
     focus: FocusHandle,
     focus_subscription: Option<Subscription>,
-    #[cfg(any(debug_assertions, feature = "test-support"))]
-    rendered_active_descendant: Cell<Option<(Option<usize>, usize)>>,
     reveal: Reveal,
     row_menu: Option<RowMenuBuilder<RowId>>,
     widths: HashMap<SharedString, f32>,
@@ -416,8 +414,6 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
             sort: None,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus_subscription: None,
-            #[cfg(any(debug_assertions, feature = "test-support"))]
-            rendered_active_descendant: Cell::new(None),
             reveal: Reveal::Keep,
             row_menu: None,
             widths: HashMap::new(),
@@ -1167,71 +1163,6 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
         }
     }
 
-    #[cfg(any(debug_assertions, feature = "test-support"))]
-    pub fn debug_a11y_snapshot(&self, window: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
-        use gpui::accesskit::{TreeId, TreeInfo, TreeUpdate};
-        use std::hash::{DefaultHasher, Hasher};
-
-        let node_id = |row: Option<usize>, column: Option<&SharedString>| {
-            let mut hash = DefaultHasher::new();
-            (&self.id, row, column).hash(&mut hash);
-            NodeId(hash.finish())
-        };
-        let grid = node_id(None, None);
-        // The headless platform does not activate AccessKit. Read the claim
-        // recorded by the render branches rather than infer a second one here.
-        let claimed = self.rendered_active_descendant.get();
-        let mut descendant = None;
-        let mut nodes = Vec::new();
-        let mut row_children = Vec::new();
-        let row_height = Space::S24.px(window, cx);
-        let scroll = &self.vertical_scroll.0.borrow().base_handle;
-        let top = -scroll.offset().y.to_f64();
-        let bottom = top + scroll.bounds().size.height.to_f64();
-        let height = row_height.to_f64();
-        let first = (top / height).floor() as usize;
-        let end = ((bottom / height).ceil() as usize).min(self.rows.len());
-        for row in std::iter::once(None).chain((first..end).map(Some)) {
-            let body = row.and_then(|index| self.rows.row_at(index));
-            let element_row = body.as_ref().map_or(0, |row| row.element_id + 1);
-            let row_id = node_id(Some(element_row), None);
-            row_children.push(row_id);
-            let mut children = Vec::with_capacity(self.columns.len());
-            for (index, column) in self.columns.iter().enumerate() {
-                let id = node_id(Some(element_row), Some(&column.id));
-                children.push(id);
-                if claimed == Some((row, index)) {
-                    descendant = Some(id);
-                }
-                let label = match &body {
-                    Some(row) => column.format(row.row).expect("validated table formatter"),
-                    None => column.title.clone(),
-                };
-                nodes.push((id, self.cell_node(row, index, label, cx).build()));
-            }
-            let mut node = self.row_node(row).build();
-            node.set_children(children);
-            nodes.push((row_id, node));
-        }
-        let mut root = self.grid_node().build();
-        root.set_children(row_children);
-        if let Some(descendant) = descendant {
-            root.set_active_descendant(descendant);
-        }
-        nodes.push((grid, root));
-        let focus = if self.focus.is_focused(window) {
-            descendant.unwrap_or(grid)
-        } else {
-            grid
-        };
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(grid)),
-            tree_id: TreeId::ROOT,
-            focus,
-        }
-    }
-
     fn render_header(
         &self,
         widths: &[Pixels],
@@ -1301,8 +1232,6 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                         })
                         .when(active && keyboard_focus, |cell| cell.child(active_ring(cx)))
                         .when(focused_active == Some((None, index)), |cell| {
-                            #[cfg(any(debug_assertions, feature = "test-support"))]
-                            self.rendered_active_descendant.set(Some((None, index)));
                             cell.aria_active_descendant()
                         })
                         .on_click(cx.listener(move |table, _: &gpui::ClickEvent, window, cx| {
@@ -1439,12 +1368,7 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                                 })
                                 .when(
                                     focused_active == Some((Some(index), column_index)),
-                                    |cell| {
-                                        #[cfg(any(debug_assertions, feature = "test-support"))]
-                                        self.rendered_active_descendant
-                                            .set(Some((Some(index), column_index)));
-                                        cell.aria_active_descendant()
-                                    },
+                                    |cell| cell.aria_active_descendant(),
                                 )
                                 .on_click(cx.listener(
                                     move |table, event: &gpui::ClickEvent, window, cx| {
@@ -1513,8 +1437,6 @@ impl<Row: 'static, RowId: 'static> EventEmitter<TableColumnWidthChanged> for Dat
 
 impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> Render for DataTable<Row, RowId> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        self.rendered_active_descendant.set(None);
         if self.focus_subscription.is_none() {
             self.focus_subscription =
                 Some(cx.on_focus(&self.focus, window, |table, window, cx| {
@@ -1788,13 +1710,6 @@ impl TableNode {
                 }
             }
         }
-    }
-
-    #[cfg(any(debug_assertions, feature = "test-support"))]
-    fn build(self) -> Node {
-        let mut node = Node::new(self.role());
-        self.write(&mut node);
-        node
     }
 
     fn attach(self, element: Stateful<Div>) -> Stateful<Div> {

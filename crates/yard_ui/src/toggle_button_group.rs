@@ -179,16 +179,6 @@ impl ToggleButtonGroup {
         node
     }
 
-    #[doc(hidden)]
-    pub fn a11y_nodes(&self) -> (Node, Vec<Node>) {
-        (
-            self.group_node(),
-            (0..self.options.len())
-                .map(|index| self.option_node(index))
-                .collect(),
-        )
-    }
-
     fn activate(&self, index: usize, accessibility: bool, window: &mut Window, cx: &mut App) {
         let Some(choose) = &self.choose else { return };
         // A segment click can commit an already displayed keyboard draft.

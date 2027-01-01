@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/number_field.rs"]
 mod fixture;
 #[allow(dead_code)]
@@ -11,7 +14,7 @@ mod text_system;
 use fixture::{focus, open, text, type_text};
 use gpui::{
     TestAppContext,
-    accesskit::{Action, ActionData},
+    accesskit::{Action, ActionData, Role},
 };
 use yard_ui::NumberField;
 
@@ -61,11 +64,9 @@ fn comma_locale_setvalue_accepts_text_and_numeric_accessibility_values(cx: &mut 
         );
     });
     assert_eq!(editor.read(NumberField::value), 2.75);
+    let tree = a11y::draw_tree(&mut editor.view);
     assert_eq!(
-        editor
-            .entity
-            .read_with(&editor.view, |field, cx| field.a11y_node(cx))
-            .value(),
+        a11y::find_by_role(&tree, Role::SpinButton).1.value(),
         Some("2,75")
     );
     editor.update(|field, window, cx| {
@@ -132,11 +133,23 @@ fn comma_locale_steps_from_the_value_when_the_typed_text_has_a_dot(cx: &mut Test
     let mut editor = comma_field(cx);
     type_text(&mut editor, "20.5");
     assert_eq!(text(&editor), "20.5");
+    let (dec, inc) = editor.view.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.decrement"),
+            yard_i18n::t(cx, "yard_ui.increment"),
+        )
+    });
+    let tree = a11y::draw_tree(&mut editor.view);
+    let root = a11y::root_id(&tree);
     assert_eq!(
-        editor
-            .entity
-            .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx))
-            .map(|node| node.is_disabled()),
+        [
+            a11y::find_in(&tree, root, Role::Button, &dec)
+                .1
+                .is_disabled(),
+            a11y::find_in(&tree, root, Role::Button, &inc)
+                .1
+                .is_disabled(),
+        ],
         [false, false]
     );
     editor.keys("up");

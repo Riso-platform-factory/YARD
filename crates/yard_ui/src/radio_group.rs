@@ -153,20 +153,6 @@ impl RadioGroup {
         );
     }
 
-    #[doc(hidden)]
-    pub fn a11y_nodes(&self) -> (Node, Vec<Node>) {
-        let mut group = Node::new(Role::RadioGroup);
-        self.write_group_a11y(&mut group);
-        let options = (0..self.options.len())
-            .map(|index| {
-                let mut node = Node::new(Role::RadioButton);
-                self.write_option_a11y(index, &mut node);
-                node
-            })
-            .collect();
-        (group, options)
-    }
-
     fn change(&self, index: usize, window: &mut Window, cx: &mut App) {
         if self.selected != Some(index)
             && let Some(callback) = &self.on_change
@@ -245,11 +231,6 @@ impl RenderOnce for RadioGroup {
             })
             .or_else(|| self.options.iter().position(|option| !option.disabled));
         let group = Rc::new(self);
-        let row_group_node = crate::virtual_list::controls::in_row().then(|| {
-            let mut node = Node::new(Role::RadioGroup);
-            group.write_group_a11y(&mut node);
-            Rc::new(node)
-        });
         let options = v_flex()
             .items_start()
             .when(group.horizontal, |options| options.flex_row())
@@ -258,7 +239,6 @@ impl RenderOnce for RadioGroup {
                 group: group.clone(),
                 index,
                 entry: entry == Some(index),
-                row_group_node: row_group_node.clone(),
             }));
         let element = v_flex()
             .id(group.id.clone())
@@ -288,7 +268,6 @@ struct RadioOption {
     group: Rc<RadioGroup>,
     index: usize,
     entry: bool,
-    row_group_node: Option<Rc<Node>>,
 }
 
 impl RenderOnce for RadioOption {
@@ -297,7 +276,6 @@ impl RenderOnce for RadioOption {
             group,
             index,
             entry,
-            row_group_node,
         } = self;
         let option = &group.options[index];
         let enabled = !group.disabled && !option.disabled;
@@ -314,17 +292,7 @@ impl RenderOnce for RadioOption {
             window,
             cx,
         );
-        let shell = ControlShell::roving(&option.id, focus, enabled, entry, window, || {
-            let mut node = Node::new(Role::RadioButton);
-            group.write_option_a11y(index, &mut node);
-            (
-                node,
-                Some((
-                    group.id.clone(),
-                    row_group_node.clone().expect("radio group in row scope"),
-                )),
-            )
-        });
+        let shell = ControlShell::roving(&option.id, focus, enabled, entry, window, &group.id);
         let selected = group.selected == Some(index);
         let look = toggle_colors(
             ToggleState {

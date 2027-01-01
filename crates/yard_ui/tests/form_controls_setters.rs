@@ -12,6 +12,9 @@
 //! change.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/form_text.rs"]
 mod form_text;
 #[allow(dead_code)]
@@ -21,7 +24,7 @@ mod number_fixture;
 use form_text::Editor;
 use gpui::{
     TestAppContext,
-    accesskit::{Action, Node},
+    accesskit::{Action, Node, Role, TreeUpdate},
 };
 use number_fixture::{Event, Number, focus, open, text, type_text};
 use std::{cell::Cell, rc::Rc};
@@ -35,10 +38,26 @@ fn text_node(editor: &Editor<TextField>) -> Node {
         .read_with(&editor.view, |input, _| input.a11y_node())
 }
 
-fn number_node(editor: &Number) -> Node {
-    editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_node(cx))
+fn number_tree(editor: &mut Number) -> TreeUpdate {
+    a11y::draw_tree(&mut editor.view)
+}
+
+fn spin_node(tree: &TreeUpdate) -> &Node {
+    a11y::find_by_role(tree, Role::SpinButton).1
+}
+
+fn stepper_nodes<'a>(tree: &'a TreeUpdate, editor: &mut Number) -> (&'a Node, &'a Node) {
+    let (dec, inc) = editor.view.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.decrement"),
+            yard_i18n::t(cx, "yard_ui.increment"),
+        )
+    });
+    let root = a11y::root_id(tree);
+    (
+        a11y::find_in(tree, root, Role::Button, &dec).1,
+        a11y::find_in(tree, root, Role::Button, &inc).1,
+    )
 }
 
 fn observe_text(editor: &mut Editor<TextField>) -> (gpui::Subscription, Rc<Cell<usize>>) {
@@ -83,13 +102,17 @@ fn a_label_change_updates_the_accessible_name(cx: &mut TestAppContext) {
     let mut number_field = open(cx, |window, cx| {
         NumberField::new(window, cx).label("Size").value(10.)
     });
-    assert_eq!(number_node(&number_field).label(), Some("Size"));
+    assert_eq!(
+        spin_node(&number_tree(&mut number_field)).label(),
+        Some("Size")
+    );
     number_field.update(|field, _, cx| field.set_label(Some("Größe".into()), cx));
-    number_field.draw();
-    assert_eq!(number_node(&number_field).label(), Some("Größe"));
+    assert_eq!(
+        spin_node(&number_tree(&mut number_field)).label(),
+        Some("Größe")
+    );
     number_field.update(|field, _, cx| field.set_label(None, cx));
-    number_field.draw();
-    assert_eq!(number_node(&number_field).label(), None);
+    assert_eq!(spin_node(&number_tree(&mut number_field)).label(), None);
 }
 
 #[gpui::test]
@@ -126,31 +149,35 @@ fn a_help_change_updates_the_description(cx: &mut TestAppContext) {
             .help("Old help")
             .value(10.)
     });
-    assert_eq!(number_node(&number_field).description(), Some("Old help"));
-    number_field.update(|field, _, cx| field.set_help(Some("New help".into()), cx));
-    number_field.draw();
-    assert_eq!(number_node(&number_field).description(), Some("New help"));
-    number_field.update(|field, _, cx| field.set_error(Some("Too small".into()), cx));
-    number_field.draw();
     assert_eq!(
-        number_node(&number_field).description(),
+        spin_node(&number_tree(&mut number_field)).description(),
+        Some("Old help")
+    );
+    number_field.update(|field, _, cx| field.set_help(Some("New help".into()), cx));
+    assert_eq!(
+        spin_node(&number_tree(&mut number_field)).description(),
+        Some("New help")
+    );
+    number_field.update(|field, _, cx| field.set_error(Some("Too small".into()), cx));
+    assert_eq!(
+        spin_node(&number_tree(&mut number_field)).description(),
         Some("Too small. New help")
     );
     number_field.update(|field, _, cx| field.set_help(Some("Updated help".into()), cx));
-    number_field.draw();
     assert_eq!(
-        number_node(&number_field).description(),
+        spin_node(&number_tree(&mut number_field)).description(),
         Some("Too small. Updated help")
     );
     number_field.update(|field, _, cx| field.set_error(None, cx));
-    number_field.draw();
     assert_eq!(
-        number_node(&number_field).description(),
+        spin_node(&number_tree(&mut number_field)).description(),
         Some("Updated help")
     );
     number_field.update(|field, _, cx| field.set_help(None, cx));
-    number_field.draw();
-    assert_eq!(number_node(&number_field).description(), None);
+    assert_eq!(
+        spin_node(&number_tree(&mut number_field)).description(),
+        None
+    );
 }
 
 #[gpui::test]
@@ -212,25 +239,22 @@ fn a_range_change_while_the_field_is_focused_keeps_the_typed_text_and_clamps_the
     assert_eq!(text(&editor), "7");
     assert_eq!(editor.read(NumberField::value), 5.);
     assert_eq!(editor.events(), [Event::Changed(5.)]);
-    let node = number_node(&editor);
+    let tree = number_tree(&mut editor);
+    let node = spin_node(&tree);
     assert_eq!(node.min_numeric_value(), Some(1.));
     assert_eq!(node.max_numeric_value(), Some(5.));
-    let buttons = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
-    assert!(!buttons[0].is_disabled());
-    assert!(buttons[1].is_disabled());
+    let (dec, inc) = stepper_nodes(&tree, &mut editor);
+    assert!(!dec.is_disabled());
+    assert!(inc.is_disabled());
 
     editor.update(|field, _, cx| field.set_range(None, cx));
-    editor.draw();
-    let unbounded = number_node(&editor);
+    let tree = number_tree(&mut editor);
+    let unbounded = spin_node(&tree);
     assert_eq!(unbounded.min_numeric_value(), None);
     assert_eq!(unbounded.max_numeric_value(), None);
-    let buttons = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
-    assert!(!buttons[0].is_disabled());
-    assert!(!buttons[1].is_disabled());
+    let (dec, inc) = stepper_nodes(&tree, &mut editor);
+    assert!(!dec.is_disabled());
+    assert!(!inc.is_disabled());
 
     let mut rounded = open(cx, |window, cx| {
         NumberField::new(window, cx)
@@ -239,10 +263,10 @@ fn a_range_change_while_the_field_is_focused_keeps_the_typed_text_and_clamps_the
             .value(8.)
     });
     rounded.update(|field, _, cx| field.set_range(Some((1.2, 4.9)), cx));
-    rounded.draw();
+    let rounded_tree = number_tree(&mut rounded);
     assert_eq!(rounded.read(NumberField::value), 4.);
     assert_eq!(rounded.events(), [Event::Changed(4.)]);
-    let rounded_node = number_node(&rounded);
+    let rounded_node = spin_node(&rounded_tree);
     assert_eq!(rounded_node.min_numeric_value(), Some(2.));
     assert_eq!(rounded_node.max_numeric_value(), Some(4.));
 }
@@ -254,9 +278,9 @@ fn a_step_change_changes_the_next_step(cx: &mut TestAppContext) {
     });
     focus(&mut editor);
     editor.update(|field, _, cx| field.set_step(5., cx));
-    editor.draw();
-    assert_eq!(number_node(&editor).numeric_value_step(), Some(5.));
-    assert_eq!(number_node(&editor).numeric_value_jump(), Some(50.));
+    let tree = number_tree(&mut editor);
+    assert_eq!(spin_node(&tree).numeric_value_step(), Some(5.));
+    assert_eq!(spin_node(&tree).numeric_value_jump(), Some(50.));
 
     editor.keys("up");
     assert_eq!(editor.read(NumberField::value), 15.);
@@ -267,8 +291,8 @@ fn a_step_change_changes_the_next_step(cx: &mut TestAppContext) {
     assert_eq!(text(&editor), "20");
 
     editor.update(|field, _, cx| field.set_large_step(12., cx));
-    editor.draw();
-    assert_eq!(number_node(&editor).numeric_value_jump(), Some(12.));
+    let tree = number_tree(&mut editor);
+    assert_eq!(spin_node(&tree).numeric_value_jump(), Some(12.));
     editor.keys("pageup");
     assert_eq!(editor.read(NumberField::value), 32.);
     assert_eq!(text(&editor), "32");
@@ -284,19 +308,24 @@ fn a_language_change_updates_the_step_button_names(cx: &mut TestAppContext) {
         yard_i18n::set_system_locale_for_tests(cx, Some("en"));
     });
     let mut editor = open(cx, |window, cx| NumberField::new(window, cx).value(5.));
-    let [decrement, increment] = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
+    let tree = number_tree(&mut editor);
+    let root = a11y::root_id(&tree);
+    let (_, decrement) =
+        a11y::find_in(&tree, root, Role::Button, en["decrement"].as_str().unwrap());
+    let (_, increment) =
+        a11y::find_in(&tree, root, Role::Button, en["increment"].as_str().unwrap());
     assert_eq!(decrement.label(), en["decrement"].as_str());
     assert_eq!(increment.label(), en["increment"].as_str());
 
     editor
         .view
         .update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some("vi")));
-    editor.draw();
-    let [decrement, increment] = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
+    let tree = number_tree(&mut editor);
+    let root = a11y::root_id(&tree);
+    let (_, decrement) =
+        a11y::find_in(&tree, root, Role::Button, vi["decrement"].as_str().unwrap());
+    let (_, increment) =
+        a11y::find_in(&tree, root, Role::Button, vi["increment"].as_str().unwrap());
     assert_eq!(decrement.label(), vi["decrement"].as_str());
     assert_eq!(increment.label(), vi["increment"].as_str());
 }

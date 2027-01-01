@@ -22,6 +22,9 @@
 //!   follows `Checkbox::a11y_click` because GPUI's `Window::handle_a11y_action`
 //!   is `pub(crate)` and `TestPlatform` has no `action_receiver`.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/virtual_list.rs"]
 mod list_base;
 #[path = "support/virtual_list_interaction.rs"]
@@ -31,7 +34,7 @@ use gpui::{
     AppContext, Bounds, ElementId, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
     KeyBinding, KeyUpEvent, Keystroke, Modifiers, MouseButton, ParentElement, Pixels, Quad, Render,
     Role, Styled, TestAppContext, VisualTestContext, Window,
-    accesskit::{Action, Node, NodeId, TreeUpdate},
+    accesskit::{Action, Node, TreeUpdate},
     div, point, px, size,
 };
 use list_base::{init_scale_settings, open as open_list_host};
@@ -192,33 +195,6 @@ fn find_button<'a>(update: &'a TreeUpdate, label: &str) -> &'a Node {
                 .collect();
             panic!("missing Role::Button labeled {label:?} in {found:?}")
         })
-}
-
-fn tree_node(tree: &TreeUpdate, id: NodeId) -> &Node {
-    &tree
-        .nodes
-        .iter()
-        .find(|(candidate, _)| *candidate == id)
-        .unwrap_or_else(|| panic!("missing AccessKit node {id:?}"))
-        .1
-}
-
-fn list_descendants(tree: &TreeUpdate, root: NodeId) -> Vec<(NodeId, &Node)> {
-    let mut out = Vec::new();
-    let mut stack: Vec<NodeId> = tree_node(tree, root)
-        .children()
-        .iter()
-        .rev()
-        .copied()
-        .collect();
-    while let Some(id) = stack.pop() {
-        let current = tree_node(tree, id);
-        out.push((id, current));
-        for &child in current.children().iter().rev() {
-            stack.push(child);
-        }
-    }
-    out
 }
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
@@ -577,13 +553,9 @@ fn a_custom_control_in_a_list_row_registers_with_the_row(cx: &mut TestAppContext
     assert!(is_list_focused(&mut visual, &list));
 
     // Confirm the custom control is registered under Row 1 in the list's a11y tree.
-    let tree = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-    let (list_id, _) = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::List)
-        .expect("List root node");
-    let row_descendants = list_descendants(&tree, *list_id);
+    let tree = a11y::draw_tree(&mut visual);
+    let (list_id, _) = a11y::find_by_role(&tree, Role::List);
+    let row_descendants = a11y::descendants(&tree, list_id);
     assert!(
         row_descendants
             .iter()

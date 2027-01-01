@@ -812,7 +812,10 @@ impl TextInput {
     #[doc(hidden)]
     pub fn a11y_node(&self) -> Node {
         let mut node = Node::new(self.a11y_role());
-        node.set_label(self.accessible_name().to_string());
+        let name = self.accessible_name();
+        if !name.is_empty() {
+            node.set_label(name.to_string());
+        }
         if !self.placeholder.is_empty() {
             node.set_placeholder(self.placeholder.to_string());
         }
@@ -1963,6 +1966,7 @@ impl Render for TextInput {
         let view = cx.weak_entity();
         let listbox = self.accessible_listbox.clone();
         let completion_popup = completion::popup(self, window, cx);
+        let name = self.accessible_name();
         let input = div()
             .id(ElementId::View(cx.entity_id()))
             .key_context(
@@ -1977,7 +1981,7 @@ impl Render for TextInput {
             .track_focus(&self.focus)
             .relative()
             .role(self.a11y_role())
-            .aria_label(self.accessible_name())
+            .when(!name.is_empty(), |input| input.aria_label(name))
             .when(!self.placeholder.is_empty(), |input| {
                 input.aria_placeholder(self.placeholder.clone())
             })

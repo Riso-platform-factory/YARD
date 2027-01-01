@@ -1,10 +1,13 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/form_controls.rs"]
 mod support;
 
 use accesskit_consumer::{FilterResult, Tree as ConsumerTree};
 use gpui::{
     IntoElement, TestAppContext,
-    accesskit::{NodeId, Orientation, Role, Toggled, TreeId, TreeInfo, TreeUpdate},
+    accesskit::{NodeId, Orientation, Role, Toggled, TreeId},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -66,7 +69,8 @@ fn hiding_the_radio_group_legend_keeps_its_accessible_name(cx: &mut TestAppConte
     let mut form = Form::open(cx, move || hidden().into_any_element());
     assert!(form.visual.debug_bounds(LEGEND).is_none());
     form.bounds(OPTIONS[0].0);
-    let (node, _) = hidden().a11y_nodes();
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
     assert_eq!(node.role(), Role::RadioGroup);
     assert_eq!(node.label(), Some(NAME));
 }
@@ -214,18 +218,26 @@ fn disabled_radio_group_is_skipped_and_ignores_option_clicks(cx: &mut TestAppCon
     assert_eq!(seen.get(), 0);
 }
 
-#[test]
-fn accessibility_exposes_radio_toggles_and_set_metadata() {
+#[gpui::test]
+fn accessibility_exposes_radio_toggles_and_set_metadata(cx: &mut TestAppContext) {
     for (horizontal, orientation) in [
         (false, Orientation::Vertical),
         (true, Orientation::Horizontal),
     ] {
-        let (node, options) = group(Some(3), horizontal, false).a11y_nodes();
+        let mut form = Form::open(cx, move || {
+            group(Some(3), horizontal, false).into_any_element()
+        });
+        let tree = a11y::draw_tree(&mut form.visual);
+        let (group_id, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
         assert_eq!(node.role(), Role::RadioGroup);
         assert_eq!(node.label(), Some(NAME));
         assert_eq!(node.orientation(), Some(orientation));
+        let options: Vec<_> = a11y::descendants(&tree, group_id)
+            .into_iter()
+            .filter(|(_, option)| option.role() == Role::RadioButton)
+            .collect();
         assert_eq!(options.len(), OPTIONS.len());
-        for (index, option) in options.iter().enumerate() {
+        for (index, (_, option)) in options.iter().enumerate() {
             assert_eq!(option.role(), Role::RadioButton);
             assert_eq!(option.label(), Some(OPTIONS[index].1));
             assert_eq!(
@@ -241,36 +253,40 @@ fn accessibility_exposes_radio_toggles_and_set_metadata() {
             assert_eq!(option.size_of_set(), Some(OPTIONS.len()));
             assert_eq!(option.is_disabled(), index == 0 || index == 2);
         }
-        let (disabled, options) = group(None, horizontal, true).a11y_nodes();
+        let mut form = Form::open(cx, move || group(None, horizontal, true).into_any_element());
+        let tree = a11y::draw_tree(&mut form.visual);
+        let (disabled_id, disabled) =
+            a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
         assert!(disabled.is_disabled());
-        assert!(
-            options
-                .iter()
-                .all(|option| option.is_disabled() && option.toggled() == Some(Toggled::False))
-        );
+        let options: Vec<_> = a11y::descendants(&tree, disabled_id)
+            .into_iter()
+            .filter(|(_, option)| option.role() == Role::RadioButton)
+            .collect();
+        assert_eq!(options.len(), OPTIONS.len());
+        assert!(options
+            .iter()
+            .all(|(_, option)| option.is_disabled() && option.toggled() == Some(Toggled::False)));
     }
 }
 
-fn published_group(selected: Option<usize>) -> ConsumerTree {
-    let (mut group, options) = group(selected, false, false).a11y_nodes();
-    let root = NodeId(1);
-    let options: Vec<_> = (2..).map(NodeId).zip(options).collect();
-    group.set_children(options.iter().map(|(id, _)| *id).collect::<Vec<_>>());
-    ConsumerTree::new(
-        TreeUpdate {
-            nodes: std::iter::once((root, group)).chain(options).collect(),
-            tree: Some(TreeInfo::new(root)),
-            tree_id: TreeId::ROOT,
-            focus: root,
-        },
-        true,
-    )
+fn published_group(
+    cx: &mut TestAppContext,
+    selected: Option<usize>,
+) -> (ConsumerTree, TreeId, NodeId) {
+    let mut form = Form::open(cx, move || group(selected, false, false).into_any_element());
+    let tree = a11y::draw_tree(&mut form.visual);
+    let tree_id = tree.tree_id;
+    let (group_id, _) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
+    (ConsumerTree::new(tree, true), tree_id, group_id)
 }
 
-#[test]
-fn consumer_resolves_set_size_from_the_radio_group() {
-    let tree = published_group(Some(3));
-    let group = tree.state().root();
+#[gpui::test]
+fn consumer_resolves_set_size_from_the_radio_group(cx: &mut TestAppContext) {
+    let (tree, tree_id, group_id) = published_group(cx, Some(3));
+    let state = tree.state();
+    let group = state
+        .node_by_tree_local_id(group_id, tree_id)
+        .expect("drawn radio group");
     let options: Vec<_> = group.items(|_| FilterResult::Include).collect();
     assert_eq!(options.len(), OPTIONS.len());
     for (index, option) in options.iter().enumerate() {
@@ -288,11 +304,14 @@ fn consumer_resolves_set_size_from_the_radio_group() {
     assert_eq!(group.size_of_set(), Some(OPTIONS.len()));
 }
 
-#[test]
-fn consumer_group_selection_contains_only_the_checked_radio() {
+#[gpui::test]
+fn consumer_group_selection_contains_only_the_checked_radio(cx: &mut TestAppContext) {
     for selected in [Some(3), None] {
-        let tree = published_group(selected);
-        let group = tree.state().root();
+        let (tree, tree_id, group_id) = published_group(cx, selected);
+        let state = tree.state();
+        let group = state
+            .node_by_tree_local_id(group_id, tree_id)
+            .expect("drawn radio group");
         let selected_children: Vec<_> = group
             .items(|_| FilterResult::Include)
             .filter(|option| option.is_selected() == Some(true))

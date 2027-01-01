@@ -12,15 +12,13 @@ use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window,
-    accesskit::{Action, ActionData, Invalid, Node, Role},
+    accesskit::{Action, ActionData, Role},
     div,
     prelude::FluentBuilder,
     rems,
 };
 use std::rc::Rc;
 use theme::ActiveTheme;
-
-const ACTIONS: [Action; 3] = [Action::Increment, Action::Decrement, Action::SetValue];
 
 /// A committed number change or confirmation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -422,54 +420,6 @@ impl NumberField {
             step: self.step,
             jump: self.jump(),
             action: Rc::new(action),
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn a11y_node(&self, cx: &App) -> Node {
-        let mut node = Node::new(Role::SpinButton);
-        if let Some(label) = &self.label {
-            node.set_label(label.to_string());
-        }
-        node.set_value(self.input.read(cx).text());
-        if let Some(description) = self.description() {
-            node.set_description(description.to_string());
-        }
-        self.numeric_accessibility(|_, _, _, _| {}).write(&mut node);
-        if self.error.is_some() {
-            node.set_invalid(Invalid::True);
-        }
-        if self.is_disabled() {
-            node.set_disabled();
-        } else {
-            node.add_action(Action::Focus);
-        }
-        if self.read_only {
-            node.set_read_only();
-        }
-        if self.editable() {
-            for action in ACTIONS {
-                node.add_action(action);
-            }
-        }
-        node
-    }
-
-    #[doc(hidden)]
-    pub fn a11y_button_nodes(&self, cx: &App) -> [Node; 2] {
-        [false, true].map(|increase| {
-            let mut node = Node::new(Role::Button);
-            self.write_button_a11y(increase, &mut node, cx);
-            node
-        })
-    }
-
-    fn write_button_a11y(&self, increase: bool, node: &mut Node, cx: &App) {
-        node.set_label(self.button_names[usize::from(increase)].to_string());
-        if self.step_disabled(increase, cx) {
-            node.set_disabled();
-        } else {
-            node.add_action(Action::Click);
         }
     }
 

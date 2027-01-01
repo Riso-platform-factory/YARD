@@ -2,6 +2,9 @@
 //! that are not already covered by existing tests.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/control_promises.rs"]
 mod control_support;
 #[path = "support/virtual_list.rs"]
@@ -17,7 +20,7 @@ use gpui::{
     AppContext as _, Bounds, Context, ElementId, FocusHandle, InteractiveElement, IntoElement,
     KeyBinding, KeyUpEvent, Keystroke, Modifiers, MouseButton, ParentElement, Pixels, Render,
     StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window,
-    accesskit::{Action as A11yAction, Node, NodeId, Role, TreeUpdate},
+    accesskit::{Action as A11yAction, Role},
     div, px, size,
 };
 use list_base::{init_scale_settings, open as open_list_host};
@@ -29,33 +32,6 @@ use yard_ui::{
 };
 
 gpui::actions!(control_promises_test, [NextStop, PreviousStop]);
-
-fn tree_node(tree: &TreeUpdate, id: NodeId) -> &Node {
-    &tree
-        .nodes
-        .iter()
-        .find(|(candidate, _)| *candidate == id)
-        .unwrap_or_else(|| panic!("missing AccessKit node {id:?}"))
-        .1
-}
-
-fn descendants(tree: &TreeUpdate, root: NodeId) -> Vec<(NodeId, &Node)> {
-    let mut out = Vec::new();
-    let mut stack: Vec<NodeId> = tree_node(tree, root)
-        .children()
-        .iter()
-        .rev()
-        .copied()
-        .collect();
-    while let Some(id) = stack.pop() {
-        let current = tree_node(tree, id);
-        out.push((id, current));
-        for &child in current.children().iter().rev() {
-            stack.push(child);
-        }
-    }
-    out
-}
 
 fn init_host(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -979,13 +955,9 @@ fn disabled_controls_register_in_list_row_accessibility_tree(cx: &mut TestAppCon
     });
     draw_list(&mut visual);
     focus_list(&mut visual, &list);
-    let tree = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-    let (list_id, _) = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::List)
-        .expect("list node");
-    let row_descendants = descendants(&tree, *list_id);
+    let tree = a11y::draw_tree(&mut visual);
+    let (list_id, _) = a11y::find_by_role(&tree, Role::List);
+    let row_descendants = a11y::descendants(&tree, list_id);
 
     for kind in missing {
         let node = row_descendants
@@ -1068,10 +1040,16 @@ fn parent_focus_icon_button_registers_in_neither_toolbar_nor_list_row(cx: &mut T
     press_key(&mut visual, "left");
     assert_eq!(visual.update(|w, cx| w.focused(cx)), Some(start));
 
-    // 2. Inside a VirtualList row, the close IconButton drawn with parent focus is not registered.
+    // 2. Inside a VirtualList row, the close IconButton drawn with parent focus is not a row
+    //    control for keyboard traversal (even though a screen reader sees it in the drawn tree).
     let mut app = cx.new_app();
-    let (_scale, list) = app.update(|cx| {
+    let (_scale, list, after) = app.update(|cx| {
         let scale = init_scale_settings(cx);
+        cx.bind_keys([
+            KeyBinding::new("tab", NextStop, Some("ControlPromisesHost")),
+            KeyBinding::new("shift-tab", PreviousStop, Some("ControlPromisesHost")),
+        ]);
+        let after = cx.focus_handle().tab_stop(true);
         let list = cx.new(|cx| {
             VirtualList::new(
                 "pf-row-list",
@@ -1096,38 +1074,57 @@ fn parent_focus_icon_button_registers_in_neither_toolbar_nor_list_row(cx: &mut T
                 cx,
             )
         });
-        (scale, list)
+        (scale, list, after)
     });
     let mut visual = open_list_host(&mut app, 700., 300., {
-        let list = list.clone();
+        let (list, after) = (list.clone(), after.clone());
         move |_, cx| {
             v_flex()
                 .size_full()
+                .key_context("ControlPromisesHost")
+                .on_action(|_: &NextStop, window, cx| window.focus_next(cx))
+                .on_action(|_: &PreviousStop, window, cx| window.focus_prev(cx))
                 .p(Space::S8.rems(cx))
                 .child(div().w(px(640.)).h(px(200.)).child(list.clone()))
+                .child(div().id("pf-after").track_focus(&after).h(px(16.)))
                 .into_any_element()
         }
     });
     draw_list(&mut visual);
     focus_list(&mut visual, &list);
-    let tree = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-    let (list_id, _) = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::List)
-        .expect("list node");
-    let row_descendants = descendants(&tree, *list_id);
+
+    let mut visited = Vec::new();
+    for _ in 0..6 {
+        press_key(&mut visual, "tab");
+        if visual.update(|window, _| after.is_focused(window)) {
+            break;
+        }
+        let tree = a11y::draw_tree(&mut visual);
+        let (_, focused) = a11y::focused_node(&tree);
+        visited.push((focused.role(), focused.label().map(str::to_owned)));
+    }
     assert!(
-        row_descendants
-            .iter()
-            .any(|(_, node)| node.role() == Role::Button && node.label() == Some("Action")),
-        "normal Button must register in the list row"
+        visual.update(|window, _| after.is_focused(window)),
+        "Tab must leave the list after traversing row controls; visited {visited:?}"
     );
     assert!(
-        !row_descendants
+        visited
             .iter()
-            .any(|(_, node)| node.label() == Some("Close General")),
-        "IconButton with parent focus must not register in the list row"
+            .any(|(role, label)| *role == Role::Button && label.as_deref() == Some("Action")),
+        "Tab must reach the ordinary Action button in the row; visited {visited:?}"
+    );
+    assert!(
+        !visited
+            .iter()
+            .any(|(_, label)| label.as_deref() == Some("Close General")),
+        "Tab must skip the close IconButton drawn with parent focus; visited {visited:?}"
+    );
+    assert_eq!(
+        visited
+            .last()
+            .map(|(role, label)| (*role, label.as_deref())),
+        Some((Role::Button, Some("Action"))),
+        "Action must be the last row control before leaving the list; visited {visited:?}"
     );
 }
 

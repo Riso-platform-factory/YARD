@@ -119,13 +119,6 @@ impl Checkbox {
     }
 
     #[doc(hidden)]
-    pub fn a11y_node(&self) -> Node {
-        let mut node = Node::new(Role::CheckBox);
-        self.write_a11y(&mut node);
-        node
-    }
-
-    #[doc(hidden)]
     pub fn a11y_click(&self, window: &mut Window, cx: &mut App) {
         FormInteraction::run_a11y_click(
             "checkbox",
@@ -156,9 +149,7 @@ impl RenderOnce for Checkbox {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tooltip = self.tooltip.take();
         let enabled = !self.disabled;
-        let shell = ControlShell::new(&self.id, self.focus.take(), enabled, window, cx, || {
-            (self.a11y_node(), None)
-        });
+        let shell = ControlShell::new(&self.id, self.focus.take(), enabled, window, cx);
         let state = self.state;
         let icon = match state {
             CheckState::Unchecked => None,

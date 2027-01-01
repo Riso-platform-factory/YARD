@@ -6,10 +6,13 @@
 //! (`AGENTS.md`, logging tests).
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/form_controls.rs"]
 mod support;
 
-use gpui::{IntoElement, TestAppContext};
+use gpui::{IntoElement, TestAppContext, accesskit::Role};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -222,12 +225,13 @@ fn an_option_without_a_label_warns_once(cx: &mut TestAppContext) {
             .on_change(|_, _, _| {})
     };
     let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let tree = tracing::subscriber::with_default(trace.clone(), || {
         let mut form = Form::open(cx, move || unnamed().into_any_element());
         form.draw();
         form.draw();
         form.key("tab");
         form.key("right");
+        a11y::draw_tree(&mut form.visual)
     });
 
     let captured = trace.0.lock().unwrap();
@@ -243,11 +247,16 @@ fn an_option_without_a_label_warns_once(cx: &mut TestAppContext) {
     );
     drop(captured);
 
-    let (_, options) = unnamed().a11y_nodes();
+    let (group_id, _) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, "View");
+    let options: Vec<_> = a11y::descendants(&tree, group_id)
+        .into_iter()
+        .filter(|(_, option)| option.role() == Role::RadioButton)
+        .collect();
+    assert_eq!(options.len(), 2);
     assert!(
-        options[1].label().is_none_or(str::is_empty),
+        options[1].1.label().is_none_or(str::is_empty),
         "the option is drawn without a name: {:?}",
-        options[1].label()
+        options[1].1.label()
     );
-    assert_eq!(options[0].label(), Some("List"));
+    assert_eq!(options[0].1.label(), Some("List"));
 }

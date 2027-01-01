@@ -7,6 +7,9 @@
 //! one `Changed` when the value changes. The buttons are disabled by the same
 //! number.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/number_field.rs"]
 mod fixture;
 #[allow(dead_code)]
@@ -14,7 +17,10 @@ mod fixture;
 mod form_text;
 
 use fixture::{Event, Number, focus, open, text, type_text};
-use gpui::{Focusable, Modifiers, TestAppContext, accesskit::Action};
+use gpui::{
+    Focusable, Modifiers, TestAppContext,
+    accesskit::{Action, Role},
+};
 use yard_ui::NumberField;
 
 /// The value, the text of the input, and every event since the field opened.
@@ -69,11 +75,19 @@ fn stepped_to(value: f64, shown: &str) -> Outcome {
     (value, shown.to_owned(), vec![Event::Changed(value)])
 }
 
-fn enabled(editor: &Number) -> Enabled {
-    editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx))
-        .map(|node| !node.is_disabled() && node.supports_action(Action::Click))
+fn enabled(editor: &mut Number) -> Enabled {
+    let (dec, inc) = editor.view.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_ui.decrement"),
+            yard_i18n::t(cx, "yard_ui.increment"),
+        )
+    });
+    let tree = a11y::draw_tree(&mut editor.view);
+    let root = a11y::root_id(&tree);
+    [dec, inc].map(|label| {
+        let (_, node) = a11y::find_in(&tree, root, Role::Button, &label);
+        !node.is_disabled() && node.supports_action(Action::Click)
+    })
 }
 
 fn input_focused(editor: &mut Number) -> bool {
@@ -151,14 +165,13 @@ fn an_accessibility_step_starts_from_the_number_being_typed(cx: &mut TestAppCont
         (Action::Decrement, 19., "19"),
     ] {
         let mut editor = typing(cx, 14., "20");
+        let tree = a11y::draw_tree(&mut editor.view);
         assert!(
-            editor
-                .entity
-                .read_with(&editor.view, |field, cx| field.a11y_node(cx))
+            a11y::find_by_role(&tree, Role::SpinButton)
+                .1
                 .supports_action(action)
         );
         editor.update(|field, window, cx| field.a11y_action(action, None, window, cx));
-        editor.draw();
         let got = outcome(&editor);
         if got != stepped_to(value, shown) {
             failures.push(format!(
@@ -166,9 +179,8 @@ fn an_accessibility_step_starts_from_the_number_being_typed(cx: &mut TestAppCont
                 stepped_to(value, shown)
             ));
         }
-        let node = editor
-            .entity
-            .read_with(&editor.view, |field, cx| field.a11y_node(cx));
+        let tree = a11y::draw_tree(&mut editor.view);
+        let (_, node) = a11y::find_by_role(&tree, Role::SpinButton);
         let exposed = (node.numeric_value(), node.value().map(str::to_owned));
         if exposed != (Some(value), Some(shown.to_owned())) {
             failures.push(format!(
@@ -188,15 +200,15 @@ fn typing_a_number_inside_the_range_enables_the_button_at_that_end(cx: &mut Test
     ] {
         let mut editor = font_size(cx, end);
         assert!(
-            !enabled(&editor)[button],
+            !enabled(&mut editor)[button],
             "{selector} is disabled at {end} before anything is typed"
         );
         type_in(&mut editor, typed);
-        if enabled(&editor) != [true, true] {
+        let got_enabled = enabled(&mut editor);
+        if got_enabled != [true, true] {
             failures.push(format!(
                 "{end} committed, {typed} typed: both buttons are enabled for a screen reader \
-                 ([decrement, increment]), got {:?}",
-                enabled(&editor)
+                 ([decrement, increment]), got {got_enabled:?}"
             ));
         }
         editor.keys(key);
@@ -228,13 +240,13 @@ fn typing_a_number_at_an_end_disables_that_button(cx: &mut TestAppContext) {
     let mut failures = Vec::new();
     for (typed, expected) in [("72", [true, false]), ("6", [false, true])] {
         let mut editor = font_size(cx, 14.);
-        assert_eq!(enabled(&editor), [true, true]);
+        assert_eq!(enabled(&mut editor), [true, true]);
         type_in(&mut editor, typed);
-        if enabled(&editor) != expected {
+        let got_enabled = enabled(&mut editor);
+        if got_enabled != expected {
             failures.push(format!(
                 "14 committed, {typed} typed: expected [decrement, increment] enabled as \
-                 {expected:?}, got {:?}",
-                enabled(&editor)
+                 {expected:?}, got {got_enabled:?}"
             ));
         }
     }
@@ -253,11 +265,11 @@ fn typed_text_outside_the_range_is_clamped_before_the_step(cx: &mut TestAppConte
         ("3", [false, true], "up", 7., "7", [true, true]),
     ] {
         let mut editor = typing(cx, 14., typed);
-        if enabled(&editor) != before {
+        let got_before = enabled(&mut editor);
+        if got_before != before {
             failures.push(format!(
                 "14 committed, {typed} typed: expected [decrement, increment] enabled as \
-                 {before:?}, got {:?}",
-                enabled(&editor)
+                 {before:?}, got {got_before:?}"
             ));
         }
         editor.keys(key);
@@ -268,11 +280,11 @@ fn typed_text_outside_the_range_is_clamped_before_the_step(cx: &mut TestAppConte
                 stepped_to(value, shown)
             ));
         }
-        if enabled(&editor) != after {
+        let got_after = enabled(&mut editor);
+        if got_after != after {
             failures.push(format!(
                 "after {typed} and `{key}`: expected [decrement, increment] enabled as \
-                 {after:?}, got {:?}",
-                enabled(&editor)
+                 {after:?}, got {got_after:?}"
             ));
         }
     }
@@ -286,7 +298,7 @@ fn a_click_on_a_button_disabled_by_the_typed_number_changes_nothing(cx: &mut Tes
     // that end is disabled. Clicking it neither steps nor commits.
     for (typed, selector, button) in [("100", INCREMENT, 1), ("3", DECREMENT, 0)] {
         let mut editor = typing(cx, 14., typed);
-        if enabled(&editor)[button] {
+        if enabled(&mut editor)[button] {
             failures.push(format!(
                 "14 committed, {typed} typed: {selector} is disabled for a screen reader"
             ));
@@ -347,11 +359,11 @@ fn typed_text_with_more_digits_than_the_precision_is_rounded_before_the_step(
     // `71.6` is 72, the maximum: `+` is disabled by the rounded number, and
     // `down` leaves it by one step.
     let mut editor = typing(cx, 14., "71.6");
-    if enabled(&editor) != [true, false] {
+    let got_enabled = enabled(&mut editor);
+    if got_enabled != [true, false] {
         failures.push(format!(
             "14 committed, 71.6 typed (72 when rounded, the maximum): expected only the \
-             decrement button enabled, got {:?}",
-            enabled(&editor)
+             decrement button enabled, got {got_enabled:?}"
         ));
     }
     editor.keys("down");
@@ -408,10 +420,10 @@ fn text_that_is_not_a_number_steps_from_the_committed_value(cx: &mut TestAppCont
     let mut failures = Vec::new();
     for typed in ["", "-", "abc"] {
         let mut editor = typing(cx, 14., typed);
-        if enabled(&editor) != [true, true] {
+        let got_enabled = enabled(&mut editor);
+        if got_enabled != [true, true] {
             failures.push(format!(
-                "14 committed, {typed:?} typed: both buttons stay enabled, got {:?}",
-                enabled(&editor)
+                "14 committed, {typed:?} typed: both buttons stay enabled, got {got_enabled:?}"
             ));
         }
         editor.keys("up");
@@ -426,10 +438,10 @@ fn text_that_is_not_a_number_steps_from_the_committed_value(cx: &mut TestAppCont
 
     // At an end, text that is not a number leaves the buttons as the value has them.
     let mut editor = typing(cx, 72., "abc");
-    if enabled(&editor) != [true, false] {
+    let got_enabled = enabled(&mut editor);
+    if got_enabled != [true, false] {
         failures.push(format!(
-            "72 committed, \"abc\" typed: expected only the decrement button enabled, got {:?}",
-            enabled(&editor)
+            "72 committed, \"abc\" typed: expected only the decrement button enabled, got {got_enabled:?}"
         ));
     }
     editor.keys("down");

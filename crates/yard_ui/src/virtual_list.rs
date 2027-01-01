@@ -697,8 +697,7 @@ impl Render for VirtualList {
                 window,
                 cx,
             );
-            let accessibility =
-                RowAccessibility::new(id.clone(), index, count, row.label, is_active, cx);
+            let accessibility = RowAccessibility::new(index, count, row.label, is_active, cx);
             let scope = controls::Scope {
                 index,
                 controls: controls.clone(),
@@ -733,7 +732,6 @@ impl Render for VirtualList {
                 .into_any_element();
             ListRow {
                 child: Some(child),
-                accessibility: Some(accessibility),
                 frame: row_frame.clone(),
                 scope,
             }
@@ -825,7 +823,8 @@ impl Render for VirtualList {
                 let drawn = drawn.borrow();
                 let root = builder.parent_node();
                 if !control_focused
-                    && let Some(index) = drawn.rows.iter().position(|row| row.is_active())
+                    && let Some(active) = active
+                    && let Some(index) = drawn.indices.iter().position(|&index| index == active)
                     && let Some(child) = root.children().get(index).copied()
                 {
                     root.set_active_descendant(child);
@@ -990,16 +989,16 @@ struct FrameRows {
 
 #[derive(Default)]
 struct DrawnRows {
-    rows: Vec<RowAccessibility>,
+    indices: Vec<usize>,
     visible: Range<usize>,
 }
 
 impl DrawnRows {
     fn built_range(&self) -> Range<usize> {
-        self.rows
+        self.indices
             .first()
-            .zip(self.rows.last())
-            .map_or(0..0, |(first, last)| first.index..last.index + 1)
+            .zip(self.indices.last())
+            .map_or(0..0, |(&first, &last)| first..last + 1)
     }
 }
 
@@ -1026,7 +1025,6 @@ impl FrameRows {
 /// prepainted row itself, so GPUI's List::paint never installs its wheel listener.
 struct ListRow {
     child: Option<AnyElement>,
-    accessibility: Option<RowAccessibility>,
     frame: Rc<RefCell<FrameRows>>,
     scope: controls::Scope,
 }
@@ -1062,7 +1060,7 @@ impl Element for ListRow {
         let id = controls::scoped(self.scope.clone(), || {
             self.child.as_mut().unwrap().request_layout(window, cx)
         });
-        let index = self.accessibility.as_ref().unwrap().index;
+        let index = self.scope.index;
         self.frame.borrow_mut().measurements.push((index, id));
         (id, ())
     }
@@ -1092,14 +1090,14 @@ impl Element for ListRow {
                 return;
             }
         }
-        let row = self.accessibility.take().unwrap();
+        let index = self.scope.index;
         if bounds.bottom() > frame.viewport.top() && bounds.top() < frame.viewport.bottom() {
             if frame.drawn.visible.is_empty() {
-                frame.drawn.visible.start = row.index;
+                frame.drawn.visible.start = index;
             }
-            frame.drawn.visible.end = row.index + 1;
+            frame.drawn.visible.end = index + 1;
         }
-        frame.drawn.rows.push(row);
+        frame.drawn.indices.push(index);
         frame.elements.push(child);
     }
 

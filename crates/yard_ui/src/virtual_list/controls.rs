@@ -1,5 +1,4 @@
 use super::*;
-use gpui::accesskit::{Node, NodeId};
 use gpui::{EntityId, WeakFocusHandle};
 use std::collections::HashSet;
 
@@ -11,8 +10,7 @@ pub(super) struct Member {
     order: usize,
     pub enabled: bool,
     pub entry: bool,
-    pub node: Node,
-    pub group: Option<(ElementId, Rc<Node>)>,
+    group: Option<ElementId>,
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
     pub drawn: Rc<Cell<bool>>,
 }
@@ -70,11 +68,9 @@ pub(crate) fn register(
     enabled: bool,
     entry: bool,
     window: &Window,
-    payload: impl FnOnce() -> (Node, Option<(ElementId, Rc<Node>)>),
+    group: Option<&ElementId>,
 ) -> Option<WrapControl> {
-    // Ordinary controls do not build or allocate a row accessibility payload.
     let scope = ROW.with_borrow(Clone::clone)?;
-    let (node, group) = payload();
     let mut controls = scope.controls.borrow_mut();
     let owner = window.current_view();
     if scope.owners.borrow_mut().insert(owner) {
@@ -96,8 +92,7 @@ pub(crate) fn register(
         owner,
         enabled,
         entry,
-        node,
-        group,
+        group: group.cloned(),
         bounds: bounds.clone(),
         drawn: drawn.clone(),
         order,
@@ -137,14 +132,6 @@ pub(crate) fn register(
             })
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }))
-}
-
-pub(super) fn node_id(id: &ElementId) -> NodeId {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::hash::DefaultHasher::new();
-    "virtual-list-control".hash(&mut hash);
-    id.hash(&mut hash);
-    NodeId(hash.finish().max(1))
 }
 
 impl VirtualList {
@@ -284,24 +271,18 @@ impl VirtualList {
             .iter()
             .filter(|m| m.enabled && m.focus.upgrade().is_some())
         {
-            if let Some((id, _)) = &member.group {
-                if eligible.iter().any(|candidate| {
-                    candidate
-                        .group
-                        .as_ref()
-                        .is_some_and(|(other, _)| other == id)
-                }) {
+            if let Some(id) = &member.group {
+                if eligible
+                    .iter()
+                    .any(|candidate| candidate.group.as_ref() == Some(id))
+                {
                     continue;
                 }
                 // Reserve the group at its first option in reading order, even
                 // when its selected/focused option is farther down the row.
                 let candidates = || {
                     members.iter().filter(|candidate| {
-                        candidate.enabled
-                            && candidate
-                                .group
-                                .as_ref()
-                                .is_some_and(|(other, _)| other == id)
+                        candidate.enabled && candidate.group.as_ref() == Some(id)
                     })
                 };
                 let entry = candidates()

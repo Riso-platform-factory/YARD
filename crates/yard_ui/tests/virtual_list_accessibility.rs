@@ -1,34 +1,24 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/virtual_list.rs"]
 mod base;
 #[path = "support/virtual_list_interaction.rs"]
 mod interaction;
 
+use a11y::{find_by_role, node};
 use accesskit_consumer::{FilterResult, Tree as ConsumerTree};
 use base::{bounds, mixed_height, open_list, wheel};
 use gpui::{
-    AppContext, ElementId, InteractiveElement, ParentElement, Role, Styled, TestAppContext,
-    accesskit::{Node, NodeId, TreeUpdate},
-    div, px,
+    AppContext, ElementId, InteractiveElement, ParentElement, Role, Styled, TestAppContext, div, px,
 };
 use interaction::{draw, focus_list, press_key};
 use yard_ui::{Label, Reveal, VirtualList, VirtualListRow};
 
-fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
-    &tree
-        .nodes
-        .iter()
-        .find(|(candidate, _)| *candidate == id)
-        .unwrap_or_else(|| panic!("missing AccessKit node {id:?}"))
-        .1
-}
-
-fn list_node(tree: &TreeUpdate) -> (NodeId, &Node) {
-    let (id, node) = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::List)
-        .expect("List root node");
-    (*id, node)
+fn list_node(
+    tree: &gpui::accesskit::TreeUpdate,
+) -> (gpui::accesskit::NodeId, &gpui::accesskit::Node) {
+    find_by_role(tree, Role::List)
 }
 
 #[gpui::test]
@@ -60,21 +50,10 @@ fn accesskit_tree_exposes_list_items_labels_positions_and_active_descendant(
         })
     });
     let mut visual = open_list(cx, list.clone(), 320., 360.);
-    visual.simulate_accessibility_activation();
-    draw(&mut visual);
     focus_list(&mut visual, &list);
 
-    visual.update(|window, _| {
-        let tree = window.last_a11y_tree_update().unwrap();
-        let (_, root) = list_node(tree);
-        assert_eq!(root.children().len(), 10);
-        for (index, &id) in root.children().iter().enumerate() {
-            assert_eq!(node(tree, id).position_in_set(), Some(index));
-        }
-    });
-
-    let update = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-    let (_, root) = list_node(&update);
+    let update = a11y::draw_tree(&mut visual);
+    let (list_id, root) = list_node(&update);
     assert_eq!(root.role(), Role::List);
     assert_eq!(root.label(), Some("Messages"));
     assert_eq!(root.size_of_set(), Some(10));
@@ -114,8 +93,12 @@ fn accesskit_tree_exposes_list_items_labels_positions_and_active_descendant(
     assert_eq!(update.focus, first_id);
 
     // Validate through accesskit_consumer: set size resolves from container, focus resolves to active item.
+    let tree_id = update.tree_id;
     let consumer = ConsumerTree::new(update.clone(), true);
-    let consumer_root = consumer.state().root();
+    let consumer_root = consumer
+        .state()
+        .node_by_tree_local_id(list_id, tree_id)
+        .expect("drawn list");
     assert_eq!(consumer_root.role(), Role::List);
     assert_eq!(consumer_root.size_of_set(), Some(10));
     let items: Vec<_> = consumer_root.items(|_| FilterResult::Include).collect();
@@ -134,7 +117,7 @@ fn accesskit_tree_exposes_list_items_labels_positions_and_active_descendant(
 
     // Moving active row updates active_descendant and moves the description to the new active row.
     press_key(&mut visual, "down");
-    let moved = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let moved = a11y::draw_tree(&mut visual);
     let (_, moved_root) = list_node(&moved);
     let second_id = moved_root.children()[1];
     assert_eq!(moved_root.active_descendant(), Some(second_id));
@@ -212,7 +195,7 @@ fn active_row_description_is_localized_in_en_and_vi(cx: &mut TestAppContext) {
         visual.update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some(locale)));
         draw(&mut visual);
         visual.read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), locale));
-        let update = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+        let update = a11y::draw_tree(&mut visual);
         let (_, root) = list_node(&update);
         let active_id = root
             .active_descendant()
@@ -263,7 +246,7 @@ fn far_scroll_keeps_only_built_rows_with_exact_positions_and_total(cx: &mut Test
     });
     draw(&mut visual);
 
-    let mid = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let mid = a11y::draw_tree(&mut visual);
     let (_, mid_root) = list_node(&mid);
     assert_eq!(mid_root.label(), Some("Events"));
     assert_eq!(mid_root.size_of_set(), Some(total));
@@ -300,7 +283,7 @@ fn far_scroll_keeps_only_built_rows_with_exact_positions_and_total(cx: &mut Test
 
     // Jump to the very last row (99,999).
     press_key(&mut visual, "end");
-    let end = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let end = a11y::draw_tree(&mut visual);
     let (_, end_root) = list_node(&end);
     assert_eq!(end_root.size_of_set(), Some(total));
     assert!(
@@ -323,8 +306,8 @@ fn far_scroll_keeps_only_built_rows_with_exact_positions_and_total(cx: &mut Test
     for _ in 0..8 {
         wheel(&mut visual, area.center(), 0., 240.);
     }
-    let offscreen = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-    let (_, offscreen_root) = list_node(&offscreen);
+    let offscreen = a11y::draw_tree(&mut visual);
+    let (offscreen_id, offscreen_root) = list_node(&offscreen);
     let has_last_built = offscreen_root
         .children()
         .iter()
@@ -338,23 +321,33 @@ fn far_scroll_keeps_only_built_rows_with_exact_positions_and_total(cx: &mut Test
         None,
         "active_descendant must never point at an unbuilt row"
     );
+    let offscreen_tree_id = offscreen.tree_id;
     let consumer = ConsumerTree::new(offscreen, true);
+    let consumer_list = consumer
+        .state()
+        .node_by_tree_local_id(offscreen_id, offscreen_tree_id)
+        .expect("drawn list");
     assert_eq!(
         consumer.state().focus().expect("focused node").id(),
-        consumer.state().root().id()
+        consumer_list.id()
     );
 
     // Empty list produces a valid AccessKit tree with size_of_set = 0 and no children.
     visual.update(|_, cx| list.update(cx, |list, cx| list.reset(0, cx)));
     draw(&mut visual);
-    let empty = visual.update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-    let (_, empty_root) = list_node(&empty);
+    let empty = a11y::draw_tree(&mut visual);
+    let (empty_id, empty_root) = list_node(&empty);
     assert_eq!(empty_root.size_of_set(), Some(0));
     assert!(empty_root.children().is_empty());
     assert_eq!(empty_root.active_descendant(), None);
+    let empty_tree_id = empty.tree_id;
     let consumer = ConsumerTree::new(empty, true);
+    let consumer_empty = consumer
+        .state()
+        .node_by_tree_local_id(empty_id, empty_tree_id)
+        .expect("drawn empty list");
     assert_eq!(
         consumer.state().focus().expect("focused node").id(),
-        consumer.state().root().id()
+        consumer_empty.id()
     );
 }

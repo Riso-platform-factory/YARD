@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/virtual_list.rs"]
 mod base;
 #[path = "support/virtual_list_interaction.rs"]
@@ -2131,9 +2134,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
 
     // 1. Initial tree while list has focus: rows are ListItems with their controls as children,
     //    and active_descendant points to row 0 with its position description.
-    let initial = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let initial = a11y::draw_tree(&mut host.visual);
     let (_, root) = list_node(&initial);
     assert_eq!(root.role(), Role::List);
     assert_eq!(root.label(), Some("Review feed"));
@@ -2175,9 +2176,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
 
     // 2. Tab into Approve on row 0: focus moves to the Approve button node, not active_descendant.
     press_key(&mut host.visual, "tab");
-    let on_approve = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_approve = a11y::draw_tree(&mut host.visual);
     let (_, approve_root) = list_node(&on_approve);
     let row0_id = approve_root.children()[0];
     let (approve_id, _) = find_control(&on_approve, row0_id, Role::Button, "Approve");
@@ -2201,9 +2200,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
 
     // 3. Tab skips disabled Reject and focuses Open evidence IconButton.
     press_key(&mut host.visual, "tab");
-    let on_evidence = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_evidence = a11y::draw_tree(&mut host.visual);
     let (_, evidence_root) = list_node(&on_evidence);
     let row0_id = evidence_root.children()[0];
     let (evidence_id, _) = find_control(&on_evidence, row0_id, Role::Button, "Open evidence");
@@ -2213,9 +2210,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
 
     // 4. Escape returns focus to the list on row 0: active_descendant and position description come back.
     press_key(&mut host.visual, "escape");
-    let back_to_list = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let back_to_list = a11y::draw_tree(&mut host.visual);
     let (_, back_root) = list_node(&back_to_list);
     let row0_id = back_root.children()[0];
     assert_eq!(back_root.active_descendant(), Some(row0_id));
@@ -2233,9 +2228,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
     // 5. Move down to row 1 and verify Checkbox and Switch focus nodes.
     press_key(&mut host.visual, "down");
     press_key(&mut host.visual, "tab");
-    let on_checkbox = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_checkbox = a11y::draw_tree(&mut host.visual);
     let (_, chk_root) = list_node(&on_checkbox);
     let row1_id = chk_root.children()[1];
     let (sub_id, _) = find_control(&on_checkbox, row1_id, Role::CheckBox, "Subscribe");
@@ -2244,9 +2237,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
     let _ = ConsumerTree::new(on_checkbox, true);
 
     press_key(&mut host.visual, "tab");
-    let on_switch = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_switch = a11y::draw_tree(&mut host.visual);
     let (_, sw_root) = list_node(&on_switch);
     let row1_id = sw_root.children()[1];
     let (pin_id, _) = find_control(&on_switch, row1_id, Role::Switch, "Pin");
@@ -2256,9 +2247,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
 
     // 6. Down from Switch returns focus to list on row 2 with its active_descendant and description.
     press_key(&mut host.visual, "down");
-    let on_row2 = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_row2 = a11y::draw_tree(&mut host.visual);
     let (_, row2_root) = list_node(&on_row2);
     let row2_id = row2_root.children()[2];
     assert_eq!(row2_root.active_descendant(), Some(row2_id));
@@ -2268,9 +2257,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
     // 7. Tab into RadioGroup on row 2 focuses the RadioButton inside the RadioGroup,
     //    and Down moves focus to Medium RadioButton; Escape restores active_descendant on row 2.
     press_key(&mut host.visual, "tab");
-    let on_low = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_low = a11y::draw_tree(&mut host.visual);
     let (_, low_root) = list_node(&on_low);
     let row2_id = low_root.children()[2];
     let (group_id, _) = find_control(&on_low, row2_id, Role::RadioGroup, "Priority");
@@ -2289,9 +2276,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
     ));
 
     press_key(&mut host.visual, "down");
-    let on_medium = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let on_medium = a11y::draw_tree(&mut host.visual);
     let (_, med_root) = list_node(&on_medium);
     let row2_id = med_root.children()[2];
     let (group_id, _) = find_control(&on_medium, row2_id, Role::RadioGroup, "Priority");
@@ -2301,9 +2286,7 @@ fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descen
     let _ = ConsumerTree::new(on_medium, true);
 
     press_key(&mut host.visual, "escape");
-    let back_row2 = host
-        .visual
-        .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
+    let back_row2 = a11y::draw_tree(&mut host.visual);
     let (_, back2_root) = list_node(&back_row2);
     let row2_id = back2_root.children()[2];
     assert_eq!(back2_root.active_descendant(), Some(row2_id));

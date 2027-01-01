@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod window_bars_support;
 
 use gpui::{
@@ -409,7 +412,10 @@ fn number_field_steppers_show_localized_tooltips_including_when_disabled_at_boun
             visual.simulate_mouse_move(away, None, Modifiers::default());
             app.draw(&mut cx);
 
-            let [dec_node, inc_node] = visual.read(|cx| field.read(cx).a11y_button_nodes(cx));
+            let tree = a11y::draw_tree(&mut visual);
+            let root = a11y::root_id(&tree);
+            let (_, dec_node) = a11y::find_in(&tree, root, gpui::Role::Button, expected_dec);
+            let (_, inc_node) = a11y::find_in(&tree, root, gpui::Role::Button, expected_inc);
             assert_eq!(
                 dec_node.label(),
                 Some(expected_dec),

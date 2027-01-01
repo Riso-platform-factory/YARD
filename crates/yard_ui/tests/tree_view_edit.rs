@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/tree_view_part_b.rs"]
 mod support;
 #[path = "support/text_area_text_system.rs"]
@@ -50,8 +53,8 @@ fn assert_visible(visual: &VisualTestContext, tree: &TreeEntity, expected: &[Opt
     assert_eq!(visible(visual, tree), expected);
 }
 
-fn snapshot(visual: &mut VisualTestContext, tree: &TreeEntity) -> TreeUpdate {
-    visual.update(|window, cx| tree.read(cx).debug_a11y_snapshot(window, cx))
+fn snapshot(visual: &mut VisualTestContext, _: &TreeEntity) -> TreeUpdate {
+    a11y::draw_tree(visual)
 }
 
 fn a11y_item<'a>(update: &'a TreeUpdate, label: &str) -> (NodeId, &'a Node) {
@@ -1339,11 +1342,7 @@ fn move_loading_node_under_closed_branch_and_remove_active_retry_row(cx: &mut Te
         press_key(&mut visual, "down");
         assert_eq!(active(&visual, &tree), None);
         let before = snapshot(&mut visual, &tree);
-        let active_desc = before
-            .nodes
-            .iter()
-            .find(|(id, _)| *id == before.tree.as_ref().unwrap().root)
-            .unwrap()
+        let active_desc = a11y::find_by_role(&before, Role::Tree)
             .1
             .active_descendant()
             .expect("retry row is active descendant");

@@ -3,12 +3,9 @@ use crate::virtual_list::controls::WrapControl;
 use crate::{Space, button::control_focus};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Stateful, StatefulInteractiveElement, Styled, Window,
-    accesskit::{Action, Node},
-    div,
+    Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Action, div,
     prelude::FluentBuilder,
 };
-use std::rc::Rc;
 
 /// Focus ring drawn around a control row, outset by `Space::S2`.
 pub(crate) fn control_row_focus_ring(cx: &App) -> Div {
@@ -35,12 +32,11 @@ impl ControlShell {
         enabled: bool,
         window: &mut Window,
         cx: &mut App,
-        row_payload: impl FnOnce() -> (Node, Option<(ElementId, Rc<Node>)>),
     ) -> Self {
         let focus = focus.unwrap_or_else(|| control_focus(id, window, cx));
         let (focus, toolbar) = toolbar_control(focus, enabled, window, cx);
         let row_control =
-            crate::virtual_list::controls::register(id, &focus, enabled, true, window, row_payload);
+            crate::virtual_list::controls::register(id, &focus, enabled, true, window, None);
         Self {
             focus,
             enabled,
@@ -56,7 +52,7 @@ impl ControlShell {
         enabled: bool,
         entry: bool,
         window: &Window,
-        row_payload: impl FnOnce() -> (Node, Option<(ElementId, Rc<Node>)>),
+        group: &ElementId,
     ) -> Self {
         let row_control = crate::virtual_list::controls::register(
             id,
@@ -64,7 +60,7 @@ impl ControlShell {
             enabled,
             entry || focus.is_focused(window),
             window,
-            row_payload,
+            Some(group),
         );
         Self {
             focus,

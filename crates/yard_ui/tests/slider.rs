@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/form_controls.rs"]
 mod support;
 
@@ -54,7 +57,8 @@ fn open(
 fn default_slider_keys_drive_changes_and_end_callbacks(cx: &mut TestAppContext) {
     let build = |value| Slider::new("volume", "Volume", value);
     let (mut form, events) = open(cx, build, 50.);
-    let node = build(50.).a11y_node();
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Slider, "Volume");
     assert_eq!(node.role(), Role::Slider);
     assert_eq!(node.label(), Some("Volume"));
     assert_eq!(node.orientation(), Some(Orientation::Horizontal));
@@ -105,7 +109,10 @@ fn snapping_uses_minimum_as_origin_and_reaches_non_grid_maximum(cx: &mut TestApp
             .large_step(8.)
     };
     for (given, expected) in [(-99., 3.), (6., 7.), (10., 11.), (13., 13.), (99., 13.)] {
-        assert_eq!(build(given).a11y_node().numeric_value(), Some(expected));
+        let (mut form, _) = open(cx, build, given);
+        let tree = a11y::draw_tree(&mut form.visual);
+        let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Slider, "Size");
+        assert_eq!(node.numeric_value(), Some(expected));
     }
     let (mut form, events) = open(cx, build, 3.);
     form.key("tab");
@@ -153,23 +160,32 @@ fn track_press_jumps_drag_continues_outside_and_release_ends_once(cx: &mut TestA
 fn accessible_slider_actions_share_change_and_end_callbacks(cx: &mut TestAppContext) {
     let current = Rc::new(RefCell::new(10.));
     let events = Rc::new(RefCell::new(Vec::new()));
-    let mut form = Form::open(cx, || div().into_any_element());
+    let make_slider = {
+        let (current, events) = (current.clone(), events.clone());
+        move || {
+            let value = *current.borrow();
+            let state = current.clone();
+            let changes = events.clone();
+            let ends = events.clone();
+            Slider::new("a11y-slider", "Value", value)
+                .on_change(move |value, _, _| {
+                    *state.borrow_mut() = value;
+                    changes.borrow_mut().push(Event::Change(value));
+                })
+                .on_change_end(move |value, _, _| ends.borrow_mut().push(Event::End(value)))
+        }
+    };
+    let render = make_slider.clone();
+    let mut form = Form::open(cx, move || render().into_any_element());
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Slider, "Value");
     for (action, data, expected) in [
         (Action::Increment, None, 11.),
         (Action::Decrement, None, 10.),
         (Action::SetValue, Some(ActionData::NumericValue(999.)), 100.),
     ] {
-        let value = *current.borrow();
-        let state = current.clone();
-        let changes = events.clone();
-        let ends = events.clone();
-        let slider = Slider::new("a11y-slider", "Value", value)
-            .on_change(move |value, _, _| {
-                *state.borrow_mut() = value;
-                changes.borrow_mut().push(Event::Change(value));
-            })
-            .on_change_end(move |value, _, _| ends.borrow_mut().push(Event::End(value)));
-        assert!(slider.a11y_node().supports_action(action));
+        assert!(node.supports_action(action));
+        let slider = make_slider();
         form.visual
             .update(|window, cx| slider.a11y_action(action, data, window, cx));
         assert_eq!(
@@ -184,7 +200,9 @@ fn accessible_slider_actions_share_change_and_end_callbacks(cx: &mut TestAppCont
 fn disabled_slider_skips_tab_and_refuses_pointer_and_accessibility(cx: &mut TestAppContext) {
     let build = |value| Slider::new("disabled-slider", "Unavailable", value).disabled(true);
     let (mut form, events) = open(cx, build, 5.);
-    assert!(build(5.).a11y_node().is_disabled());
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Slider, "Unavailable");
+    assert!(node.is_disabled());
     form.key("tab");
     assert_eq!(form.focused(), Some(form.after.clone()));
     form.click("slider-track");

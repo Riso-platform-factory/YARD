@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/form_controls.rs"]
 mod support;
 
@@ -39,7 +42,8 @@ fn checkbox_reports_each_transition_without_changing_its_controlled_state(cx: &m
         };
         let render = checkbox.clone();
         let mut form = Form::open(cx, move || render().into_any_element());
-        let node = checkbox().a11y_node();
+        let tree = a11y::draw_tree(&mut form.visual);
+        let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::CheckBox, LABEL);
         assert_eq!(node.role(), Role::CheckBox);
         assert_eq!(node.label(), Some(LABEL));
         assert_eq!(node.description(), Some(DESCRIPTION));
@@ -86,9 +90,10 @@ fn disabled_checkbox_has_no_tab_stop_or_activation(cx: &mut TestAppContext) {
     assert_ne!(enabled_focus, form.before);
     assert_ne!(enabled_focus, form.after);
     disabled.set(true);
-    form.draw();
+    let tree = a11y::draw_tree(&mut form.visual);
     assert_eq!(form.focused(), Some(enabled_focus));
-    assert!(checkbox().a11y_node().is_disabled());
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::CheckBox, LABEL);
+    assert!(node.is_disabled());
     form.key("space");
     form.key("enter");
     form.click("checkbox-label");

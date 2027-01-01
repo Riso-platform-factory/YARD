@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/form_text.rs"]
 mod support;
 
@@ -9,7 +12,7 @@ use gpui::{
 };
 use support::Editor;
 use theme::ActiveTheme;
-use yard_ui::TextField;
+use yard_ui::{TextField, TextInput};
 
 fn node(editor: &Editor<TextField>) -> Node {
     editor
@@ -171,4 +174,11 @@ fn only_the_text_field_box_paints_a_keyboard_focus_border(cx: &mut TestAppContex
         .view
         .update(|window, cx| assert!(inner.focus_handle(cx).is_focused(window)));
     support::assert_one_field_focus_border(&mut editor.view);
+}
+
+#[gpui::test]
+fn text_input_without_label_or_placeholder_has_no_accessible_name(cx: &mut TestAppContext) {
+    let mut editor = Editor::open(cx, TextInput::new);
+    let tree = a11y::draw_tree(&mut editor.view);
+    assert_eq!(a11y::find_by_role(&tree, Role::TextInput).1.label(), None);
 }

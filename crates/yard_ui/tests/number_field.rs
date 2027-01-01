@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/number_field.rs"]
 mod fixture;
 #[allow(dead_code)]
@@ -14,6 +17,14 @@ use gpui::{
     point, px,
 };
 use yard_ui::NumberField;
+
+fn stepper_disabled(editor: &mut Number, key: &str) -> bool {
+    let label = editor.view.read(|cx| yard_i18n::t(cx, key));
+    let tree = a11y::draw_tree(&mut editor.view);
+    a11y::find_in(&tree, a11y::root_id(&tree), Role::Button, &label)
+        .1
+        .is_disabled()
+}
 
 fn click(editor: &mut Number, selector: &'static str) {
     let at = editor.view.debug_bounds(selector).unwrap().center();
@@ -78,18 +89,14 @@ fn step_keys_and_buttons_round_and_clamp_and_only_input_is_a_tab_stop(cx: &mut T
     editor.update(|field, _, cx| field.set_value(-99., cx));
     editor.draw();
     assert_eq!(editor.read(NumberField::value), 0.);
-    assert!(editor.entity.read_with(&editor.view, |field, cx| {
-        field.a11y_button_nodes(cx)[0].is_disabled()
-    }));
+    assert!(stepper_disabled(&mut editor, "yard_ui.decrement"));
     let events = editor.events();
     click(&mut editor, "number-field-decrement");
     assert_eq!(editor.events(), events);
     editor.update(|field, _, cx| field.set_value(99., cx));
     editor.draw();
     assert_eq!(editor.read(NumberField::value), 2.);
-    assert!(editor.entity.read_with(&editor.view, |field, cx| {
-        field.a11y_button_nodes(cx)[1].is_disabled()
-    }));
+    assert!(stepper_disabled(&mut editor, "yard_ui.increment"));
     let events = editor.events();
     click(&mut editor, "number-field-increment");
     assert_eq!(editor.events(), events);
@@ -197,9 +204,8 @@ fn spinbutton_metadata_and_actions_follow_value_error_and_modes(cx: &mut TestApp
             .value(12.)
     });
     editor.update(|field, _, cx| field.set_error(Some("Check size".into()), cx));
-    let node = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
+    let tree = a11y::draw_tree(&mut editor.view);
+    let (_, node) = a11y::find_by_role(&tree, Role::SpinButton);
     assert_eq!(node.role(), Role::SpinButton);
     assert_eq!(node.label(), Some("Size"));
     assert_eq!(node.description(), Some("Check size. In points"));
@@ -225,10 +231,8 @@ fn spinbutton_metadata_and_actions_follow_value_error_and_modes(cx: &mut TestApp
         assert_eq!(editor.events().last(), Some(&Event::Changed(expected)));
     }
     editor.update(|field, _, cx| field.set_read_only(true, cx));
-    editor.draw();
-    let read_only = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
+    let tree = a11y::draw_tree(&mut editor.view);
+    let (_, read_only) = a11y::find_by_role(&tree, Role::SpinButton);
     assert!(read_only.is_read_only());
     assert!(!read_only.supports_action(Action::SetValue));
     let events = editor.events();
@@ -250,13 +254,8 @@ fn spinbutton_metadata_and_actions_follow_value_error_and_modes(cx: &mut TestApp
         field.set_read_only(false, cx);
         field.set_disabled(true, cx);
     });
-    editor.draw();
-    assert!(
-        editor
-            .entity
-            .read_with(&editor.view, |field, cx| field.a11y_node(cx))
-            .is_disabled()
-    );
+    let tree = a11y::draw_tree(&mut editor.view);
+    assert!(a11y::find_by_role(&tree, Role::SpinButton).1.is_disabled());
     editor
         .view
         .update(|window, cx| editor.before.focus(window, cx));
@@ -290,13 +289,23 @@ fn stepper_button_names_follow_locale_catalogs(cx: &mut TestAppContext) {
         editor
             .view
             .update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some(locale)));
-        editor.draw();
+        let tree = a11y::draw_tree(&mut editor.view);
         editor
             .view
             .read(|cx| assert_eq!(yard_i18n::locale(cx).as_str(), locale));
-        let [decrement, increment] = editor
-            .entity
-            .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
+        let root = a11y::root_id(&tree);
+        let (_, decrement) = a11y::find_in(
+            &tree,
+            root,
+            Role::Button,
+            messages["decrement"].as_str().unwrap(),
+        );
+        let (_, increment) = a11y::find_in(
+            &tree,
+            root,
+            Role::Button,
+            messages["increment"].as_str().unwrap(),
+        );
         assert_eq!(decrement.label(), messages["decrement"].as_str());
         assert_eq!(increment.label(), messages["increment"].as_str());
     }
@@ -322,9 +331,7 @@ fn integer_field_uses_the_displayable_maximum_for_every_input_path(cx: &mut Test
     editor.update(|field, window, cx| field.a11y_action(Action::Increment, None, window, cx));
     assert_eq!(editor.read(NumberField::value), 1.);
     assert!(editor.events().is_empty());
-    assert!(editor.entity.read_with(&editor.view, |field, cx| {
-        field.a11y_button_nodes(cx)[1].is_disabled()
-    }));
+    assert!(stepper_disabled(&mut editor, "yard_ui.increment"));
 
     // Start each write below the end so the resulting value depends on the clamp.
     editor.update(|field, _, cx| field.set_value(0., cx));
@@ -345,9 +352,8 @@ fn integer_field_uses_the_displayable_maximum_for_every_input_path(cx: &mut Test
     editor.keys("enter");
     assert_eq!(editor.read(NumberField::value), 1.);
     assert_eq!(text(&editor), "1");
-    let node = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
+    let tree = a11y::draw_tree(&mut editor.view);
+    let (_, node) = a11y::find_by_role(&tree, Role::SpinButton);
     assert_eq!(node.min_numeric_value(), Some(0.));
     assert_eq!(node.max_numeric_value(), Some(1.));
 }
@@ -370,18 +376,18 @@ fn fractional_field_rounds_both_endpoints_inward(cx: &mut TestAppContext) {
         }
         assert_eq!(editor.read(NumberField::value), expected, "{key}");
         assert_eq!(text(&editor), rendered);
-        let buttons = editor
-            .entity
-            .read_with(&editor.view, |field, cx| field.a11y_button_nodes(cx));
-        assert!(buttons[disabled_button].is_disabled());
-        assert!(!buttons[1 - disabled_button].is_disabled());
+        let buttons = [
+            stepper_disabled(&mut editor, "yard_ui.decrement"),
+            stepper_disabled(&mut editor, "yard_ui.increment"),
+        ];
+        assert!(buttons[disabled_button]);
+        assert!(!buttons[1 - disabled_button]);
         let events = editor.events();
         editor.keys(key);
         assert_eq!(editor.events(), events, "stepping beyond {rendered}");
     }
-    let node = editor
-        .entity
-        .read_with(&editor.view, |field, cx| field.a11y_node(cx));
+    let tree = a11y::draw_tree(&mut editor.view);
+    let (_, node) = a11y::find_by_role(&tree, Role::SpinButton);
     assert_eq!(node.min_numeric_value(), Some(0.1));
     assert_eq!(node.max_numeric_value(), Some(0.9));
 }

@@ -249,71 +249,25 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             _ => {}
         }
     }
-}
 
-#[cfg(any(debug_assertions, feature = "test-support"))]
-impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
-    fn built_a11y_indices(&self) -> std::ops::Range<usize> {
-        let built = self.built_range();
-        built.start..built.end.min(self.visible_count())
-    }
-
-    #[doc(hidden)]
-    pub fn debug_a11y_snapshot(&self, _: &Window, cx: &App) -> gpui::accesskit::TreeUpdate {
-        use gpui::accesskit::{NodeId, TreeId, TreeInfo, TreeUpdate};
-
-        let root_id = NodeId(0);
-        let mut root = Node::new(Role::Tree);
-        root.set_label(self.a11y_label(cx).as_str());
-        if self.selection_mode() == TreeSelectionMode::Multiple {
-            root.set_multiselectable();
-        }
-        let active_index = self.active_index();
-        let mut nodes = Vec::new();
-        for index in self.built_a11y_indices() {
-            let row = &self.visible[index];
-            let id = NodeId(self.row_element_id(row));
-            let active = active_index == Some(index);
-            let mut node = Node::new(Role::TreeItem);
-            self.a11y_row(row, self.row_node(row), active, cx)
-                .write(&mut node);
-            if active {
-                root.set_active_descendant(id);
-            }
-            root.push_child(id);
-            nodes.push((id, node));
-        }
-        nodes.push((root_id, root));
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(root_id)),
-            tree_id: TreeId::ROOT,
-            focus: root_id,
-        }
-    }
-
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn debug_dispatch_a11y_action(
         &mut self,
-        request: gpui::accesskit::ActionRequest,
+        id: &Id,
+        action: Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui::accesskit::TreeId;
-
-        if request.target_tree != TreeId::ROOT {
-            return;
-        }
-        for index in self.built_a11y_indices() {
-            let row = &self.visible[index];
-            if self.row_element_id(row) == request.target_node.0 {
-                if self.a11y_row(row, self.row_node(row), false, cx).action == Some(request.action)
-                {
-                    let id = row.id.clone();
-                    self.dispatch_a11y_row_action(&id, request.action, window, cx);
-                }
-                return;
-            }
+        let offered = self
+            .built_range()
+            .filter_map(|index| self.visible.get(index))
+            .any(|row| {
+                &row.id == id
+                    && self.a11y_row(row, self.row_node(row), false, cx).action == Some(action)
+            });
+        if offered {
+            self.dispatch_a11y_row_action(id, action, window, cx);
         }
     }
 }

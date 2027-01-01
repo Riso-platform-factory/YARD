@@ -202,13 +202,6 @@ impl Slider {
     }
 
     #[doc(hidden)]
-    pub fn a11y_node(&self) -> Node {
-        let mut node = Node::new(Role::Slider);
-        self.write_a11y(&mut node);
-        node
-    }
-
-    #[doc(hidden)]
     pub fn a11y_action(
         &self,
         action: Action,

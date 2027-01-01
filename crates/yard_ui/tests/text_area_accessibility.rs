@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/text_area.rs"]
 mod support;
 
@@ -324,6 +327,19 @@ fn rendered_metadata_exposes_name_value_role_and_editability(cx: &mut TestAppCon
     unlabeled.update(|area, _, cx| area.set_label("New label", cx));
     assert_eq!(rendered_metadata(&mut unlabeled).label(), Some("New label"));
     assert_eq!(unlabeled.changed.get(), 1);
+}
+
+#[gpui::test]
+fn text_area_without_label_or_placeholder_has_no_accessible_name(cx: &mut TestAppContext) {
+    let mut f = Fixture::with_label(cx, 240., None, false, None);
+    f.update(|area, _, cx| area.set_placeholder("", cx));
+    let tree = a11y::draw_tree(&mut f.cx);
+    assert_eq!(
+        a11y::find_by_role(&tree, Role::MultilineTextInput)
+            .1
+            .label(),
+        None
+    );
 }
 
 fn native_dump(file: &str) -> Value {

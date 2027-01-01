@@ -1,10 +1,13 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/tree_view_part_b.rs"]
 mod support;
 
 use accesskit_consumer::Tree as ConsumerTree;
 use gpui::{
     AppContext, Role, TestAppContext, VisualTestContext,
-    accesskit::{Action, ActionRequest, Node, NodeId, TreeUpdate},
+    accesskit::{Action, Node, NodeId, TreeUpdate},
 };
 use std::time::Duration;
 use support::{
@@ -13,21 +16,12 @@ use support::{
 };
 use yard_ui::TreeSelectionMode::{self, Multiple, Single};
 
-fn snapshot(visual: &mut VisualTestContext, tree: &TreeEntity) -> TreeUpdate {
-    visual.update(|window, cx| tree.read(cx).debug_a11y_snapshot(window, cx))
+fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
+    a11y::draw_tree(visual)
 }
 
 fn root(update: &TreeUpdate) -> &Node {
-    node(update, update.tree.as_ref().expect("AccessKit tree").root)
-}
-
-fn node(update: &TreeUpdate, id: NodeId) -> &Node {
-    &update
-        .nodes
-        .iter()
-        .find(|(candidate, _)| *candidate == id)
-        .expect("referenced node")
-        .1
+    a11y::find_by_role(update, Role::Tree).1
 }
 
 fn item<'a>(update: &'a TreeUpdate, label: &str) -> (NodeId, &'a Node) {
@@ -75,7 +69,7 @@ fn accesskit_tree_reports_sibling_metadata_and_selection_modes(cx: &mut TestAppC
         press_key(&mut visual, "space");
         draw(&mut visual);
 
-        let update = snapshot(&mut visual, &tree);
+        let update = snapshot(&mut visual);
         let root = root(&update);
         assert_eq!(root.role(), Role::Tree);
         assert_eq!(root.label(), Some("Workspace files"));
@@ -132,23 +126,18 @@ fn accesskit_expand_and_collapse_actions_change_the_branch(cx: &mut TestAppConte
     let mut visual = show(cx, &tree, 120.);
     focus(&mut visual, &tree);
     for (action, was_expanded) in [(Action::Expand, false), (Action::Collapse, true)] {
-        let before = snapshot(&mut visual, &tree);
-        let (target_node, row) = item(&before, "Node 0");
+        let before = snapshot(&mut visual);
+        let (_, row) = item(&before, "Node 0");
         assert_eq!(row.is_expanded(), Some(was_expanded));
         assert!(row.supports_action(action));
-        let request = ActionRequest {
-            action,
-            target_tree: before.tree_id,
-            target_node,
-            data: None,
-        };
+        // GPUI’s test window cannot dispatch accessibility actions.
         visual.update(|window, cx| {
             tree.update(cx, |tree, cx| {
-                tree.debug_dispatch_a11y_action(request, window, cx);
+                tree.debug_dispatch_a11y_action(&0, action, window, cx);
             });
         });
         draw(&mut visual);
-        let after = snapshot(&mut visual, &tree);
+        let after = snapshot(&mut visual);
         assert_eq!(item(&after, "Node 0").1.is_expanded(), Some(!was_expanded));
         assert_eq!(
             after.nodes.iter().any(|(_, n)| n.label() == Some("Node 1")),
@@ -209,7 +198,7 @@ fn active_description_and_lazy_placeholders_are_accessible(cx: &mut TestAppConte
         ] {
             visual.update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some(locale)));
             draw(&mut visual);
-            let update = snapshot(&mut visual, &tree);
+            let update = snapshot(&mut visual);
             let (id, row) = item(&update, "Node 2");
             assert_eq!(root(&update).active_descendant(), Some(id));
             let desc = row
@@ -235,7 +224,7 @@ fn active_description_and_lazy_placeholders_are_accessible(cx: &mut TestAppConte
             );
         }
         if state == "loading" {
-            let update = snapshot(&mut visual, &tree);
+            let update = snapshot(&mut visual);
             let (id, loading) = item(&update, "Đang tải…");
             assert_eq!(loading.level(), Some(2));
             assert_eq!(loading.is_selected(), None);
@@ -246,7 +235,7 @@ fn active_description_and_lazy_placeholders_are_accessible(cx: &mut TestAppConte
             visual.update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some("en")));
             advance(cx, &mut visual, delay);
             press_key(&mut visual, "down");
-            let failed = snapshot(&mut visual, &tree);
+            let failed = snapshot(&mut visual);
             let (id, retry) = failed
                 .nodes
                 .iter()
@@ -306,7 +295,7 @@ fn assert_refresh_sibling_set(cx: &mut TestAppContext, wait_for_failure: bool) {
     } else {
         "Loading…"
     };
-    let update = snapshot(&mut visual, &tree);
+    let update = snapshot(&mut visual);
     let status = update
         .nodes
         .iter()
@@ -355,7 +344,7 @@ fn far_scroll_exposes_exactly_built_rows_with_logical_sibling_positions(cx: &mut
         let built = visual.read(|cx| tree.read(cx).built_range());
         assert!(built.contains(&target));
         assert!((1..30).contains(&built.len()), "{built:?}");
-        let update = snapshot(&mut visual, &tree);
+        let update = snapshot(&mut visual);
         assert_eq!(
             update
                 .nodes

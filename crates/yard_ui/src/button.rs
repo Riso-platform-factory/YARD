@@ -193,7 +193,6 @@ pub(crate) fn with_focus_ring(
 #[derive(IntoElement)]
 pub struct Button {
     inner: ui::ButtonLike,
-    row_control_label: Option<SharedString>,
     field: FieldAccessibility,
     label: SharedString,
     start_icon: Option<IconId>,
@@ -219,7 +218,6 @@ impl Button {
         Self {
             inner: ui::ButtonLike::new(id.clone()).aria_label(label.clone()),
             field: FieldAccessibility::default(),
-            row_control_label: Some(label.clone()),
             label,
             start_icon: None,
             end_icon: None,
@@ -257,8 +255,6 @@ impl Button {
     }
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
-        let label = label.into();
-        self.row_control_label = Some(label.clone());
         self.inner = self.inner.aria_label(label);
         self
     }
@@ -428,14 +424,6 @@ impl Button {
             clickable && !self.disabled,
             window,
             cx,
-            || {
-                let mut node =
-                    row_button_node(self.row_control_label.as_ref(), self.disabled, &self.field);
-                if let Some(keys) = &shortcut {
-                    node.set_keyboard_shortcut(keys.clone());
-                }
-                (node, None)
-            },
         );
         let icon_color = if self.disabled {
             TextColor::Disabled
@@ -724,7 +712,6 @@ fn labelled_content(
 #[derive(IntoElement)]
 pub struct IconButton {
     inner: ui::ButtonLike,
-    row_control_label: Option<SharedString>,
     field: FieldAccessibility,
     icon: IconId,
     icon_size: IconSize,
@@ -748,7 +735,6 @@ impl IconButton {
         Self {
             inner: ui::ButtonLike::new(id.clone()),
             field: FieldAccessibility::default(),
-            row_control_label: None,
             icon: icon.into(),
             icon_size: IconSize::default(),
             icon_color: TextColor::default(),
@@ -803,8 +789,6 @@ impl IconButton {
     }
 
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
-        let label = label.into();
-        self.row_control_label = Some(label.clone());
         self.inner = self.inner.aria_label(label);
         self
     }
@@ -891,7 +875,6 @@ impl RenderOnce for IconButton {
         };
         let size = self.icon_size.rems().to_pixels(window.rem_size());
         let bytes = self.icon.bytes(cx);
-        let row_label = self.row_control_label.clone();
         let clickable = self.click_handler.is_some();
         let button = if clickable {
             attach_button_click(
@@ -934,12 +917,6 @@ impl RenderOnce for IconButton {
             clickable && !self.disabled,
             window,
             cx,
-            || {
-                (
-                    row_button_node(row_label.as_ref(), self.disabled, &self.field),
-                    None,
-                )
-            },
         );
         let button = ButtonControl {
             field: self.field,
@@ -1064,19 +1041,3 @@ fn attach_button_click(
 
 #[cfg(test)]
 mod tests;
-
-fn row_button_node(
-    label: Option<&SharedString>,
-    disabled: bool,
-    field: &FieldAccessibility,
-) -> Node {
-    let mut node = Node::new(Role::Button);
-    field.write(&mut node);
-    if let Some(label) = label {
-        node.set_label(label.to_string());
-    }
-    if disabled {
-        node.set_disabled();
-    }
-    node
-}

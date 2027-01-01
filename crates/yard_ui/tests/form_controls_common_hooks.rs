@@ -9,6 +9,10 @@
 //! - A form that finds its first invalid control focuses it through the handle
 //!   it gave.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AnyElement, AnyView, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement,
     IntoElement, Modifiers, ParentElement, Pixels, Point, Render, SharedString, Styled,
@@ -308,33 +312,45 @@ fn icon_button_with_focus_handle_focuses_the_control(cx: &mut TestAppContext) {
 // ---------------------------------------------------------------------------
 
 #[gpui::test]
-fn checkbox_field_accessibility_sets_description_and_invalid(_cx: &mut TestAppContext) {
-    let node = Checkbox::new("cb-a11y", "Accept", CheckState::Unchecked)
-        .on_change(|_, _, _| {})
-        .field_accessibility(Some(SharedString::from(ERROR_TEXT)), true)
-        .a11y_node();
-    assert_node_field_accessibility(&node, Role::CheckBox, "Accept");
+fn checkbox_field_accessibility_sets_description_and_invalid(cx: &mut TestAppContext) {
+    let mut visual = open_host(cx, |_, _| {
+        Checkbox::new("cb-a11y", "Accept", CheckState::Unchecked)
+            .on_change(|_, _, _| {})
+            .field_accessibility(Some(SharedString::from(ERROR_TEXT)), true)
+            .into_any_element()
+    });
+    let tree = a11y::draw_tree(&mut visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::CheckBox, "Accept");
+    assert_node_field_accessibility(node, Role::CheckBox, "Accept");
 }
 
 #[gpui::test]
-fn radio_group_field_accessibility_sets_description_and_invalid(_cx: &mut TestAppContext) {
-    let (group, _) = RadioGroup::new("rg-a11y", "Mode")
-        .option("rg-a11y-auto", "Auto")
-        .option("rg-a11y-manual", "Manual")
-        .selected(Some(0))
-        .on_change(|_, _, _| {})
-        .field_accessibility(Some(SharedString::from(ERROR_TEXT)), true)
-        .a11y_nodes();
-    assert_node_field_accessibility(&group, Role::RadioGroup, "Mode");
+fn radio_group_field_accessibility_sets_description_and_invalid(cx: &mut TestAppContext) {
+    let mut visual = open_host(cx, |_, _| {
+        RadioGroup::new("rg-a11y", "Mode")
+            .option("rg-a11y-auto", "Auto")
+            .option("rg-a11y-manual", "Manual")
+            .selected(Some(0))
+            .on_change(|_, _, _| {})
+            .field_accessibility(Some(SharedString::from(ERROR_TEXT)), true)
+            .into_any_element()
+    });
+    let tree = a11y::draw_tree(&mut visual);
+    let (_, group) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, "Mode");
+    assert_node_field_accessibility(group, Role::RadioGroup, "Mode");
 }
 
 #[gpui::test]
-fn slider_field_accessibility_sets_description_and_invalid(_cx: &mut TestAppContext) {
-    let node = Slider::new("sl-a11y", "Volume", 50.)
-        .on_change(|_, _, _| {})
-        .field_accessibility(Some(SharedString::from(ERROR_TEXT)), true)
-        .a11y_node();
-    assert_node_field_accessibility(&node, Role::Slider, "Volume");
+fn slider_field_accessibility_sets_description_and_invalid(cx: &mut TestAppContext) {
+    let mut visual = open_host(cx, |_, _| {
+        Slider::new("sl-a11y", "Volume", 50.)
+            .on_change(|_, _, _| {})
+            .field_accessibility(Some(SharedString::from(ERROR_TEXT)), true)
+            .into_any_element()
+    });
+    let tree = a11y::draw_tree(&mut visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Slider, "Volume");
+    assert_node_field_accessibility(node, Role::Slider, "Volume");
 }
 
 #[gpui::test]
@@ -584,21 +600,11 @@ fn a_form_focuses_its_first_invalid_control(cx: &mut TestAppContext) {
     assert!(!third_focused, "third invalid control must not be focused");
     assert_eq!(active, Some(second));
 
-    let first_node = Checkbox::new("form-first", "Terms", CheckState::Checked)
-        .on_change(|_, _, _| {})
-        .field_accessibility(None, false)
-        .a11y_node();
-    let (second_node, _) = RadioGroup::new("form-second", "Mode")
-        .option("form-second-auto", "Auto")
-        .option("form-second-manual", "Manual")
-        .selected(Some(0))
-        .on_change(|_, _, _| {})
-        .field_accessibility(fields[1].1.clone(), true)
-        .a11y_nodes();
-    let third_node = Slider::new("form-third", "Volume", 100.)
-        .on_change(|_, _, _| {})
-        .field_accessibility(fields[2].1.clone(), true)
-        .a11y_node();
+    let tree = a11y::draw_tree(&mut visual);
+    let root = a11y::root_id(&tree);
+    let (_, first_node) = a11y::find_in(&tree, root, Role::CheckBox, "Terms");
+    let (_, second_node) = a11y::find_in(&tree, root, Role::RadioGroup, "Mode");
+    let (_, third_node) = a11y::find_in(&tree, root, Role::Slider, "Volume");
     assert_eq!(first_node.invalid(), None);
     assert_eq!(second_node.invalid(), Some(Invalid::True));
     assert_eq!(second_node.description(), Some("Pick a mode"));

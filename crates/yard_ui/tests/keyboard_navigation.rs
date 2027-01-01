@@ -12,6 +12,9 @@ use yard_ui::{
 gpui::actions!(keyboard_nav_ui_test, [FocusNext, FocusPrevious]);
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/form_controls.rs"]
 mod form_support;
 
@@ -39,7 +42,8 @@ fn switch_label_is_opt_in_clickable_and_keeps_accessibility_description(cx: &mut
     };
     let render = switch.clone();
     let mut form = form_support::Form::open(cx, move || render().into_any_element());
-    let node = switch().a11y_node();
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Switch, "Preview");
     assert_eq!(node.role(), Role::Switch);
     assert_eq!(node.label(), Some("Preview"));
     assert_eq!(node.description(), Some("Show a live preview"));
@@ -51,8 +55,9 @@ fn switch_label_is_opt_in_clickable_and_keeps_accessibility_description(cx: &mut
     form.click("switch-label");
     assert_eq!(&*changes.borrow(), &[true]);
     disabled.set(true);
-    form.draw();
-    assert!(switch().a11y_node().is_disabled());
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Switch, "Preview");
+    assert!(node.is_disabled());
     form.click("switch-label");
     assert_eq!(&*changes.borrow(), &[true]);
 }

@@ -3,17 +3,18 @@
 //! `### ToggleButtonGroup`).
 //!
 //! The tests find each option by its id as a debug selector, as `RadioGroup`'s
-//! tests do, and read the node tree through the `#[doc(hidden)]` hook
-//! `a11y_nodes()`, which returns the group's node and its options' nodes, as
-//! `RadioGroup::a11y_nodes` does.
+//! tests do, and read the drawn accessibility tree through `support/a11y.rs`.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/form_controls.rs"]
 mod support;
 
 use accesskit_consumer::{FilterResult, Tree as ConsumerTree};
 use gpui::{
     FocusHandle, InteractiveElement, IntoElement, ParentElement, TestAppContext,
-    accesskit::{Action, NodeId, Orientation, Role, Toggled, TreeId, TreeInfo, TreeUpdate},
+    accesskit::{Action, Orientation, Role, Toggled},
     div,
 };
 use std::{
@@ -211,10 +212,15 @@ fn a_disabled_option_is_skipped_and_cannot_be_clicked(cx: &mut TestAppContext) {
         );
     }
 
-    let (_, options) = group(1, false).on_change(|_, _, _| {}).a11y_nodes();
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (group_id, _) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
+    let options: Vec<_> = a11y::descendants(&tree, group_id)
+        .into_iter()
+        .filter(|(_, option)| option.role() == Role::RadioButton)
+        .collect();
     for index in DISABLED {
-        assert!(options[index].is_disabled());
-        assert!(!options[index].supports_action(Action::Click));
+        assert!(options[index].1.is_disabled());
+        assert!(!options[index].1.supports_action(Action::Click));
     }
 }
 
@@ -242,10 +248,16 @@ fn a_disabled_group_is_not_a_tab_stop_and_is_marked_disabled(cx: &mut TestAppCon
         seen.borrow()
     );
 
-    let (node, options) = group(1, true).on_change(|_, _, _| {}).a11y_nodes();
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (group_id, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
     assert_eq!(node.role(), Role::RadioGroup);
     assert!(node.is_disabled(), "the group node is marked Disabled");
-    for option in &options {
+    let options: Vec<_> = a11y::descendants(&tree, group_id)
+        .into_iter()
+        .filter(|(_, option)| option.role() == Role::RadioButton)
+        .collect();
+    assert_eq!(options.len(), OPTIONS.len());
+    for (_, option) in &options {
         assert!(option.is_disabled());
         assert!(!option.supports_action(Action::Click));
     }
@@ -284,16 +296,24 @@ fn clicking_the_selected_option_reports_nothing(cx: &mut TestAppContext) {
     assert_eq!(&*seen.borrow(), &[4]);
 }
 
-#[test]
-fn the_node_tree_is_a_radio_group_with_positions() {
-    let (node, options) = group(3, false).on_change(|_, _, _| {}).a11y_nodes();
+#[gpui::test]
+fn the_node_tree_is_a_radio_group_with_positions(cx: &mut TestAppContext) {
+    let mut form = Form::open(cx, || {
+        group(3, false).on_change(|_, _, _| {}).into_any_element()
+    });
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (group_id, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
     assert_eq!(node.role(), Role::RadioGroup);
     assert_eq!(node.label(), Some(NAME), "the group is named by its label");
     assert_eq!(node.orientation(), Some(Orientation::Horizontal));
     assert_eq!(node.size_of_set(), Some(OPTIONS.len()));
     assert!(!node.is_disabled());
+    let options: Vec<_> = a11y::descendants(&tree, group_id)
+        .into_iter()
+        .filter(|(_, option)| option.role() == Role::RadioButton)
+        .collect();
     assert_eq!(options.len(), OPTIONS.len());
-    for (index, option) in options.iter().enumerate() {
+    for (index, (_, option)) in options.iter().enumerate() {
         let selected = index == 3;
         assert_eq!(option.role(), Role::RadioButton);
         assert_eq!(option.label(), Some(OPTIONS[index].1));
@@ -314,21 +334,12 @@ fn the_node_tree_is_a_radio_group_with_positions() {
     }
 
     // A screen reader resolves the set from the group, as for `RadioGroup`.
-    let (mut root_node, options) = group(3, false).on_change(|_, _, _| {}).a11y_nodes();
-    let root = NodeId(1);
-    let options: Vec<_> = (2..).map(NodeId).zip(options).collect();
-    root_node.set_children(options.iter().map(|(id, _)| *id).collect::<Vec<_>>());
-    let tree = ConsumerTree::new(
-        TreeUpdate {
-            nodes: std::iter::once((root, root_node)).chain(options).collect(),
-            tree: Some(TreeInfo::new(root)),
-            tree_id: TreeId::ROOT,
-            focus: root,
-        },
-        true,
-    );
+    let tree_id = tree.tree_id;
+    let tree = ConsumerTree::new(tree, true);
     let state = tree.state();
-    let published = state.root();
+    let published = state
+        .node_by_tree_local_id(group_id, tree_id)
+        .expect("drawn radio group");
     let items: Vec<_> = published.items(|_| FilterResult::Include).collect();
     assert_eq!(items.len(), OPTIONS.len());
     for (index, option) in items.iter().enumerate() {
@@ -354,17 +365,6 @@ fn an_icon_option_is_named_by_its_label(cx: &mut TestAppContext) {
             .icon_option("icon-tree", IconName::ListTree, "Tree")
             .selected(0)
     };
-    let (node, options) = icons().on_change(|_, _, _| {}).a11y_nodes();
-    assert_eq!(node.size_of_set(), Some(2));
-    assert_eq!(options[1].role(), Role::RadioButton);
-    assert_eq!(
-        options[1].label(),
-        Some("Tree"),
-        "an icon option is named by its third argument"
-    );
-    assert_eq!(options[1].position_in_set(), Some(1));
-    assert_eq!(options[1].toggled(), Some(Toggled::False));
-
     let seen = Seen::default();
     let heard = seen.clone();
     let mut form = Form::open(cx, move || {
@@ -373,6 +373,22 @@ fn an_icon_option_is_named_by_its_label(cx: &mut TestAppContext) {
             .on_change(move |index, _, _| heard.borrow_mut().push(index))
             .into_any_element()
     });
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (group_id, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
+    assert_eq!(node.size_of_set(), Some(2));
+    let options: Vec<_> = a11y::descendants(&tree, group_id)
+        .into_iter()
+        .filter(|(_, option)| option.role() == Role::RadioButton)
+        .collect();
+    assert_eq!(options[1].1.role(), Role::RadioButton);
+    assert_eq!(
+        options[1].1.label(),
+        Some("Tree"),
+        "an icon option is named by its third argument"
+    );
+    assert_eq!(options[1].1.position_in_set(), Some(1));
+    assert_eq!(options[1].1.toggled(), Some(Toggled::False));
+
     let list = form.bounds("icon-list");
     let tree = form.bounds("icon-tree");
     assert_eq!(list.size.height, tree.size.height, "options of one size");
@@ -472,11 +488,14 @@ fn with_arrows_off_the_group_takes_no_keys_but_clicks_still_report(cx: &mut Test
         "clicking the selected one reports nothing"
     );
 
-    let (_, options) = group(1, false)
-        .arrows(false)
-        .on_change(|_, _, _| {})
-        .a11y_nodes();
-    for (index, option) in options.iter().enumerate() {
+    let tree = a11y::draw_tree(&mut form.visual);
+    let (group_id, _) = a11y::find_in(&tree, a11y::root_id(&tree), Role::RadioGroup, NAME);
+    let options: Vec<_> = a11y::descendants(&tree, group_id)
+        .into_iter()
+        .filter(|(_, option)| option.role() == Role::RadioButton)
+        .collect();
+    assert_eq!(options.len(), OPTIONS.len());
+    for (index, (_, option)) in options.iter().enumerate() {
         assert_eq!(
             option.supports_action(Action::Click),
             !DISABLED.contains(&index),

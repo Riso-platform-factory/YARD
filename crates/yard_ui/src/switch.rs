@@ -108,13 +108,6 @@ impl Switch {
         }
     }
 
-    #[doc(hidden)]
-    pub fn a11y_node(&self) -> Node {
-        let mut node = Node::new(Role::Switch);
-        self.write_a11y(&mut node);
-        node
-    }
-
     fn change(&self, window: &mut Window, cx: &mut App) {
         if let Some(callback) = &self.on_toggle {
             let _span =
@@ -131,9 +124,7 @@ impl RenderOnce for Switch {
         let tooltip = self.tooltip.take();
         tracing::trace!(id = %self.id, "rendering switch");
         let enabled = self.on_toggle.is_some() && !self.disabled;
-        let shell = ControlShell::new(&self.id, self.focus.clone(), enabled, window, cx, || {
-            (self.a11y_node(), None)
-        });
+        let shell = ControlShell::new(&self.id, self.focus.clone(), enabled, window, cx);
         let look = toggle_colors(
             ToggleState {
                 role: ToggleRole::Switch,

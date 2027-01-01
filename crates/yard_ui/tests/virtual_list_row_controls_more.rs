@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/virtual_list.rs"]
 mod base;
 #[path = "support/virtual_list_interaction.rs"]
@@ -978,18 +981,16 @@ fn plain_list_without_controls_keeps_a11y_snapshot_and_tab_behavior(cx: &mut Tes
         assert!(is_list_focused(&mut host.visual, &list));
         assert_eq!(host.visual.read(|cx| list.read(cx).active_index()), Some(0));
 
-        // Accessibility snapshot has only the List root and its 5 ListItem rows (no extra nodes).
-        let snap0 = host
-            .visual
-            .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-        let (_, root0) = list_node(&snap0);
+        // Drawn accessibility tree has only the List root and its 5 ListItem rows (no extra nodes).
+        let snap0 = a11y::draw_tree(&mut host.visual);
+        let (list_id0, root0) = list_node(&snap0);
         assert_eq!(root0.role(), Role::List);
         assert_eq!(root0.label(), Some("Plain messages"));
         assert_eq!(root0.size_of_set(), Some(5));
         assert_eq!(root0.children().len(), 5);
         assert_eq!(
-            snap0.nodes.len(),
-            1 + root0.children().len(),
+            a11y::descendants(&snap0, list_id0).len(),
+            root0.children().len(),
             "{density}: a list with no controls must not add extra accessibility nodes"
         );
         for (index, &row_id) in root0.children().iter().enumerate() {
@@ -1035,11 +1036,9 @@ fn plain_list_without_controls_keeps_a11y_snapshot_and_tab_behavior(cx: &mut Tes
         press_key(&mut host.visual, "down");
         assert_eq!(host.visual.read(|cx| list.read(cx).active_index()), Some(2));
 
-        let snap2 = host
-            .visual
-            .update(|window, cx| list.read(cx).debug_a11y_snapshot(window, cx));
-        let (_, root2) = list_node(&snap2);
-        assert_eq!(snap2.nodes.len(), 6);
+        let snap2 = a11y::draw_tree(&mut host.visual);
+        let (list_id2, root2) = list_node(&snap2);
+        assert_eq!(a11y::descendants(&snap2, list_id2).len(), 5);
         for &row_id in root2.children() {
             assert!(node(&snap2, row_id).children().is_empty());
         }

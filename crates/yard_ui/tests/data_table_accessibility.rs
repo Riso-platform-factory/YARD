@@ -1,6 +1,10 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 #[path = "support/data_table.rs"]
 mod support;
 
+use a11y::node;
 use gpui::{
     Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, Modifiers, ParentElement, Role,
     Styled, TestAppContext, VisualTestContext,
@@ -14,30 +18,25 @@ gpui::actions!(data_table_a11y_test, [NextFocus, PreviousFocus]);
 
 type Table = DataTable<Row, u64>;
 
-fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
-    &tree
-        .nodes
-        .iter()
-        .find(|(candidate, _)| *candidate == id)
-        .unwrap()
+fn grid_at(tree: &TreeUpdate, index: usize) -> &Node {
+    a11y::descendants(tree, a11y::root_id(tree))
+        .into_iter()
+        .filter(|(_, node)| node.role() == Role::Grid)
+        .nth(index)
+        .unwrap_or_else(|| panic!("missing grid {index}"))
         .1
 }
 
 fn grid(tree: &TreeUpdate) -> &Node {
-    &tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::Grid)
-        .expect("grid node")
-        .1
+    grid_at(tree, 0)
 }
 
-fn snapshot(visual: &mut VisualTestContext, table: &Entity<Table>) -> TreeUpdate {
-    visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx))
+fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
+    a11y::draw_tree(visual)
 }
 
-fn cell_id(tree: &TreeUpdate, row_index: usize, column_index: usize) -> NodeId {
-    let row_id = grid(tree).children()[row_index];
+fn cell_id(tree: &TreeUpdate, table_index: usize, row_index: usize, column_index: usize) -> NodeId {
+    let row_id = grid_at(tree, table_index).children()[row_index];
     node(tree, row_id).children()[column_index]
 }
 
@@ -85,9 +84,7 @@ fn accesskit_nodes_follow_rendered_rows_and_keep_identity_across_sort(cx: &mut T
     draw(&mut visual);
     click(&mut visual, "table/cell/0/name", Modifiers::default());
 
-    // GPUI's test platform does not activate its native accessibility adapter.
-    // This snapshot uses the same node properties and IDs as the rendered grid.
-    let before = visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx));
+    let before = snapshot(&mut visual);
     let initial = grid(&before);
     assert_eq!(initial.label(), Some("Records"));
     assert_eq!(initial.row_count(), Some(4));
@@ -147,7 +144,7 @@ fn accesskit_nodes_follow_rendered_rows_and_keep_identity_across_sort(cx: &mut T
         })
     });
     draw(&mut visual);
-    let after = visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx));
+    let after = snapshot(&mut visual);
     let sorted = grid(&after);
     assert_eq!(
         sorted.children(),
@@ -172,7 +169,7 @@ fn accesskit_nodes_follow_rendered_rows_and_keep_identity_across_sort(cx: &mut T
     }
 
     press_key(&mut visual, "right");
-    let moved = visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx));
+    let moved = snapshot(&mut visual);
     let active = node(&after, first_row).children()[1];
     assert_eq!(grid(&moved).active_descendant(), Some(active));
     let description = node(&moved, active)
@@ -216,7 +213,7 @@ fn each_header_describes_its_own_sort_state(cx: &mut TestAppContext) {
         if step != 0 {
             click(&mut visual, "table/header/count", Modifiers::default());
         }
-        let tree = visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx));
+        let tree = snapshot(&mut visual);
         let header = node(&tree, grid(&tree).children()[0]);
         for (index, state) in [Some("not sorted"), Some(expected), None]
             .into_iter()
@@ -248,7 +245,7 @@ fn virtual_grid_reports_logical_counts_with_only_built_rows(cx: &mut TestAppCont
         move |_, _| table.clone().into_any_element()
     });
     draw(&mut visual);
-    let tree = visual.update(|window, cx| table.read(cx).debug_a11y_snapshot(window, cx));
+    let tree = snapshot(&mut visual);
     let grid = grid(&tree);
     assert_eq!(grid.row_count(), Some(1001));
     assert_eq!(grid.column_count(), Some(3));
@@ -272,14 +269,9 @@ fn unfocused_tables_in_one_window_name_no_active_descendant(cx: &mut TestAppCont
 
     assert!(!is_focused(&mut visual, &first));
     assert!(!is_focused(&mut visual, &second));
-    assert_eq!(
-        grid(&snapshot(&mut visual, &first)).active_descendant(),
-        None
-    );
-    assert_eq!(
-        grid(&snapshot(&mut visual, &second)).active_descendant(),
-        None
-    );
+    let tree = snapshot(&mut visual);
+    assert_eq!(grid_at(&tree, 0).active_descendant(), None);
+    assert_eq!(grid_at(&tree, 1).active_descendant(), None);
 
     // An ancestor holding focus (as in a tour card) must not make either unfocused table
     // claim an active descendant, whether its active cell is in the body or the header.
@@ -296,14 +288,9 @@ fn unfocused_tables_in_one_window_name_no_active_descendant(cx: &mut TestAppCont
     });
     assert!(!is_focused(&mut visual, &first));
     assert!(!is_focused(&mut visual, &second));
-    assert_eq!(
-        grid(&snapshot(&mut visual, &first)).active_descendant(),
-        None
-    );
-    assert_eq!(
-        grid(&snapshot(&mut visual, &second)).active_descendant(),
-        None
-    );
+    let tree = snapshot(&mut visual);
+    assert_eq!(grid_at(&tree, 0).active_descendant(), None);
+    assert_eq!(grid_at(&tree, 1).active_descendant(), None);
 }
 
 #[gpui::test]
@@ -321,28 +308,22 @@ fn only_the_focused_table_names_an_active_descendant(cx: &mut TestAppContext) {
     click(&mut visual, "first/cell/1/count", Modifiers::default());
     assert!(is_focused(&mut visual, &first));
     assert!(!is_focused(&mut visual, &second));
-    let first_tree = snapshot(&mut visual, &first);
-    let first_cell = cell_id(&first_tree, 2, 1);
-    assert_eq!(node(&first_tree, first_cell).role(), Role::GridCell);
-    assert_eq!(grid(&first_tree).active_descendant(), Some(first_cell));
-    assert_eq!(first_tree.focus, first_cell);
-    assert_eq!(
-        grid(&snapshot(&mut visual, &second)).active_descendant(),
-        None
-    );
+    let tree = snapshot(&mut visual);
+    let first_cell = cell_id(&tree, 0, 2, 1);
+    assert_eq!(node(&tree, first_cell).role(), Role::GridCell);
+    assert_eq!(grid_at(&tree, 0).active_descendant(), Some(first_cell));
+    assert_eq!(tree.focus, first_cell);
+    assert_eq!(grid_at(&tree, 1).active_descendant(), None);
 
     click(&mut visual, "second/cell/2/status", Modifiers::default());
     assert!(!is_focused(&mut visual, &first));
     assert!(is_focused(&mut visual, &second));
-    assert_eq!(
-        grid(&snapshot(&mut visual, &first)).active_descendant(),
-        None
-    );
-    let second_tree = snapshot(&mut visual, &second);
-    let second_cell = cell_id(&second_tree, 3, 2);
-    assert_eq!(node(&second_tree, second_cell).role(), Role::GridCell);
-    assert_eq!(grid(&second_tree).active_descendant(), Some(second_cell));
-    assert_eq!(second_tree.focus, second_cell);
+    let tree = snapshot(&mut visual);
+    assert_eq!(grid_at(&tree, 0).active_descendant(), None);
+    let second_cell = cell_id(&tree, 1, 3, 2);
+    assert_eq!(node(&tree, second_cell).role(), Role::GridCell);
+    assert_eq!(grid_at(&tree, 1).active_descendant(), Some(second_cell));
+    assert_eq!(tree.focus, second_cell);
 }
 
 #[gpui::test]
@@ -365,22 +346,19 @@ fn focused_table_with_active_header_names_only_the_header_cell(cx: &mut TestAppC
     assert!(is_focused(&mut visual, &first));
     assert!(!is_focused(&mut visual, &second));
 
-    let first_tree = snapshot(&mut visual, &first);
-    let header_cell = cell_id(&first_tree, 0, 1);
-    assert_eq!(node(&first_tree, header_cell).role(), Role::ColumnHeader);
-    assert_eq!(node(&first_tree, header_cell).label(), Some("Count"));
-    assert_eq!(grid(&first_tree).active_descendant(), Some(header_cell));
-    assert_eq!(first_tree.focus, header_cell);
-    for &row_id in grid(&first_tree).children().iter().skip(1) {
-        for &body_cell in node(&first_tree, row_id).children() {
-            assert_eq!(node(&first_tree, body_cell).role(), Role::GridCell);
-            assert_ne!(grid(&first_tree).active_descendant(), Some(body_cell));
+    let tree = snapshot(&mut visual);
+    let header_cell = cell_id(&tree, 0, 0, 1);
+    assert_eq!(node(&tree, header_cell).role(), Role::ColumnHeader);
+    assert_eq!(node(&tree, header_cell).label(), Some("Count"));
+    assert_eq!(grid_at(&tree, 0).active_descendant(), Some(header_cell));
+    assert_eq!(tree.focus, header_cell);
+    for &row_id in grid_at(&tree, 0).children().iter().skip(1) {
+        for &body_cell in node(&tree, row_id).children() {
+            assert_eq!(node(&tree, body_cell).role(), Role::GridCell);
+            assert_ne!(grid_at(&tree, 0).active_descendant(), Some(body_cell));
         }
     }
-    assert_eq!(
-        grid(&snapshot(&mut visual, &second)).active_descendant(),
-        None
-    );
+    assert_eq!(grid_at(&tree, 1).active_descendant(), None);
 
     // Moving focus away clears the header active descendant while keeping the header cell active.
     click(&mut visual, "second/cell/0/name", Modifiers::default());
@@ -389,10 +367,7 @@ fn focused_table_with_active_header_names_only_the_header_cell(cx: &mut TestAppC
     visual.read(|cx| {
         assert_eq!(first.read(cx).active_cell(), Some(&(None, "count".into())));
     });
-    assert_eq!(
-        grid(&snapshot(&mut visual, &first)).active_descendant(),
-        None
-    );
+    assert_eq!(grid_at(&snapshot(&mut visual), 0).active_descendant(), None);
 }
 
 #[gpui::test]
@@ -442,8 +417,8 @@ fn losing_focus_to_another_control_clears_active_descendant_and_restores_it(
             Some(&(Some(10_001), "count".into()))
         );
     });
-    let focused_body = snapshot(&mut visual, &table);
-    let expected_body = cell_id(&focused_body, 2, 1);
+    let focused_body = snapshot(&mut visual);
+    let expected_body = cell_id(&focused_body, 0, 2, 1);
     assert_eq!(grid(&focused_body).active_descendant(), Some(expected_body));
     assert_eq!(focused_body.focus, expected_body);
 
@@ -456,10 +431,7 @@ fn losing_focus_to_another_control_clears_active_descendant_and_restores_it(
             Some(&(Some(10_001), "count".into()))
         );
     });
-    assert_eq!(
-        grid(&snapshot(&mut visual, &table)).active_descendant(),
-        None
-    );
+    assert_eq!(grid(&snapshot(&mut visual)).active_descendant(), None);
 
     press_key(&mut visual, "shift-tab");
     assert!(is_focused(&mut visual, &table));
@@ -469,7 +441,7 @@ fn losing_focus_to_another_control_clears_active_descendant_and_restores_it(
             Some(&(Some(10_001), "count".into()))
         );
     });
-    let restored_body = snapshot(&mut visual, &table);
+    let restored_body = snapshot(&mut visual);
     assert_eq!(
         grid(&restored_body).active_descendant(),
         Some(expected_body)
@@ -482,8 +454,8 @@ fn losing_focus_to_another_control_clears_active_descendant_and_restores_it(
     visual.read(|cx| {
         assert_eq!(table.read(cx).active_cell(), Some(&(None, "count".into())));
     });
-    let focused_header = snapshot(&mut visual, &table);
-    let expected_header = cell_id(&focused_header, 0, 1);
+    let focused_header = snapshot(&mut visual);
+    let expected_header = cell_id(&focused_header, 0, 0, 1);
     assert_eq!(
         grid(&focused_header).active_descendant(),
         Some(expected_header)
@@ -495,17 +467,14 @@ fn losing_focus_to_another_control_clears_active_descendant_and_restores_it(
     visual.read(|cx| {
         assert_eq!(table.read(cx).active_cell(), Some(&(None, "count".into())));
     });
-    assert_eq!(
-        grid(&snapshot(&mut visual, &table)).active_descendant(),
-        None
-    );
+    assert_eq!(grid(&snapshot(&mut visual)).active_descendant(), None);
 
     press_key(&mut visual, "shift-tab");
     assert!(is_focused(&mut visual, &table));
     visual.read(|cx| {
         assert_eq!(table.read(cx).active_cell(), Some(&(None, "count".into())));
     });
-    let restored_header = snapshot(&mut visual, &table);
+    let restored_header = snapshot(&mut visual);
     assert_eq!(
         grid(&restored_header).active_descendant(),
         Some(expected_header)

@@ -5,9 +5,7 @@ use crate::toolbar::Activate;
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    accesskit::{Action, Node},
-    div,
-    prelude::FluentBuilder,
+    accesskit::Action, div, prelude::FluentBuilder,
 };
 use std::rc::Rc;
 
@@ -88,26 +86,7 @@ impl RenderOnce for CustomControl {
         let clickable = self.on_click.is_some();
         let click = self.activation();
         let enabled = !self.disabled;
-        let write_a11y = move |node: &mut Node| {
-            node.set_label(self.label.to_string());
-            if enabled {
-                node.add_action(Action::Focus);
-                if clickable {
-                    node.add_action(Action::Click);
-                } else {
-                    node.remove_action(Action::Click);
-                }
-            } else {
-                node.set_disabled();
-                node.remove_action(Action::Focus);
-                node.remove_action(Action::Click);
-            }
-        };
-        let shell = ControlShell::new(&self.id, Some(self.focus), enabled, window, cx, || {
-            let mut node = Node::new(Role::Button);
-            write_a11y(&mut node);
-            (node, None)
-        });
+        let shell = ControlShell::new(&self.id, Some(self.focus), enabled, window, cx);
         let show_ring = shell.show_focus_ring(window);
         let control = self
             .base
@@ -139,7 +118,19 @@ impl RenderOnce for CustomControl {
                 control.child(crate::button::focus_ring(cx))
             });
         let control = crate::a11y_producer::produce(control, move |_, node, _, _| {
-            write_a11y(node);
+            node.set_label(self.label.to_string());
+            if enabled {
+                node.add_action(Action::Focus);
+                if clickable {
+                    node.add_action(Action::Click);
+                } else {
+                    node.remove_action(Action::Click);
+                }
+            } else {
+                node.set_disabled();
+                node.remove_action(Action::Focus);
+                node.remove_action(Action::Click);
+            }
             Vec::new()
         });
         shell.wrap(div().child(control))

@@ -662,7 +662,10 @@ impl TextArea {
         self.current_a11y(window);
         let mut parent = Node::new(Role::MultilineTextInput);
         parent.set_value(self.a11y_value().to_string());
-        parent.set_label(self.accessible_name().to_string());
+        let name = self.accessible_name();
+        if !name.is_empty() {
+            parent.set_label(name.to_string());
+        }
         if self.read_only {
             parent.set_read_only();
         }
@@ -1940,6 +1943,7 @@ impl Render for TextArea {
         let disabled = self.disabled;
         let show_placeholder = self.text().is_empty() && !self.placeholder.is_empty();
         let completion_popup = completion::popup(self, window, cx);
+        let name = self.accessible_name();
         let area = div()
             .id(ElementId::View(cx.entity_id()))
             .debug_selector(|| "yard-text-area".into())
@@ -1955,7 +1959,7 @@ impl Render for TextArea {
             .when(!disabled, |area| area.track_focus(&self.focus))
             .relative()
             .role(Role::MultilineTextInput)
-            .aria_label(self.accessible_name())
+            .when(!name.is_empty(), |area| area.aria_label(name))
             .when(!self.placeholder.is_empty(), |area| {
                 area.aria_placeholder(self.placeholder.clone())
             })

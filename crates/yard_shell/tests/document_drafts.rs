@@ -47,6 +47,7 @@ const MAX_DRAFT_BYTES: usize = 16 * 1024 * 1024;
 const QUIET_DELAY: Duration = Duration::from_millis(500);
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 const EMPTY_RECOVERY_WAIT: Duration = Duration::from_millis(500);
+const CLOCK_STEP: Duration = Duration::from_millis(50);
 
 fn warnings_and_errors(trace: &Trace) -> String {
     let lines: Vec<_> = trace
@@ -169,10 +170,24 @@ fn draft_row_count(data_file: &Path) -> Option<i64> {
     .ok()
 }
 
+/// A busy database makes the product retry after a delay on the test's clock,
+/// which nothing else moves while a test waits. Other tests measure the draft
+/// delays, so the clock moves only once the database was busy.
+fn advance_if_busy(app: &mut TestAppContext, trace: &Trace) {
+    let busy = trace
+        .records()
+        .into_iter()
+        .any(|record| record.level == log::Level::Warn && record.message.ends_with(": busy"));
+    if busy {
+        app.executor().advance_clock(CLOCK_STEP);
+    }
+    app.run_until_parked();
+}
+
 fn wait_for_row_count(app: &mut TestAppContext, data_file: &Path, expected: i64, trace: &Trace) {
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
-        app.run_until_parked();
+        advance_if_busy(app, trace);
         if draft_row_count(data_file) == Some(expected) {
             return;
         }
@@ -206,7 +221,7 @@ fn wait_for_recovery(
 ) {
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
-        app.run_until_parked();
+        advance_if_busy(app, trace);
         if calls.get() >= expected_calls {
             return;
         }

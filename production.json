@@ -8,11 +8,11 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "fbc790ada6bc02c1",
+      "extensions/settings_editor/src/editor.rs": "c64cbcf37e366298",
       "extensions/settings_editor/src/editor/fields.rs": "f8f83530b03b7244",
       "extensions/settings_editor/src/editor/labels.rs": "54c00864c4a83613",
-      "extensions/settings_editor/src/editor/shortcuts.rs": "8b40015c5abd27c1",
-      "extensions/settings_editor/src/editor/structured.rs": "7fb5513a12e2f041"
+      "extensions/settings_editor/src/editor/shortcuts.rs": "f5b46031e0c603b1",
+      "extensions/settings_editor/src/editor/structured.rs": "76a79e29bfa926e3"
     },
     "promoted": "2027-01-01"
   },

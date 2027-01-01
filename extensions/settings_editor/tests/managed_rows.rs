@@ -1,10 +1,11 @@
 #![cfg(feature = "dev")]
 
-//! Expected seam: `settings_editor::debug_a11y_snapshot(window, cx)` returns
-//! `Option<gpui::accesskit::TreeUpdate>` from the active editor entity's current-frame
-//! semantics, built by the same function used in the real accessibility attachment.
 //! Managed value selectors are `managed:<section>.<field>`; `field:` remains an edit control.
 //! Fixture sections deliberately put an ordinary editable sibling beside each policy field.
+
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 
 use gpui::{AppContext, IntoElement, Styled, TestAppContext, VisualTestContext};
 use schemars::JsonSchema;
@@ -154,9 +155,7 @@ impl Fixture {
             text,
             ext,
         };
-        result
-            .visual()
-            .update(yard_ui::debug_enable_production_a11y);
+        result.visual().simulate_accessibility_activation();
         result.draw();
         result.visual().dispatch_action(settings_editor::Open);
         result.draw();
@@ -197,23 +196,13 @@ impl Drop for Fixture {
     }
 }
 
-// Inspect the payload of the shared producer, using its synthetic-child identity.
-fn managed_value_id(parent: gpui::accesskit::NodeId) -> gpui::accesskit::NodeId {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::hash::DefaultHasher::new();
-    parent.0.hash(&mut hash);
-    "value".hash(&mut hash);
-    gpui::accesskit::NodeId(hash.finish())
-}
 fn assert_managed_row_semantics(visual: &mut VisualTestContext, value: &str, message: &str) {
-    let tree = visual
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-        .expect("current editor semantics");
+    let tree = a11y::draw_tree(visual);
     let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
     for (id, node) in &tree.nodes {
         assert!(
             by_id.insert(*id, node).is_none(),
-            "duplicate node id {id:?} in debug_a11y_snapshot"
+            "duplicate node id {id:?} in drawn accessibility tree"
         );
     }
     let groups: Vec<_> = tree
@@ -260,13 +249,29 @@ fn assert_managed_row_semantics(visual: &mut VisualTestContext, value: &str, mes
         None,
         "managed Group row must have no value (the value belongs on its Label child)"
     );
-    // TODO(a11y-headless-capture): restore Group.children == [Label id] when GPUI exposes the synthetic attachment it assembles.
-    // https://github.com/Riso-platform-factory/YARD/issues/82
-    let child_id = managed_value_id(*row_id);
+    let value_children: Vec<_> = row
+        .children()
+        .iter()
+        .copied()
+        .filter(|id| *id != *row_id)
+        .map(|id| {
+            (
+                id,
+                by_id.get(&id).copied().expect("child node in drawn tree"),
+            )
+        })
+        .filter(|(_, node)| {
+            node.role() == gpui::accesskit::Role::Label && node.value() == Some(value)
+        })
+        .collect();
+    assert_eq!(
+        value_children.len(),
+        1,
+        "managed Group row must attach one Label child with the value: {:?}",
+        row.children()
+    );
+    let (child_id, child) = value_children[0];
     assert_ne!(child_id, *row_id, "managed Group row must not own itself");
-    let child = by_id
-        .get(&child_id)
-        .expect("managed row Label child in snapshot");
     assert_eq!(child.role(), gpui::accesskit::Role::Label);
     assert_eq!(child.value(), Some(value));
     assert!(
@@ -284,39 +289,8 @@ fn assert_managed_row_semantics(visual: &mut VisualTestContext, value: &str, mes
         vec![child_id],
         "one managed value Label from this frame"
     );
-    // Do not infer the absence of controls from this semantic-only snapshot.
+    // Do not infer the absence of controls from this semantic-only check.
     // That is checked against GPUI's rendered elements in the caller.
-}
-
-#[test]
-fn attachment_and_snapshot_use_one_managed_semantics_builder() {
-    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut f = Fixture::new("en");
-    f.visual().update(yard_ui::debug_enable_production_a11y);
-    f.click("settings-nav:network");
-    let mut visual = f.visual();
-    assert_managed_row_semantics(&mut visual, PROXY, "Managed by your organization");
-    let snapshot = visual
-        .update(|w, cx| settings_editor::debug_a11y_snapshot(w, cx))
-        .unwrap();
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let payload = frames.last().expect("recorded production frame");
-    for (id, node) in snapshot
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.role() == gpui::Role::Group || n.value() == Some(PROXY))
-    {
-        let produced = &payload
-            .nodes
-            .iter()
-            .find(|(candidate, _)| candidate == id)
-            .expect("same production identity")
-            .1;
-        assert_eq!(produced.role(), node.role());
-        assert_eq!(produced.label(), node.label());
-        assert_eq!(produced.description(), node.description());
-        assert_eq!(produced.value(), node.value());
-    }
 }
 
 struct OtherModal(gpui::FocusHandle);
@@ -333,38 +307,30 @@ impl gpui::Render for OtherModal {
     }
 }
 
+fn has_proxy_or_managed(tree: &gpui::accesskit::TreeUpdate) -> bool {
+    tree.nodes.iter().any(|(_, node)| {
+        node.value() == Some(PROXY) || node.description() == Some("Managed by your organization")
+    })
+}
+
 #[test]
 fn snapshot_does_not_reuse_settings_rows_for_another_modal() {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = Fixture::new("en");
     f.click("settings-nav:network");
-    assert!(
-        f.visual()
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .is_some()
-    );
+    assert!(has_proxy_or_managed(&a11y::draw_tree(&mut f.visual())));
     f.visual().dispatch_action(yard_shell::ClosePage);
     f.draw();
-    assert!(
-        f.visual()
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .is_none()
-    );
+    assert!(!has_proxy_or_managed(&a11y::draw_tree(&mut f.visual())));
     f.visual().update(|window, cx| {
         f.ext
             .toggle_modal(window, cx, |_, cx| OtherModal(cx.focus_handle()));
         assert!(yard_shell::has_modal(window, cx));
     });
     f.draw();
-    let snapshot = f
-        .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_tree(&mut f.visual());
     assert!(
-        snapshot.is_none_or(|tree| tree
-            .nodes
-            .iter()
-            .all(|(_, node)| node.value() != Some(PROXY)
-                && node.description() != Some("Managed by your organization"))),
+        !has_proxy_or_managed(&snapshot),
         "another modal must not inherit settings rows"
     );
 }
@@ -396,7 +362,7 @@ fn snapshot_is_scoped_to_each_windows_editor() {
     };
     f.cx.simulate_window_resize(second.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
     f.window = second;
-    f.visual().update(yard_ui::debug_enable_production_a11y);
+    f.visual().simulate_accessibility_activation();
     f.draw();
     f.visual().dispatch_action(settings_editor::Open);
     f.draw();
@@ -404,10 +370,7 @@ fn snapshot_is_scoped_to_each_windows_editor() {
     for (window, expected, excluded) in [(first, PROXY, "Dark"), (second, "Dark", PROXY)] {
         f.window = window;
         f.draw();
-        let tree = f
-            .visual()
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .expect("this window's editor");
+        let tree = a11y::draw_tree(&mut f.visual());
         assert!(
             tree.nodes
                 .iter()
@@ -455,11 +418,8 @@ fn rendered_editor_owner_is_released_on_dismiss_replace_and_window_close() {
         f.cx.run_until_parked();
         if ending != "window-close" {
             f.draw();
-            if f.visual()
-                .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-                .is_some()
-            {
-                failures.push(format!("{ending} must discard the editor snapshot"));
+            if has_proxy_or_managed(&a11y::draw_tree(&mut f.visual())) {
+                failures.push(format!("{ending} must discard the editor rows"));
             }
         }
         if owner.borrow().as_ref().unwrap().upgrade().is_some() {
@@ -528,13 +488,11 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
     assert!(held.downgrade().upgrade().is_some());
     for &window in &others {
         f.window = window;
-        f.visual().update(yard_ui::debug_enable_production_a11y);
+        f.visual().simulate_accessibility_activation();
         f.cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1000.), gpui::px(800.)));
         f.draw();
         assert!(
-            f.visual()
-                .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-                .is_none(),
+            !has_proxy_or_managed(&a11y::draw_tree(&mut f.visual())),
             "a window without an editor must not return the closed window's rows"
         );
     }
@@ -543,10 +501,7 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
     f.draw();
     f.click("settings-nav:appearance");
     assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
-    let snapshot = f
-        .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-        .expect("the surviving window's editor");
+    let snapshot = a11y::draw_tree(&mut f.visual());
     assert!(
         snapshot
             .nodes
@@ -554,11 +509,7 @@ fn retained_editor_hidden_then_window_closed_does_not_expose_rows_in_other_windo
             .all(|(_, node)| node.value() != Some(PROXY))
     );
     f.window = others[1];
-    assert!(
-        f.visual()
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .is_none()
-    );
+    assert!(!has_proxy_or_managed(&a11y::draw_tree(&mut f.visual())));
     drop(held);
     f.window = others[0];
     f.draw();
@@ -576,12 +527,10 @@ fn retained_editor_handle_does_not_make_dismissed_rows_current() {
         !f.visual()
             .update(|window, cx| yard_shell::has_modal(window, cx))
     );
-    let snapshot = f
-        .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_tree(&mut f.visual());
     assert!(
-        snapshot.is_none(),
-        "dismissed editor must not have a current snapshot while its Entity is retained"
+        !has_proxy_or_managed(&snapshot),
+        "dismissed editor must not leave rows in the drawn tree while its Entity is retained"
     );
     drop(held);
 }
@@ -609,20 +558,18 @@ fn retained_editor_handle_does_not_make_replaced_rows_current() {
             assert!(yard_shell::has_modal(window, cx));
         });
         f.draw();
-        let snapshot = f
-            .visual()
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
-        if snapshot.as_ref().is_some_and(|tree| {
-            tree.nodes
-                .iter()
-                .any(|(_, node)| node.value() == Some(PROXY))
-        }) {
+        let snapshot = a11y::draw_tree(&mut f.visual());
+        if snapshot
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some(PROXY))
+        {
             failures.push(format!(
                 "{replacement} must not return the retained editor's proxy row"
             ));
         }
-        if replacement == "other modal" && snapshot.is_some() {
-            failures.push("non-settings replacement must have no settings snapshot".into());
+        if replacement == "other modal" && has_proxy_or_managed(&snapshot) {
+            failures.push("non-settings replacement must have no managed settings rows".into());
         }
         if replacement == "settings editor" {
             f.click("settings-nav:appearance");
@@ -651,15 +598,10 @@ fn retained_editor_handle_does_not_make_reopened_rows_stale() {
     );
     // Check the closed frame too, but finish exercising reopening even when
     // this frame exposes the old rows. No sleeps or watcher timing is involved.
-    let dismissed_snapshot = f
-        .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx));
+    let dismissed_snapshot = a11y::draw_tree(&mut f.visual());
     f.visual().dispatch_action(settings_editor::Open);
     f.draw();
-    let initial = f
-        .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-        .expect("new editor's first drawn frame");
+    let initial = a11y::draw_tree(&mut f.visual());
     assert!(
         initial
             .nodes
@@ -669,10 +611,7 @@ fn retained_editor_handle_does_not_make_reopened_rows_stale() {
     );
     f.click("settings-nav:appearance");
     assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
-    let reopened = f
-        .visual()
-        .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-        .expect("reopened editor's current rows");
+    let reopened = a11y::draw_tree(&mut f.visual());
     assert!(
         reopened
             .nodes
@@ -684,7 +623,7 @@ fn retained_editor_handle_does_not_make_reopened_rows_stale() {
     f.draw();
     assert_managed_row_semantics(&mut f.visual(), "Dark", "Managed by your organization");
     assert!(
-        dismissed_snapshot.is_none(),
+        !has_proxy_or_managed(&dismissed_snapshot),
         "dismissed frame before reopening must not expose the retained editor's rows"
     );
 }
@@ -1153,14 +1092,12 @@ fn assert_managed_rows_readable_on_every_system(
             ));
         }
 
-        let tree = visual
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .expect("current editor semantics");
+        let tree = a11y::draw_tree(&mut visual);
         let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
         for (id, node) in &tree.nodes {
             assert!(
                 by_id.insert(*id, node).is_none(),
-                "duplicate node id {id:?} in debug_a11y_snapshot"
+                "duplicate node id {id:?} in drawn accessibility tree"
             );
         }
 
@@ -1213,7 +1150,7 @@ fn assert_managed_rows_readable_on_every_system(
         }
 
         let mut descendants = Vec::new();
-        let mut stack: Vec<_> = vec![managed_value_id(*row_id)];
+        let mut stack: Vec<_> = row.children().iter().rev().copied().collect();
         let mut visited = std::collections::HashSet::from([*row_id]);
         while let Some(id) = stack.pop() {
             assert!(
@@ -1223,7 +1160,7 @@ fn assert_managed_rows_readable_on_every_system(
             );
             let child = *by_id.get(&id).unwrap_or_else(|| {
                 panic!(
-                    "{locale} {}: missing child node {id:?} in debug_a11y_snapshot",
+                    "{locale} {}: missing child node {id:?} in drawn accessibility tree",
                     expected.managed_selector
                 )
             });
@@ -1251,9 +1188,26 @@ fn assert_managed_rows_readable_on_every_system(
             }
         }
 
-        // TODO(a11y-headless-capture): restore the assertion that GPUI attaches exactly this synthetic Label to the Group.
-        // https://github.com/Riso-platform-factory/YARD/issues/82
-        let child = by_id[&managed_value_id(*row_id)];
+        let value_children: Vec<_> = row
+            .children()
+            .iter()
+            .filter_map(|id| by_id.get(id).copied())
+            .filter(|node| {
+                node.role() == gpui::accesskit::Role::Label
+                    && node.value() == Some(expected.value)
+                    && node.children().is_empty()
+            })
+            .collect();
+        if value_children.len() != 1 {
+            failures.push(format!(
+                "{locale} {}: expected 1 attached Label child with value {:?}, found {:?}",
+                expected.managed_selector,
+                expected.value,
+                row.children()
+            ));
+            continue;
+        }
+        let child = value_children[0];
         if child.role() != gpui::accesskit::Role::Label
             || child.value() != Some(expected.value)
             || !child.children().is_empty()

@@ -268,7 +268,6 @@ impl Fixture {
             temp,
             recorder,
         };
-        f.visual().update(yard_ui::debug_enable_production_a11y);
         f.draw();
         f.visual().dispatch_action(settings_editor::Open);
         f.draw();

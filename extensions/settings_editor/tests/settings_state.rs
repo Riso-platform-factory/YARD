@@ -126,10 +126,6 @@ fn register_other_page(slot: &Rc<RefCell<Option<Extension>>>, cx: &mut gpui::App
     *slot.borrow_mut() = Some(ext);
 }
 
-fn drain(visual: &mut VisualTestContext) -> Vec<TreeUpdate> {
-    visual.update(yard_ui::debug_take_production_a11y_updates)
-}
-
 fn polite_texts(frames: &[TreeUpdate]) -> Vec<String> {
     frames
         .iter()
@@ -139,27 +135,26 @@ fn polite_texts(frames: &[TreeUpdate]) -> Vec<String> {
         .collect()
 }
 
-fn draw_once(visual: &mut VisualTestContext) {
-    visual.update(|window, cx| {
-        window.simulate_next_frame(cx);
-        window.refresh();
-        let _ = window.draw(cx);
-    });
-    visual.run_until_parked();
+fn draw_n(visual: &mut VisualTestContext, n: usize) -> Vec<TreeUpdate> {
+    let mut frames = support::a11y_frames::A11yFrames::default();
+    frames.draw(visual, n);
+    frames.drain()
 }
 
-fn draw_n(visual: &mut VisualTestContext, n: usize) {
-    for _ in 0..n {
-        draw_once(visual);
-    }
-}
-
-fn click(visual: &mut VisualTestContext, selector: &str) {
+fn click_collect(visual: &mut VisualTestContext, selector: &str) -> Vec<TreeUpdate> {
     let bounds = visual
         .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
         .unwrap_or_else(|| panic!("missing {selector}"));
-    visual.simulate_click(bounds.center(), gpui::Modifiers::default());
-    draw_n(visual, 3);
+    let mut frames = support::a11y_frames::A11yFrames::default();
+    frames.record_pending(visual);
+    frames.drain();
+    frames.click(visual, bounds.center(), gpui::Modifiers::default());
+    frames.draw(visual, 3);
+    frames.drain()
+}
+
+fn click(visual: &mut VisualTestContext, selector: &str) {
+    click_collect(visual, selector);
 }
 
 fn focus(visual: &mut VisualTestContext, selector: &str) {
@@ -233,9 +228,7 @@ fn open_second_window(cx: &mut TestAppContext) -> WindowHandle<Shell> {
         .unwrap();
     cx.simulate_window_resize(window.into(), size(px(1100.), px(900.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        yard_ui::debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
     draw_n(&mut visual, 3);
     window
 }
@@ -699,7 +692,6 @@ fn reset_queues_announcement_without_a_settings_editor_frame(cx: &mut TestAppCon
         cx,
         "settings_editor.settings"
     )));
-    drain(&mut f.visual);
 
     f.visual.update(|_, cx| gate.release(cx));
     f.visual.run_until_parked();
@@ -741,7 +733,6 @@ fn refused_write_queues_announcement_without_a_settings_editor_frame(cx: &mut Te
         cx,
         "settings_editor.settings"
     )));
-    drain(&mut f.visual);
 
     f.visual.update(|_, cx| gate.release(cx));
     f.visual.run_until_parked();
@@ -782,7 +773,6 @@ fn repair_queues_announcement_without_a_settings_editor_frame(cx: &mut TestAppCo
         cx,
         "settings_editor.settings"
     )));
-    drain(&mut f.visual);
 
     f.visual.update(|_, cx| gate.release(cx));
     f.visual.run_until_parked();
@@ -839,9 +829,7 @@ fn ten_frames_without_an_event_cause_no_toast_write_focus_or_page_change(cx: &mu
     f.open();
     click(&mut f.visual, "settings-nav:app:sample");
     focus(&mut f.visual, "field:sample.greeting");
-    click(&mut f.visual, "reset:sample.greeting");
-
-    let initial = drain(&mut f.visual);
+    let initial = click_collect(&mut f.visual, "reset:sample.greeting");
     assert_eq!(polite_texts(&initial).len(), 1);
     let writes_before = f.visual.read(yard_settings::debug_write_count);
     let bytes_before = f.bytes();
@@ -852,9 +840,7 @@ fn ten_frames_without_an_event_cause_no_toast_write_focus_or_page_change(cx: &mu
         .expect("greeting focus handle");
     assert!(f.visual.update(|w, _| focus_before.is_focused(w)));
 
-    draw_n(&mut f.visual, 10);
-
-    let after = drain(&mut f.visual);
+    let after = draw_n(&mut f.visual, 10);
     assert!(
         polite_texts(&after).is_empty(),
         "ten redraws must not produce a second toast announcement: {:?}",
@@ -905,7 +891,6 @@ fn hidden_settings_tab_shows_new_value_on_return_and_announces_once(cx: &mut Tes
     let other_ext = other_slot.borrow().clone().unwrap();
     f.open();
     click(&mut f.visual, "settings-nav:app:sample");
-    drain(&mut f.visual);
 
     let gate = f
         .visual
@@ -925,10 +910,12 @@ fn hidden_settings_tab_shows_new_value_on_return_and_announces_once(cx: &mut Tes
         "settings_editor.settings"
     )));
 
+    f.a11y_frames.record_pending(&mut f.visual);
+    f.a11y_frames.drain();
     f.visual.update(|_, cx| gate.release(cx));
-    f.visual.run_until_parked();
-    draw_n(&mut f.visual, 3);
-    let hidden_frames = drain(&mut f.visual);
+    f.a11y_frames.step_executor(&mut f.visual);
+    f.a11y_frames.draw(&mut f.visual, 3);
+    let hidden_frames = f.a11y_frames.drain();
 
     fs::write(
         &f.path,
@@ -937,15 +924,14 @@ fn hidden_settings_tab_shows_new_value_on_return_and_announces_once(cx: &mut Tes
     .unwrap();
     f.visual.executor().advance_clock(Duration::from_secs(2));
     f.visual.run_until_parked();
-    draw_n(&mut f.visual, 3);
+    let hidden_reload_frames = draw_n(&mut f.visual, 3);
 
-    click(&mut f.visual, "page-tab:settings_editor.settings");
-    let return_frames = drain(&mut f.visual);
-    draw_n(&mut f.visual, 3);
-    let extra_frames = drain(&mut f.visual);
+    let return_frames = click_collect(&mut f.visual, "page-tab:settings_editor.settings");
+    let extra_frames = draw_n(&mut f.visual, 3);
 
     let all_polite: Vec<String> = polite_texts(&hidden_frames)
         .into_iter()
+        .chain(polite_texts(&hidden_reload_frames))
         .chain(polite_texts(&return_frames))
         .chain(polite_texts(&extra_frames))
         .collect();
@@ -1012,9 +998,7 @@ fn two_windows_keep_drafts_errors_search_focus_and_toasts_separate(cx: &mut Test
         vb.debug_bounds("draft:sample.folders").is_none(),
         "draft in window A must not appear in window B"
     );
-    let tree_b = vb
-        .update(|w, cx| settings_editor::debug_a11y_snapshot(w, cx))
-        .expect("window B snapshot");
+    let tree_b = support::a11y::draw_tree(&mut vb);
     assert_eq!(
         node_at(&mut vb, &tree_b, "settings-search", Role::TextInput).value(),
         Some(""),
@@ -1041,7 +1025,6 @@ fn two_windows_keep_drafts_errors_search_focus_and_toasts_separate(cx: &mut Test
     va.simulate_keystrokes("backspace");
     draw_n(&mut va, 3);
     assert!(va.debug_bounds("draft:sample.folders").is_some());
-    drain(&mut va);
     drop(va);
 
     let mut vb = VisualTestContext::from_window(win_b.into(), cx);
@@ -1053,7 +1036,6 @@ fn two_windows_keep_drafts_errors_search_focus_and_toasts_separate(cx: &mut Test
         }),
         "Open in window A must not focus window B's search field"
     );
-    drain(&mut vb);
     drop(vb);
 
     let mut va = VisualTestContext::from_window(win_a.into(), cx);
@@ -1064,28 +1046,38 @@ fn two_windows_keep_drafts_errors_search_focus_and_toasts_separate(cx: &mut Test
             break;
         }
         click(&mut va, "TOAST-DISMISS");
-        drain(&mut va);
     }
-    click(&mut va, "reset:sample.greeting");
-    let frames_a = drain(&mut va);
+    let frames_a = click_collect(&mut va, "reset:sample.greeting");
     assert!(va.update(|w, cx| yard_shell::has_toast(w, cx)));
     assert!(
-        polite_texts(&frames_a)
+        frames_a
             .iter()
-            .any(|t| t.contains("Greeting reset to default")),
-        "reset toast must appear in window A: {:?}",
-        polite_texts(&frames_a)
+            .flat_map(|t| &t.nodes)
+            .filter(|(_, n)| n.live().is_some())
+            .any(|(_, n)| {
+                n.label()
+                    .or(n.value())
+                    .is_some_and(|t| t.contains("Greeting reset to default"))
+            }),
+        "reset toast live node must appear in window A"
     );
     drop(va);
 
     let mut vb = VisualTestContext::from_window(win_b.into(), cx);
-    draw_n(&mut vb, 3);
-    let frames_b = drain(&mut vb);
+    let frames_b = draw_n(&mut vb, 3);
     assert!(
         !vb.update(|w, cx| yard_shell::has_toast(w, cx)),
         "reset pressed in window A must not show a toast in window B"
     );
     assert_eq!(vb.update(|w, cx| yard_shell::toast_waiting_count(w, cx)), 0);
+    assert!(
+        frames_b.iter().flat_map(|t| &t.nodes).all(|(_, n)| {
+            !n.label()
+                .or(n.value())
+                .is_some_and(|t| t.contains("Greeting reset to default"))
+        }),
+        "reset toast text must not appear in window B"
+    );
     assert!(
         polite_texts(&frames_b).is_empty(),
         "reset pressed in window A must not announce in window B: {:?}",

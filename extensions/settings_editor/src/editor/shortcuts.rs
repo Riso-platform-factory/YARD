@@ -1,4 +1,4 @@
-use super::{SettingsEditor, control_anchor, fold_search};
+use super::{ControlKey, SettingsEditor, control_anchor, fold_search};
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeybindingKeystroke,
     Keystroke, KeystrokeEvent, ParentElement, RenderOnce, Role, SharedString,
@@ -199,23 +199,16 @@ impl SettingsEditor {
             Operation::Restore => ("restore", "settings_editor.shortcuts.restore"),
         };
         let action = row.action.clone();
-        let mut id = format!("shortcut-{verb}:{action}");
-        if index > 0 {
-            id.push_str(&format!(":{index}"));
-        }
+        let key = ControlKey::Shortcut(verb, action.clone(), index);
+        let id = key.selector();
         let name = t_with(
             cx,
             &format!("settings_editor.shortcuts.{verb}_label"),
             &[("title", &row.title)],
         );
-        let focus = self
-            .button_handles
-            .entry(id.clone())
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        self.controls.insert(id.clone(), focus.clone());
-        let anchor = control_anchor(&id, &focus, &self.field_scroll, window, cx, false);
-        let button = Button::new(id.clone(), t(cx, label))
+        let focus = self.control_focus(key, cx);
+        let anchor = control_anchor(&focus, &self.field_scroll, window, cx, false);
+        let button = Button::new(&focus, t(cx, label))
             .with_focus_handle(focus.clone())
             .aria_label(name)
             .disabled(disabled);

@@ -14,7 +14,7 @@ fn polite(tree: &TreeUpdate) -> Vec<Announcement> {
         .collect()
 }
 fn drain(f: &mut Fixture) -> Vec<TreeUpdate> {
-    f.visual.update(yard_ui::debug_take_production_a11y_updates)
+    f.drain_a11y()
 }
 fn once(f: &mut Fixture, expected: &str) {
     let frames = drain(f);

@@ -1,10 +1,7 @@
-#[allow(dead_code)]
-#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
-mod a11y;
 #[path = "support/contracts.rs"]
 mod support;
 use gpui::TestAppContext;
-use support::Fixture;
+use support::{Fixture, a11y};
 
 yard_log_capture::install_before_main!();
 

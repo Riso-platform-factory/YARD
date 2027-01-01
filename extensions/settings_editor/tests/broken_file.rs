@@ -29,7 +29,7 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 fn drain(f: &mut Fixture) -> Vec<TreeUpdate> {
-    f.visual.update(yard_ui::debug_take_production_a11y_updates)
+    f.drain_a11y()
 }
 
 fn polite_texts(frames: &[TreeUpdate]) -> Vec<String> {

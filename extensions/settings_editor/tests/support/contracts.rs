@@ -1,5 +1,12 @@
 #![allow(dead_code)]
 
+#[allow(dead_code)]
+#[path = "../../../../crates/yard_ui/tests/support/a11y.rs"]
+pub mod a11y;
+#[path = "a11y_frames.rs"]
+pub mod a11y_frames;
+
+use a11y_frames::A11yFrames;
 use gpui::{
     AppContext, FocusHandle, InteractiveElement, IntoElement, Styled, TestAppContext,
     VisualTestContext,
@@ -83,13 +90,14 @@ pub struct Fixture {
     pub previous: FocusHandle,
     pub ext: Extension,
     pub visual: VisualTestContext,
+    pub a11y_frames: A11yFrames,
 }
 impl Fixture {
     pub fn new(cx: &mut TestAppContext, bytes: &str) -> Self {
         Self::with(cx, bytes, |_| {})
     }
     pub fn with(cx: &mut TestAppContext, bytes: &str, init: impl FnOnce(&mut gpui::App)) -> Self {
-        Self::build(cx, bytes, None, true, true, init)
+        Self::build(cx, bytes, None, true, init)
     }
     pub fn with_policies(
         cx: &mut TestAppContext,
@@ -97,19 +105,15 @@ impl Fixture {
         policies: &dyn yard_settings::PolicySource,
         init: impl FnOnce(&mut gpui::App),
     ) -> Self {
-        Self::build(cx, bytes, Some(policies), true, true, init)
-    }
-    pub fn without_recording(cx: &mut TestAppContext) -> Self {
-        Self::build(cx, "{}", None, false, true, |_| {})
+        Self::build(cx, bytes, Some(policies), true, init)
     }
     pub fn without_app_section(cx: &mut TestAppContext) -> Self {
-        Self::build(cx, "{}", None, true, false, |_| {})
+        Self::build(cx, "{}", None, false, |_| {})
     }
     fn build(
         cx: &mut TestAppContext,
         bytes: &str,
         policies: Option<&dyn yard_settings::PolicySource>,
-        recording: bool,
         app_section: bool,
         init: impl FnOnce(&mut gpui::App),
     ) -> Self {
@@ -172,11 +176,9 @@ impl Fixture {
         };
         cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1100.), gpui::px(900.)));
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
-            if recording {
-                yard_ui::debug_enable_production_a11y(window, cx);
-            }
             window.focus(&previous, cx);
         });
         let mut result = Self {
@@ -185,19 +187,17 @@ impl Fixture {
             previous,
             ext,
             visual,
+            a11y_frames: A11yFrames::default(),
         };
         result.draw();
         result
     }
     pub fn draw(&mut self) {
-        for _ in 0..3 {
-            self.visual.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.refresh();
-                let _ = window.draw(cx);
-            });
-            self.visual.run_until_parked();
-        }
+        self.a11y_frames.draw(&mut self.visual, 3);
+    }
+    pub fn drain_a11y(&mut self) -> Vec<gpui::accesskit::TreeUpdate> {
+        self.a11y_frames.record_pending(&mut self.visual);
+        self.a11y_frames.drain()
     }
     pub fn open(&mut self) {
         self.visual.dispatch_action(settings_editor::Open);
@@ -208,8 +208,11 @@ impl Fixture {
             .visual
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"));
-        self.visual
-            .simulate_click(bounds.center(), gpui::Modifiers::default());
+        self.a11y_frames.click(
+            &mut self.visual,
+            bounds.center(),
+            gpui::Modifiers::default(),
+        );
         self.draw();
     }
     pub fn edit(&mut self, selector: &'static str, text: &str) {
@@ -251,9 +254,9 @@ impl Fixture {
         fs::read(&self.path).unwrap()
     }
     pub fn tree(&mut self) -> gpui::accesskit::TreeUpdate {
-        self.visual
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .expect("rendered Settings semantics")
+        let tree = a11y::draw_tree(&mut self.visual);
+        self.a11y_frames.set_last(&tree);
+        tree
     }
 }
 impl Drop for Fixture {
@@ -271,9 +274,7 @@ pub fn named<'a>(tree: &'a gpui::accesskit::TreeUpdate, label: &str) -> &'a gpui
         .1
 }
 
-// Resolve a control's production identity once, then inspect that exact node.
-// TODO(a11y-headless-capture): also assert TreeUpdate.focus after GPUI supports capture.
-// https://github.com/Riso-platform-factory/YARD/issues/82
+// Resolve a control's drawn identity once, then inspect that exact node.
 pub fn control_id(
     tree: &gpui::accesskit::TreeUpdate,
     label: &str,
@@ -285,7 +286,7 @@ pub fn control_id(
         .filter(|(_, n)| n.label() == Some(label) && n.role() == role)
         .map(|(id, _)| *id)
         .collect();
-    assert_eq!(ids.len(), 1, "unique produced control {label}: {tree:?}");
+    assert_eq!(ids.len(), 1, "unique drawn control {label}: {tree:?}");
     assert_ne!(ids[0], gpui::accesskit::NodeId(0));
     ids[0]
 }

@@ -13,7 +13,7 @@ fn real_platform_sections_follow_the_documented_page_group_and_row_order(cx: &mu
         .boot(cx);
     cx.simulate_window_resize(app.window().into(), size(px(1200.), px(1200.)));
     let mut visual = app.visual(cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.dispatch_action(settings_editor::Open);
     app.draw(cx);
     let mut nav_bottom = drawn_bounds(&mut visual, "settings-group:preferences").top();
@@ -30,7 +30,7 @@ fn real_platform_sections_follow_the_documented_page_group_and_row_order(cx: &mu
         nav_bottom = nav.bottom();
         visual.simulate_click(nav.center(), Default::default());
         app.draw(cx);
-        let tree = visual.update(|w, cx| yard_ui::debug_production_a11y_snapshot(w, cx));
+        let tree = contracts::a11y::draw_tree(&mut visual);
         assert!(
             tree.nodes
                 .iter()
@@ -274,4 +274,76 @@ fn broken_section_repair_is_at_top_of_its_page_and_preserves_other_sections(
     f.click("repair-confirm");
     assert_eq!(f.json()["sample"]["greeting"], "keep");
     assert!(f.json().get("network").is_none());
+}
+
+#[gpui::test]
+fn search_field_is_outside_the_sections_listbox(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    let tree = f.tree();
+    let root = contracts::a11y::root_id(&tree);
+    let (search_id, _) = contracts::a11y::find_in(&tree, root, Role::TextInput, "Search settings");
+    let mut current = contracts::a11y::parent_of(&tree, search_id);
+    while let Some(ancestor_id) = current {
+        let ancestor = contracts::a11y::node(&tree, ancestor_id);
+        assert_ne!(
+            ancestor.role(),
+            Role::ListBox,
+            "search field must not sit inside a ListBox: {ancestor:?}"
+        );
+        current = contracts::a11y::parent_of(&tree, ancestor_id);
+    }
+}
+
+#[gpui::test]
+fn sections_listbox_holds_only_section_groups_and_options(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    let tree = f.tree();
+    let root = contracts::a11y::root_id(&tree);
+    let (listbox_id, listbox) =
+        contracts::a11y::find_in(&tree, root, Role::ListBox, "Settings sections");
+    assert!(!listbox.children().is_empty());
+    for &child_id in listbox.children() {
+        let child = contracts::a11y::node(&tree, child_id);
+        assert_eq!(
+            child.role(),
+            Role::Group,
+            "direct child of sections ListBox must be a section Group, found {child:?}"
+        );
+    }
+    for (_, node) in contracts::a11y::descendants(&tree, listbox_id) {
+        assert_ne!(
+            node.role(),
+            Role::TextInput,
+            "sections ListBox must not contain a text input: {node:?}"
+        );
+        assert!(
+            matches!(
+                node.role(),
+                Role::Group | Role::Heading | Role::ListBoxOption | Role::Label | Role::TextRun
+            ),
+            "unexpected role inside sections ListBox: {node:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn keyboard_moves_between_search_and_sections_and_among_section_rows(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, "{}");
+    f.open();
+    f.focus("settings-search");
+    contracts::assert_native_focus(&mut f, "settings-search");
+    f.visual.simulate_keystrokes("tab");
+    f.draw();
+    contracts::assert_native_focus(&mut f, "settings-nav:general");
+    f.visual.simulate_keystrokes("down");
+    f.draw();
+    contracts::assert_native_focus(&mut f, "settings-nav:appearance");
+    f.visual.simulate_keystrokes("up");
+    f.draw();
+    contracts::assert_native_focus(&mut f, "settings-nav:general");
+    f.visual.simulate_keystrokes("shift-tab");
+    f.draw();
+    contracts::assert_native_focus(&mut f, "settings-search");
 }

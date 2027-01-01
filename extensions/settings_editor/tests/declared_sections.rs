@@ -67,8 +67,7 @@ fn reader(cx: &mut TestAppContext, bytes: &str) -> Fixture {
 }
 
 fn drawn(f: &mut Fixture) -> TreeUpdate {
-    f.visual
-        .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+    f.tree()
 }
 
 fn expanded(f: &mut Fixture, expected: bool) {
@@ -269,9 +268,17 @@ fn language_picker_can_choose_the_interface_language_for_a_different_field(
 fn unknown_and_incompatible_controls_keep_the_field_type(cx: &mut TestAppContext) {
     let mut f = reader(cx, "{}");
     let tree = drawn(&mut f);
-    node_at(&mut f, &tree, "field:reader.enabled", Role::Switch);
+    assert_eq!(
+        node_at(&mut f, &tree, "field:reader.enabled", Role::Switch).toggled(),
+        Some(gpui::accesskit::Toggled::False)
+    );
     node_at(&mut f, &tree, "field:reader.accent_code", Role::TextInput);
     f.click("field:reader.enabled");
+    let after = drawn(&mut f);
+    assert_eq!(
+        node_at(&mut f, &after, "field:reader.enabled", Role::Switch).toggled(),
+        Some(gpui::accesskit::Toggled::True)
+    );
     f.edit("field:reader.accent_code", "blue");
     assert_eq!(
         f.json()["reader"],

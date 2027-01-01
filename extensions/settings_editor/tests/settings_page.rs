@@ -50,9 +50,8 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
             .update(|window, cx| yard_shell::has_modal(window, cx))
     );
     let tree = f.tree();
-    // TODO(a11y-headless-capture): also assert GPUI's tree focus points to this production NodeId.
-    // https://github.com/Riso-platform-factory/YARD/issues/82
     let search_id = support::control_id(&tree, "Search settings", gpui::Role::TextInput);
+    assert_eq!(tree.focus, search_id);
     assert!(f.visual.update(|window, cx| {
         settings_editor::debug_control_focus(window, cx, "settings-search")
             .unwrap()
@@ -134,10 +133,14 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
     let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
     other.update(|window, _| window.activate_window());
     assert!(other.read(yard_shell::open_pages).is_empty());
+    let other_tree = support::a11y::draw_tree(&mut other);
     assert!(
-        other
-            .update(|window, cx| settings_editor::debug_a11y_snapshot(window, cx))
-            .is_none()
+        other_tree.nodes.iter().all(|(_, node)| {
+            !(node.role() == gpui::Role::TextInput && node.label() == Some("Search settings"))
+                && !(node.role() == gpui::Role::ListBox
+                    && node.label() == Some("Settings sections"))
+        }),
+        "second window must not show the Settings page"
     );
     assert_eq!(
         cx.windows().len(),

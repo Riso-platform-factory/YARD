@@ -165,7 +165,7 @@ fn lifecycle_groups_surround_structured_writes_and_repairs_with_safe_fields(
                     tracing::Level::DEBUG,
                     vec!["count", "kind"],
                 )),
-                "prepared accessibility nodes" | "recording accessibility nodes" => {
+                "prepared accessibility nodes" => {
                     assert_eq!(e.level, tracing::Level::TRACE);
                     assert_eq!(
                         e.fields.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -223,7 +223,6 @@ fn lifecycle_groups_surround_structured_writes_and_repairs_with_safe_fields(
             "diagnosed repair targets",
             "repair completed",
             "prepared accessibility nodes",
-            "recording accessibility nodes",
         ] {
             assert!(seen.contains(&message), "exercise {message}");
         }

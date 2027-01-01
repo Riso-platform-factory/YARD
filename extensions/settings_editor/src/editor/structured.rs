@@ -17,7 +17,7 @@ enum ScalarEdit {
 }
 
 impl PartKey {
-    fn at(nested: &[Rc<str>], role: PartRole) -> Self {
+    pub(super) fn at(nested: &[Rc<str>], role: PartRole) -> Self {
         Self {
             nested: nested.to_vec(),
             role,
@@ -26,15 +26,9 @@ impl PartKey {
 }
 
 impl SettingsEditor {
-    fn opaque_control_id(&mut self, selector: &str) -> gpui::ElementId {
-        let next = self.control_ids.len();
-        let index = *self.control_ids.entry(selector.to_owned()).or_insert(next);
-        ("settings-control", index).into()
-    }
-
-    pub(super) fn structured_button(
+    fn structured_button(
         &mut self,
-        selector: String,
+        key: ControlKey,
         label: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -54,22 +48,17 @@ impl SettingsEditor {
         let view = cx.weak_entity();
         let action = Rc::new(action);
         let click_action = action.clone();
-        let focus = self
-            .button_handles
-            .entry(selector.clone())
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        let anchor =
-            super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
-        let control_id = self.opaque_control_id(&selector);
+        let selector = key.selector();
+        let focus = self.control_focus(key, cx);
+        let anchor = control_anchor(&focus, &self.field_scroll, window, cx, false);
+        let control_id = gpui::ElementId::from(&focus);
         let button = Button::new(control_id.clone(), label)
-            .with_focus_handle(focus.clone())
+            .with_focus_handle(focus)
             .on_click(move |window, cx| {
                 // Fails only when the view has gone.
                 view.update(cx, |this, cx| click_action(this, window, cx))
                     .ok();
             });
-        self.controls.insert(selector.clone(), focus.clone());
         let view = cx.weak_entity();
         div()
             .id((control_id, "keyboard"))
@@ -285,15 +274,13 @@ impl SettingsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selector = part.role.selector(path, &part.nested);
-        self.ensure_structured_input(path, text, part.clone(), window, cx);
-        let control_id = self.opaque_control_id(&selector);
-        let state = &self.fields[path].parts[&part];
-        let focus = state.input.focus_handle(cx);
-        let input_entity = state.input.clone();
-        self.controls.insert(selector.clone(), focus.clone());
-        let anchor =
-            super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
+        let focus = self.ensure_structured_input(path, text, part.clone(), window, cx);
+        let input_entity = self.fields[path].parts[&part].input.clone();
+        let key = ControlKey::Part(path.clone(), part);
+        let selector = key.selector();
+        let control_id = gpui::ElementId::from(&focus);
+        let anchor = control_anchor(&focus, &self.field_scroll, window, cx, false);
+        self.register_focus(key, focus.clone());
         div()
             .id((control_id, "anchor"))
             .relative()
@@ -325,21 +312,16 @@ impl SettingsEditor {
 
     fn anchor_control(
         &mut self,
-        selector: String,
+        key: ControlKey,
         window: &mut Window,
         cx: &mut Context<Self>,
-        build: impl FnOnce(gpui::ElementId, FocusHandle, &mut App) -> AnyElement,
+        build: impl FnOnce(gpui::ElementId, FocusHandle) -> AnyElement,
     ) -> AnyElement {
-        let focus = self
-            .button_handles
-            .entry(selector.clone())
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        self.controls.insert(selector.clone(), focus.clone());
-        let anchor =
-            super::control_anchor(&selector, &focus, &self.field_scroll, window, cx, false);
-        let control_id = self.opaque_control_id(&selector);
-        let control = build(control_id.clone(), focus, cx);
+        let selector = key.selector();
+        let focus = self.control_focus(key, cx);
+        let anchor = control_anchor(&focus, &self.field_scroll, window, cx, false);
+        let control_id = gpui::ElementId::from(&focus);
+        let control = build(control_id.clone(), focus);
         div()
             .id((control_id, "anchor"))
             .relative()
@@ -358,15 +340,15 @@ impl SettingsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selector = part.role.selector(path, &part.nested);
         let kind = field_control(schema, schema);
         let field_schema = field_schema_for(path, cx);
         let (title, description, invalid) = self.part_a11y(path, &part, &field_schema, schema, cx);
         if kind.kind == FieldKind::Switch && !kind.nullable {
             let view = cx.weak_entity();
             let path = path.clone();
+            let key = ControlKey::Part(path.clone(), part.clone());
             let on = value.as_bool().unwrap_or(false);
-            return self.anchor_control(selector, window, cx, |control_id, focus, _| {
+            return self.anchor_control(key, window, cx, |control_id, focus| {
                 Switch::new(control_id, title, on)
                     .with_focus_handle(focus)
                     .field_accessibility(description, invalid)
@@ -413,7 +395,8 @@ impl SettingsEditor {
             let selected = options.iter().position(|option| option == value);
             let view = cx.weak_entity();
             let path = path.clone();
-            self.anchor_control(selector, window, cx, |control_id, focus, _| {
+            let key = ControlKey::Part(path.clone(), part.clone());
+            self.anchor_control(key, window, cx, |control_id, focus| {
                 Dropdown::new(control_id, title, labels, selected)
                     .with_focus_handle(focus)
                     .field_accessibility(description, invalid)
@@ -466,7 +449,6 @@ impl SettingsEditor {
                 let mut child_nested = nested.to_vec();
                 let segment: Rc<str> = name.as_str().into();
                 child_nested.push(segment.clone());
-                let selector = PartRole::Property.selector(path, &child_nested);
                 let value = &value[name];
                 let plain_map = schema["type"] == "object"
                     && schema["additionalProperties"].is_object()
@@ -495,7 +477,9 @@ impl SettingsEditor {
                     )
                 };
                 if first_focus.is_none() {
-                    first_focus = self.controls.get(&selector).cloned();
+                    first_focus = self
+                        .drawn_focus(&ControlKey::property(path, &child_nested))
+                        .cloned();
                 }
                 rows.push(
                     v_flex()
@@ -518,7 +502,7 @@ impl SettingsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let base = path.part_base(nested);
+        let property = ControlKey::property(path, nested);
         let mut rows = Vec::new();
         if let Some(items) = value.as_array() {
             for (index, item) in items.iter().enumerate() {
@@ -541,7 +525,11 @@ impl SettingsEditor {
                     let nested = nested.to_vec();
                     let path = path.clone();
                     let button = self.structured_button(
-                        format!("{prefix}:{base}:{index}"),
+                        ControlKey::Action(
+                            path.clone(),
+                            nested.clone(),
+                            PartAction::List(prefix, index),
+                        ),
                         label,
                         window,
                         cx,
@@ -600,10 +588,10 @@ impl SettingsEditor {
                     self.nested_fields(path, nested, schema, value, window, cx);
                 rows.extend(children);
                 if let Some(focus) = first_focus {
-                    self.controls.insert(format!("field:{base}"), focus);
+                    self.register_focus(property, focus);
                 }
                 return div()
-                    .debug_selector(|| format!("field:{base}"))
+                    .debug_selector(|| format!("field:{}", path.part_base(nested)))
                     .child(v_flex().gap_2().children(rows))
                     .into_any_element();
             }
@@ -629,7 +617,7 @@ impl SettingsEditor {
                 let path = path.clone();
                 let remove_key = key.clone();
                 row = row.child(self.structured_button(
-                    format!("remove:{base}:{key}"),
+                    ControlKey::Action(path.clone(), nested.clone(), PartAction::Remove(key)),
                     "Remove",
                     window,
                     cx,
@@ -677,7 +665,7 @@ impl SettingsEditor {
                 let path_for_add = path.clone();
                 let item_schema = schema["additionalProperties"].clone();
                 rows.push(self.structured_button(
-                    format!("confirm-add:{base}"),
+                    ControlKey::Action(path.clone(), nested.to_vec(), PartAction::ConfirmAdd),
                     "Add",
                     window,
                     cx,
@@ -765,7 +753,7 @@ impl SettingsEditor {
                 FieldKind::Choice(_) | FieldKind::Switch
             );
         rows.push(self.structured_button(
-            format!("add:{base}"),
+            ControlKey::Action(path.clone(), nested.to_vec(), PartAction::Add),
             "Add",
             window,
             cx,
@@ -785,11 +773,7 @@ impl SettingsEditor {
                         },
                     );
                     let focus = if item_is_button {
-                        let selector = part.role.selector(&draft_path, &draft_nested);
-                        this.button_handles
-                            .entry(selector)
-                            .or_insert_with(|| cx.focus_handle())
-                            .clone()
+                        this.control_focus(ControlKey::Part(draft_path.clone(), part), cx)
                     } else {
                         this.ensure_structured_input(&draft_path, String::new(), part, window, cx)
                     };
@@ -798,18 +782,21 @@ impl SettingsEditor {
                 cx.notify();
             },
         ));
-        let selector = if value.is_array() && value.as_array().is_some_and(|v| !v.is_empty()) {
-            format!("item:{base}:0")
+        let first = if value.as_array().is_some_and(|v| !v.is_empty()) {
+            ControlKey::Part(path.clone(), PartKey::at(nested, PartRole::Item(0)))
         } else if let Some(key) = value.as_object().and_then(|v| v.keys().next()) {
-            format!("value:{base}:{key}")
+            ControlKey::Part(
+                path.clone(),
+                PartKey::at(nested, PartRole::MapValue(key.as_str().into())),
+            )
         } else {
-            format!("add:{base}")
+            ControlKey::Action(path.clone(), nested.to_vec(), PartAction::Add)
         };
-        if let Some(focus) = self.controls.get(&selector).cloned() {
-            self.controls.insert(format!("field:{base}"), focus);
+        if let Some(focus) = self.drawn_focus(&first).cloned() {
+            self.register_focus(property, focus);
         }
         div()
-            .debug_selector(|| format!("field:{base}"))
+            .debug_selector(|| format!("field:{}", path.part_base(nested)))
             .child(v_flex().gap_2().children(rows))
             .into_any_element()
     }
@@ -907,7 +894,7 @@ impl SettingsEditor {
                 },
             ))
             .child(self.structured_button(
-                "settings-file-reset".into(),
+                ControlKey::Named("settings-file-reset"),
                 &t(cx, "settings_editor.file.reset"),
                 window,
                 cx,
@@ -926,20 +913,22 @@ impl SettingsEditor {
                         .flex_wrap()
                         .gap(Space::S8.rems(cx))
                         .child(self.structured_button(
-                            "settings-file-reset-confirm".into(),
+                            ControlKey::Named("settings-file-reset-confirm"),
                             "Confirm reset",
                             window,
                             cx,
                             move |this, window, cx| this.reset_file(file.clone(), window, cx),
                         ))
                         .child(self.structured_button(
-                            "settings-file-reset-cancel".into(),
+                            ControlKey::Named("settings-file-reset-cancel"),
                             "Cancel",
                             window,
                             cx,
                             |this, window, cx| {
                                 this.confirm_file_reset = false;
-                                if let Some(focus) = this.controls.get("settings-file-reset") {
+                                if let Some(focus) =
+                                    this.drawn_focus(&ControlKey::Named("settings-file-reset"))
+                                {
                                     focus.focus(window, cx);
                                 }
                                 cx.notify();
@@ -981,14 +970,13 @@ impl SettingsEditor {
                 let focus = if !this.is_settings_visible(window, cx) {
                     None
                 } else if refused {
-                    this.controls.get("settings-file-reset")
+                    this.drawn_focus(&ControlKey::Named("settings-file-reset"))
                 } else {
                     let sections = yard_settings::described_sections(cx);
                     Screen::new(this, &sections, cx)
                         .selected_page()
                         .and_then(|selected| {
-                            this.controls
-                                .get(&format!("settings-nav:{}", selected.identity()))
+                            this.drawn_focus(&ControlKey::Navigation(selected.identity()))
                         })
                 };
                 if let Some(focus) = focus {
@@ -1040,7 +1028,7 @@ impl SettingsEditor {
             let key = section.key;
             let field_path = FieldPath::new(key, field.as_str());
             controls.push(self.structured_button(
-                field_path.selector("repair-field"),
+                ControlKey::RepairField(field_path.clone()),
                 "Reset this field",
                 window,
                 cx,
@@ -1052,7 +1040,7 @@ impl SettingsEditor {
         }
         let key = section.key;
         controls.push(self.structured_button(
-            format!("repair-section:{key}"),
+            ControlKey::RepairSection(key),
             "Reset this section",
             window,
             cx,
@@ -1063,7 +1051,7 @@ impl SettingsEditor {
         ));
         if self.repair_section == Some(key) {
             controls.push(self.structured_button(
-                "repair-confirm".into(),
+                ControlKey::Named("repair-confirm"),
                 "Confirm reset",
                 window,
                 cx,
@@ -1123,7 +1111,7 @@ impl SettingsEditor {
                 },
             ));
             controls.push(self.structured_button(
-                "repair-cancel".into(),
+                ControlKey::Named("repair-cancel"),
                 "Cancel",
                 window,
                 cx,

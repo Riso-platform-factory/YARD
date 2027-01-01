@@ -1,3 +1,10 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
+#[path = "support/a11y_frames.rs"]
+mod a11y_frames;
+
+use a11y_frames::A11yFrames;
 use gpui::{
     AppContext, ClipboardItem, Entity, Focusable, IntoElement, Styled, TestAppContext,
     VisualTestContext,
@@ -112,6 +119,7 @@ struct Fixture {
     temp: TempDir,
     inputs: Inputs,
     recorder: RecordingTextSystem,
+    a11y_frames: A11yFrames,
 }
 impl Fixture {
     fn new(saved: Option<&str>) -> Self {
@@ -178,8 +186,9 @@ impl Fixture {
             temp,
             inputs,
             recorder,
+            a11y_frames: A11yFrames::default(),
         };
-        f.visual().update(yard_ui::debug_enable_production_a11y);
+        f.visual().simulate_accessibility_activation();
         f.draw();
         f.visual().dispatch_action(settings_editor::Open);
         f.draw();
@@ -188,7 +197,8 @@ impl Fixture {
         f
     }
     fn draw(&mut self) {
-        draw_frames(self.window, &mut self.cx, 2);
+        let mut visual = self.visual();
+        self.a11y_frames.draw(&mut visual, 2);
     }
     fn visual(&self) -> VisualTestContext {
         VisualTestContext::from_window(self.window.into(), &self.cx)
@@ -244,8 +254,27 @@ impl Fixture {
         inputs[0].clone()
     }
     fn proxy_node(&self) -> gpui::accesskit::Node {
-        let input = self.proxy_input();
-        self.cx.read(|cx| input.read(cx).a11y_node())
+        let mut visual = self.visual();
+        let tree = a11y::draw_tree(&mut visual);
+        let bounds = visual
+            .debug_bounds("field:network.proxy")
+            .expect("proxy control is rendered");
+        let scale = visual.update(|w, _| f64::from(w.scale_factor()));
+        let x = f64::from(f32::from(bounds.center().x)) * scale;
+        let y = f64::from(f32::from(bounds.center().y)) * scale;
+        let matches: Vec<_> = tree
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter(|node| {
+                node.role() == gpui::Role::TextInput
+                    && node
+                        .bounds()
+                        .is_some_and(|b| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1)
+            })
+            .collect();
+        assert_eq!(matches.len(), 1, "one drawn TextInput at network.proxy");
+        matches[0].clone()
     }
     fn assert_inline_refusal(&self, reason: &str) {
         let node = self.proxy_node();
@@ -253,9 +282,8 @@ impl Fixture {
         assert_eq!(node.invalid(), Some(gpui::accesskit::Invalid::True));
     }
     fn refusal_announcements(&mut self) -> Vec<(gpui::accesskit::NodeId, String)> {
-        let frames = self
-            .visual()
-            .update(yard_ui::debug_take_production_a11y_updates);
+        self.a11y_frames.record_pending(&mut self.visual());
+        let frames = self.a11y_frames.drain();
         let live_nodes: Vec<_> = frames
             .iter()
             .flat_map(|t| &t.nodes)
@@ -297,9 +325,7 @@ impl Fixture {
             }));
         }
         self.draw();
-        let redraws = self
-            .visual()
-            .update(yard_ui::debug_take_production_a11y_updates);
+        let redraws = self.a11y_frames.drain();
         assert!(
             redraws
                 .iter()
@@ -367,10 +393,9 @@ fn assert_saved_masked(saved: &str, exact: Option<&str>) {
         3,
         "the page has a search input, the network.proxy field input, and the network.no_proxy field input"
     );
-    let input = f.proxy_input();
-    // This is the real retained editor TextInput's AccessKit value, not a fixture input.
-    let accessible =
-        f.cx.read(|cx| input.read(cx).a11y_node().value().unwrap().to_owned());
+    let _input = f.proxy_input();
+    // Read the drawn AccessKit node for the proxy input.
+    let accessible = f.proxy_node().value().unwrap().to_owned();
     if let Some(exact) = exact {
         assert_eq!(field, exact);
         assert_eq!(accessible, exact);

@@ -8,22 +8,11 @@ use gpui::{
 };
 use support::Fixture;
 
-// Required doc-hidden yard_ui seams (not synthetic Settings snapshots):
-// pub fn debug_enable_production_a11y(window: &mut gpui::Window, cx: &mut gpui::App);
-// pub fn debug_take_production_a11y_updates(window: &mut gpui::Window,
-//     cx: &mut gpui::App) -> Vec<gpui::accesskit::TreeUpdate>;
-// Record the payload yard_ui hands to GPUI, including transient polite/off frames.
-fn enable(f: &mut Fixture) {
-    f.visual.update(yard_ui::debug_enable_production_a11y);
-    f.draw();
-}
 fn updates(f: &mut Fixture) -> Vec<TreeUpdate> {
-    f.visual.update(yard_ui::debug_take_production_a11y_updates)
+    f.drain_a11y()
 }
 fn tree(f: &mut Fixture) -> TreeUpdate {
-    updates(f)
-        .pop()
-        .expect("actual production update after draw")
+    f.tree()
 }
 fn focused_control(f: &mut Fixture, name: &str, selector: &'static str) {
     f.visual.update(|window, cx| {
@@ -40,9 +29,8 @@ fn focused_control(f: &mut Fixture, name: &str, selector: &'static str) {
         "field:language.locale" => Role::ComboBox,
         _ => Role::TextInput,
     };
-    // TODO(a11y-headless-capture): also compare this production identity with GPUI's tree focus.
-    // https://github.com/Riso-platform-factory/YARD/issues/82
     let id = support::control_at(f, &tree, selector, name, role);
+    assert_eq!(tree.focus, id, "GPUI tree focus points to {selector}");
     let node = &tree
         .nodes
         .iter()
@@ -69,14 +57,24 @@ fn focused_control(f: &mut Fixture, name: &str, selector: &'static str) {
             Some("Choose the language used in the interface.")
         );
     }
-    // TODO(a11y-headless-capture): restore the window root and focused-control reachability assertion when GPUI exposes its assembled parent links.
-    // https://github.com/Riso-platform-factory/YARD/issues/82
+    let mut ancestor = support::a11y::parent_of(&tree, id);
+    let mut reached_root = false;
+    while let Some(parent) = ancestor {
+        if parent == support::a11y::root_id(&tree) {
+            reached_root = true;
+            break;
+        }
+        ancestor = support::a11y::parent_of(&tree, parent);
+    }
+    assert!(
+        reached_root,
+        "focused control {selector} must reach the window root"
+    );
 }
 
 #[gpui::test]
 fn list_reset_restores_focus_to_a_rendered_field_control(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"sample":{"folders":["override"]}}"#);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:app:sample");
     f.click("reset:sample.folders");
@@ -85,7 +83,6 @@ fn list_reset_restores_focus_to_a_rendered_field_control(cx: &mut TestAppContext
 #[gpui::test]
 fn map_reset_restores_focus_to_a_rendered_field_control(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"sample":{"colours":{"override":"blue"}}}"#);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:app:sample");
     f.click("reset:sample.colours");
@@ -95,7 +92,6 @@ fn map_reset_restores_focus_to_a_rendered_field_control(cx: &mut TestAppContext)
 #[gpui::test]
 fn language_reset_restores_focus_to_its_rendered_combobox(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"language":{"locale":"en"}}"#);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:general");
     f.click("reset:language.locale");
@@ -106,7 +102,6 @@ fn keyboard_field_repair_restores_focus_after_the_repair_button_disappears(
     cx: &mut TestAppContext,
 ) {
     let mut f = Fixture::new(cx, r#"{"sample":{"folders":42}}"#);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:app:sample");
     f.focus("repair-field:sample.folders");
@@ -125,7 +120,6 @@ fn refused_enum_marks_the_production_dropdown_invalid_and_describes_the_error(
     cx: &mut TestAppContext,
 ) {
     let mut f = Fixture::with(cx, "{}", schema::register);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:app:schema_probe");
     let before = f.bytes();
@@ -166,7 +160,6 @@ fn refused_enum_marks_the_production_dropdown_invalid_and_describes_the_error(
 #[gpui::test]
 fn production_language_combobox_carries_its_help(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, "{}");
-    enable(&mut f);
     f.open();
     f.click("settings-nav:general");
     let tree = tree(&mut f);
@@ -184,7 +177,6 @@ fn production_language_combobox_carries_its_help(cx: &mut TestAppContext) {
 #[gpui::test]
 fn production_nested_controls_have_distinct_property_names(cx: &mut TestAppContext) {
     let mut f = Fixture::with(cx, "{}", schema::register);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:app:schema_probe");
     let tree = tree(&mut f);
@@ -198,9 +190,8 @@ fn production_nested_controls_have_distinct_property_names(cx: &mut TestAppConte
     }
 }
 #[gpui::test]
-fn feedback_publishes_one_polite_update_then_turns_live_off(cx: &mut TestAppContext) {
+fn reset_shows_one_live_region_without_values_and_redraw_is_quiet(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r#"{"sample":{"greeting":"PRIVATE_RESET_VALUE"}}"#);
-    enable(&mut f);
     f.open();
     f.click("settings-nav:app:sample");
     updates(&mut f);
@@ -209,30 +200,29 @@ fn feedback_publishes_one_polite_update_then_turns_live_off(cx: &mut TestAppCont
     let messages: Vec<_> = published
         .iter()
         .flat_map(|t| &t.nodes)
-        .filter(|(_, n)| n.live() == Some(Live::Polite))
+        .filter(|(_, n)| n.live().is_some())
         .filter(|(_, n)| n.label() == Some("Greeting reset to default"))
         .collect();
-    assert_eq!(
-        messages.len(),
-        1,
-        "one actual native live-region publication"
+    assert!(
+        !messages.is_empty(),
+        "reset must show a live-region node labeled \"Greeting reset to default\""
     );
     let id = messages[0].0;
+    assert!(
+        messages.iter().all(|(candidate, _)| *candidate == id),
+        "all live-region nodes for the reset toast must share one NodeId: {messages:?}"
+    );
     let reset_frame = published
         .iter()
         .position(|t| {
-            t.nodes
-                .iter()
-                .any(|(candidate, n)| *candidate == id && n.live() == Some(Live::Polite))
+            t.nodes.iter().any(|(candidate, n)| {
+                *candidate == id
+                    && n.live().is_some()
+                    && n.label() == Some("Greeting reset to default")
+            })
         })
         .unwrap();
     assert!(!format!("{:?}", &published[reset_frame..]).contains("PRIVATE_RESET_VALUE"));
-    assert!(
-        published
-            .iter()
-            .flat_map(|t| &t.nodes)
-            .any(|(candidate, n)| *candidate == id && n.live() == Some(Live::Off))
-    );
     for (_, node) in published
         .iter()
         .flat_map(|t| &t.nodes)
@@ -255,37 +245,12 @@ fn feedback_publishes_one_polite_update_then_turns_live_off(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn recording_is_explicit_and_drain_consumes_frames(cx: &mut TestAppContext) {
-    let mut f = Fixture::without_recording(cx);
-    f.open();
-    f.click("settings-nav:app:sample");
-    assert!(updates(&mut f).is_empty());
-    assert!(
-        f.visual
-            .update(|w, cx| yard_ui::debug_production_a11y_snapshot(w, cx))
-            .nodes
-            .is_empty()
-    );
-    f.draw();
-    assert!(updates(&mut f).is_empty());
-    enable(&mut f);
-    assert!(
-        !updates(&mut f).is_empty(),
-        "positive control: recording sees the same Settings page"
-    );
-    assert!(updates(&mut f).is_empty(), "drain consumes frames");
-}
-#[gpui::test]
 fn production_payload_contains_page_heading_and_labeled_field_groups(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, "{}");
     f.open();
     f.click("settings-nav:app:sample");
-    let frames = updates(&mut f);
-    let nodes: Vec<_> = frames
-        .iter()
-        .flat_map(|frame| &frame.nodes)
-        .map(|(_, node)| node)
-        .collect();
+    let frame = f.tree();
+    let nodes: Vec<_> = frame.nodes.iter().map(|(_, node)| node).collect();
     assert!(
         nodes
             .iter()

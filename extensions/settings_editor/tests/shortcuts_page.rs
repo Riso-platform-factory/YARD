@@ -387,9 +387,7 @@ fn button_at<'a>(fixture: &mut Fixture, tree: &'a TreeUpdate, selector: &str) ->
 }
 
 fn drain_a11y(fixture: &mut Fixture) -> Vec<TreeUpdate> {
-    fixture
-        .visual
-        .update(yard_ui::debug_take_production_a11y_updates)
+    fixture.drain_a11y()
 }
 
 fn polite_announcements(frames: &[TreeUpdate]) -> Vec<Announcement> {

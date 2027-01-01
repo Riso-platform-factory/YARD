@@ -15,7 +15,7 @@ const RESET_FILE: &str = "settings-file-reset";
 const CONFIRM_RESET: &str = "settings-file-reset-confirm";
 
 fn drain(f: &mut Fixture) -> Vec<TreeUpdate> {
-    f.visual.update(yard_ui::debug_take_production_a11y_updates)
+    f.drain_a11y()
 }
 
 fn live_texts(frames: &[TreeUpdate]) -> Vec<String> {
@@ -129,9 +129,7 @@ fn reset_result_is_announced_even_if_settings_closes_before_write_finishes(
         "expected a toast naming settings.json.bak even after Settings closed"
     );
     let frames = drain(&mut f);
-    let snapshot = f
-        .visual
-        .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snapshot = f.tree();
     let has_backup_text = live_texts(&frames)
         .iter()
         .any(|text| text.contains("settings.json.bak"))

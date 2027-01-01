@@ -306,13 +306,68 @@ enum FocusTarget {
     SectionNav(&'static str),
 }
 
-/// The settings editor modal opened by [`Open`].
-///
-/// Element IDs and GPUI debug selectors use the same names.
-/// Page selectors use `settings-nav:<page>`. Field controls use
-/// `field:<section>.<field>`. Zed's context menu exposes its options by
-/// their labels through `MENU_ITEM-<label>` debug selectors.
-/// Reset buttons use `reset:<section>.<field>`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GroupKey {
+    page: String,
+    group: String,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum ControlKey {
+    Named(&'static str),
+    Navigation(String),
+    Advanced(GroupKey),
+    Shortcut(&'static str, String, usize),
+    Row(FieldPath),
+    Part(FieldPath, PartKey),
+    Action(FieldPath, Vec<Rc<str>>, PartAction),
+    RepairField(FieldPath),
+    RepairSection(&'static str),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum PartAction {
+    List(&'static str, usize),
+    Remove(Rc<str>),
+    Add,
+    ConfirmAdd,
+}
+
+impl ControlKey {
+    fn property(path: &FieldPath, nested: &[Rc<str>]) -> Self {
+        Self::Part(path.clone(), PartKey::at(nested, PartRole::Property))
+    }
+
+    fn selector(&self) -> String {
+        match self {
+            Self::Named(name) => (*name).into(),
+            Self::Navigation(page) => format!("settings-nav:{page}"),
+            Self::Advanced(key) => format!("settings-advanced:{}.{}", key.page, key.group),
+            Self::Shortcut(verb, action, 0) => format!("shortcut-{verb}:{action}"),
+            Self::Shortcut(verb, action, index) => format!("shortcut-{verb}:{action}:{index}"),
+            Self::Row(path) => path.selector("field-row"),
+            Self::Part(path, part) => part.role.selector(path, &part.nested),
+            Self::Action(path, nested, action) => {
+                let base = path.part_base(nested);
+                match action {
+                    PartAction::List(verb, index) => format!("{verb}:{base}:{index}"),
+                    PartAction::Remove(key) => format!("remove:{base}:{key}"),
+                    PartAction::Add => format!("add:{base}"),
+                    PartAction::ConfirmAdd => format!("confirm-add:{base}"),
+                }
+            }
+            Self::RepairField(path) => path.selector("repair-field"),
+            Self::RepairSection(section) => format!("repair-section:{section}"),
+        }
+    }
+}
+
+struct ControlState {
+    focus: FocusHandle,
+    drawn: bool,
+}
+
+/// The settings editor opened by [`Open`].
 pub struct SettingsEditor {
     ext: Extension,
     focus: FocusHandle,
@@ -321,9 +376,7 @@ pub struct SettingsEditor {
     confirm_file_reset: bool,
     page: bool,
     search: Entity<TextInput>,
-    controls: HashMap<String, FocusHandle>,
-    button_handles: HashMap<String, FocusHandle>,
-    control_ids: HashMap<String, usize>,
+    controls: HashMap<ControlKey, ControlState>,
     focus_target: Option<FocusTarget>,
     _search_subscription: Subscription,
     section_scroll: ScrollHandle,
@@ -331,7 +384,7 @@ pub struct SettingsEditor {
     selected: Option<String>,
     shortcut_capture: Option<shortcuts::Capture>,
     shortcut_error: Option<(String, yard_keymap::ShortcutError)>,
-    advanced: HashMap<String, AdvancedState>,
+    advanced: HashMap<GroupKey, AdvancedState>,
     theme_preview: Option<yard_ui::ThemePreview>,
     _locale_subscription: Subscription,
     _theme_subscription: Subscription,
@@ -411,8 +464,6 @@ impl SettingsEditor {
             confirm_file_reset: false,
             page: false,
             controls: HashMap::new(),
-            button_handles: HashMap::new(),
-            control_ids: HashMap::new(),
             focus_target: None,
             _search_subscription: search_subscription,
             ext,
@@ -456,7 +507,7 @@ impl SettingsEditor {
     fn sync_advanced(&mut self, screen: &Screen<'_>, cx: &App) {
         for page in screen.shown_pages() {
             for group in page.groups.iter().filter(|g| g.collapsed) {
-                let key = format!("{}.{}", page.identity(), group.key);
+                let key = page.group_key(group);
                 let auto_open = group.fields.iter().any(|(section, name, _)| {
                     !screen.query.is_empty()
                         || self
@@ -609,6 +660,27 @@ impl SettingsEditor {
         !self.page || yard_shell::page_is_visible(window, cx, "settings_editor.settings")
     }
 
+    fn control_focus(&mut self, key: ControlKey, cx: &App) -> FocusHandle {
+        let control = self.controls.entry(key).or_insert_with(|| ControlState {
+            focus: cx.focus_handle(),
+            drawn: true,
+        });
+        control.drawn = true;
+        control.focus.clone()
+    }
+
+    fn register_focus(&mut self, key: ControlKey, focus: FocusHandle) {
+        self.controls
+            .insert(key, ControlState { focus, drawn: true });
+    }
+
+    fn drawn_focus(&self, key: &ControlKey) -> Option<&FocusHandle> {
+        self.controls
+            .get(key)
+            .filter(|state| state.drawn)
+            .map(|state| &state.focus)
+    }
+
     fn resolve_focus(
         &self,
         target: &FocusTarget,
@@ -637,14 +709,16 @@ impl SettingsEditor {
                             && screen.query.is_empty()
                             && !self
                                 .advanced
-                                .get(&format!("{}.{}", page.identity(), group.key))
+                                .get(&page.group_key(group))
                                 .is_some_and(|s| s.expanded);
                         if hidden {
                             continue;
                         }
                         for (section, name, _) in &group.fields {
                             let candidate = FieldPath::new(section.key, *name);
-                            if let Some(handle) = self.controls.get(&candidate.selector("field")) {
+                            if let Some(handle) =
+                                self.drawn_focus(&ControlKey::property(&candidate, &[]))
+                            {
                                 first.get_or_insert(handle);
                                 if &candidate == path {
                                     found = Some(handle);
@@ -656,10 +730,7 @@ impl SettingsEditor {
                 found.or(first)
             }
         }
-        .or_else(|| {
-            self.controls
-                .get(&format!("settings-nav:{}", page.identity()))
-        })
+        .or_else(|| self.drawn_focus(&ControlKey::Navigation(page.identity())))
         .cloned();
         if let Some(focus) = handle {
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -840,9 +911,9 @@ impl SettingsEditor {
         let key = section.key;
         let path = FieldPath::new(key, name);
         let title = localized_field_title(key, name, schema, cx);
-        let id = path.selector("field");
-        let row_id = path.selector("field-row");
-        let (focus, anchor) = scroll_focus(&row_id, index, &self.field_scroll, window, cx);
+        let focus = self.control_focus(ControlKey::Row(path.clone()), cx);
+        let row_id = gpui::ElementId::from(&focus);
+        let anchor = control_anchor(&focus, &self.field_scroll, window, cx, index == 0);
         let value = section.value.get(name).unwrap_or(&schema["default"]);
         if yard_settings::is_managed(cx, key, name) {
             let message = t(cx, "settings_editor.managed");
@@ -852,10 +923,9 @@ impl SettingsEditor {
                 value: value.clone(),
                 message: message.clone(),
             };
-            let id = format!("managed:{key}.{name}");
             let element = v_flex()
-                .id(id.clone())
-                .debug_selector(|| id)
+                .id((row_id, "managed"))
+                .debug_selector(|| path.selector("managed"))
                 .role(Role::Group)
                 .w_full()
                 .gap_1()
@@ -930,20 +1000,18 @@ impl SettingsEditor {
         });
         let control_description = join_description(field_help(key, name, schema, cx), error);
         let invalid = self.fields.get(&path).is_some_and(|s| s.error.is_some());
-        let control_focus = self
-            .button_handles
-            .entry(id.clone())
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        self.controls.insert(id.clone(), control_focus.clone());
+        let field_key = ControlKey::property(&path, &[]);
+        let id = gpui::ElementId::from((row_id.clone(), "control"));
+        let selectable =
+            matches!(kind, FieldKind::Switch | FieldKind::Choice(_)) && !language_choice;
         let multiline = !language_choice && kind_for_layout(&kind, value);
         let control = match kind {
             _ if language_choice => language_dropdown(
-                id,
+                path.selector("field"),
                 title.clone(),
                 value.as_str(),
                 change.clone(),
-                control_focus.clone(),
+                self.control_focus(field_key, cx),
                 control_description.clone(),
                 invalid,
                 cx,
@@ -967,7 +1035,7 @@ impl SettingsEditor {
                         1
                     }),
                 )
-                .with_focus_handle(control_focus.clone())
+                .with_focus_handle(self.control_focus(field_key, cx))
                 .field_accessibility(control_description.clone(), invalid)
                 .on_select(move |index, window, cx| {
                     change(
@@ -984,7 +1052,7 @@ impl SettingsEditor {
             }
             FieldKind::Switch => {
                 Switch::new(id, title.clone(), value.as_bool().unwrap_or_default())
-                    .with_focus_handle(control_focus.clone())
+                    .with_focus_handle(self.control_focus(field_key, cx))
                     .field_accessibility(control_description.clone(), invalid)
                     .on_toggle({
                         let change = change.clone();
@@ -1012,7 +1080,7 @@ impl SettingsEditor {
                         .collect()
                 };
                 Dropdown::new(id, title.clone(), labels, selected)
-                    .with_focus_handle(control_focus.clone())
+                    .with_focus_handle(self.control_focus(field_key, cx))
                     .field_accessibility(control_description.clone(), invalid)
                     .dismiss_on_theme_list_change(preserve_selection)
                     .when_some(
@@ -1068,11 +1136,10 @@ impl SettingsEditor {
                     window,
                     cx,
                 );
-                self.controls
-                    .insert(path.selector("field"), input.focus_handle(cx));
+                self.register_focus(field_key, input.focus_handle(cx));
                 div()
-                    .id(id.clone())
-                    .debug_selector(|| id)
+                    .id(id)
+                    .debug_selector(|| path.selector("field"))
                     .w_full()
                     .child(
                         yard_ui::TextField::frame(input.focus_handle(cx).is_focused(window), cx)
@@ -1082,21 +1149,20 @@ impl SettingsEditor {
             }
             FieldKind::FileOnly => {
                 if fields::supported_value(&section.schema, schema, value) {
-                    self.controls.remove(&id);
                     self.render_structured_at(&path, schema, value, &[], window, cx)
                 } else {
                     let ext = self.ext.clone();
                     let view = cx.weak_entity();
                     v_flex()
-                        .debug_selector(|| id.clone())
+                        .debug_selector(|| path.selector("field"))
                         .gap_1()
                         .child(
                             Label::new(t(cx, "settings_editor.unsupported_shape"))
-                                .id(path.selector("unsupported")),
+                                .id((&path, "unsupported")),
                         )
                         .child(
                             Button::new(id, t(cx, "settings_editor.edit_file"))
-                                .with_focus_handle(control_focus.clone())
+                                .with_focus_handle(self.control_focus(field_key, cx))
                                 .aria_label(t_with(
                                     cx,
                                     "settings_editor.edit_field",
@@ -1126,10 +1192,17 @@ impl SettingsEditor {
                 }
             }
         };
+        let control = if selectable {
+            div()
+                .debug_selector(|| path.selector("field"))
+                .child(control)
+                .into_any_element()
+        } else {
+            control
+        };
         let reset = modified.then(|| {
-            let id = path.selector("reset");
-            div().debug_selector(|| id.clone()).child(
-                Button::new(id, t(cx, "settings_editor.reset"))
+            div().debug_selector(|| path.selector("reset")).child(
+                Button::new((row_id.clone(), "reset"), t(cx, "settings_editor.reset"))
                     .aria_label(t_with(
                         cx,
                         "settings_editor.reset_field",
@@ -1161,7 +1234,7 @@ impl SettingsEditor {
                     .when(modified, |row| {
                         row.child(
                             Label::new(t(cx, "settings_editor.modified"))
-                                .id(format!("modified:{key}.{name}"))
+                                .id((&path, "modified"))
                                 .color(TextColor::Muted),
                         )
                     })
@@ -1170,7 +1243,7 @@ impl SettingsEditor {
             .children(field_help(key, name, schema, cx).map(Label::caption))
             .children(variant_description.map(|description| {
                 Label::caption(description)
-                    .id(format!("choice-description:{key}.{name}"))
+                    .id((&path, "choice-description"))
                     .color(TextColor::Muted)
             }));
         let content = if !multiline && !compact {
@@ -1203,7 +1276,7 @@ impl SettingsEditor {
             .children(self.fields.get(&path).and_then(|state| {
                 state.error.as_ref().map(|error| {
                     Label::new(error.message(state.input.as_ref(), cx))
-                        .id(path.selector("error"))
+                        .id((&path, "error"))
                         .color(TextColor::Error)
                 })
             }));
@@ -1262,7 +1335,7 @@ fn display_text(value: &str, schema: &Value) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn language_dropdown(
-    id: String,
+    selector: String,
     title: SharedString,
     configured: Option<&str>,
     change: impl Fn(Option<Value>, &mut Window, &mut App) + 'static,
@@ -1319,8 +1392,9 @@ fn language_dropdown(
                 .max_w(relative(1.))
                 .whitespace_nowrap()
                 .text_ellipsis()
+                .debug_selector(|| selector)
                 .child(
-                    Dropdown::new(id, title, labels, Some(selected))
+                    Dropdown::new(&focus, title, labels, Some(selected))
                         .with_focus_handle(focus)
                         .field_accessibility(description, invalid)
                         .on_select(move |index, window, cx| {
@@ -1345,15 +1419,15 @@ fn language_dropdown(
         })
 }
 
+// Reveal only on keyboard entry; later redraws and manual scrolling retain their position.
 fn control_anchor(
-    id: &str,
     focus: &FocusHandle,
     scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut App,
     first: bool,
 ) -> AnyElement {
-    let state = window.use_keyed_state(SharedString::from(format!("reveal:{id}")), cx, |_, _| {
+    let state = window.use_keyed_state((gpui::ElementId::from(focus), "reveal"), cx, |_, _| {
         (
             Cell::new(false),
             Rc::new(Cell::new(
@@ -1400,22 +1474,6 @@ fn control_anchor(
     .absolute()
     .inset_0()
     .into_any_element()
-}
-
-// Reveal only on keyboard entry; later redraws and manual scrolling retain their position.
-fn scroll_focus(
-    id: &str,
-    index: usize,
-    scroll: &ScrollHandle,
-    window: &mut Window,
-    cx: &mut App,
-) -> (FocusHandle, AnyElement) {
-    let state = window.use_keyed_state((SharedString::from(id.to_owned()), index), cx, |_, cx| {
-        cx.focus_handle()
-    });
-    let focus = state.read(cx).clone();
-    let marker = control_anchor(id, &focus, scroll, window, cx, index == 0);
-    (focus, marker)
 }
 
 fn default_choice_label(options: &[String], cx: &App) -> SharedString {
@@ -1578,6 +1636,13 @@ struct SettingsPage<'a> {
 }
 
 impl SettingsPage<'_> {
+    fn group_key(&self, group: &ScreenGroup<'_>) -> GroupKey {
+        GroupKey {
+            page: self.identity(),
+            group: group.key.to_owned(),
+        }
+    }
+
     fn identity(&self) -> String {
         if self.group == PageGroup::App {
             format!("app:{}", self.key)
@@ -1812,15 +1877,14 @@ impl<'a> Screen<'a> {
 
 impl SettingsEditor {
     fn render_sidebar(
-        &self,
+        &mut self,
         screen: &Screen<'_>,
         (compact, height): (bool, gpui::Pixels),
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, Vec<(String, FocusHandle)>) {
+    ) -> AnyElement {
         let selected_id = screen.selected_page().map(SettingsPage::identity);
         let mut groups = Vec::new();
-        let mut nav_handles = Vec::new();
         for group in PageGroup::ALL {
             let group_pages: Vec<_> = screen
                 .pages
@@ -1842,10 +1906,11 @@ impl SettingsEditor {
             for (index, page) in group_pages {
                 let key = page.key;
                 let title = page_title(page, screen.sections, cx);
-                let id = format!("settings-nav:{}", page.identity());
-                let (focus, anchor) = scroll_focus(&id, index, &self.section_scroll, window, cx);
-                nav_handles.push((id.clone(), focus.clone()));
                 let identity = page.identity();
+                let control = ControlKey::Navigation(identity.clone());
+                let id = control.selector();
+                let focus = self.control_focus(control, cx);
+                let anchor = control_anchor(&focus, &self.section_scroll, window, cx, index == 0);
                 let selected = Some(identity.as_str()) == selected_id.as_deref();
                 let dimmed =
                     screen.searching && !page.sections.is_empty() && page.groups.is_empty();
@@ -1855,7 +1920,8 @@ impl SettingsEditor {
                     TextColor::Default
                 };
                 let view = cx.weak_entity();
-                let row = ListItem::new(id.clone())
+                let nav_id = gpui::ElementId::from(&focus);
+                let row = ListItem::new(nav_id.clone())
                     .track_focus(&focus)
                     .aria_role(Role::ListBoxOption)
                     .aria_label(title.clone())
@@ -1892,7 +1958,7 @@ impl SettingsEditor {
                     });
                 rows.push(
                     div()
-                        .id(format!("nav-wrapper:{key}"))
+                        .id((nav_id, "nav-wrapper"))
                         .relative()
                         .child(anchor)
                         .debug_selector(|| id)
@@ -1919,40 +1985,46 @@ impl SettingsEditor {
                 yard_ui::production_a11y_element(group, |_, _, _, _| Vec::new()).into_any_element(),
             );
         }
-        let sidebar = List::navigation(
+        let gap = yard_ui::Space::S12.rems(cx);
+        let sections = List::navigation(
             v_flex()
-                .id("settings-sidebar")
-                .debug_selector(|| "settings-sidebar".into())
+                .id("settings-sections")
                 .role(Role::ListBox)
                 .aria_label(t(cx, "settings_editor.sections"))
-                .w(if compact {
-                    yard_ui::Space::S48.rems(cx)
-                } else {
-                    yard_ui::Space::S48.rems(cx) * 5.
-                })
+                .w_full()
                 .flex_shrink_0()
-                .h(height)
-                .overflow_y_scroll()
-                .track_scroll(&self.section_scroll)
-                .gap(yard_ui::Space::S12.rems(cx))
-                .child(
-                    div()
-                        .debug_selector(|| "settings-search".into())
-                        .min_w_0()
-                        .w_full()
-                        .child(
-                            yard_ui::TextField::frame(
-                                self.search.focus_handle(cx).is_focused(window),
-                                cx,
-                            )
-                            .child(self.search.clone()),
-                        ),
-                )
+                .gap(gap)
                 .children(groups),
             true,
-        )
-        .into_any_element();
-        (sidebar, nav_handles)
+        );
+        v_flex()
+            .id("settings-sidebar")
+            .debug_selector(|| "settings-sidebar".into())
+            .w(if compact {
+                yard_ui::Space::S48.rems(cx)
+            } else {
+                yard_ui::Space::S48.rems(cx) * 5.
+            })
+            .flex_shrink_0()
+            .h(height)
+            .overflow_y_scroll()
+            .track_scroll(&self.section_scroll)
+            .gap(gap)
+            .child(
+                div()
+                    .debug_selector(|| "settings-search".into())
+                    .min_w_0()
+                    .w_full()
+                    .child(
+                        yard_ui::TextField::frame(
+                            self.search.focus_handle(cx).is_focused(window),
+                            cx,
+                        )
+                        .child(self.search.clone()),
+                    ),
+            )
+            .child(sections)
+            .into_any_element()
     }
 
     fn render_page(
@@ -2055,7 +2127,8 @@ impl SettingsEditor {
         let mut result_count = 0;
         for group in &page.groups {
             result_count += group.fields.len();
-            let key = format!("{}.{}", page.identity(), group.key);
+            let group_key = page.group_key(group);
+            let key = format!("{}.{}", group_key.page, group_key.group);
             let heading = if page.group == PageGroup::App {
                 if group.declared {
                     try_t(
@@ -2074,31 +2147,30 @@ impl SettingsEditor {
             } else {
                 format!("{title} › {heading}").into()
             };
-            let expanded = self.advanced.get(&key).is_some_and(|state| state.expanded);
+            let expanded = self
+                .advanced
+                .get(&group_key)
+                .is_some_and(|state| state.expanded);
             let mut rows = Vec::new();
             if group.collapsed {
-                let id = format!("settings-advanced:{key}");
-                let focus = self
-                    .button_handles
-                    .entry(id.clone())
-                    .or_insert_with(|| cx.focus_handle())
-                    .clone();
-                self.controls.insert(id.clone(), focus.clone());
-                let anchor = control_anchor(&id, &focus, &self.field_scroll, window, cx, false);
+                let control = ControlKey::Advanced(group_key.clone());
+                let id = control.selector();
+                let focus = self.control_focus(control, cx);
+                let anchor = control_anchor(&focus, &self.field_scroll, window, cx, false);
                 let view = cx.weak_entity();
-                let toggle_key = key.clone();
+                let toggle_key = group_key.clone();
                 let page_key = page.key;
                 rows.push(
                     div()
                         .relative()
                         .self_start()
                         .p(yard_ui::Space::S8.rems(cx))
-                        .debug_selector(|| id.clone())
+                        .debug_selector(|| id)
                         .child(anchor)
                         .child(
                             // TODO(atspi-expanded): Linux AT-SPI reports no expanded state for the Advanced button. Unblocked by an AccessKit release that maps expanded to AT-SPI, reached through a GPUI update.
                             // https://github.com/Riso-platform-factory/YARD/issues/85
-                            Button::new(id, t(cx, "settings_editor.advanced"))
+                            Button::new(&focus, t(cx, "settings_editor.advanced"))
                                 .with_focus_handle(focus)
                                 .aria_expanded(expanded)
                                 .end_icon(if expanded {
@@ -2152,15 +2224,17 @@ impl SettingsEditor {
                     );
                 }
             }
+            let group_element =
+                gpui::ElementId::from((gpui::ElementId::from(group_key.page), group_key.group));
             let card_id = format!("settings-card:{key}");
             let card = yard_ui::raised_frame(v_flex(), cx)
-                .id(card_id.clone())
+                .id((group_element.clone(), "card"))
                 .debug_selector(|| card_id)
                 .w_full()
                 .children(rows);
             let group_id = format!("settings-subgroup:{key}");
             let group = v_flex()
-                .id(group_id.clone())
+                .id(group_element)
                 .debug_selector(|| group_id)
                 .role(Role::Group)
                 .aria_label(heading.clone())
@@ -2178,9 +2252,13 @@ impl SettingsEditor {
 
 impl Render for SettingsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.controls.clear();
-        self.controls
-            .insert("settings-search".into(), self.search.focus_handle(cx));
+        for state in self.controls.values_mut() {
+            state.drawn = false;
+        }
+        self.register_focus(
+            ControlKey::Named("settings-search"),
+            self.search.focus_handle(cx),
+        );
         let size = window.viewport_size();
         let compact = size.width < rems(40.).to_pixels(yard_ui::ui_font_size(cx));
         let height = (size.height - rems(5.).to_pixels(yard_ui::ui_font_size(cx)))
@@ -2197,8 +2275,8 @@ impl Render for SettingsEditor {
         } else {
             0
         };
-        let (sidebar, nav_handles) = self.render_sidebar(&screen, (compact, height), window, cx);
-        self.controls.extend(nav_handles);
+        let sidebar = self.render_sidebar(&screen, (compact, height), window, cx);
+        self.controls.retain(|_, state| state.drawn);
         if let Some(target) = self.focus_target.take() {
             self.resolve_focus(&target, &screen, window, cx);
         }
@@ -2388,23 +2466,6 @@ fn managed_row_semantics(
     value
 }
 
-/// Latest nodes supplied by yard_ui's production producer.
-/// GPUI's window root, tree focus and assembled parent links are unavailable.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit::TreeUpdate> {
-    let editor = cx
-        .try_global::<TestEditors>()?
-        .0
-        .get(&window.window_handle().window_id())?
-        .upgrade()?;
-    if editor.read(cx).page && !yard_shell::page_is_visible(window, cx, "settings_editor.settings")
-    {
-        return None;
-    }
-    Some(yard_ui::debug_production_a11y_snapshot(window, cx))
-}
-
 /// Returns the handle used by the currently rendered production control.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -2414,7 +2475,13 @@ pub fn debug_control_focus(window: &Window, cx: &App, selector: &str) -> Option<
         .0
         .get(&window.window_handle().window_id())?
         .upgrade()?;
-    editor.read(cx).controls.get(selector).cloned()
+    let mut matches = editor
+        .read(cx)
+        .controls
+        .iter()
+        .filter(|(key, state)| state.drawn && key.selector() == selector);
+    let (_, state) = matches.next()?;
+    matches.next().is_none().then(|| state.focus.clone())
 }
 
 fn fold_search(text: &str) -> String {

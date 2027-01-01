@@ -338,9 +338,14 @@ fn finish_before_redraw(
     );
 }
 
+fn sample_without_a11y(cx: &mut TestAppContext, bytes: &str) -> Fixture {
+    cx.disable_accessibility();
+    sample(cx, bytes)
+}
+
 #[gpui::test]
 fn resetting_to_an_empty_map_before_redraw_focuses_add(cx: &mut TestAppContext) {
-    let mut f = sample(cx, r##"{"sample":{"colours":{"red":"#f00"}}}"##);
+    let mut f = sample_without_a11y(cx, r##"{"sample":{"colours":{"red":"#f00"}}}"##);
     finish_before_redraw(
         &mut f,
         "reset:sample.colours",
@@ -352,7 +357,7 @@ fn resetting_to_an_empty_map_before_redraw_focuses_add(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn resetting_an_empty_list_before_redraw_focuses_the_first_default_item(cx: &mut TestAppContext) {
-    let mut f = sample(cx, r#"{"sample":{"folders":[]}}"#);
+    let mut f = sample_without_a11y(cx, r#"{"sample":{"folders":[]}}"#);
     finish_before_redraw(
         &mut f,
         "reset:sample.folders",
@@ -364,7 +369,7 @@ fn resetting_an_empty_list_before_redraw_focuses_the_first_default_item(cx: &mut
 
 #[gpui::test]
 fn repair_before_redraw_focuses_the_section_after_a_page_is_inserted(cx: &mut TestAppContext) {
-    let mut f = sample(cx, r#"{"sample":{"folders":42}}"#);
+    let mut f = sample_without_a11y(cx, r#"{"sample":{"folders":42}}"#);
     f.click("repair-section:sample");
     assert!(
         f.visual

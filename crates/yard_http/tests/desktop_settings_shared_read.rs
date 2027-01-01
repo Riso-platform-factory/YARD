@@ -163,8 +163,9 @@ fn concurrent_callers_share_one_successful_read() {
             start_followers.wait();
             shared.get(
                 || {
+                    let now = clock.now();
                     let _ = arrived_tx.send(());
-                    clock.now()
+                    now
                 },
                 || {
                     let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
@@ -239,8 +240,9 @@ fn concurrent_callers_share_one_failed_read() {
             start_followers.wait();
             shared.get(
                 || {
+                    let now = clock.now();
                     let _ = arrived_tx.send(());
-                    clock.now()
+                    now
                 },
                 || {
                     let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
@@ -374,8 +376,9 @@ fn panicking_read_does_not_block_or_poison_later_calls() {
         thread::spawn(move || {
             let result = shared.get(
                 || {
+                    let now = clock.now();
                     let _ = arrived_tx.send(());
-                    clock.now()
+                    now
                 },
                 || Ok(String::from("waiter-recovered")),
             );

@@ -645,6 +645,9 @@ fn text_input_accessible_name(
 #[test]
 fn retained_text_input_accessible_name_follows_live_language_switch() {
     #[derive(Default, Deserialize, Serialize, JsonSchema)]
+    #[schemars(extend("x-yard-page" = "network", "x-yard-groups" = [
+        {"key": "proxy", "fields": ["proxy"]}
+    ]))]
     struct Network {
         proxy: Option<String>,
     }

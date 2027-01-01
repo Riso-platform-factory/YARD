@@ -47,6 +47,9 @@ fn advanced_opens_automatically_for_a_saved_override_even_equal_to_default(
     Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
 )]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "appearance", "x-yard-groups" = [
+    {"key": "advanced", "fields": ["color_customizations"], "collapsed": true}
+]))]
 struct TypedAdvancedTheme {
     color_customizations: std::collections::BTreeMap<String, String>,
 }

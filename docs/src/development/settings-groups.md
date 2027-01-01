@@ -34,7 +34,7 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
      | System | Network | Proxy (`network.*`) |
      | System | Extensions | Extensions (`extensions.*`) |
 
-   - An application's own sections form a last group headed by the product's name. Each section is one page, titled by its section title, with the generic settings icon, in registration order, and with one sub-group holding all its fields. An application page never shares an identity with a platform page or sub-group, even when its section key is `general` or `accessibility`: its selectors are `settings-nav:app:<key>`, `settings-subgroup:app:<key>.<key>` and `settings-card:app:<key>.<key>`. A section the application owns appears only on its own page, never also on a platform page, in a page or in search.
+   - An application's own sections form a last group headed by the product's name. Each section is one page, titled by its section title, with the generic settings icon, in registration order, and with one sub-group holding all its fields, or the sub-groups its schema declares ([below](#what-a-section-declares)). An application page never shares an identity with a platform page or sub-group, even when its section key is `general` or `accessibility`: its selectors are `settings-nav:app:<key>`, `settings-subgroup:app:<key>.<key>` and `settings-card:app:<key>.<key>`. A section the application owns appears only on its own page, never also on a platform page, in a page or in search.
    - A page none of whose sections are registered is not shown. A group with no page is not shown.
 2. **The page.**
    - A breadcrumb, "Settings › <page>".
@@ -60,10 +60,33 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
 9. **Translation.** Every heading, group, page title, description, "Advanced", and breadcrumb is in the catalogs, in English and Vietnamese.
 10. **Logging.** Selecting a page runs in a `settings-page-select` group (INFO, field `page`). Expanding "Advanced" is a DEBUG line with `page` and `expanded`. Values and search text are never logged (as today).
 
+## What a section declares
+
+The Settings page holds no list of sections or fields. Each section says in its own JSON schema where it is shown and how, with `schemars`' `extend` on the settings type or on a field (#119, step 3, `c7-settings-sections`):
+
+| Key | On | Meaning |
+|---|---|---|
+| `x-yard-page` | a section | The platform page that holds the section: `general`, `appearance`, `accessibility`, `network`, or `extensions`. Only YARD's own sections set it. A section without it, or with another name, is a page of its own under the product's name |
+| `x-yard-groups` | a section | Its sub-groups in order: `{"key", "fields", "collapsed"}`. `collapsed` makes the sub-group an "Advanced" row. A field named in no sub-group goes at the end of the first one; a name that is not a field is skipped; a field named twice stays in the first sub-group that names it |
+| `x-yard-control` | a field | The control, when the type does not say it: `language`, `theme-light`, or `theme-dark`. Another value draws the control of the type |
+| `x-yard-title`, `x-yard-help` | a field | The catalog key of the field's title and help, for a field whose name is data, such as an extension's switch |
+
+An application's sub-group takes its heading from the catalog key `<section>.settings.group.<key>.title`, or the key made readable. A platform page's headings are in the editor's catalog (`settings_editor.subgroup.<page>.<key>`).
+
+```rust
+#[derive(Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+#[schemars(extend("x-yard-groups" = [
+    {"key": "list", "fields": ["show_done", "sort"]},
+    {"key": "advanced", "fields": ["page_size"], "collapsed": true}
+]))]
+struct TaskSettings { show_done: bool, sort: Sort, page_size: u32 }
+```
+
 ## Not in this row
 
 - Changing what any setting does, or its default.
-- Sub-groups and icons chosen by an application for its own sections (an API for this comes when an application needs it).
+- Icons chosen by an application for its own sections.
 - Orca's rows that open a sub-page ("Workspace folder ›"), and its segmented controls. YARD's controls stay as they are.
 
 **Kept across pages.** A refused value, its error, and its invalid state stay while the user visits other pages, until the value is accepted or reset (`settings-screen-reader.md`). A reset (a repair is a reset too), or a reload that brings a different value, drops the draft, its error, and any half-typed list or map entry of that field, and the control shows the effective value.
@@ -91,4 +114,4 @@ YARD's editor (`extensions/settings_editor/src/editor.rs`) shows a flat list of 
 
 ## Status
 
-Done. Written in the production parts `settings_editor/editor`, `yard_settings/schema` (the schema check of saved values, with `regex` already in the lock) and `yard_shell/editable_settings` (sections an application owns are marked so), reviewed three times, and stamped again.
+Done. Written in the production parts `settings_editor/editor`, `yard_settings/schema` (the schema check of saved values, with `regex` already in the lock) and `yard_shell/editable_settings` (a section an application owned was marked so, until a section's own schema said its page), reviewed three times, and stamped again. Since `c7-settings-sections` (#119) the pages, sub-groups and special controls come from each section's schema.

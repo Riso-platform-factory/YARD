@@ -9,10 +9,6 @@ impl Extension {
     pub fn register_editable_settings<T: Settings + Serialize + JsonSchema>(&self, cx: &mut App) {
         if T::KEY == self.name {
             yard_settings::register_described::<T>(cx);
-            yard_settings::update_described_schema::<T>(cx, |schema| {
-                schema.insert("x-yard-application".into(), serde_json::json!(true));
-                true
-            });
         } else {
             self.register_settings::<T>(cx);
         }
@@ -42,8 +38,16 @@ pub(crate) fn describe_extension(cx: &mut App, name: &str) {
             .get("properties")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
-        properties[name] = serde_json::json!({"type":"boolean", "default":true});
+        // The name is data: its texts come from the extension's own catalog.
+        properties[name] = serde_json::json!({
+            "type": "boolean",
+            "default": true,
+            "description": name,
+            "x-yard-title": format!("{name}.title"),
+            "x-yard-help": format!("{name}.description"),
+        });
         schema.insert("properties".into(), properties);
+        schema.insert("x-yard-page".into(), serde_json::json!("extensions"));
         true
     });
 }

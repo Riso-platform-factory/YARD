@@ -249,6 +249,9 @@ enum ColorEntry {
     Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
 )]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "appearance", "x-yard-groups" = [
+    {"key": "advanced", "fields": ["color_customizations"], "collapsed": true}
+]))]
 struct TypedColorTheme {
     color_customizations: std::collections::BTreeMap<String, ColorEntry>,
 }

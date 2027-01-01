@@ -25,6 +25,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "appearance"))]
 struct Theme {
     mode: String,
     enabled: bool,
@@ -34,6 +35,9 @@ impl Settings for Theme {
 }
 #[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "network", "x-yard-groups" = [
+    {"key": "proxy", "fields": ["proxy"]}
+]))]
 struct Network {
     proxy: String,
     enabled: bool,
@@ -43,6 +47,7 @@ impl Settings for Network {
 }
 #[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "general"))]
 struct Updates {
     automatic: bool,
     enabled: bool,

@@ -9,7 +9,12 @@ use std::collections::BTreeMap;
 // actual targets rather than borrowing this field's authorization.
 #[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "appearance", "x-yard-groups" = [
+    {"key": "theme", "fields": ["mode", "dark"]},
+    {"key": "font", "fields": ["ui_font_size"]}
+]))]
 pub struct DarkFirst {
+    #[schemars(extend("x-yard-control" = "theme-dark"))]
     pub dark: String,
     pub mode: String,
     pub ui_font_size: u32,
@@ -20,8 +25,13 @@ impl yard_settings::Settings for DarkFirst {
 
 #[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "appearance", "x-yard-groups" = [
+    {"key": "theme", "fields": ["mode", "dark"]},
+    {"key": "font", "fields": ["ui_font_size"]}
+]))]
 pub struct ModeFirst {
     pub mode: String,
+    #[schemars(extend("x-yard-control" = "theme-dark"))]
     pub dark: String,
     pub ui_font_size: u32,
 }

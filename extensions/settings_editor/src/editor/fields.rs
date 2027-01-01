@@ -22,12 +22,33 @@ pub fn field_kind(root: &Value, schema: &Value) -> FieldKind {
 pub(super) struct FieldControl {
     pub kind: FieldKind,
     pub nullable: bool,
+    pub picker: Option<Picker>,
+}
+
+/// A picker that a text field declares with `x-yard-control`.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Picker {
+    Language,
+    Theme(yard_ui::ThemeAppearance),
 }
 
 pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {
     let mut nullable = false;
     let kind = classify(root, schema, &mut nullable).unwrap_or(FieldKind::FileOnly);
-    FieldControl { kind, nullable }
+    // The theme fields suggest names with `anyOf`, which classifies them as file-only.
+    let text =
+        kind == FieldKind::Text || (kind == FieldKind::FileOnly && schema["type"] == "string");
+    let picker = match schema["x-yard-control"].as_str().filter(|_| text) {
+        Some("language") => Some(Picker::Language),
+        Some("theme-light") => Some(Picker::Theme(yard_ui::ThemeAppearance::Light)),
+        Some("theme-dark") => Some(Picker::Theme(yard_ui::ThemeAppearance::Dark)),
+        _ => None,
+    };
+    FieldControl {
+        kind,
+        nullable,
+        picker,
+    }
 }
 
 fn resolve<'a>(

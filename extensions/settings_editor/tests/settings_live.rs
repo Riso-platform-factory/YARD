@@ -153,6 +153,9 @@ impl Settings for CollidingMaps {
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "network", "x-yard-groups" = [
+    {"key": "proxy", "fields": ["proxy"]}
+]))]
 struct Network {
     proxy: Option<String>,
 }
@@ -163,6 +166,7 @@ impl Settings for Network {
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "general"))]
 struct Updates {
     automatic: bool,
 }

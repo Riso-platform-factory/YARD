@@ -52,6 +52,7 @@ enum TextScale {
 /// Accessibility
 #[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "accessibility"))]
 struct Accessibility {
     /// Follow the system high-contrast preference, or explicitly turn it on or off.
     high_contrast: Toggle,

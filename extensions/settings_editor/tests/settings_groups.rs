@@ -3,6 +3,86 @@ mod support;
 use gpui::{Role, TestAppContext, px, size};
 use support::*;
 
+// Startup registers updates before language and describes updates after network.
+// The editor must keep the same layout regardless of that order.
+#[gpui::test]
+fn real_platform_sections_follow_the_documented_page_group_and_row_order(cx: &mut TestAppContext) {
+    let app = yard_test::TestApp::builder()
+        .extension("settings_editor", settings_editor::init)
+        .extension("sample", |_, _| {})
+        .boot(cx);
+    cx.simulate_window_resize(app.window().into(), size(px(1200.), px(1200.)));
+    let mut visual = app.visual(cx);
+    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.dispatch_action(settings_editor::Open);
+    app.draw(cx);
+    let mut nav_bottom = drawn_bounds(&mut visual, "settings-group:preferences").top();
+    for &(page, title, groups) in PAGES {
+        if page == "network" {
+            let shortcuts = drawn_bounds(&mut visual, "settings-nav:shortcuts");
+            assert!(shortcuts.top() >= nav_bottom);
+            let system = drawn_bounds(&mut visual, "settings-group:system");
+            assert!(system.top() >= shortcuts.bottom());
+            nav_bottom = system.top();
+        }
+        let nav = drawn_bounds(&mut visual, &format!("settings-nav:{page}"));
+        assert!(nav.top() >= nav_bottom, "navigation order at {page}");
+        nav_bottom = nav.bottom();
+        visual.simulate_click(nav.center(), Default::default());
+        app.draw(cx);
+        let tree = visual.update(|w, cx| yard_ui::debug_production_a11y_snapshot(w, cx));
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Heading && n.label() == Some(title))
+        );
+        let mut bottom = drawn_bounds(&mut visual, "settings-page-title").bottom();
+        for &(group, fields) in groups {
+            let key = format!("{page}.{group}");
+            let section = drawn_bounds(&mut visual, &format!("settings-subgroup:{key}"));
+            assert!(section.top() >= bottom, "subgroup order at {key}");
+            bottom = section.bottom();
+            let heading =
+                visual.read(|cx| yard_i18n::t(cx, &format!("settings_editor.subgroup.{key}")));
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::Group && n.label() == Some(heading.as_str())),
+                "{key}"
+            );
+            let card = drawn_bounds(&mut visual, &format!("settings-card:{key}"));
+            contains(section, card);
+            if group == "advanced" {
+                let button = drawn_bounds(&mut visual, "settings-advanced:appearance.advanced");
+                contains(card, button);
+                assert!(
+                    visual
+                        .debug_bounds("settings-row:theme.color_customizations")
+                        .is_none()
+                );
+                visual.simulate_click(button.center(), Default::default());
+                app.draw(cx);
+                contains(
+                    drawn_bounds(&mut visual, "settings-card:appearance.advanced"),
+                    drawn_bounds(&mut visual, "settings-row:theme.color_customizations"),
+                );
+            }
+            let fields = match group {
+                "proxy" => &["network.proxy", "network.no_proxy"][..],
+                "extensions" => &["extensions.settings_editor", "extensions.sample"][..],
+                _ => fields,
+            };
+            let mut row_bottom = card.top();
+            for field in fields {
+                let row = drawn_bounds(&mut visual, &format!("settings-row:{field}"));
+                contains(card, row);
+                assert!(row.top() >= row_bottom, "row order at {field}");
+                row_bottom = row.bottom();
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn sidebar_contains_search_then_ordered_grouped_pages(cx: &mut TestAppContext) {
     let mut f = fixture(cx, "{}");

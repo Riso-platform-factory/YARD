@@ -310,7 +310,7 @@ impl SettingsEditor {
         schema: &Value,
         cx: &App,
     ) -> (SharedString, Option<SharedString>, bool) {
-        let title = part_title(path, part, schema, cx);
+        let title = part_title(path, part, field_schema, schema, cx);
         let help = part_help(path, part, field_schema, schema, cx);
         let error = self
             .fields
@@ -1166,6 +1166,7 @@ pub(super) fn part_schema<'a>(field_schema: &'a Value, key: &PartKey) -> &'a Val
 pub(super) fn part_title(
     path: &FieldPath,
     key: &PartKey,
+    field_schema: &Value,
     schema: &Value,
     cx: &App,
 ) -> SharedString {
@@ -1175,7 +1176,7 @@ pub(super) fn part_title(
             .map(|s| s.to_owned().into())
             .unwrap_or_else(|| field_title(last).into())
     } else {
-        localized_field_title(path.section, &path.field, cx)
+        localized_field_title(path.section, &path.field, field_schema, cx)
     }
 }
 
@@ -1193,7 +1194,7 @@ pub(super) fn part_help(
     }
 }
 
-fn field_schema_for(path: &FieldPath, cx: &App) -> Value {
+pub(super) fn field_schema_for(path: &FieldPath, cx: &App) -> Value {
     yard_settings::described_sections(cx)
         .into_iter()
         .find(|s| s.key == path.section)

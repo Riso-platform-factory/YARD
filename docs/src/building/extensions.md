@@ -152,6 +152,8 @@ ext.register_editable_settings::<MySettings>(cx);
 
 Settings shows a field's title and help from the extension's catalog, under `settings.<field>.title` and `settings.<field>.help` (for the extension `tasks`, the keys are `tasks.settings.show_done.title` and `tasks.settings.show_done.help`). Without them, it shows the field's name made readable and the doc comment from the schema.
 
+A section with many fields can be shown in several cards, the last one folded under an "Advanced" row. Declare them on the type with `#[schemars(extend("x-yard-groups" = [{"key": "list", "fields": ["show_done"]}, {"key": "advanced", "fields": ["page_size"], "collapsed": true}]))]`; a card's heading is the catalog key `tasks.settings.group.list.title` ([What a section declares](../development/settings-groups.md#what-a-section-declares)).
+
 A section only read by code, never shown to the user, uses `ext.register_settings::<MySettings>(cx)` instead. End-app users change settings in the app's Settings (Cmd+, or Ctrl+,, or the application menu), never by editing `settings.json`.
 
 

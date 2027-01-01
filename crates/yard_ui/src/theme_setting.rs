@@ -53,12 +53,19 @@ impl From<Density> for theme::UiDensity {
 /// Theme
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "appearance", "x-yard-groups" = [
+    {"key": "theme", "fields": ["mode", "light", "dark", "product_icon_theme"]},
+    {"key": "font", "fields": ["ui_font_family", "ui_font_size", "ui_density"]},
+    {"key": "advanced", "fields": ["color_customizations"], "collapsed": true}
+]))]
 pub(crate) struct ThemeSettings {
     /// Follow the system appearance or always use the dark or light theme.
     pub(crate) mode: Mode,
     /// The theme used in dark mode.
+    #[schemars(extend("x-yard-control" = "theme-dark"))]
     pub(crate) dark: String,
     /// The theme used in light mode.
+    #[schemars(extend("x-yard-control" = "theme-light"))]
     pub(crate) light: String,
     /// The shapes used for icons throughout the interface.
     product_icon_theme: String,

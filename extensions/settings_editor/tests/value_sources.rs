@@ -55,6 +55,7 @@ fn locked_setting_keeps_name_value_and_managed_description(cx: &mut TestAppConte
     }
     #[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
     #[serde(default)]
+    #[schemars(extend("x-yard-page" = "appearance"))]
     struct Theme {
         mode: String,
     }

@@ -1277,6 +1277,9 @@ pub async fn read_limited(response: Response<AsyncBody>, max: usize) -> Result<V
 
 /// Network
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[schemars(extend("x-yard-page" = "network", "x-yard-groups" = [
+    {"key": "proxy", "fields": ["proxy", "no_proxy"]}
+]))]
 pub struct NetworkSettings {
     /// The proxy URL to use for network requests.
     #[serde(default, deserialize_with = "deserialize_proxy")]

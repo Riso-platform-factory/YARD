@@ -20,32 +20,36 @@ impl yard_settings::Settings for OwnedNetwork {
     const KEY: &'static str = "network";
 }
 
-fn owned(cx: &mut TestAppContext, key: &str) -> Fixture {
-    Fixture::with(cx, "{}", |cx| {
-        match key {
-            "accessibility" => yard_shell::Extension::new(cx, key)
-                .unwrap()
-                .register_editable_settings::<OwnedAccessibility>(cx),
-            "network" => {
-                yard_settings::register_described::<OwnedNetwork>(cx);
-                yard_settings::update_described_schema::<OwnedNetwork>(cx, |schema| {
-                    schema.insert("x-yard-application".into(), serde_json::json!(true));
-                    true
-                });
+// The shell reserves network and extensions. Give their fields the same
+// section metadata as the fixture's application registration.
+fn use_app_metadata<T: yard_settings::Settings>(cx: &mut gpui::App) {
+    let app = yard_settings::described_sections(cx)
+        .into_iter()
+        .find(|section| section.key == "sample")
+        .unwrap();
+    assert!(yard_settings::update_described_schema::<T>(cx, |schema| {
+        let root = schema.as_object_mut().unwrap();
+        root.retain(|key, _| !key.starts_with("x-yard-"));
+        for (key, value) in app.schema.as_object().unwrap() {
+            if key.starts_with("x-yard-") {
+                root.insert(key.clone(), value.clone());
             }
-            // The shell registers this reserved section first. Mark that public
-            // schema as app-owned, preserving its registered type and fields.
-            "extensions" => {
-                yard_settings::update_described_schema::<yard_shell::ExtensionSettings>(
-                    cx,
-                    |schema| {
-                        schema.insert("x-yard-application".into(), serde_json::json!(true));
-                        true
-                    },
-                );
-            }
-            _ => unreachable!(),
         }
+        true
+    }));
+}
+
+fn owned(cx: &mut TestAppContext, key: &str) -> Fixture {
+    Fixture::with(cx, "{}", |cx| match key {
+        "accessibility" => yard_shell::Extension::new(cx, key)
+            .unwrap()
+            .register_editable_settings::<OwnedAccessibility>(cx),
+        "network" => {
+            yard_settings::register_described::<OwnedNetwork>(cx);
+            use_app_metadata::<OwnedNetwork>(cx);
+        }
+        "extensions" => use_app_metadata::<yard_shell::ExtensionSettings>(cx),
+        _ => unreachable!(),
     })
 }
 

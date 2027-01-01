@@ -96,7 +96,7 @@ fn managed_bad_field_has_no_repair_control_but_unlocked_sibling_does(cx: &mut Te
         register_theme,
     );
     f.open();
-    f.click("settings-nav:app:theme");
+    f.click("settings-nav:appearance");
     assert!(
         f.visual
             .debug_bounds("repair-field:theme.ui_font_size")
@@ -115,7 +115,7 @@ fn managed_bad_field_has_no_repair_control_but_unlocked_sibling_does(cx: &mut Te
 fn scalar_section_with_managed_key_offers_no_destructive_repair(cx: &mut TestAppContext) {
     let mut f = Fixture::with_policies(cx, r#"{"theme":42}"#, &policy::Source, register_theme);
     f.open();
-    f.click("settings-nav:app:theme");
+    f.click("settings-nav:appearance");
     assert!(
         f.visual.debug_bounds("repair-section:theme").is_none(),
         "removing a scalar section would also remove a locked key's raw override"

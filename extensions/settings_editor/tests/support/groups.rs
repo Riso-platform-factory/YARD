@@ -68,6 +68,9 @@ pub const PAGES: &[PageSpec] = &[
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "network", "x-yard-groups" = [
+    {"key": "proxy", "fields": ["proxy"]}
+]))]
 struct Network {
     proxy: Option<String>,
 }
@@ -76,6 +79,7 @@ impl yard_settings::Settings for Network {
 }
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "general"))]
 struct Updates {
     automatic: bool,
 }
@@ -121,7 +125,10 @@ pub fn fixture(cx: &mut TestAppContext, bytes: &str) -> Fixture {
     })
 }
 pub fn bounds(f: &mut Fixture, selector: &str) -> Rect {
-    f.visual
+    drawn_bounds(&mut f.visual, selector)
+}
+pub fn drawn_bounds(visual: &mut gpui::VisualTestContext, selector: &str) -> Rect {
+    visual
         .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
         .unwrap_or_else(|| panic!("S44 missing {selector}"))
 }

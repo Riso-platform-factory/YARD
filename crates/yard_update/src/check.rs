@@ -10,6 +10,7 @@ use yard_shell::Extension;
 /// User preference, overridden by the startup policy snapshot when managed.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(default)]
+#[schemars(extend("x-yard-page" = "general"))]
 pub struct UpdateSettings {
     pub automatic: bool,
 }

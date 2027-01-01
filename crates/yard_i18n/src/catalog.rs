@@ -19,9 +19,10 @@ const ENDONYM_KEY: &str = "@language";
 
 /// The language used by the application.
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
-#[schemars(title = "Language")]
+#[schemars(title = "Language", extend("x-yard-page" = "general"))]
 pub struct LanguageSettings {
     /// A BCP-47 language tag. Leave unset to follow the system language.
+    #[schemars(extend("x-yard-control" = "language"))]
     pub locale: Option<String>,
 }
 

@@ -210,6 +210,9 @@ ext.set_view_badge(cx, "explorer", Some(3));
 
 - **`View::title_key(key)`** names the view by a catalog key instead of a fixed `title`, so its icon name, tooltip and side bar name follow a live language switch. `title` sets a fixed title again.
 - **`ext.show_view_at_first(cx, id)`** opens the side bar on one of the extension's own views in every window opened afterwards. Windows already open, and restored windows, keep their state. A view the extension does not own is refused with an `INFO`.
+- **Showing a view later:** `ext.show_view(window, cx, id)` opens its side bar on it, `ext.toggle_view(window, cx, id)` closes the side bar when the view is the one shown in it and shows it otherwise, and `ext.focus_view(window, cx, id)` shows it and moves the keyboard to the control that `f6` would reach there. They act on the given window only, also an inactive one, in one step. When the focus is in the view already it stays on its control; a view without a control, or an open modal, leaves the focus where it is. An unknown view, another extension's, or one whose side bar the application left out is refused with an `INFO`.
+- **`View::on_visible(|visible, window, cx| ..)`** tells a view when it becomes the shown one of an open side bar in a window, and when it stops being it, whatever caused it: once for each real change, the view that goes first. It runs after the update that caused it, with the new state already readable, so it may use the calls above. A window that closes calls nothing. Use it to stop a timer or a query while nobody looks.
+- **A view is made** the first time it is shown in a window, where the shown view changes and never while the window is drawn. A window that opens with a side bar open has its view in the first frame.
 
 - **A view's id is unique in the window.** When a second extension registers an id already taken, it is refused with an `ERROR` in its `view-register` group. The first registration stays, and the second extension's badge calls do nothing.
 - **A badge** shows its count up to 99, and `99+` above, in a pill at the icon's top-right corner that does not cover the glyph. The accessible description keeps the exact count.
@@ -282,6 +285,7 @@ A developer who writes nothing gets the default. Users cannot change any of this
 | `item-click{extension, id}` | an item's action dispatched |
 | `view-register{extension, id, side_bar}` | registering a view |
 | `side-bar-show{side_bar, view, open}` | opening, switching, or closing a side bar |
+| `view-show{extension, id, by}` | `show_view`, `toggle_view`, or `focus_view` (`by`: `show`, `toggle`, `focus`); a view told that it is shown or hidden is `view visible {id, visible}` at `debug` |
 | `page-register{extension, id}` | registering a page |
 | `page-open{page}`, `page-close{page}` | opening or closing a page |
 | `page-bars{page, title_bar, status_bar}` | a page claiming or releasing the middle of a bar |

@@ -1,41 +1,36 @@
 #![cfg(feature = "dev")]
 
 use gpui::{
-    App, AppContext, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, rems,
+    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, WindowId,
+    div, rems,
 };
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use yard_shell::{
     Bar, Click, End, Extension, Item, Page, PageBars, Side, SideBar, Tab, Tabs, View,
 };
 use yard_ui::{
-    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, IconName, Label, List, ListHeader,
-    ListItem, SectionHeader, Space, StatusLine, v_flex,
+    ActionRow, Button, Card, CardScroll, Headline, HeadlineSize, IconName, Label, LabelSize, List,
+    ListHeader, ListItem, SectionHeader, Space, StatusLine, TextColor, TextField, TextInput,
+    v_flex,
 };
 
-gpui::actions!(window_bars_tour, [OpenWorkspace]);
+gpui::actions!(window_bars_tour, [OpenWorkspace, ToggleSearch, FocusSearch]);
 
 const WORKSPACE: &str = "workspace";
+const SEARCH_VIEW: &str = "search";
 
 const LONG_ITEM: &str = "tour-status-center";
 const LONG_ITEM_TEXT: &str = "Status Bar · Middle, a text that is too long for its place";
 
 const ITEMS: [(&str, Bar, &str); 6] = [
-    (
-        "tour-title-left",
-        Bar::Title(Side::Left),
-        "Title Bar · Left",
-    ),
+    ("tour-title-left", Bar::Title(Side::Left), "Toggle Search"),
     (
         "tour-title-center",
         Bar::Title(Side::Center),
         "Title Bar · Middle",
     ),
-    (
-        "tour-title-right",
-        Bar::Title(Side::Right),
-        "Title Bar · Right",
-    ),
+    ("tour-title-right", Bar::Title(Side::Right), "Focus Search"),
     (
         "tour-status-left",
         Bar::Status(Side::Left),
@@ -53,6 +48,10 @@ const ITEMS: [(&str, Bar, &str); 6] = [
 const LIST_ITEM: &str = "tour-status-left";
 /// The item whose text counts seconds.
 const TICKING_ITEM: &str = "tour-status-right";
+/// The title bar item that toggles the "Search" view.
+const TOGGLE_SEARCH_ITEM: &str = "tour-title-left";
+/// The title bar item that focuses the "Search" view.
+const FOCUS_SEARCH_ITEM: &str = "tour-title-right";
 
 const POPUPS: [(&str, &str, &[&str]); 2] = [
     (
@@ -75,11 +74,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
         return;
     }
     let _group = tracing::info_span!("window-bars-tour-register").entered();
+    cx.set_global(SearchViews::default());
     for (side, id, title, icon) in [
         (SideBar::Right, "explorer", "Explorer", IconName::Check),
         (SideBar::Right, "outline", "Outline", IconName::Info),
         (SideBar::Left, "tasks", "Tasks", IconName::Check),
-        (SideBar::Left, "search", "Search", IconName::Info),
     ] {
         ext.register_view(
             cx,
@@ -87,6 +86,37 @@ pub fn init(cx: &mut App, ext: &Extension) {
             move |_, cx| cx.new(|_| TourLabel { title }).into(),
         );
     }
+    ext.register_view(
+        cx,
+        View::new(SEARCH_VIEW)
+            .at(SideBar::Left)
+            .title("Search")
+            .icon(IconName::Info.into())
+            .on_visible(|visible, window, cx| {
+                if !visible {
+                    return;
+                }
+                let id = window.window_handle().window_id();
+                let view = cx
+                    .try_global::<SearchViews>()
+                    .and_then(|views| views.0.get(&id).cloned());
+                if let Some(view) = view {
+                    view.update(cx, |search, cx| {
+                        search.shown += 1;
+                        cx.notify();
+                    })
+                    .ok(); // The Search view is dropped when its window closes.
+                }
+            }),
+        |window, cx| {
+            let view = cx.new(|cx| SearchView::new(window, cx));
+            let id = window.window_handle().window_id();
+            cx.default_global::<SearchViews>()
+                .0
+                .insert(id, view.downgrade());
+            view.into()
+        },
+    );
     ext.set_view_badge(cx, "tasks", Some(3));
     for (id, bar, title) in ITEMS {
         let mut item = Item::new(id).at(bar).text(title);
@@ -96,9 +126,21 @@ pub fn init(cx: &mut App, ext: &Extension) {
         if let Some((_, popup_title, rows)) = POPUPS.iter().find(|(popup_id, _, _)| *popup_id == id)
         {
             item = item.on_click(popup_click(popup_title, rows));
+        } else if id == TOGGLE_SEARCH_ITEM {
+            item = item.on_click(Click::action(ToggleSearch));
+        } else if id == FOCUS_SEARCH_ITEM {
+            item = item.on_click(Click::action(FocusSearch));
         }
         ext.register_item(cx, item);
     }
+    let toggle_ext = ext.clone();
+    ext.on_action(cx, move |_: &ToggleSearch, window, cx| {
+        toggle_ext.toggle_view(window, cx, SEARCH_VIEW);
+    });
+    let focus_ext = ext.clone();
+    ext.on_action(cx, move |_: &FocusSearch, window, cx| {
+        focus_ext.focus_view(window, cx, SEARCH_VIEW);
+    });
     ext.register_item(
         cx,
         Item::new("tour-activity")
@@ -123,6 +165,40 @@ pub fn init(cx: &mut App, ext: &Extension) {
         }
     })
     .detach();
+}
+
+#[derive(Default)]
+struct SearchViews(BTreeMap<WindowId, WeakEntity<SearchView>>);
+
+impl gpui::Global for SearchViews {}
+
+struct SearchView {
+    input: Entity<TextInput>,
+    shown: usize,
+}
+
+impl SearchView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| TextInput::new(window, cx).placeholder("Search"));
+        Self { input, shown: 0 }
+    }
+}
+
+impl Render for SearchView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.input.focus_handle(cx).is_focused(window);
+        v_flex()
+            .id("window-bars-tour-search")
+            .size_full()
+            .p(Space::S8.rems(cx))
+            .gap(Space::S4.rems(cx))
+            .child(TextField::frame(focused, cx).child(self.input.clone()))
+            .child(
+                Label::new(format!("Shown: {}", self.shown))
+                    .size(LabelSize::Small)
+                    .color(TextColor::Muted),
+            )
+    }
 }
 
 struct TourLabel {

@@ -13,8 +13,8 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 ## What it registers
 
 - **Right side bar:** two views, "Explorer" and "Outline".
-- **Left side bar:** two views, "Tasks" and "Search". "Tasks" has a badge of 3.
-- **Items:** a text item on each side and in the middle of the title bar and of the status bar. Each one names its bar and group. The title bar's middle holds the page tabs, so "Title Bar · Middle" shows at the end of the left group.
+- **Left side bar:** two views, "Tasks" and "Search". "Tasks" has a badge of 3. "Search" holds a text field and counts how often it was shown.
+- **Items:** a text item on each side and in the middle of the title bar and of the status bar. Each one names its bar and group, except the left one of the title bar, "Toggle Search", and the right one, "Focus Search", which act on the "Search" view. The title bar's middle holds the page tabs, so "Title Bar · Middle" shows at the end of the left group.
 - **A ticking item:** "Status Bar · Right" counts seconds through `update_item`, so you can see that the window keeps redrawing.
 - **Popups:**
   - "Status Bar · Left" opens a "Recent Files" list. Choosing a row closes it.
@@ -86,6 +86,16 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 | Open a popup, then press `f6` | The popup closes and the focus moves to the next region. |
 | Watch "Status Bar · Right" | Its count goes up every second, also while the window is in the background. |
 | Tab to an item and press `enter` or `space` | It acts as a click. |
+
+### Showing a view
+
+| Action | What to look for |
+|---|---|
+| Click "Toggle Search" | The left side bar opens on "Search", and "Shown" goes up by one. Click it again: the side bar closes. With "Tasks" shown, it switches to "Search". `view-show{extension=window_bars_tour, id=search, by=toggle}`. |
+| Click "Focus Search", from any of these states | The left side bar shows "Search" and its text field has the focus. On a view that is already shown, only the focus moves. `view-show{by=focus}`. |
+| Open "Search", click "Focus Search", and type | The text goes into the field. |
+| Close the side bar while the field has the focus | The focus goes back to the body. |
+| Quit with "Search" open, and start again with the same `YARD_HOME` | "Search" is there in the first frame, and "Shown" is 1. |
 
 ### The page
 

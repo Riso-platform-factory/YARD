@@ -169,9 +169,9 @@ const WINDOW_BARS_TOUR: TourSpec = TourSpec::simple(
 .with_after_boot(open_workspace_page)
 .single_control()
 .with_non_card_texts(&[
-    "Title Bar · Left",
+    "Toggle Search",
     "Title Bar · Middle",
-    "Title Bar · Right",
+    "Focus Search",
     "Status Bar · Left",
     "Status Bar · Middle, a text that is too long for its place",
     "Status Bar · Right",

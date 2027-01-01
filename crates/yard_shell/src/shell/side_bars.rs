@@ -123,8 +123,10 @@ impl Bars {
     }
 }
 
-#[derive(Clone, Debug)]
+type VisibleCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// Describes a side bar view whose body is created on first use in each window.
+#[derive(Clone)]
 pub struct View {
     id: String,
     side: SideBar,
@@ -132,6 +134,20 @@ pub struct View {
     title: SharedString,
     title_key: Option<SharedString>,
     order: i32,
+    on_visible: Option<VisibleCallback>,
+}
+
+impl std::fmt::Debug for View {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("View")
+            .field("id", &self.id)
+            .field("side", &self.side)
+            .field("icon", &self.icon)
+            .field("title", &self.title)
+            .field("title_key", &self.title_key)
+            .field("order", &self.order)
+            .finish_non_exhaustive()
+    }
 }
 
 impl View {
@@ -144,6 +160,7 @@ impl View {
             side: SideBar::Left,
             icon: IconName::Check.into(),
             order: 0,
+            on_visible: None,
         }
     }
 
@@ -179,6 +196,12 @@ impl View {
         self.order = order;
         self
     }
+
+    /// Calls `callback` after this view becomes visible or hidden in a window.
+    pub fn on_visible(mut self, callback: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_visible = Some(Rc::new(callback));
+        self
+    }
 }
 
 const DEFAULT_WIDTH: f32 = 16.;
@@ -208,10 +231,13 @@ struct RegisteredView {
 struct WindowBars {
     state: [Option<SideBarState>; 2],
     entities: BTreeMap<ViewKey, AnyView>,
+    shown: [Option<ViewKey>; 2],
     drag: Option<SashDrag>,
     focus: Option<[FocusHandle; 6]>,
     controls: BTreeMap<String, Rc<BarControlFocus>>,
     redraw_pending: bool,
+    visible_pending: bool,
+    focus_pending: Option<(SideBar, String)>,
 }
 
 pub(super) struct BarControlFocus {
@@ -312,7 +338,103 @@ impl Extension {
                 badge: None,
             },
         );
+        let windows: Vec<WindowId> = cx
+            .try_global::<Registry>()
+            .map(|registry| registry.windows.keys().copied().collect())
+            .unwrap_or_default();
+        if !windows.is_empty() {
+            schedule_visible_for(cx, windows);
+        }
         cx.refresh_windows();
+    }
+
+    /// Checks that `self` registered `id` and that its side bar is included.
+    /// Logs an `INFO` refusal inside the caller's `view-show` group otherwise.
+    fn own_view_side(&self, cx: &App, id: &str) -> Option<SideBar> {
+        let Some(registry) = cx.try_global::<BarRegistry>() else {
+            tracing::info!(reason = "unknown view", "refused");
+            return None;
+        };
+        let Some(entry) = registry.views.get(&(self.name.clone(), id.into())) else {
+            if let Some(((owner, _), _)) = registry
+                .views
+                .iter()
+                .find(|((owner, view_id), _)| owner != &self.name && view_id == id)
+            {
+                tracing::info!(owner, reason = "another extension's view", "refused");
+            } else {
+                tracing::info!(reason = "unknown view", "refused");
+            }
+            return None;
+        };
+        let side = entry.view.side;
+        if !registry.config.includes(side.region()) {
+            tracing::info!(region = ?side.region(), reason = "region left out", "refused");
+            return None;
+        }
+        if !cx.global::<Registry>().extensions.contains_key(&self.name) {
+            tracing::info!(reason = "extension is turned off", "refused");
+            return None;
+        }
+        Some(side)
+    }
+
+    /// Opens the view's side bar on `id`. Does nothing if `id` is already shown.
+    pub fn show_view(&self, window: &mut Window, cx: &mut App, id: &str) {
+        let _scope = window_scope(window, cx);
+        let _group =
+            tracing::info_span!("view-show", extension = self.name, id, by = "show").entered();
+        let Some(side) = self.own_view_side(cx, id) else {
+            return;
+        };
+        change(cx, window, side, |state| {
+            state.open = true;
+            state.view = Some(id.into());
+        });
+    }
+
+    /// Closes the side bar when `id` is shown in it; otherwise shows `id`.
+    pub fn toggle_view(&self, window: &mut Window, cx: &mut App, id: &str) {
+        let _scope = window_scope(window, cx);
+        let _group =
+            tracing::info_span!("view-show", extension = self.name, id, by = "toggle").entered();
+        let Some(side) = self.own_view_side(cx, id) else {
+            return;
+        };
+        change(cx, window, side, |state| {
+            if state.open && state.view.as_deref() == Some(id) {
+                state.open = false;
+            } else {
+                state.open = true;
+                state.view = Some(id.into());
+            }
+        });
+    }
+
+    /// Shows `id`, then moves focus to the first control in its side bar once drawn.
+    pub fn focus_view(&self, window: &mut Window, cx: &mut App, id: &str) {
+        let _scope = window_scope(window, cx);
+        let _group =
+            tracing::info_span!("view-show", extension = self.name, id, by = "focus").entered();
+        let Some(side) = self.own_view_side(cx, id) else {
+            return;
+        };
+        let already_shown = side_bar_state(cx, side)
+            .is_some_and(|state| state.open && state.view.as_deref() == Some(id));
+        change(cx, window, side, |state| {
+            state.open = true;
+            state.view = Some(id.into());
+        });
+        if has_modal(window, cx) || (already_shown && side.contains_focus(window, cx)) {
+            return;
+        }
+        let window_id = window.window_handle().window_id();
+        cx.default_global::<BarRegistry>()
+            .windows
+            .entry(window_id)
+            .or_default()
+            .focus_pending = Some((side, id.into()));
+        redraw_bars(window, cx);
     }
 
     /// Shows an owned view by default in fresh windows. Restored windows keep
@@ -505,6 +627,13 @@ fn change(
         if show && bars.drag.as_ref().is_some_and(|drag| drag.side == side) {
             bars.drag = None;
         }
+        if show
+            && let Some((pending_side, pending_view)) = &bars.focus_pending
+            && *pending_side == side
+            && (!state.open || state.view.as_deref() != Some(pending_view.as_str()))
+        {
+            bars.focus_pending = None;
+        }
         // A temporary fallback stays on screen until the remembered view returns.
         // Opening, closing or resizing the fallback does not replace that preference.
         if state.view == previous.view
@@ -514,16 +643,164 @@ fn change(
         }
         bars.state[side as usize] = Some(state);
         crate::session::layout_changed(cx);
+        if show {
+            schedule_visible(window, cx);
+        }
         redraw_bars(window, cx);
     }
 }
 
-pub(super) fn redraw_bars(window: &Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
+fn window_bars_mut(cx: &mut App, id: WindowId) -> Option<&mut WindowBars> {
     if !cx.has_global::<BarRegistry>() {
+        return None;
+    }
+    cx.global_mut::<BarRegistry>().windows.get_mut(&id)
+}
+
+/// Creates the window's view for `key` if missing. Returns `false` if the
+/// window has been closed.
+fn ensure_view(window: &mut Window, cx: &mut App, key: &ViewKey) -> bool {
+    let id = window.window_handle().window_id();
+    let factory = {
+        let Some(registry) = cx.try_global::<BarRegistry>() else {
+            return false;
+        };
+        let Some(bars) = registry.windows.get(&id) else {
+            return false;
+        };
+        if bars.entities.contains_key(key) {
+            return true;
+        }
+        registry.views.get(key).map(|entry| entry.factory.clone())
+    };
+    let Some(factory) = factory else {
+        return true;
+    };
+    let entity = factory(window, cx);
+    let Some(bars) = window_bars_mut(cx, id) else {
+        return false;
+    };
+    bars.entities.insert(key.clone(), entity);
+    true
+}
+
+fn notify_visible(window: &mut Window, cx: &mut App, key: &ViewKey, visible: bool) {
+    let callback = cx
+        .try_global::<BarRegistry>()
+        .and_then(|registry| registry.views.get(key))
+        .and_then(|entry| entry.view.on_visible.clone());
+    if let Some(callback) = callback {
+        tracing::debug!(id = %key.1, visible, "view visible");
+        callback(visible, window, cx);
+    }
+}
+
+/// Builds the views shown in a new or restored window before its first frame,
+/// and schedules the deferred `on_visible` notifications.
+pub(super) fn open_window(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<BarRegistry>()
+        .windows
+        .entry(id)
+        .or_default();
+    for side in SideBar::ALL {
+        if let Some(key) = open_view_key(cx, id, side) {
+            ensure_view(window, cx, &key);
+        }
+    }
+    schedule_visible(window, cx);
+}
+
+fn open_view_key(cx: &App, id: WindowId, side: SideBar) -> Option<ViewKey> {
+    let remembered = remembered(cx, id)[side as usize].clone();
+    let selected = effective_state(cx, side, remembered)
+        .filter(|state| state.open)?
+        .view?;
+    views(cx, side)
+        .into_iter()
+        .find(|(_, entry)| entry.view.id == selected)
+        .map(|(key, _)| key)
+}
+
+/// Schedules a single deferred visibility reconciliation for `window`.
+fn schedule_visible(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let bars = cx
+        .default_global::<BarRegistry>()
+        .windows
+        .entry(id)
+        .or_default();
+    if std::mem::replace(&mut bars.visible_pending, true) {
         return;
     }
-    let Some(bars) = cx.global_mut::<BarRegistry>().windows.get_mut(&id) else {
+    window.defer(cx, sync_visible);
+}
+
+fn schedule_visible_for(cx: &mut App, ids: Vec<WindowId>) {
+    let registry = cx.default_global::<BarRegistry>();
+    let mut pending = Vec::new();
+    for id in ids {
+        let bars = registry.windows.entry(id).or_default();
+        if !std::mem::replace(&mut bars.visible_pending, true) {
+            pending.push(id);
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            if pending.contains(&handle.window_id()) {
+                handle
+                    .update(cx, |_, window, cx| sync_visible(window, cx))
+                    .ok(); // The window may have closed before the deferred sync ran.
+            }
+        }
+    });
+}
+
+fn sync_visible(window: &mut Window, cx: &mut App) {
+    let _scope = window_context(window, cx);
+    let id = window.window_handle().window_id();
+    let Some(bars) = window_bars_mut(cx, id) else {
+        return;
+    };
+    bars.visible_pending = false;
+
+    // Update `shown` before releasing the registry borrow so callbacks see the
+    // new state and can call any public API without re-entering a borrow.
+    let mut transitions = Vec::new();
+    for side in SideBar::ALL {
+        let desired = open_view_key(cx, id, side);
+        let current = cx.global::<BarRegistry>().windows[&id].shown[side as usize].clone();
+        if desired != current {
+            window_bars_mut(cx, id).unwrap().shown[side as usize] = desired.clone();
+            transitions.push((current, desired));
+        }
+    }
+
+    if transitions.is_empty() {
+        return;
+    }
+
+    for (outgoing, incoming) in transitions {
+        if let Some(key) = outgoing {
+            notify_visible(window, cx, &key, false);
+        }
+        if let Some(key) = incoming {
+            if !ensure_view(window, cx, &key) {
+                return;
+            }
+            notify_visible(window, cx, &key, true);
+        }
+    }
+
+    redraw_bars(window, cx);
+}
+
+pub(super) fn redraw_bars(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(bars) = window_bars_mut(cx, id) else {
         return;
     };
     if std::mem::replace(&mut bars.redraw_pending, true) {
@@ -616,12 +893,7 @@ pub(super) fn control_focus(cx: &mut App, id: &str) -> Rc<BarControlFocus> {
 
 /// Drops the window's bar controls whose id starts with `prefix`.
 pub(super) fn forget_controls(cx: &mut App, window: WindowId, prefix: &str) {
-    if let Some(bars) = cx
-        .try_global::<BarRegistry>()
-        .is_some()
-        .then(|| cx.global_mut::<BarRegistry>().windows.get_mut(&window))
-        .flatten()
-    {
+    if let Some(bars) = window_bars_mut(cx, window) {
         bars.controls.retain(|id, _| !id.starts_with(prefix));
     }
 }
@@ -973,24 +1245,17 @@ pub(super) fn panel(
         .into_iter()
         .find(|(_, entry)| entry.view.id == selected)?;
     let id = window.window_handle().window_id();
-    let cached = cx
-        .default_global::<BarRegistry>()
-        .windows
-        .entry(id)
-        .or_default()
-        .entities
-        .get(&key)
-        .cloned();
-    let view = cached.unwrap_or_else(|| {
-        let entity = (entry.factory)(window, cx);
-        cx.default_global::<BarRegistry>()
-            .windows
-            .entry(id)
-            .or_default()
-            .entities
-            .insert(key, entity.clone());
-        entity
-    });
+    let (view, focus_due) = {
+        let bars = cx.try_global::<BarRegistry>()?.windows.get(&id)?;
+        (
+            bars.entities.get(&key)?.clone(),
+            bars.focus_pending
+                .as_ref()
+                .is_some_and(|(pending_side, pending_view)| {
+                    *pending_side == side && pending_view == &selected
+                }),
+        )
+    };
     let selector = match side {
         SideBar::Left => "yard-left-side-bar",
         SideBar::Right => "yard-right-side-bar",
@@ -1009,6 +1274,20 @@ pub(super) fn panel(
                 yard_ui::color("yard.side-bar-background", cx),
                 |bar, color| bar.bg(color),
             )
+            .when(focus_due, |bar| {
+                bar.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            window.defer(cx, move |window, cx| {
+                                run_pending_focus(window, cx, side);
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .child(
                 div()
                     .size_full()
@@ -1148,6 +1427,97 @@ pub(super) fn fully_clipped(bounds: Bounds<Pixels>, window: &Window) -> bool {
     visible.width <= Pixels::ZERO || visible.height <= Pixels::ZERO
 }
 
+fn first_control_in_region(
+    region: &FocusHandle,
+    id: WindowId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<FocusHandle> {
+    // GPUI only exposes tab-order traversal as a focus mutation. Probe
+    // synchronously; callers restore the previous focus if nothing matches.
+    region.focus(window, cx);
+    let mut visited = Vec::new();
+    loop {
+        window.focus_next(cx);
+        let target = window.focused(cx).filter(|target| {
+            target != region && region.contains(target, window) && !visited.contains(target)
+        })?;
+        // TODO(window-bars): GPUI does not expose paint bounds for arbitrary
+        // focus handles inside contributed views. Check shell-tracked nodes.
+        // https://github.com/Riso-platform-factory/YARD/issues/77
+        let clipped = window_state(cx)
+            .borrow()
+            .nodes
+            .records
+            .borrow()
+            .values()
+            .filter_map(|node| node.focus.as_ref())
+            .any(|node| {
+                node.clipped.get()
+                    && (node.handle == target || node.handle.contains(&target, window))
+            });
+        let clipped_control = cx.global::<BarRegistry>().windows[&id]
+            .controls
+            .values()
+            .any(|control| control.clipped.get() && control.handle == target);
+        if !clipped && !clipped_control {
+            return Some(target);
+        }
+        visited.push(target);
+    }
+}
+
+fn restore_focus(previous: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
+    if let Some(previous) = previous {
+        previous.focus(window, cx);
+    } else {
+        window.blur(cx);
+    }
+}
+
+fn run_pending_focus(window: &mut Window, cx: &mut App, side: SideBar) {
+    let _scope = window_context(window, cx);
+    let id = window.window_handle().window_id();
+    let Some((pending_view, region)) = cx
+        .try_global::<BarRegistry>()
+        .and_then(|registry| registry.windows.get(&id))
+        .and_then(|bars| {
+            let (pending_side, pending_view) = bars.focus_pending.as_ref()?;
+            if *pending_side != side {
+                return None;
+            }
+            Some((
+                pending_view.clone(),
+                bars.focus
+                    .as_ref()
+                    .map(|focus| focus[side.region() as usize].clone())?,
+            ))
+        })
+    else {
+        return;
+    };
+    if let Some(bars) = window_bars_mut(cx, id) {
+        bars.focus_pending = None;
+    }
+    if has_modal(window, cx)
+        || !side_bar_state(cx, side)
+            .is_some_and(|state| state.open && state.view.as_deref() == Some(pending_view.as_str()))
+        || side.contains_focus(window, cx)
+    {
+        return;
+    }
+    let previous = window.focused(cx);
+    if let Some(target) = first_control_in_region(&region, id, window, cx) {
+        target.focus(window, cx);
+        if let Some(shell) = window.root::<Shell>().flatten() {
+            shell.update(cx, |shell, cx| shell.sync_focus(window, cx));
+        }
+        tracing::debug!(side_bar = side.name(), "focus moved");
+    } else {
+        restore_focus(previous, window, cx);
+    }
+}
+
 pub(super) fn cycle(
     forward: bool,
     window: &mut Window,
@@ -1173,51 +1543,12 @@ pub(super) fn cycle(
     let mut destination = None;
     for step in 1..=if current.is_some() { 5 } else { 6 } {
         let i = (start + if forward { step } else { 6 - step }) % 6;
-        let region = &focus[i];
-        // GPUI only exposes tab-order traversal as a focus mutation. Probe
-        // synchronously, then restore the original focus before the logged move.
-        region.focus(window, cx);
-        let mut visited = Vec::new();
-        loop {
-            window.focus_next(cx);
-            let Some(target) = window.focused(cx).filter(|target| {
-                target != region && region.contains(target, window) && !visited.contains(target)
-            }) else {
-                break;
-            };
-            // TODO(window-bars): GPUI does not expose paint bounds for arbitrary
-            // focus handles inside contributed views. Check shell-tracked nodes.
-            // https://github.com/Riso-platform-factory/YARD/issues/77
-            let clipped = window_state(cx)
-                .borrow()
-                .nodes
-                .records
-                .borrow()
-                .values()
-                .filter_map(|node| node.focus.as_ref())
-                .any(|node| {
-                    node.clipped.get()
-                        && (node.handle == target || node.handle.contains(&target, window))
-                });
-            let clipped_control = cx.global::<BarRegistry>().windows[&id]
-                .controls
-                .values()
-                .any(|control| control.clipped.get() && control.handle == target);
-            if !clipped && !clipped_control {
-                destination = Some((i, target));
-                break;
-            }
-            visited.push(target);
-        }
-        if destination.is_some() {
+        if let Some(target) = first_control_in_region(&focus[i], id, window, cx) {
+            destination = Some((i, target));
             break;
         }
     }
-    if let Some(previous) = previous {
-        previous.focus(window, cx);
-    } else {
-        window.blur(cx);
-    }
+    restore_focus(previous, window, cx);
     if let Some((i, target)) = destination {
         let name = [
             "title-bar",

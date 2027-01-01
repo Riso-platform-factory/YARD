@@ -9001,6 +9001,7 @@ pub fn create_shell(
         });
     }
     state_changed(cx);
+    side_bars::open_window(window, cx);
     let toast_layer = cx.new(|cx| yard_ui::ToastLayer::for_window(window, cx));
     if matches!(
         *cx.global::<SavedFiles>().startup_notice.borrow(),

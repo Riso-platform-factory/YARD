@@ -146,6 +146,8 @@ In an application, give the view its title with `.title_key("<catalog key>")` in
 
 **How the views behave:**
 - **One view at a time:** each side bar shows one view. A view is created the first time it shows, and kept while the window lives.
+- **From your code:** `ext.show_view(window, cx, id)`, `ext.toggle_view(..)`, and `ext.focus_view(..)` do what a "Show Search" or "Find in Files" command needs, for the extension's own views.
+- **While hidden,** a view need not work: `View::on_visible(|visible, window, cx| ..)` tells it when it is shown and hidden.
 - **The first time a window opens,** each side bar starts closed, with its first view selected.
 - **Remembered per window:** the selected view, whether the side bar is open, and its width.
 - **Sizes:**

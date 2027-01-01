@@ -208,6 +208,7 @@ fn install_service(cx: &mut App, service: Arc<Service>) {
     });
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_file_watch_for_tests(
     cx: &mut App,
@@ -220,6 +221,7 @@ pub fn set_file_watch_for_tests(
 }
 
 /// Reports whether the subscription has finished registering and has a baseline.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn file_watch_ready_for_tests(cx: &App, subscription: &FileWatchSubscription) -> bool {
     cx.is_test()
@@ -230,6 +232,7 @@ pub fn file_watch_ready_for_tests(cx: &App, subscription: &FileWatchSubscription
 }
 
 /// Reports whether the watch coordinator still owns the worker and its timer.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn file_watch_worker_running_for_tests(cx: &App) -> bool {
     cx.is_test()
@@ -283,7 +286,14 @@ impl Extension {
             return Err(refusal);
         }
         if cx.try_global::<WatchService>().is_none() {
-            install_service(cx, Arc::new(Service::new(None, cx.is_test())));
+            install_service(
+                cx,
+                Arc::new(Service::new(
+                    None,
+                    #[cfg(any(test, feature = "test-support"))]
+                    cx.is_test(),
+                )),
+            );
         }
         let service = &cx.global::<WatchService>().service;
         let (wake, mut updates) = mpsc::channel(0);

@@ -48,7 +48,8 @@ pub struct EventStreamOptions {
     loopback: Option<LoopbackCapability>,
     last_event_id: Option<String>,
     reconnect: bool,
-    tour_retries: Option<TourRetries>,
+    reconnect_limit: Option<u32>,
+    on_reconnect: Option<Box<dyn Fn(Duration) + Send + Sync>>,
     idle_timeout: Option<Duration>,
     open_timeout: Duration,
     clock: Arc<dyn WebSocketClock>,
@@ -64,7 +65,8 @@ impl EventStreamOptions {
             loopback: None,
             last_event_id: None,
             reconnect: false,
-            tour_retries: None,
+            reconnect_limit: None,
+            on_reconnect: None,
             idle_timeout: Some(Duration::from_secs(90)),
             open_timeout: OPEN_TIMEOUT,
             clock: Arc::new(RuntimeClock),
@@ -98,23 +100,30 @@ impl EventStreamOptions {
         self
     }
 
+    /// Reconnects after end of stream or temporary failures (off by default).
+    ///
+    /// Use [`Self::reconnect_limit`] to bound consecutive reconnects without an
+    /// intervening event, and [`Self::on_reconnect`] to observe each scheduled
+    /// wait before it starts.
     pub fn reconnect(mut self, reconnect: bool) -> Self {
         self.reconnect = reconnect;
         self
     }
 
-    /// Bounds reconnects and reports each actual delay for the disconnect tour.
-    #[doc(hidden)]
-    pub fn with_retries_for_tour(
-        mut self,
-        limit: u32,
-        on_retry: impl Fn(Duration) + Send + Sync + 'static,
-    ) -> Self {
-        self.reconnect = true;
-        self.tour_retries = Some(TourRetries {
-            remaining: limit,
-            on_retry: Box::new(on_retry),
-        });
+    /// Limits consecutive reconnects when [`Self::reconnect`] is enabled.
+    ///
+    /// An arriving event resets the count and backoff. `0` disables retries;
+    /// omitting the limit retries indefinitely.
+    pub fn reconnect_limit(mut self, reconnects: u32) -> Self {
+        self.reconnect_limit = Some(reconnects);
+        self
+    }
+
+    /// Called once before each reconnect wait with the actual jittered delay.
+    ///
+    /// Also runs during the initial open; not called when giving up or closing.
+    pub fn on_reconnect(mut self, f: impl Fn(Duration) + Send + Sync + 'static) -> Self {
+        self.on_reconnect = Some(Box::new(f));
         self
     }
 
@@ -127,18 +136,21 @@ impl EventStreamOptions {
         self.open_timeout
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_open_timeout_for_test(mut self, timeout: Duration) -> Self {
         self.open_timeout = OPEN_TIMEOUT.min(timeout);
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_clock_for_test(mut self, clock: Arc<dyn WebSocketClock>) -> Self {
         self.clock = clock;
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_jitter_for_test(mut self, jitter: Arc<dyn EventStreamJitter>) -> Self {
         self.jitter = jitter;
@@ -682,6 +694,7 @@ impl HttpClient {
         self.open_sse(options, connector).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub async fn open_event_stream_with_connector_for_test<
         C: EventStreamConnector + ?Sized + 'static,
@@ -744,11 +757,6 @@ impl HttpClient {
     }
 }
 
-struct TourRetries {
-    remaining: u32,
-    on_retry: Box<dyn Fn(Duration) + Send + Sync>,
-}
-
 struct Subscription<C: ?Sized> {
     connector: Arc<C>,
     url: Url,
@@ -756,7 +764,8 @@ struct Subscription<C: ?Sized> {
     caller_header_bytes: usize,
     reader: EventReader,
     reconnect: bool,
-    tour_retries: Option<TourRetries>,
+    reconnect_limit: Option<u32>,
+    on_reconnect: Option<Box<dyn Fn(Duration) + Send + Sync>>,
     idle_timeout: Option<Duration>,
     open_timeout: Duration,
     clock: Arc<dyn WebSocketClock>,
@@ -804,7 +813,8 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
                 consecutive_failures: 0,
             },
             reconnect: options.reconnect,
-            tour_retries: options.tour_retries,
+            reconnect_limit: options.reconnect_limit,
+            on_reconnect: options.on_reconnect,
             idle_timeout: options.idle_timeout,
             open_timeout: options.open_timeout,
             clock: options.clock,
@@ -878,9 +888,8 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
     fn can_retry(&self) -> bool {
         self.reconnect
             && self
-                .tour_retries
-                .as_ref()
-                .is_none_or(|policy| policy.remaining > 0)
+                .reconnect_limit
+                .is_none_or(|limit| self.reader.consecutive_failures < limit)
     }
 
     async fn wait_to_retry(&mut self) {
@@ -892,9 +901,8 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
             delay_ms = delay.as_millis() as u64,
             "SSE reconnect scheduled"
         );
-        if let Some(policy) = &mut self.tour_retries {
-            policy.remaining -= 1;
-            (policy.on_retry)(delay);
+        if let Some(on_reconnect) = &self.on_reconnect {
+            on_reconnect(delay);
         }
         self.clock.sleep(delay).await;
     }

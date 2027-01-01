@@ -212,10 +212,6 @@ impl Item {
         self
     }
 
-    #[allow(
-        dead_code,
-        reason = "used by the shell background jobs item under review"
-    )]
     pub(crate) fn shell_content(mut self, content: ShellItemContent) -> Self {
         self.shell_content = Some(Rc::new(content));
         self
@@ -1266,10 +1262,6 @@ fn shell_item(cx: &App, id: &str) -> Option<(String, Item)> {
     Some((entry.owner.clone(), entry.item.clone()))
 }
 
-#[allow(
-    dead_code,
-    reason = "used by the shell background jobs command under review"
-)]
 pub(crate) fn show_shell_popup(name: &str, window: &mut Window, cx: &mut App) {
     let _scope = window_scope(window, cx);
     let id = ItemKey::Registered(name.into());

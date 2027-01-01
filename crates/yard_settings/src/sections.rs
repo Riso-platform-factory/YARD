@@ -449,8 +449,6 @@ pub fn has_managed_fields(cx: &App, section: &str) -> bool {
     policy_fields(cx, section).is_some_and(|fields| !fields.is_empty())
 }
 
-// The loader lives in dev; the store and consumers use only this production seam.
-#[allow(dead_code, reason = "the policy loader is under dev review")]
 pub(crate) fn install_policies(cx: &mut App, policies: Map<String, Value>) -> bool {
     let store = cx.global_mut::<Store>();
     if store.policies_loaded {
@@ -465,7 +463,6 @@ pub(crate) fn install_policies(cx: &mut App, policies: Map<String, Value>) -> bo
     true
 }
 
-#[allow(dead_code, reason = "the policy loader is under dev review")]
 pub(crate) fn policies_loaded(cx: &App) -> bool {
     cx.global::<Store>().policies_loaded
 }
@@ -753,7 +750,6 @@ pub(crate) fn apply_content(cx: &mut App, content: Map<String, Value>) {
     tracing::debug!(changed, "reloaded");
 }
 
-#[allow(dead_code, reason = "used by the write part while it is in dev")]
 pub(crate) fn file_path(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Store>()
         .and_then(|store| store.path.clone())
@@ -776,7 +772,6 @@ pub(crate) fn record_snapshot(cx: &mut App, state: FileState) {
         .set_baseline(state);
 }
 
-#[allow(dead_code, reason = "used by the write part while it is in dev")]
 pub(crate) fn is_registered(cx: &App, key: &str) -> bool {
     cx.try_global::<Store>()
         .is_some_and(|store| store.entries.iter().any(|entry| entry.key == key))

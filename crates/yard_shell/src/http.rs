@@ -24,9 +24,7 @@ pub fn set_http_client(cx: &mut App, client: HttpClient) {
         log::error!("the application HTTP client must be set once");
         return;
     }
-    if let Some(waiting) =
-        http_client_slot(cx).and_then(|slot| slot.get()?.downcast_ref::<HttpClient>())
-    {
+    if let Some(waiting) = http_client_slot(cx).and_then(|slot| slot.get()) {
         waiting.activate(&client);
     }
     cx.set_global(AppHttpClient(client));
@@ -46,9 +44,7 @@ impl Extension {
         let Some(slot) = http_client_slot(cx) else {
             return HttpClient::unavailable().for_caller(&self.name);
         };
-        slot.get_or_init(|| Box::new(HttpClient::unavailable()))
-            .downcast_ref::<HttpClient>()
-            .expect("the HTTP client slot stores an HTTP client")
+        slot.get_or_init(HttpClient::unavailable)
             .for_caller(&self.name)
     }
 }

@@ -82,7 +82,7 @@ use gpui::{
     prelude::FluentBuilder,
 };
 use std::{
-    any::{Any, TypeId, type_name},
+    any::{TypeId, type_name},
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     path::{Path, PathBuf},
@@ -1912,7 +1912,7 @@ pub(super) struct Registry {
     layout_observers: LayoutObservers,
     next_layout_observer: u64,
     extensions: BTreeMap<String, usize>,
-    http_client_slot: OnceCell<Box<dyn Any>>,
+    http_client_slot: OnceCell<yard_http::HttpClient>,
     extensions_off: bool,
     urls: UrlRouting,
     files: FileRouting,
@@ -2398,9 +2398,8 @@ impl WindowState {
     }
 }
 
-// The extension registry exists before an extension can ask for a client. Its
-// slot is type-erased while the HTTP part is under review.
-pub(crate) fn http_client_slot(cx: &App) -> Option<&OnceCell<Box<dyn Any>>> {
+// The extension registry exists before an extension can ask for a client.
+pub(crate) fn http_client_slot(cx: &App) -> Option<&OnceCell<yard_http::HttpClient>> {
     cx.try_global::<Registry>()
         .map(|registry| &registry.http_client_slot)
 }

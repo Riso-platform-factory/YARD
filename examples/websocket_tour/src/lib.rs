@@ -335,9 +335,13 @@ impl Tour {
         let (send_retry, retries) = mpsc::unbounded();
         let disconnect = self.case == Case::Disconnect;
         if disconnect {
-            options = options.with_retries_for_tour(5, move |delay| {
-                let _ = send_retry.unbounded_send(delay);
-            });
+            options = options
+                .reconnect(true)
+                .reconnect_limit(5)
+                .on_reconnect(move |delay| {
+                    // Fails only after the tour task drops the receiver.
+                    send_retry.unbounded_send(delay).ok();
+                });
         } else {
             options = options.reconnect(self.case == Case::Events);
         }

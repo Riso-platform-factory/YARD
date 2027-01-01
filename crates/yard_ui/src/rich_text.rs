@@ -194,14 +194,12 @@ pub struct RichTextLayout {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code, reason = "used by the printing part in development")]
 pub(crate) struct SpanSnapshot {
     pub range: Range<usize>,
     pub style: SpanStyle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code, reason = "used by the printing part in development")]
 pub(crate) struct SpanStyle {
     pub bold: bool,
     pub italic: bool,
@@ -272,7 +270,6 @@ impl RichText {
     }
 
     /// The normalized source and its semantic spans before screen layout.
-    #[allow(dead_code, reason = "used by the printing part in development")]
     pub(crate) fn span_snapshot(&self) -> (&str, impl Iterator<Item = SpanSnapshot>) {
         let mut start = 0;
         let spans = self.spans.iter().map(move |span| {

@@ -2,19 +2,23 @@
 
 use crate::Extension;
 use gpui::{App, AppContext, Global, Task};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
 use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 struct DataRoot(PathBuf);
 
 impl Global for DataRoot {}
 
+#[cfg(any(test, feature = "test-support"))]
 type Check = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
+#[cfg(any(test, feature = "test-support"))]
 struct TestCheck(Arc<Check>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for TestCheck {}
 
 /// Why an extension's data folder could not be resolved. It contains no paths
@@ -46,6 +50,7 @@ pub fn set_data_dir(cx: &mut App, dir: PathBuf) {
     cx.set_global(DataRoot(dir));
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_data_dir_hook_for_tests(
     cx: &mut App,
@@ -61,6 +66,7 @@ impl Extension {
     /// Each call checks the filesystem and retries after any previous failure.
     pub fn data_dir(&self, cx: &App) -> Task<Result<PathBuf, DataDirError>> {
         let root = cx.try_global::<DataRoot>().map(|root| root.0.clone());
+        #[cfg(any(test, feature = "test-support"))]
         let check = cx.try_global::<TestCheck>().map(|check| check.0.clone());
         let name = self.name.clone();
         let span = tracing::info_span!("extension-data-dir", extension = name.as_str());
@@ -69,7 +75,13 @@ impl Extension {
         let work = move || {
             tracing::dispatcher::with_default(&dispatch, || {
                 span.in_scope(|| {
-                    resolve(root, &name, check.as_deref()).inspect_err(|error| {
+                    resolve(
+                        root,
+                        &name,
+                        #[cfg(any(test, feature = "test-support"))]
+                        check.as_deref(),
+                    )
+                    .inspect_err(|error| {
                         // The diagnostic logger forwards this warning into the group.
                         log::warn!("extension data folder unavailable: {error}");
                     })
@@ -90,11 +102,12 @@ impl Extension {
 fn resolve(
     root: Option<PathBuf>,
     name: &str,
-    check: Option<&Check>,
+    #[cfg(any(test, feature = "test-support"))] check: Option<&Check>,
 ) -> Result<PathBuf, DataDirError> {
     let root = root.ok_or(DataDirError::NotSet)?;
     let extensions = root.join("extensions");
     let dir = extensions.join(format!("ext-{name}"));
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(check) = check {
         check(&dir).map_err(|error| DataDirError::Io(error.kind()))?;
     }

@@ -39,6 +39,7 @@ struct Documents {
 impl Global for Documents {}
 
 /// Enables recent documents in an integration test.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn install_recent_documents_for_tests(cx: &mut App) {
     if cx.is_test() {

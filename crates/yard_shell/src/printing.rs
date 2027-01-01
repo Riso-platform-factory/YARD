@@ -34,9 +34,13 @@ pub use print::{
 };
 #[cfg(windows)]
 pub use print::{
-    WindowsDialogAnswer, WindowsDialogRequest, WindowsFontCleanup, WindowsLayoutGlyph,
-    WindowsLayoutPage, WindowsLayoutRect, WindowsPrintHooks, WindowsSpoolOperation,
-    set_windows_print_hooks, windows_layout_for_tests, windows_print_to_pdf_for_tests,
+    WindowsDialogAnswer, WindowsDialogRequest, WindowsFontCleanup, WindowsPrintHooks,
+    WindowsSpoolOperation, set_windows_print_hooks,
+};
+#[cfg(all(windows, any(test, feature = "test-support")))]
+pub use print::{
+    WindowsLayoutGlyph, WindowsLayoutPage, WindowsLayoutRect, windows_layout_for_tests,
+    windows_print_to_pdf_for_tests,
 };
 pub use writer::{
     PdfOverwriteApproval, PdfTemporaryFile, PdfWriteError, PdfWriter, default_pdf_writer,

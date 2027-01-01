@@ -157,8 +157,11 @@ futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 log.workspace = true
 lopdf = { version = "0.44", default-features = false }
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 serde_json.workspace = true
+syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
+yard_shell = { workspace = true, default-features = false, features = ["test-support"] }
 yard_ui = { workspace = true, default-features = false, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }
 

@@ -129,7 +129,7 @@ impl HttpClient {
     /// Scopes this caller's streams without changing its transport or finite requests.
     #[doc(hidden)]
     pub fn with_stream_scope(mut self, scope: StreamScope) -> Self {
-        self.stream_owner = Some(Arc::new(scope));
+        self.stream_owner = Some(scope);
         self
     }
 
@@ -143,7 +143,6 @@ impl HttpClient {
         let window = self
             .stream_owner
             .as_ref()
-            .and_then(|scope| scope.downcast_ref::<StreamScope>())
             .map(StreamScope::register)
             .transpose()?;
         Ok(StreamLifetime { app, window })

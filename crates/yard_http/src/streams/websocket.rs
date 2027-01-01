@@ -373,6 +373,7 @@ impl HttpClient {
     }
 
     /// Starts the production framing driver with a pre-upgraded transport.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub async fn connect_websocket_with_stream_for_test(
         &self,

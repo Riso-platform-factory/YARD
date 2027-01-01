@@ -244,8 +244,7 @@ struct Transport {
     proxy: Option<Url>,
     automatic: bool,
     state: Mutex<BuildState>,
-    #[allow(dead_code)]
-    stream_profiles: OnceLock<Box<dyn Any + Send + Sync>>,
+    stream_profiles: OnceLock<crate::streams::StreamProfiles>,
 }
 
 type BuildResult = Result<Arc<ReqwestClient>, HttpError>;
@@ -450,8 +449,7 @@ impl Transport {
 pub struct HttpClient {
     shared: Arc<OnceLock<Arc<SharedClient>>>,
     caller: Arc<str>,
-    #[allow(dead_code)]
-    pub(crate) stream_owner: Option<Arc<dyn Any + Send + Sync>>,
+    pub(crate) stream_owner: Option<crate::streams::StreamScope>,
 }
 
 impl HttpClient {
@@ -588,18 +586,14 @@ impl HttpClient {
     }
 
     // Carries the stream context with the shared transport, including delayed activation.
-    #[allow(dead_code)]
     pub(crate) fn stream_context(&self) -> Option<&OnceLock<Arc<dyn Any + Send + Sync>>> {
         Some(&self.shared.get()?.stream_context)
     }
 
-    // Used by the streams part while it is in dev.
-    #[allow(dead_code)]
     pub(crate) fn caller(&self) -> &str {
         &self.caller
     }
 
-    #[allow(dead_code)]
     pub(crate) async fn stream_route(
         &self,
         url: &Url,
@@ -643,14 +637,12 @@ impl HttpClient {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) enum StreamRouteError {
     Unavailable,
     InvalidProxy,
     Resolution,
 }
 
-#[allow(dead_code)]
 #[derive(Clone)]
 pub(crate) struct StreamRoute {
     user_agent: HeaderValue,
@@ -660,7 +652,6 @@ pub(crate) struct StreamRoute {
     stream_root: Option<Vec<u8>>,
 }
 
-#[allow(dead_code)]
 impl StreamRoute {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn socks_lookup(&self) -> Option<SocksLookup> {
@@ -672,7 +663,7 @@ impl StreamRoute {
         self.stream_root.clone()
     }
 
-    pub(crate) fn profiles(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
+    pub(crate) fn profiles(&self) -> &OnceLock<crate::streams::StreamProfiles> {
         &self.transport.stream_profiles
     }
 

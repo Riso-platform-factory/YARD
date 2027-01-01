@@ -142,12 +142,16 @@ pub(super) fn available(window: AnyWindowHandle, cx: &AsyncApp) -> bool {
             .unwrap_or(false)
     })
 }
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub type WindowsLayoutGlyph = (u16, f32, f32);
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub type WindowsLayoutRect = (f32, f32, f32, f32);
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub type WindowsLayoutPage = (Vec<WindowsLayoutGlyph>, Vec<WindowsLayoutRect>);
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn windows_layout_for_tests(pages: &Pages) -> Vec<WindowsLayoutPage> {
     pages
@@ -709,6 +713,7 @@ unsafe fn draw(
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn windows_print_to_pdf_for_tests(
     pages: &Pages,

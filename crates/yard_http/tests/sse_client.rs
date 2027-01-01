@@ -2765,3 +2765,363 @@ fn invalid_max_event_bytes_refused_before_connecting_and_16_mib_accepted() {
     assert_eq!(event.data, "max-ok");
     assert_eq!(server.hits.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn reconnect_limit_resets_after_event_ends_with_last_outcome_and_reports_waited_delays() {
+    let client = test_client();
+
+    // 1. Failure after reaching limit in a row; an intervening event resets count and delay;
+    //    on_reconnect fires before each sleep with the post-jitter duration, never on give-up.
+    let connector = Arc::new(ScriptedSseConnector::new());
+    let clock = SseManualClock::new();
+    let jitter = DeterministicJitter::adding(Duration::from_millis(250));
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reported_cb = Arc::clone(&reported);
+    let options = EventStreamOptions::new("https://sse.test/limit-reset")
+        .reconnect(true)
+        .reconnect_limit(2)
+        .idle_timeout(None)
+        .on_reconnect(move |delay| {
+            reported_cb.lock().unwrap().push(delay);
+        })
+        .with_clock_for_test(Arc::new(clock.clone()))
+        .with_jitter_for_test(Arc::new(jitter.clone()));
+    let open_timeout = options.open_timeout();
+
+    connector.push_ok_bytes(b"data: first\n\n".to_vec());
+    connector.push_status(StatusCode::SERVICE_UNAVAILABLE);
+    connector.push_ok_bytes(b"data: second\n\n".to_vec());
+    connector.push_status(StatusCode::SERVICE_UNAVAILABLE);
+    connector.push_status(StatusCode::BAD_GATEWAY);
+
+    let mut stream = block_on_timeout(
+        client.open_event_stream_with_connector_for_test(options, Arc::clone(&connector)),
+        WAIT,
+    )
+    .unwrap()
+    .expect("initial open must succeed");
+
+    assert_eq!(
+        block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .data,
+        "first"
+    );
+    let d1 = Duration::from_millis(3250);
+    let d2 = Duration::from_millis(6250);
+    assert!(clock.wait_for_exact_sleep(d1, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1]);
+    clock.advance(d1);
+    assert!(clock.wait_for_fresh_exact_sleep(d2, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1, d2]);
+    clock.advance(d2);
+
+    assert_eq!(
+        block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .data,
+        "second"
+    );
+    assert!(clock.wait_for_fresh_exact_sleep(d1, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1, d2, d1]);
+    clock.advance(d1);
+    assert!(clock.wait_for_fresh_exact_sleep(d2, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1, d2, d1, d2]);
+    clock.advance(d2);
+
+    let err = block_on_timeout(stream.next(), WAIT)
+        .unwrap()
+        .expect("must end with last failure")
+        .expect_err("502 after limit must be returned as error");
+    assert_eq!(err, EventStreamError::BadStatus(502));
+    assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+    assert_eq!(connector.request_count(), 5);
+    assert_eq!(*reported.lock().unwrap(), vec![d1, d2, d1, d2]);
+    assert_eq!(
+        jitter.seen_delays(),
+        vec![
+            Duration::from_secs(3),
+            Duration::from_secs(6),
+            Duration::from_secs(3),
+            Duration::from_secs(6),
+        ]
+    );
+    let waited: Vec<Duration> = clock
+        .recorded_sleeps()
+        .into_iter()
+        .filter(|d| *d != open_timeout)
+        .collect();
+    assert_eq!(waited, *reported.lock().unwrap());
+
+    // 2. When the last attempt at the limit ends cleanly at EOF, the stream ends with None.
+    let connector = Arc::new(ScriptedSseConnector::new());
+    let clock = SseManualClock::new();
+    let jitter = DeterministicJitter::adding(Duration::from_millis(250));
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reported_cb = Arc::clone(&reported);
+    connector.push_ok_bytes(b"data: one\n\n".to_vec());
+    connector.push_ok_bytes(Vec::new());
+
+    let mut stream = block_on_timeout(
+        client.open_event_stream_with_connector_for_test(
+            EventStreamOptions::new("https://sse.test/limit-eof")
+                .reconnect(true)
+                .reconnect_limit(1)
+                .idle_timeout(None)
+                .on_reconnect(move |delay| {
+                    reported_cb.lock().unwrap().push(delay);
+                })
+                .with_clock_for_test(Arc::new(clock.clone()))
+                .with_jitter_for_test(Arc::new(jitter)),
+            Arc::clone(&connector),
+        ),
+        WAIT,
+    )
+    .unwrap()
+    .expect("initial open must succeed");
+
+    assert_eq!(
+        block_on_timeout(stream.next(), WAIT)
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .data,
+        "one"
+    );
+    assert!(clock.wait_for_exact_sleep(d1, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1]);
+    clock.advance(d1);
+    assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+    assert_eq!(connector.request_count(), 2);
+    assert_eq!(*reported.lock().unwrap(), vec![d1]);
+}
+
+#[test]
+fn reconnect_limit_applies_during_initial_open_and_reports_each_delay_before_wait() {
+    let client = test_client();
+    let connector = Arc::new(ScriptedSseConnector::new());
+    let clock = SseManualClock::new();
+    let jitter = DeterministicJitter::adding(Duration::from_millis(500));
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reported_cb = Arc::clone(&reported);
+    let options = EventStreamOptions::new("https://sse.test/limit-initial-503")
+        .reconnect(true)
+        .reconnect_limit(2)
+        .idle_timeout(None)
+        .on_reconnect(move |delay| {
+            reported_cb.lock().unwrap().push(delay);
+        })
+        .with_clock_for_test(Arc::new(clock.clone()))
+        .with_jitter_for_test(Arc::new(jitter.clone()));
+    let open_timeout = options.open_timeout();
+
+    for _ in 0..3 {
+        connector.push_status(StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    let connector_bg = Arc::clone(&connector);
+    let open_thread = thread::spawn(move || {
+        block_on_timeout(
+            client.open_event_stream_with_connector_for_test(options, connector_bg),
+            WAIT,
+        )
+        .unwrap()
+    });
+
+    let d1 = Duration::from_millis(3500);
+    let d2 = Duration::from_millis(6500);
+    assert!(clock.wait_for_exact_sleep(d1, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1]);
+    clock.advance(d1);
+
+    assert!(clock.wait_for_fresh_exact_sleep(d2, WAIT));
+    assert_eq!(*reported.lock().unwrap(), vec![d1, d2]);
+    clock.advance(d2);
+
+    let err = open_thread
+        .join()
+        .unwrap()
+        .expect_err("initial 503 stream must fail after reconnect_limit(2)");
+    assert_eq!(err, EventStreamError::BadStatus(503));
+    assert_eq!(connector.request_count(), 3);
+    assert_eq!(*reported.lock().unwrap(), vec![d1, d2]);
+    assert_eq!(
+        jitter.seen_delays(),
+        vec![Duration::from_secs(3), Duration::from_secs(6)]
+    );
+    let waited: Vec<Duration> = clock
+        .recorded_sleeps()
+        .into_iter()
+        .filter(|d| *d != open_timeout)
+        .collect();
+    assert_eq!(waited, *reported.lock().unwrap());
+}
+
+#[test]
+fn reconnect_limit_zero_disabled_reconnect_and_close_suppress_reconnect_callbacks() {
+    let client = test_client();
+
+    // 1. reconnect_limit(0) with reconnect(true) never reconnects on initial 503 or EOF.
+    for initial_503 in [true, false] {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reported_cb = Arc::clone(&reported);
+        if initial_503 {
+            connector.push_status(StatusCode::SERVICE_UNAVAILABLE);
+        } else {
+            connector.push_ok_bytes(b"data: once\n\n".to_vec());
+        }
+        let result = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/limit-zero")
+                    .reconnect(true)
+                    .reconnect_limit(0)
+                    .on_reconnect(move |delay| {
+                        reported_cb.lock().unwrap().push(delay);
+                    }),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap();
+        if initial_503 {
+            assert_eq!(result.err(), Some(EventStreamError::BadStatus(503)));
+        } else {
+            let mut stream = result.expect("open must succeed");
+            assert_eq!(
+                block_on_timeout(stream.next(), WAIT)
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+                    .data,
+                "once"
+            );
+            assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        }
+        assert_eq!(connector.request_count(), 1);
+        assert!(reported.lock().unwrap().is_empty());
+    }
+
+    // 2. Without reconnect(true), reconnect_limit does nothing.
+    for initial_503 in [true, false] {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reported_cb = Arc::clone(&reported);
+        if initial_503 {
+            connector.push_status(StatusCode::SERVICE_UNAVAILABLE);
+        } else {
+            connector.push_ok_bytes(b"data: once\n\n".to_vec());
+        }
+        let result = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/limit-without-reconnect")
+                    .reconnect_limit(3)
+                    .on_reconnect(move |delay| {
+                        reported_cb.lock().unwrap().push(delay);
+                    }),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap();
+        if initial_503 {
+            assert_eq!(result.err(), Some(EventStreamError::BadStatus(503)));
+        } else {
+            let mut stream = result.expect("open must succeed");
+            assert_eq!(
+                block_on_timeout(stream.next(), WAIT)
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+                    .data,
+                "once"
+            );
+            assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        }
+        assert_eq!(connector.request_count(), 1);
+        assert!(reported.lock().unwrap().is_empty());
+    }
+
+    // 3. Closing the stream suppresses any further on_reconnect callbacks.
+    {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        let clock = SseManualClock::new();
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reported_cb = Arc::clone(&reported);
+        let sender = connector.push_ok_scripted();
+        let mut stream = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/close-no-callback")
+                    .reconnect(true)
+                    .reconnect_limit(5)
+                    .on_reconnect(move |delay| {
+                        reported_cb.lock().unwrap().push(delay);
+                    })
+                    .with_clock_for_test(Arc::new(clock.clone())),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .unwrap();
+        sender.push(b"data: ok\n\n");
+        assert_eq!(
+            block_on_timeout(stream.next(), WAIT)
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .data,
+            "ok"
+        );
+        stream.close();
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        clock.advance(Duration::from_secs(60));
+        thread::sleep(SHORT_WAIT);
+        assert_eq!(connector.request_count(), 1);
+        assert!(reported.lock().unwrap().is_empty());
+    }
+    {
+        let connector = Arc::new(ScriptedSseConnector::new());
+        let clock = SseManualClock::new();
+        let jitter = DeterministicJitter::passthrough();
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reported_cb = Arc::clone(&reported);
+        connector.push_ok_bytes(b"data: one\n\n".to_vec());
+        let mut stream = block_on_timeout(
+            client.open_event_stream_with_connector_for_test(
+                EventStreamOptions::new("https://sse.test/close-during-wait")
+                    .reconnect(true)
+                    .reconnect_limit(5)
+                    .on_reconnect(move |delay| {
+                        reported_cb.lock().unwrap().push(delay);
+                    })
+                    .with_clock_for_test(Arc::new(clock.clone()))
+                    .with_jitter_for_test(Arc::new(jitter)),
+                Arc::clone(&connector),
+            ),
+            WAIT,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            block_on_timeout(stream.next(), WAIT)
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .data,
+            "one"
+        );
+        assert!(clock.wait_for_exact_sleep(Duration::from_secs(3), WAIT));
+        assert_eq!(*reported.lock().unwrap(), vec![Duration::from_secs(3)]);
+        stream.close();
+        assert!(block_on_timeout(stream.next(), WAIT).unwrap().is_none());
+        clock.advance(Duration::from_secs(60));
+        thread::sleep(SHORT_WAIT);
+        assert_eq!(connector.request_count(), 1);
+        assert_eq!(*reported.lock().unwrap(), vec![Duration::from_secs(3)]);
+    }
+}

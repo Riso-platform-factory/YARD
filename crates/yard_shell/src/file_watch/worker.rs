@@ -31,6 +31,7 @@ type TestDriver = (Arc<dyn FileWatchBackend>, Arc<dyn FileWatchClock>);
 
 pub(super) struct Service {
     driver: Option<TestDriver>,
+    #[cfg(any(test, feature = "test-support"))]
     testing: bool,
     state: Mutex<State>,
 }
@@ -39,6 +40,7 @@ pub(super) struct Service {
 struct State {
     watches: HashMap<u64, Arc<Watch>>,
     extensions: HashMap<String, usize>,
+    #[cfg(any(test, feature = "test-support"))]
     ready: HashSet<u64>,
     next_id: u64,
     dirty: bool,
@@ -65,6 +67,7 @@ impl Watch {
 impl State {
     fn remove(&mut self, id: u64) -> Option<Arc<Watch>> {
         let watch = self.watches.remove(&id)?;
+        #[cfg(any(test, feature = "test-support"))]
         self.ready.remove(&id);
         match self.extensions.get_mut(&watch.extension).unwrap() {
             count @ 2.. => *count -= 1,
@@ -85,9 +88,13 @@ impl State {
 }
 
 impl Service {
-    pub(super) fn new(driver: Option<TestDriver>, testing: bool) -> Self {
+    pub(super) fn new(
+        driver: Option<TestDriver>,
+        #[cfg(any(test, feature = "test-support"))] testing: bool,
+    ) -> Self {
         Self {
             driver,
+            #[cfg(any(test, feature = "test-support"))]
             testing,
             state: Mutex::default(),
         }
@@ -149,6 +156,7 @@ impl Service {
             watch.delivery.lock().unwrap().close();
         }
         state.extensions.clear();
+        #[cfg(any(test, feature = "test-support"))]
         state.ready.clear();
         state.changed();
     }
@@ -163,14 +171,17 @@ impl Service {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn ready_for_tests(&self, id: u64) -> bool {
         self.state.lock().unwrap().ready.contains(&id)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn worker_running_for_tests(&self) -> bool {
         self.state.lock().unwrap().worker.is_some()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn mark_ready(&self, watches: &[Arc<Watch>]) {
         if !self.testing {
             return;
@@ -218,7 +229,11 @@ impl Service {
                     .then(|| state.watches.values().cloned().collect::<Vec<_>>())
             };
             if let Some(desired) = desired {
-                worker.reconcile(self, desired);
+                worker.reconcile(
+                    #[cfg(any(test, feature = "test-support"))]
+                    self,
+                    desired,
+                );
                 let mut state = self.state.lock().unwrap();
                 if state.dirty {
                     continue;
@@ -491,7 +506,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn reconcile(&mut self, service: &Service, desired: Vec<Arc<Watch>>) {
+    fn reconcile(
+        &mut self,
+        #[cfg(any(test, feature = "test-support"))] service: &Service,
+        desired: Vec<Arc<Watch>>,
+    ) {
         let mut by_file = HashMap::<EntryKey, Vec<_>>::new();
         for watch in desired {
             by_file
@@ -519,6 +538,7 @@ impl Worker {
                 change: None,
                 check: None,
             });
+            #[cfg(any(test, feature = "test-support"))]
             if entry.folder.is_some() && entry.retry.is_none() {
                 service.mark_ready(&watches);
             }
@@ -717,6 +737,7 @@ impl Worker {
             .take()
             .is_some_and(|retry| retry.reason != Retry::FolderLimit);
         entry.next = self.inbox.now() + entry.check_interval();
+        #[cfg(any(test, feature = "test-support"))]
         service.mark_ready(&entry.watches);
         if rescan && !key.1 {
             for watch in &entry.watches {

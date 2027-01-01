@@ -24,6 +24,7 @@ pub fn install_http_streams(cx: &mut App) {
     cx.on_app_quit(move |_| app.cancel()).detach();
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn window_stream_scope_count_for_test(cx: &App) -> usize {
     cx.try_global::<WindowStreams>()

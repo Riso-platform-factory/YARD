@@ -130,12 +130,14 @@ impl WebSocketOptions {
         self.open_timeout
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_open_timeout_for_test(mut self, timeout: Duration) -> Self {
         self.open_timeout = OPEN_TIMEOUT.min(timeout);
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_clock_for_test(mut self, clock: Arc<dyn WebSocketClock>) -> Self {
         self.clock = clock;
@@ -569,7 +571,7 @@ async fn prepare_first_hop(
 type StreamSetup<T> = Shared<BoxFuture<'static, Result<T, &'static str>>>;
 
 #[derive(Default)]
-struct StreamProfiles {
+pub(crate) struct StreamProfiles {
     sse: OnceLock<StreamSetup<zed_reqwest::Client>>,
     websocket: OnceLock<StreamSetup<zed_reqwest::Client>>,
 }
@@ -597,11 +599,7 @@ async fn streaming_client(
     let test_root = test_root.or_else(|| route.stream_root().map(CertificateDer::from));
     let socks = route.proxy.as_ref().is_some_and(is_socks);
     if !socks && test_root.is_none() {
-        let profiles = route
-            .profiles()
-            .get_or_init(|| Box::new(StreamProfiles::default()))
-            .downcast_ref::<StreamProfiles>()
-            .expect("the HTTP stream route stores streaming profiles");
+        let profiles = route.profiles().get_or_init(StreamProfiles::default);
         let profile = if http1_only {
             &profiles.websocket
         } else {

@@ -1041,9 +1041,9 @@
   },
   "yard_ui/user_themes": {
     "files": {
-      "crates/yard_ui/src/user_themes.rs": "4ea482e33decef37"
+      "crates/yard_ui/src/user_themes.rs": "5580fe83ff2be7bc"
     },
-    "promoted": "2026-12-29"
+    "promoted": "2026-12-31"
   },
   "yard_ui/virtual_list": {
     "files": {

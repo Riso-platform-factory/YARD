@@ -127,7 +127,7 @@ ext.register_theme(cx, ThemeAsset::zed(include_bytes!("../themes/lab.json")));
 
 ### Live reload of `<config>/themes/`
 
-- **The folder is watched,** at the settings' cadence (one second), with the reading and parsing off the UI thread.
+- **The folder is watched,** at the settings' cadence (one second), with the reading and parsing off the UI thread. A file is read again only when its length, its modification time, or the place a link leads to has changed, when its last read failed, or while its modification time is less than two seconds old; each read logs `theme file read {file}` at `trace`. So a file replaced by another one of the same length and the same old time is not noticed until it changes again or the application starts again.
 - **A file is edited or added:** its themes are replaced or added.
 - **A file is broken:**
   - an edit that breaks it keeps the last good version of its themes;

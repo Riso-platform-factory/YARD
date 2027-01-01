@@ -3,10 +3,11 @@
 use gpui::{App, Global, Task};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tracing::Instrument;
 
@@ -45,56 +46,106 @@ struct FileKey {
 
 type FileRead = Result<(PathBuf, Arc<[u8]>), String>;
 
+struct CachedRead {
+    result: FileRead,
+    stamp: Option<(u64, SystemTime)>,
+    used: bool,
+}
+
+#[derive(Default)]
 struct Disk {
     root: PathBuf,
-    reads: BTreeMap<FileKey, FileRead>,
+    reads: BTreeMap<FileKey, CachedRead>,
 }
 
 impl Disk {
-    fn read(&mut self, key: FileKey) -> FileRead {
+    fn poll(
+        &mut self,
+        dir: &Path,
+        previous: &Folder,
+        bases: &Bases,
+    ) -> Option<(tracing::Span, Batch)> {
+        let update = Scan::check(self, dir, previous, false).map(|scan| {
+            let group = load_span(dir);
+            let batch = group.in_scope(|| scan.load(dir, previous, bases));
+            (group, batch)
+        });
         self.reads
-            .entry(key)
-            .or_insert_with_key(|key| {
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "scoped worker or background executor"
-                )]
-                let path = key.path.canonicalize().map_err(|error| {
-                    if key.include {
-                        format!("VS Code theme include cannot be resolved: {error}")
-                    } else {
-                        error.to_string()
-                    }
-                })?;
+            .retain(|_, cached| std::mem::take(&mut cached.used));
+        update
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "scoped worker or background executor"
+    )]
+    fn read(&mut self, key: FileKey) -> FileRead {
+        let previous = self.reads.get(&key);
+        if let Some(cached) = previous.filter(|cached| cached.used) {
+            return cached.result.clone();
+        }
+        let mut stamp = None;
+        let result = key
+            .path
+            .canonicalize()
+            .map_err(|error| {
+                if key.include {
+                    format!("VS Code theme include cannot be resolved: {error}")
+                } else {
+                    error.to_string()
+                }
+            })
+            .and_then(|path| {
                 if key.include && !path.starts_with(&self.root) {
                     return Err("VS Code theme include escapes the themes folder".into());
                 }
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "scoped worker or background executor"
-                )]
-                let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+                let mut file = fs::File::open(&path).map_err(|error| error.to_string())?;
+                // A second save can share the first save's timestamp on coarse clocks.
+                if let Ok(metadata) = file.metadata()
+                    && let Ok(modified) = metadata.modified()
+                    && modified
+                        .elapsed()
+                        .is_ok_and(|age| age >= Duration::from_secs(2))
+                {
+                    stamp = Some((metadata.len(), modified));
+                    if let Some(cached) = previous
+                        && cached.stamp == stamp
+                        && let Ok((canonical, _)) = &cached.result
+                        && canonical == &path
+                    {
+                        return cached.result.clone();
+                    }
+                }
+                tracing::trace!(file = %path.display(), "theme file read");
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
                 Ok((path, bytes.into()))
-            })
-            .clone()
+            });
+        self.reads.insert(
+            key,
+            CachedRead {
+                result: result.clone(),
+                stamp,
+                used: true,
+            },
+        );
+        result
     }
 }
 
-struct Scan {
-    disk: Disk,
+struct Scan<'a> {
+    disk: &'a mut Disk,
     changed: Vec<PathBuf>,
     removed: Vec<PathBuf>,
     error: Option<String>,
     missing: bool,
 }
 
-impl Scan {
-    fn check(dir: &Path, previous: &Folder, initial: bool) -> Option<Self> {
+impl<'a> Scan<'a> {
+    fn check(disk: &'a mut Disk, dir: &Path, previous: &Folder, initial: bool) -> Option<Self> {
         let mut scan = Self {
-            disk: Disk {
-                root: dir.to_owned(),
-                reads: BTreeMap::new(),
-            },
+            disk,
             changed: Vec::new(),
             removed: Vec::new(),
             error: None,
@@ -141,7 +192,7 @@ impl Scan {
         .then_some(scan)
     }
 
-    fn load(mut self, dir: &Path, previous: &Folder, bases: &Bases) -> Batch {
+    fn load(self, dir: &Path, previous: &Folder, bases: &Bases) -> Batch {
         let mut batch = Batch {
             missing: self.missing,
             ..Batch::default()
@@ -427,7 +478,8 @@ pub fn load_user_themes(cx: &mut App, dir: &Path) -> usize {
     let batch = std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                Scan::check(dir, &previous, true).map(|scan| scan.load(dir, &previous, &bases))
+                Scan::check(&mut Disk::default(), dir, &previous, true)
+                    .map(|scan| scan.load(dir, &previous, &bases))
             })
             .join()
             .expect("theme loading thread")
@@ -461,39 +513,34 @@ pub fn watch_user_themes(cx: &mut App, dir: PathBuf) {
     let watched_dir = dir.clone();
     let task = cx.spawn(async move |cx| {
         async move {
+            let mut disk = Disk::default();
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let previous = cx.update(|cx| folder(cx, &dir));
-                let (scan, previous) = {
+                let (next_disk, update) = {
                     let dir = dir.clone();
+                    let previous = previous.clone();
+                    let bases = bases.clone();
                     cx.background_executor()
-                        .spawn(async move { (Scan::check(&dir, &previous, false), previous) })
+                        .spawn(
+                            async move {
+                                let update = disk.poll(&dir, &previous, &bases);
+                                (disk, update)
+                            }
+                            .in_current_span(),
+                        )
                         .await
                 };
-                let Some(scan) = scan else {
+                disk = next_disk;
+                let Some((group, batch)) = update else {
                     continue;
                 };
-                let group = load_span(&dir);
-                async {
-                    let batch = {
-                        let previous = previous.clone();
-                        let dir = dir.clone();
-                        let bases = bases.clone();
-                        cx.background_executor()
-                            .spawn(
-                                async move { scan.load(&dir, &previous, &bases) }
-                                    .instrument(group.clone()),
-                            )
-                            .await
-                    };
-                    cx.update(|cx| {
-                        if Arc::ptr_eq(&folder(cx, &dir), &previous) {
-                            batch.publish(cx, &dir, &group, true);
-                        }
-                    });
-                }
-                .instrument(group.clone())
-                .await;
+                let _entered = group.enter();
+                cx.update(|cx| {
+                    if Arc::ptr_eq(&folder(cx, &dir), &previous) {
+                        batch.publish(cx, &dir, &group, true);
+                    }
+                });
             }
         }
         .instrument(task_span)

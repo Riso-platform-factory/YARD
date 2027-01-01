@@ -313,6 +313,8 @@ pub(super) struct Resolver {
     no_proxy: String,
     #[cfg(feature = "test-support")]
     pub(super) injected: std::sync::OnceLock<super::ProxyResolver>,
+    #[cfg(target_os = "linux")]
+    desktop: linux::SharedRead<Option<(&'static str, String)>>,
     #[cfg(windows)]
     windows: windows::Resolver,
 }
@@ -323,6 +325,8 @@ impl Resolver {
             no_proxy,
             #[cfg(feature = "test-support")]
             injected: std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            desktop: linux::SharedRead::new(),
             #[cfg(windows)]
             windows: windows::Resolver::default(),
         }
@@ -344,6 +348,11 @@ impl Resolver {
         if let Some(resolve) = self.injected.get() {
             return resolve(url);
         }
+        #[cfg(target_os = "linux")]
+        let desktop = self
+            .desktop
+            .get(std::time::Instant::now, linux::desktop_settings)?;
+        #[cfg(not(target_os = "linux"))]
         let desktop = desktop_settings()?;
         let os = if desktop.is_none() {
             #[cfg(windows)]
@@ -378,14 +387,14 @@ impl Resolver {
 #[cfg(any(target_os = "linux", feature = "test-support"))]
 #[path = "proxy_linux.rs"]
 mod linux;
-#[cfg(target_os = "linux")]
-use linux::desktop_settings;
 #[cfg(all(target_os = "linux", feature = "test-support"))]
 #[doc(hidden)]
 pub use linux::gsettings_program_for_tests;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub use linux::{GsettingsRun, KdeFile, desktop_source_for_tests};
+pub use linux::{
+    GsettingsRun, KdeFile, SharedRead as SharedReadForTests, desktop_source_for_tests,
+};
 
 #[cfg(not(target_os = "linux"))]
 fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {

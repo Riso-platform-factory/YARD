@@ -1,5 +1,47 @@
 //! Linux desktop proxy sources, in desktop-specific order.
 use super::failure;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const SHARED_READ_TTL: Duration = Duration::from_secs(5);
+
+pub struct SharedRead<T> {
+    last: Mutex<Option<(Instant, Result<T, String>)>>,
+}
+
+impl<T: Clone> Default for SharedRead<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Clone> SharedRead<T> {
+    pub const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+        }
+    }
+
+    pub fn get(
+        &self,
+        now: impl Fn() -> Instant,
+        read: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let asked = now();
+        let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((ended, result)) = last.as_ref()
+            && (*ended > asked
+                || (result.is_ok() && asked.saturating_duration_since(*ended) < SHARED_READ_TTL))
+        {
+            return result.clone();
+        }
+        // Clear before reading so a panic leaves no stale answer for waiters.
+        *last = None;
+        let result = read();
+        *last = Some((now(), result.clone()));
+        result
+    }
+}
 
 pub enum KdeRead<T> {
     Text(T),
@@ -74,6 +116,7 @@ pub fn desktop_source_for_tests(
 
 #[cfg(target_os = "linux")]
 pub(super) fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
+    tracing::debug!("desktop proxy settings read");
     #[allow(
         clippy::disallowed_methods,
         reason = "Tokio blocking pool for proxy discovery"
@@ -125,7 +168,6 @@ fn run_gsettings(program: &std::path::Path) -> Gsettings<String> {
     use rustix::process::{Pid, Signal, kill_process_group};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
 
     // Reserve half a second for cleanup and another half for the outer
     // resolver to return the specific failure before its connect timeout.
@@ -245,7 +287,6 @@ fn wait_until(
     child: &mut std::process::Child,
     deadline: std::time::Instant,
 ) -> std::io::Result<std::process::ExitStatus> {
-    use std::time::{Duration, Instant};
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);

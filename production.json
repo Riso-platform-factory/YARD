@@ -70,13 +70,13 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "d4242f2216ddf545",
-      "crates/yard_http/src/client/proxy.rs": "51a0b7244a4bd237",
-      "crates/yard_http/src/client/proxy_linux.rs": "bf2103eb79b9cc65",
+      "crates/yard_http/src/client.rs": "acee04f9affc704e",
+      "crates/yard_http/src/client/proxy.rs": "2294df3c0335eb2e",
+      "crates/yard_http/src/client/proxy_linux.rs": "1b64e00cb6e361d8",
       "crates/yard_http/src/client/proxy_macos.rs": "2897a6cbe7b9614d",
       "crates/yard_http/src/client/proxy_windows.rs": "ece330904781c047"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_http/streams": {
     "files": {

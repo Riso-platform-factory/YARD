@@ -1,18 +1,13 @@
 //! The windows open at quit, saved as they change and opened again at the
 //! next start, as Zed's session reopens its windows.
 
-use gpui::{
-    AnyWindowHandle, App, Bounds, DisplayId, Global, PlatformDisplay, Window, WindowBounds,
-    WindowId, point, px, size,
-};
+use gpui::{AnyWindowHandle, App, DisplayId, Global, Window, WindowBounds, WindowId};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 use yard_layout::{Operation, decode, encode};
 use yard_migrate::{Format, LoadStatus};
@@ -22,6 +17,9 @@ use super::shell::{
     SavedFiles, SideBarState, pages, record_saved_file, saved_file_checked, side_bars,
     skip_saved_file,
 };
+use super::window_bounds::{
+    SAVE_DELAY, SavedBounds, display_uuid, restore_display, should_record_bounds,
+};
 
 /// Moves with `yard_layout::SAVED_FORMAT`; each step migrates every embedded layer.
 pub const SESSION_FORMAT: Format = Format {
@@ -29,10 +27,6 @@ pub const SESSION_FORMAT: Format = Format {
     current: yard_layout::SAVED_FORMAT.current,
     steps: &[],
 };
-
-/// How long a save waits after a change, so that a drag, a resize, or a run
-/// of operations writes once at its end.
-const SAVE_DELAY: Duration = Duration::from_millis(100);
 
 /// One window of the saved session: what the startup needs to open it.
 #[derive(Clone, Debug)]
@@ -71,54 +65,6 @@ struct SavedWindow {
     pages: Vec<String>,
     #[serde(default)]
     selected_page: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedBounds {
-    state: State,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum State {
-    Windowed,
-    Maximized,
-    Fullscreen,
-}
-
-impl From<WindowBounds> for SavedBounds {
-    fn from(bounds: WindowBounds) -> Self {
-        let (state, bounds) = match bounds {
-            WindowBounds::Windowed(bounds) => (State::Windowed, bounds),
-            WindowBounds::Maximized(bounds) => (State::Maximized, bounds),
-            WindowBounds::Fullscreen(bounds) => (State::Fullscreen, bounds),
-        };
-        SavedBounds {
-            state,
-            x: bounds.origin.x.into(),
-            y: bounds.origin.y.into(),
-            width: bounds.size.width.into(),
-            height: bounds.size.height.into(),
-        }
-    }
-}
-
-impl From<&SavedBounds> for WindowBounds {
-    fn from(saved: &SavedBounds) -> Self {
-        let bounds = Bounds::new(
-            point(px(saved.x), px(saved.y)),
-            size(px(saved.width), px(saved.height)),
-        );
-        match saved.state {
-            State::Windowed => WindowBounds::Windowed(bounds),
-            State::Maximized => WindowBounds::Maximized(bounds),
-            State::Fullscreen => WindowBounds::Fullscreen(bounds),
-        }
-    }
 }
 
 /// The windows of the saved session, or `None` to start as before.
@@ -182,22 +128,6 @@ pub fn session_restore_failed(cx: &App) {
                 .unwrap_or_else(PoisonError::into_inner) = Some(original);
         }
     }
-}
-
-fn restore_display(displays: &[Rc<dyn PlatformDisplay>], saved: Option<&str>) -> Option<DisplayId> {
-    let saved = saved?;
-    let display = displays.iter().find(|display| {
-        display
-            .uuid()
-            .is_ok_and(|uuid| uuid.to_string().eq_ignore_ascii_case(saved))
-    });
-    if display.is_none() {
-        tracing::info!(
-            display = saved,
-            "no screen has the saved UUID; the window opens on the primary display"
-        );
-    }
-    display.map(|display| display.id())
 }
 
 type DecodedWindow = (SavedWindow, BTreeMap<String, Vec<Operation>>);
@@ -308,14 +238,10 @@ pub fn track_session(cx: &mut App, file: PathBuf) {
 
 /// The window's bounds and the UUID of its screen.
 fn placement(window: &Window, cx: &App) -> (WindowBounds, Option<String>) {
-    let display = window
-        .display(cx)
-        .and_then(|display| display.uuid().ok())
-        .map(|uuid| uuid.to_string());
     let bounds = super::shell::window_placement(window, cx)
         .unwrap_or_default()
         .capture(window);
-    (bounds, display)
+    (bounds, display_uuid(window, cx))
 }
 
 /// A shell window opened: it joins the session.
@@ -332,12 +258,10 @@ pub(super) fn window_opened(window: &Window, cx: &mut App) {
 }
 
 /// A shell window's bounds changed.
-pub(super) fn bounds_changed(window: &Window, cx: &App, fullscreen_confirmed: bool) {
+pub(super) fn bounds_changed(window: &Window, cx: &App) {
     if let Some(session) = cx.try_global::<Session>() {
         let id = window.window_handle().window_id();
-        let active = window.is_window_active();
-        if !active && !fullscreen_confirmed && session.0.borrow().bounds.contains_key(&id) {
-            tracing::trace!(active, "window bounds changed");
+        if !should_record_bounds(window, cx, session.0.borrow().bounds.contains_key(&id)) {
             return;
         }
         let placement = placement(window, cx);

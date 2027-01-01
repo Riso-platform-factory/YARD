@@ -2,7 +2,8 @@
 //! used at the next start, as Zed's workspace saves its window bounds.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DisplayId, Global, Window, WindowBounds, point, px, size,
+    App, AppContext as _, Bounds, Context, DisplayId, Global, PlatformDisplay, Window,
+    WindowBounds, point, px, size,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,7 +29,7 @@ pub const WINDOW_FORMAT: Format = Format {
 
 /// How long a save waits after a change, so that a drag or a resize writes
 /// once at its end.
-const SAVE_DELAY: Duration = Duration::from_millis(100);
+pub(super) const SAVE_DELAY: Duration = Duration::from_millis(100);
 
 /// Tracks the restore rectangle even on X11, where GPUI reports fullscreen
 /// geometry as ordinary bounds.
@@ -38,9 +39,17 @@ pub(super) struct WindowPlacement {
     normal_outer_size: Cell<Option<gpui::Size<gpui::Pixels>>>,
     fullscreen_size: Cell<Option<gpui::Size<gpui::Pixels>>>,
     pub(super) fullscreen_target: Cell<Option<bool>>,
+    fullscreen_confirmed: Cell<bool>,
 }
 
 impl WindowPlacement {
+    pub(super) fn confirm_fullscreen(&self, window: &mut Window, cx: &mut App) {
+        // GPUI calls both observers synchronously, in either registration order.
+        self.fullscreen_confirmed.set(true);
+        window.bounds_changed(cx);
+        self.fullscreen_confirmed.set(false);
+    }
+
     pub(super) fn seed(&self, bounds: Option<WindowBounds>) {
         if let Some(WindowBounds::Maximized(normal)) = bounds {
             self.normal.set(Some(normal));
@@ -113,7 +122,7 @@ struct SavedWindow {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-struct SavedBounds {
+pub(super) struct SavedBounds {
     state: State,
     x: f32,
     y: f32,
@@ -170,6 +179,42 @@ impl From<&SavedBounds> for WindowBounds {
     }
 }
 
+pub(super) fn display_uuid(window: &Window, cx: &App) -> Option<String> {
+    // Wayland cannot supply a UUID for an unnamed display.
+    window.display(cx)?.uuid().ok().map(|uuid| uuid.to_string())
+}
+
+pub(super) fn restore_display(
+    displays: &[Rc<dyn PlatformDisplay>],
+    saved: Option<&str>,
+) -> Option<DisplayId> {
+    let saved = saved?;
+    let display = displays.iter().find(|display| {
+        display
+            .uuid()
+            .is_ok_and(|uuid| uuid.to_string().eq_ignore_ascii_case(saved))
+    });
+    if display.is_none() {
+        tracing::info!(
+            display = saved,
+            "no screen has the saved UUID; the window opens on the primary display"
+        );
+    }
+    display.map(|display| display.id())
+}
+
+pub(super) fn should_record_bounds(window: &Window, cx: &App, known: bool) -> bool {
+    let active = window.is_window_active();
+    if active
+        || !known
+        || window_placement(window, cx).is_some_and(|p| p.fullscreen_confirmed.get())
+    {
+        return true;
+    }
+    tracing::trace!(active, "window bounds changed");
+    false
+}
+
 /// The saved bounds and screen for the next window, or `None` for the default.
 pub fn saved_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, Option<DisplayId>)> {
     let restored = load_window_bounds(cx, file);
@@ -195,23 +240,13 @@ fn load_window_bounds(cx: &App, file: &Path) -> Option<(WindowBounds, Option<Dis
         tracing::debug!("no saved window bounds");
     }
     let saved = loaded.value?;
-    let display = cx.displays().into_iter().find(|display| {
-        display
-            .uuid()
-            .is_ok_and(|uuid| uuid.to_string().eq_ignore_ascii_case(&saved.display))
-    });
-    if display.is_none() {
-        tracing::info!(
-            display = saved.display.as_str(),
-            "no screen has the saved UUID; the window opens on the primary display"
-        );
-    }
+    let display = restore_display(&cx.displays(), Some(&saved.display));
     tracing::debug!(
         state = saved.bounds.state.name(),
         display = saved.display.as_str(),
         "restored"
     );
-    Some(((&saved.bounds).into(), display.map(|display| display.id())))
+    Some(((&saved.bounds).into(), display))
 }
 
 /// Saves `window`'s bounds to `file` when they change, as described above.
@@ -289,7 +324,6 @@ impl Global for BoundsFiles {}
 
 struct BoundsFile {
     saves: SaveQueue,
-    /// The window's bounds and screen UUID at its last change while active.
     latest: RefCell<Option<(SavedBounds, Option<String>)>>,
 }
 
@@ -301,19 +335,15 @@ struct BoundsTracker {
 impl BoundsTracker {
     fn bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = self.placement.capture(window);
-        let active = window.is_window_active();
-        if !active {
-            tracing::trace!(active, "window bounds changed");
+        // Tracking always captures the opening bounds before installing this observer.
+        if !should_record_bounds(window, cx, true) {
             return;
         }
-        let display = window
-            .display(cx)
-            .and_then(|display| display.uuid().ok())
-            .map(|uuid| uuid.to_string());
+        let display = display_uuid(window, cx);
         self.file.latest.replace(Some((bounds.into(), display)));
         let saves = &self.file.saves;
         if saves.waiting() {
-            tracing::trace!(active, "window bounds changed");
+            tracing::trace!(active = window.is_window_active(), "window bounds changed");
         }
         saves.changed(cx);
     }

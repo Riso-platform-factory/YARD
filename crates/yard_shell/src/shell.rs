@@ -1885,7 +1885,6 @@ pub(super) struct WindowState {
     own_title: Option<SharedString>,
     placement: Rc<WindowPlacement>,
     fullscreen_transition: Option<FullscreenTransition>,
-    fullscreen_confirmed: bool,
     pub(super) pending_states: WindowStates,
     main: bool,
     named_nodes: BTreeSet<NodeId>,
@@ -2259,7 +2258,6 @@ impl WindowState {
             own_title: None,
             placement: Rc::default(),
             fullscreen_transition: None,
-            fullscreen_confirmed: false,
             pending_states: WindowStates::new(),
             main: false,
             named_nodes: BTreeSet::new(),
@@ -9041,9 +9039,8 @@ pub fn create_shell(
             toast_layer,
             last_focused: None,
             _item_subscriptions: item_subscriptions,
-            _session_bounds: cx.observe_window_bounds(window, |shell: &mut Shell, window, cx| {
-                let confirmed = std::mem::take(&mut shell.state.borrow_mut().fullscreen_confirmed);
-                super::session::bounds_changed(window, cx, confirmed);
+            _session_bounds: cx.observe_window_bounds(window, |_, window, cx| {
+                super::session::bounds_changed(window, cx);
             }),
             _release: cx.on_release(move |shell: &mut Shell, cx| {
                 let _group = tracing::info_span!("window-close", window = id.as_u64()).entered();
@@ -9517,14 +9514,13 @@ fn finish_fullscreen_transition(window: &mut Window, cx: &mut App, timed_out: bo
         return false;
     };
     let pending = state.fullscreen_transition.take().unwrap();
-    state.placement.fullscreen_target.set(None);
-    // Only the notification below may record an inactive window's new state.
-    state.fullscreen_confirmed = result != "unconfirmed";
+    let placement = state.placement.clone();
+    placement.fullscreen_target.set(None);
     drop(state);
     pending.group.in_scope(|| {
         // A fullscreen state change can occur without a resize notification.
         if result != "unconfirmed" {
-            window.bounds_changed(cx);
+            placement.confirm_fullscreen(window, cx);
         }
         tracing::debug!(result, "fullscreen request finished");
     });

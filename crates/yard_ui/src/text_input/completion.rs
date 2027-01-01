@@ -110,6 +110,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
         cx,
         bindings
             .into_iter()
+            .chain(
+                cfg!(target_os = "macos")
+                    .then(|| -> [(&str, Box<dyn Action>); 2] {
+                        [("ctrl-p", Box::new(Previous)), ("ctrl-n", Box::new(Next))]
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .map(|(key, action)| {
                 yard_keymap::BindingSpec::new(
                     key,

@@ -66,6 +66,8 @@ enum Key {
     WordForward,
     #[cfg(target_os = "macos")]
     LineStart,
+    #[cfg(target_os = "macos")]
+    Mac(&'static str),
 }
 
 impl Key {
@@ -78,6 +80,8 @@ impl Key {
             Self::WordForward => WORD_FORWARD_DELETE,
             #[cfg(target_os = "macos")]
             Self::LineStart => "cmd-backspace",
+            #[cfg(target_os = "macos")]
+            Self::Mac(key) => key,
         }
     }
 
@@ -89,6 +93,14 @@ impl Key {
         Self::WordForward,
         #[cfg(target_os = "macos")]
         Self::LineStart,
+        #[cfg(target_os = "macos")]
+        Self::Mac("ctrl-h"),
+        #[cfg(target_os = "macos")]
+        Self::Mac("ctrl-d"),
+        #[cfg(target_os = "macos")]
+        Self::Mac("cmd-delete"),
+        #[cfg(target_os = "macos")]
+        Self::Mac("ctrl-k"),
     ];
 }
 
@@ -1146,6 +1158,10 @@ fn line_breaks_and_tabs_as_each_field_stores_them(cx: &mut TestAppContext) {
         for (raw, stored, caret_utf16, key, after) in [
             ("a\r\nb", "a\nb", 2, Key::Backspace, "a|b"),
             ("a\r\nb", "a\nb", 1, Key::Delete, "a|b"),
+            #[cfg(target_os = "macos")]
+            ("a\r\nb", "a\nb", 1, Key::Mac("cmd-delete"), "a|b"),
+            #[cfg(target_os = "macos")]
+            ("a\r\nb", "a\nb", 1, Key::Mac("ctrl-k"), "a|b"),
             ("a\r\nb", "a\nb", 2, Key::WordBackward, "a|b"),
             ("a\r\nb", "a\nb", 1, Key::WordForward, "a|b"),
             ("a\tb", "a    b", 5, Key::WordBackward, "a|b"),
@@ -1256,6 +1272,91 @@ fn text_area_repeated_word_deletion_removes_multiline_text_step_by_step(cx: &mut
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
+fn control_h_and_d_join_backspace_and_delete_undo_groups(cx: &mut TestAppContext) {
+    for kind in FieldKind::BOTH {
+        let mut app = cx.new_app();
+        let mut f = Fixture::open(&mut app, kind);
+        for (before, first, second) in [
+            ("a👩‍💻b|c", "backspace", "ctrl-h"),
+            ("a|b👩‍💻c", "delete", "ctrl-d"),
+        ] {
+            let original = apply_marked(&mut f, before);
+            f.key(first);
+            f.key(second);
+            assert_eq!(
+                (f.text(), f.selected_utf16()),
+                parse_marked("a|c"),
+                "{kind:?} {second}"
+            );
+            f.key(UNDO_KEY);
+            assert_eq!(
+                (f.text(), f.selected_utf16()),
+                original,
+                "{kind:?} undo {second}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn deleting_to_text_end_twice_leaves_just_one_undo_step(cx: &mut TestAppContext) {
+    for kind in FieldKind::BOTH {
+        let mut app = cx.new_app();
+        let mut f = Fixture::open(&mut app, kind);
+        for key in ["cmd-delete", "ctrl-k"] {
+            let original = apply_marked(&mut f, "one |two three");
+            f.reset_changed();
+            f.key(key);
+            assert_eq!(
+                (f.text(), f.selected_utf16()),
+                parse_marked("one |"),
+                "{kind:?} {key}"
+            );
+            f.key(key);
+            assert_eq!(f.changed(), 1, "{kind:?} {key} at text end");
+            f.key(UNDO_KEY);
+            assert_eq!(
+                (f.text(), f.selected_utf16()),
+                original,
+                "{kind:?} undo {key}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn deleting_to_logical_line_end_crosses_wraps_then_takes_only_the_break(cx: &mut TestAppContext) {
+    let mut f = Fixture::open_with(
+        cx,
+        FieldKind::Area,
+        Options {
+            width: 110.,
+            ..Options::standard()
+        },
+    );
+    for key in ["cmd-delete", "ctrl-k"] {
+        let original = apply_marked(&mut f, "alpha |beta gamma delta epsilon zeta\n  next");
+        assert!(f.area_visual_rows().len() > 2);
+        f.key(key);
+        let at_end = parse_marked("alpha |\n  next");
+        assert_eq!((f.text(), f.selected_utf16()), at_end, "{key}");
+        f.key(key);
+        assert_eq!(
+            (f.text(), f.selected_utf16()),
+            parse_marked("alpha |  next"),
+            "{key}"
+        );
+        f.key(UNDO_KEY);
+        assert_eq!((f.text(), f.selected_utf16()), at_end, "undo break {key}");
+        f.key(UNDO_KEY);
+        assert_eq!((f.text(), f.selected_utf16()), original, "undo line {key}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
 fn cmd_backspace_deletes_to_text_start_in_input_and_logical_line_start_in_area(
     cx: &mut TestAppContext,
 ) {
@@ -1316,7 +1417,7 @@ fn cmd_backspace_deletes_to_text_start_in_input_and_logical_line_start_in_area(
 }
 
 #[gpui::test]
-fn masked_text_input_word_deletion_takes_everything_to_that_side(cx: &mut TestAppContext) {
+fn masked_text_input_word_and_line_deletion_take_everything_to_that_side(cx: &mut TestAppContext) {
     let mut f = Fixture::open_with(
         cx,
         FieldKind::Input,
@@ -1332,6 +1433,10 @@ fn masked_text_input_word_deletion_takes_everything_to_that_side(cx: &mut TestAp
         ("one |two three", Key::WordForward, "one |"),
         ("one [two] three", Key::WordBackward, "one | three"),
         ("one {two} three", Key::WordForward, "one | three"),
+        #[cfg(target_os = "macos")]
+        ("one |two three", Key::Mac("cmd-delete"), "one |"),
+        #[cfg(target_os = "macos")]
+        ("one |two three", Key::Mac("ctrl-k"), "one |"),
     ] {
         run_case(&mut f, "masked", before, key, after);
     }

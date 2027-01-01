@@ -693,6 +693,10 @@ const PLATFORM_MOVEMENT: &[(&str, &str, usize, usize)] = &[
     ("cmd-right", "cmd-shift-right", 8, 11),
     ("ctrl-a", "ctrl-shift-a", 8, 6),
     ("ctrl-e", "ctrl-shift-e", 8, 11),
+    ("ctrl-b", "ctrl-shift-b", 8, 7),
+    ("ctrl-f", "ctrl-shift-f", 8, 9),
+    ("ctrl-p", "ctrl-shift-p", 8, 2),
+    ("ctrl-n", "ctrl-shift-n", 8, 14),
     ("cmd-up", "cmd-shift-up", 8, 0),
     ("cmd-down", "cmd-shift-down", 8, 17),
 ];
@@ -758,13 +762,20 @@ fn visual_row_edges_and_preferred_x_follow_the_display(cx: &mut TestAppContext) 
     f.keys(end);
     assert_eq!(f.caret(), last.end, "end of final visual row");
 
-    f.set_text("mmmmmm\nm\nmmmmmm");
-    f.keys("left left up");
-    assert_eq!(f.caret(), 8, "short row clamps to its end");
-    f.keys("up");
-    assert_eq!(f.caret(), 4, "x from the third row survived the short row");
-    f.keys("down down");
-    assert_eq!(f.caret(), 13);
+    for (up, down) in std::iter::once(("up", "down"))
+        .chain(cfg!(target_os = "macos").then_some(("ctrl-p", "ctrl-n")))
+    {
+        f.set_text("mmmmmm\nm\nmmmmmm");
+        f.keys("left left");
+        f.keys(up);
+        assert_eq!(f.caret(), 8, "{up} clamps to the short row's end");
+        f.keys(up);
+        assert_eq!(f.caret(), 4, "{up} keeps x from the third row");
+        f.keys(down);
+        assert_eq!(f.caret(), 8, "{down} clamps to the short row's end");
+        f.keys(down);
+        assert_eq!(f.caret(), 13, "{down} keeps x from the first row");
+    }
     f.keys("up left up");
     assert_eq!(f.caret(), 0, "horizontal movement resets preferred x");
 }

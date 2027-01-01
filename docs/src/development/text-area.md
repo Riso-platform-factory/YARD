@@ -81,27 +81,28 @@ All keys are bound in the `TextArea` context through `yard_keymap`. Shift with a
 |---|---|---|
 | New line | `enter`, `shift-enter` | `enter`, `shift-enter` |
 | Confirm (`Confirmed`) | `cmd-enter` | `ctrl-enter` |
-| Character left / right | `left` / `right` (a selection collapses first) | `left` / `right` |
+| Character left / right | `left` / `right`, `ctrl-b` / `ctrl-f` (a selection collapses first) | `left` / `right` |
 | Word left / right | `alt-left` / `alt-right` | `ctrl-left` / `ctrl-right` |
-| Row up / down (keeps the preferred x) | `up` / `down` | `up` / `down` |
+| Row up / down (keeps the preferred x) | `up` / `down`, `ctrl-p` / `ctrl-n` | `up` / `down` |
 | Page up / down (by the viewport's rows) | `pageup` / `pagedown` | `pageup` / `pagedown` |
 | Start / end of the visual row | `cmd-left` / `cmd-right`, `ctrl-a` / `ctrl-e` | `home` / `end` |
 | Start / end of the text | `cmd-up` / `cmd-down` | `ctrl-home` / `ctrl-end` |
-| Delete back / forward | `backspace`, `shift-backspace` / `delete` | `backspace`, `shift-backspace` / `delete` |
+| Delete back / forward | `backspace`, `shift-backspace`, `ctrl-h` / `delete`, `ctrl-d` | `backspace`, `shift-backspace` / `delete` |
 | Delete word back / forward | `alt-backspace` / `alt-delete` | `ctrl-backspace` / `ctrl-delete` |
-| Delete to the line's start | `cmd-backspace` | — |
+| Delete to the line's start / end | `cmd-backspace` / `cmd-delete`, `ctrl-k` | — |
 | Select all, copy, cut, paste | `cmd-a`, `cmd-c`, `cmd-x`, `cmd-v` | `ctrl-a`; `ctrl-c`, `ctrl-insert`; `ctrl-x`, `shift-delete`; `ctrl-v`, `shift-insert` |
 | Undo / redo | `cmd-z` / `cmd-shift-z` | `ctrl-z` / `ctrl-y`, `ctrl-shift-z` |
 | Focus | `tab` / `shift-tab` move the focus, as for every control | the same |
 
 - **At the first or last row:** on macOS, up moves to the start of the text and down to its end, as native text views do. On Windows and Linux the caret stays where it is.
+- **The macOS control keys** do the same in `TextInput`, except `ctrl-p` and `ctrl-n`, which a field of one line does not take. While a completion list is open, `ctrl-p` and `ctrl-n` move in it, as `up` and `down` do. `ctrl-k` removes the text without keeping it for `ctrl-y`; undo brings it back.
 - **Movement keys:** movement goes by grapheme. Word movement follows `TextInput`'s classes and crosses lines. Up, down, and page keep the preferred x across short rows. A horizontal move, a click, or an edit resets it.
 - **On macOS, `home` and `end`** scroll to the start or end of the text without moving the caret, as native text views do.
 - **Deleting with a selection** takes the selection only, whichever key it is.
 - **Deleting a word** has its own range, the same in `TextInput`, and never takes a word of another line:
   - back, right after a line break: that one line break; otherwise two or more spaces (any white space, the no-break space too) alone, or one space or none together with the word or punctuation before it;
   - forward, right before a line break: that line break and the spaces that start the next line; otherwise the mirror of back.
-- **Deleting to the line's start** goes to the start of the logical line, across soft wraps; at that start it takes the line break before it.
+- **Deleting to the line's start** goes to the start of the logical line, across soft wraps; at that start it takes the line break before it. **Deleting to the line's end** is its mirror: to the end of the logical line, and at that end the line break after it.
 - **While composing,** keys go to the IME first.
 
 ## Editing, clipboard, and undo

@@ -1182,6 +1182,59 @@ fn static_completions_orders_prefix_before_contains_case_insensitively_in_given_
 // 3. Keys, clicks, hover, closed-list fallback
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn control_p_and_n_navigate_the_open_list_instead_of_the_field(cx: &mut TestAppContext) {
+    for kind in FieldKind::BOTH {
+        let mut app = cx.new_app();
+        let (provider, _, _) = RecordingProvider::static_people();
+        let mut f = Fixture::open(&mut app, kind, Some(provider));
+        f.type_text("@");
+        assert_eq!(f.selected_index(), Some(0));
+        for (key, index) in [("ctrl-p", 2), ("ctrl-n", 0), ("ctrl-n", 1), ("ctrl-p", 0)] {
+            f.key(key);
+            assert_eq!(f.selected_index(), Some(index), "{kind:?} {key}");
+            assert_eq!(f.selected_utf16(), 1..1, "{kind:?} {key}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn pending_completions_leave_vertical_keys_to_the_area_or_input_parent(cx: &mut TestAppContext) {
+    for kind in FieldKind::BOTH {
+        for (key, target) in [("up", 1), ("ctrl-p", 1), ("down", 5), ("ctrl-n", 5)] {
+            let mut app = cx.new_app();
+            let (provider, pending, _) = PendingProvider::new(&['@']);
+            let mut f = Fixture::open(&mut app, kind, Some(provider));
+            app.update(|cx| {
+                cx.bind_keys([KeyBinding::new(key, NextField, Some("CompletionTestHost"))]);
+            });
+            if kind == FieldKind::Area {
+                f.set_text("x\n\nx");
+                f.set_selected_utf16(2..2);
+            }
+            f.type_text("@");
+            assert_eq!(pending.borrow().len(), 1);
+            assert!(!f.is_list_open());
+            f.key(key);
+            match kind {
+                FieldKind::Input => {
+                    assert!(
+                        f.visual.update(|window, _| f.after.is_focused(window)),
+                        "{key}"
+                    );
+                    assert_eq!(f.selected_utf16(), 1..1, "{key}");
+                }
+                FieldKind::Area => {
+                    assert!(f.is_field_focused(), "{key}");
+                    assert_eq!(f.selected_utf16(), target..target, "{key}");
+                }
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn keys_wrap_insert_escape_suppression_click_and_hover(cx: &mut TestAppContext) {
     for kind in FieldKind::BOTH {

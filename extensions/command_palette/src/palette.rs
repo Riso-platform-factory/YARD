@@ -166,8 +166,10 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         }
         "text_input::DeleteWordForward" => t(cx, "command_palette.text_input.delete_word_forward"),
         "text_input::DeleteToLineStart" => t(cx, "command_palette.text_input.delete_to_line_start"),
+        "text_input::DeleteToLineEnd" => t(cx, "command_palette.text_input.delete_to_line_end"),
         "text_area::DeleteWordForward" => t(cx, "command_palette.text_area.delete_word_forward"),
         "text_area::DeleteToLineStart" => t(cx, "command_palette.text_area.delete_to_line_start"),
+        "text_area::DeleteToLineEnd" => t(cx, "command_palette.text_area.delete_to_line_end"),
         "text_input::Left" => t(cx, "command_palette.text_input.left"),
         "text_input::Right" => t(cx, "command_palette.text_input.right"),
         "text_input::WordLeft" => t(cx, "command_palette.text_input.word_left"),

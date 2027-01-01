@@ -90,6 +90,7 @@ pub(crate) mod actions {
             DeleteWordBackward,
             DeleteWordForward,
             DeleteToLineStart,
+            DeleteToLineEnd,
             SelectAll,
             Copy,
             Cut,
@@ -124,6 +125,14 @@ pub fn bind_text_area_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
     bindings.extend::<[(&str, Box<dyn gpui::Action>); _]>([
         ("cmd-enter", Box::new(Confirm)),
+        ("ctrl-b", Box::new(Left)),
+        ("ctrl-f", Box::new(Right)),
+        ("ctrl-shift-b", Box::new(SelectLeft)),
+        ("ctrl-shift-f", Box::new(SelectRight)),
+        ("ctrl-p", Box::new(Up)),
+        ("ctrl-n", Box::new(Down)),
+        ("ctrl-shift-p", Box::new(SelectUp)),
+        ("ctrl-shift-n", Box::new(SelectDown)),
         ("alt-left", Box::new(WordLeft)),
         ("alt-right", Box::new(WordRight)),
         ("alt-shift-left", Box::new(SelectWordLeft)),
@@ -145,6 +154,10 @@ pub fn bind_text_area_keys(cx: &mut App) {
         ("alt-backspace", Box::new(DeleteWordBackward)),
         ("alt-delete", Box::new(DeleteWordForward)),
         ("cmd-backspace", Box::new(DeleteToLineStart)),
+        ("cmd-delete", Box::new(DeleteToLineEnd)),
+        ("ctrl-k", Box::new(DeleteToLineEnd)),
+        ("ctrl-h", Box::new(Backspace)),
+        ("ctrl-d", Box::new(Delete)),
         ("cmd-a", Box::new(SelectAll)),
         ("cmd-c", Box::new(Copy)),
         ("cmd-x", Box::new(Cut)),
@@ -1321,7 +1334,9 @@ impl TextArea {
         };
         let _group = tracing::trace_span!("text-area-edit", kind = "delete").entered();
         let affinity = match what {
-            Deletion::Grapheme(Forward) | Deletion::Word(Forward) => self.affinity(),
+            Deletion::Grapheme(Forward) | Deletion::Word(Forward) | Deletion::LineEnd => {
+                self.affinity()
+            }
             _ => Affinity::Downstream,
         };
         self.replace(range, "", edit, affinity, window, cx);
@@ -2068,6 +2083,7 @@ impl Render for TextArea {
             DeleteWordBackward => delete(Deletion::Word(Backward)),
             DeleteWordForward => delete(Deletion::Word(Forward)),
             DeleteToLineStart => delete(Deletion::LineStart),
+            DeleteToLineEnd => delete(Deletion::LineEnd),
             Copy => |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 this.copy(cx);
             },

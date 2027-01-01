@@ -282,6 +282,10 @@ fn the_macos_keys_move_to_the_ends_select_and_delete_to_the_lines_start(cx: &mut
     for (key, expected) in [
         ("ctrl-a", 0..0),
         ("ctrl-e", 7..7),
+        ("ctrl-b", 6..6),
+        ("ctrl-b", 5..5),
+        ("ctrl-f", 6..6),
+        ("ctrl-f", 7..7),
         ("home", 0..0),
         ("end", 7..7),
         ("cmd-left", 0..0),
@@ -299,6 +303,10 @@ fn the_macos_keys_move_to_the_ends_select_and_delete_to_the_lines_start(cx: &mut
         ("cmd-shift-right", 7..7),
         ("ctrl-shift-a", 0..7),
         ("ctrl-shift-e", 7..7),
+        ("ctrl-shift-b", 6..7),
+        ("ctrl-shift-b", 5..7),
+        ("ctrl-shift-f", 6..7),
+        ("ctrl-shift-f", 7..7),
     ] {
         cx.simulate_keystrokes(key);
         assert_eq!(input.selection(&mut cx), expected, "{key}");

@@ -137,6 +137,7 @@ pub(crate) enum Deletion {
     Grapheme(Direction),
     Word(Direction),
     LineStart,
+    LineEnd,
     TextEdge(Direction),
 }
 
@@ -767,6 +768,18 @@ impl Editing {
                 Some(i) => i + 1..end,
                 None => 0..end,
             },
+            Deletion::LineEnd => match self.text[start..].find('\n') {
+                Some(i) => {
+                    let break_start =
+                        start + i - usize::from(self.text[start..start + i].ends_with('\r'));
+                    if break_start == start {
+                        start..bounds.next_grapheme(start)
+                    } else {
+                        start..break_start
+                    }
+                }
+                None => start..self.text.len(),
+            },
             Deletion::TextEdge(Backward) => 0..end,
             Deletion::TextEdge(Forward) => start..self.text.len(),
         };
@@ -1127,6 +1140,7 @@ mod tests {
             Deletion::Grapheme(Direction::Forward),
             Deletion::Word(Direction::Backward),
             Deletion::LineStart,
+            Deletion::LineEnd,
         ] {
             assert_eq!(editing.deletion(what), Some((1..12, Edit::DeleteRange)));
             assert_eq!(editing.selection(), 2..8);
@@ -1135,7 +1149,7 @@ mod tests {
 
     #[test]
     fn deletion_targets_and_undo_groups_at_a_caret() {
-        use Deletion::{Grapheme, LineStart, Word};
+        use Deletion::{Grapheme, LineEnd, LineStart, Word};
         use Direction::{Backward, Forward};
 
         let mut editing = typed("ab\r\n  \r\ncd");
@@ -1147,19 +1161,37 @@ mod tests {
             (6, Word(Backward), 4..6, Edit::DeleteRange),
             (8, LineStart, 6..8, Edit::DeleteRange),
             (10, LineStart, 8..10, Edit::DeleteRange),
+            (1, LineEnd, 1..2, Edit::DeleteRange),
+            (2, LineEnd, 2..4, Edit::DeleteRange),
+            (4, LineEnd, 4..6, Edit::DeleteRange),
+            (6, LineEnd, 6..8, Edit::DeleteRange),
+            (8, LineEnd, 8..10, Edit::DeleteRange),
         ] {
             editing.move_to(cursor);
             assert_eq!(editing.deletion(what), Some((range, edit)));
             assert_eq!(editing.cursor(), cursor);
         }
+        editing.move_to(10);
         assert_eq!(editing.deletion(Word(Forward)), None);
+        assert_eq!(editing.deletion(LineEnd), None);
+        assert_eq!(editing.cursor(), 10);
         editing.move_to(0);
         assert_eq!(editing.deletion(LineStart), None);
+
+        let mut editing = typed("ab\n\n  cd");
+        for (cursor, range) in [(2, 2..3), (3, 3..4)] {
+            editing.move_to(cursor);
+            assert_eq!(editing.deletion(LineEnd), Some((range, Edit::DeleteRange)));
+            assert_eq!(editing.cursor(), cursor);
+        }
+
+        let empty = Editing::new();
+        assert_eq!(empty.deletion(LineEnd), None);
     }
 
     #[test]
     fn deletion_from_inside_a_crlf_removes_only_the_line_break() {
-        use Deletion::{Grapheme, LineStart, Word};
+        use Deletion::{Grapheme, LineEnd, LineStart, Word};
         use Direction::{Backward, Forward};
 
         let mut editing = typed("ab\r\ncd");
@@ -1170,6 +1202,7 @@ mod tests {
             (Word(Backward), Edit::DeleteRange),
             (Word(Forward), Edit::DeleteRange),
             (LineStart, Edit::DeleteRange),
+            (LineEnd, Edit::DeleteRange),
         ] {
             assert_eq!(editing.deletion(what), Some((2..4, edit)));
             assert_eq!(editing.selection(), 3..3);

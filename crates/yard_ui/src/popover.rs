@@ -1,4 +1,7 @@
-use super::menu::{WindowPlacement, bounds_probe, menu_contains_point, surface_min_width};
+use super::menu::{
+    TriggerAnchor, WindowPlacement, menu_contains_point, surface_min_width, update_trigger_anchor,
+    use_trigger_anchor,
+};
 use crate::{
     Button, OverlayCloseReason, OverlayFrame, Space, WindowOverlay, close_window_overlay,
     focus_window_overlay_origin, may_restore_overlay_focus, raised_frame, set_window_overlay,
@@ -8,12 +11,12 @@ use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ManagedView, ParentElement,
     Pixels, Point, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window, WindowId,
+    WeakEntity, Window, WindowId,
     accesskit::{HasPopup, Node, Role},
     deferred, div, point,
     prelude::FluentBuilder,
 };
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 
 type BuildView = Rc<dyn Fn(&mut Window, &mut App) -> Content>;
 
@@ -165,6 +168,7 @@ struct OpenTrigger {
     focus: FocusHandle,
     id: ElementId,
     surface: ScrollHandle,
+    anchor: WeakEntity<TriggerAnchor>,
 }
 
 impl gpui::Global for Triggers {}
@@ -242,127 +246,151 @@ fn has_room(window: &Window, cx: &App) -> bool {
     viewport.width > margins && viewport.height > margins
 }
 
+fn dismiss_unmounted(window: &mut Window, cx: &mut App) {
+    let unmounted = cx
+        .try_global::<Triggers>()
+        .and_then(|triggers| triggers.0.get(&window.window_handle().window_id()))
+        .is_some_and(|trigger| trigger.anchor.upgrade().is_none());
+    if unmounted {
+        close_window_overlay(window, cx, OverlayCloseReason::TriggerRemoved);
+    }
+}
+
 impl<T: PopoverTrigger> RenderOnce for Popover<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let window_id = window.window_handle().window_id();
         let expanded = is_open(&self.id, window, cx);
         let trigger_focus = self.trigger.popover_focus(window, cx);
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let probe = bounds.clone();
+        let bounds = use_trigger_anchor(&self.id, window, cx, dismiss_unmounted);
         let id = self.id.clone();
         let scroll_body_min_height = self.scroll_body_min_height;
-        let open = move |window: &mut Window, cx: &mut App| {
-            if is_open(&id, window, cx) {
-                close_window_overlay(window, cx, OverlayCloseReason::Toggle);
-                return;
-            }
-            if !has_room(window, cx) {
-                return;
-            }
-            let _group = tracing::info_span!("popover-open", id = %id).entered();
-            close_window_overlay(window, cx, OverlayCloseReason::Replaced);
-            let before = window.focused(cx);
-            let Content {
-                view: entity,
-                focus: view_focus,
-                dismiss,
-            } = (self.build)(window, cx);
-            // A factory may itself have opened another overlay.
-            let built_focus = window.focused(cx);
-            close_window_overlay(window, cx, OverlayCloseReason::Replaced);
-            if built_focus == before || window.focused(cx) != built_focus {
-                view_focus.focus(window, cx);
-            }
-            let surface_focus = cx.focus_handle();
-            let content_focus = surface_focus.clone();
-            let previous = trigger_focus.clone();
-            let anchor = bounds.get();
-            let surface = ScrollHandle::new();
-            if !cx.has_global::<Triggers>() {
-                cx.set_global(Triggers::default());
-                cx.on_window_closed(|cx, window| {
-                    cx.global_mut::<Triggers>().0.remove(&window);
-                })
-                .detach();
-            }
-            cx.global_mut::<Triggers>().0.insert(
-                window_id,
-                OpenTrigger {
-                    focus: trigger_focus.clone(),
-                    id: id.clone(),
-                    surface: surface.clone(),
-                },
-            );
-            set_window_overlay(
-                window,
-                cx,
-                WindowOverlay {
-                    owner: "popover",
-                    pending: false,
-                    origin: Some(trigger_focus.clone()),
-                    focus: vec![surface_focus.clone()],
-                    render: Some(OverlayFrame {
-                        on_loss: popover_focus_lost,
-                        draw: Some(Rc::new(move |window, cx| {
-                            if !has_room(window, cx) {
-                                return div().absolute().into_any_element();
+        let open = {
+            let bounds = bounds.clone();
+            move |window: &mut Window, cx: &mut App| {
+                if is_open(&id, window, cx) {
+                    close_window_overlay(window, cx, OverlayCloseReason::Toggle);
+                    return;
+                }
+                if !has_room(window, cx) {
+                    return;
+                }
+                let _group = tracing::info_span!("popover-open", id = %id).entered();
+                close_window_overlay(window, cx, OverlayCloseReason::Replaced);
+                let before = window.focused(cx);
+                let Content {
+                    view: entity,
+                    focus: view_focus,
+                    dismiss,
+                } = (self.build)(window, cx);
+                // A factory may itself have opened another overlay.
+                let built_focus = window.focused(cx);
+                close_window_overlay(window, cx, OverlayCloseReason::Replaced);
+                if built_focus == before || window.focused(cx) != built_focus {
+                    view_focus.focus(window, cx);
+                }
+                let surface_focus = cx.focus_handle();
+                let content_focus = surface_focus.clone();
+                let previous = trigger_focus.clone();
+                let anchor = bounds.downgrade();
+                let fallback = bounds.read(cx).get().unwrap_or_default();
+                let surface = ScrollHandle::new();
+                if !cx.has_global::<Triggers>() {
+                    cx.set_global(Triggers::default());
+                    cx.on_window_closed(|cx, window| {
+                        cx.global_mut::<Triggers>().0.remove(&window);
+                    })
+                    .detach();
+                }
+                cx.global_mut::<Triggers>().0.insert(
+                    window_id,
+                    OpenTrigger {
+                        focus: trigger_focus.clone(),
+                        id: id.clone(),
+                        surface: surface.clone(),
+                        anchor: anchor.clone(),
+                    },
+                );
+                set_window_overlay(
+                    window,
+                    cx,
+                    WindowOverlay {
+                        owner: "popover",
+                        pending: false,
+                        origin: Some(trigger_focus.clone()),
+                        focus: vec![surface_focus.clone()],
+                        render: Some(OverlayFrame {
+                            on_loss: popover_focus_lost,
+                            draw: Some(Rc::new(move |window, cx| {
+                                if !has_room(window, cx) {
+                                    return div().absolute().into_any_element();
+                                }
+                                draw(
+                                    entity.clone(),
+                                    &content_focus,
+                                    (anchor.clone(), fallback),
+                                    (&surface, scroll_body_min_height),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                        }),
+                        close: Rc::new(move |window, cx, reason| {
+                            let _keep_subscription = &dismiss;
+                            let triggers = cx.default_global::<Triggers>();
+                            triggers.0.remove(&window_id);
+                            tracing::debug!(reason = reason.as_str(), "closed popover");
+                            if reason.restores_focus()
+                                && may_restore_overlay_focus([&surface_focus], window, cx)
+                            {
+                                focus_window_overlay_origin(Some(&previous), window, cx);
                             }
-                            draw(
-                                entity.clone(),
-                                &content_focus,
-                                anchor,
-                                (&surface, scroll_body_min_height),
-                                window,
-                                cx,
-                            )
-                        })),
-                    }),
-                    close: Rc::new(move |window, cx, reason| {
-                        let _keep_subscription = &dismiss;
-                        let triggers = cx.default_global::<Triggers>();
-                        triggers.0.remove(&window_id);
-                        tracing::debug!(reason = reason.as_str(), "closed popover");
-                        if reason.restores_focus()
-                            && may_restore_overlay_focus([&surface_focus], window, cx)
-                        {
-                            focus_window_overlay_origin(Some(&previous), window, cx);
-                        }
-                    }),
-                },
-            );
+                        }),
+                    },
+                );
+            }
         };
         if self.initially_open && self.trigger.popover_enabled() {
             super::menu::open_on_mount(self.id.clone(), window, cx, open.clone());
         }
         div()
+            .on_children_prepainted(move |children, window, cx| {
+                update_trigger_anchor(&bounds, children.first().copied(), expanded, window, cx);
+            })
             .id(self.id)
             .relative()
             .child(
                 self.trigger
                     .render_popover_trigger(expanded, open, window, cx),
             )
-            .child(bounds_probe(probe))
     }
 }
 
 fn draw(
     entity: gpui::AnyView,
     focus: &FocusHandle,
-    anchor: Bounds<Pixels>,
+    (anchor, fallback): (WeakEntity<TriggerAnchor>, Bounds<Pixels>),
     (surface, scroll_body_min_height): (&ScrollHandle, Option<Pixels>),
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let current = move |cx: &App| {
+        anchor
+            .upgrade()
+            .and_then(|anchor| anchor.read(cx).get())
+            .unwrap_or(fallback)
+    };
     let viewport = window.viewport_size();
     let margin = Space::S8.px(window, cx);
     let gap = Space::S2.px(window, cx);
     let max_width = viewport.width - margin * 2.;
     let min_width = surface_min_width(window, cx);
-    let height = (viewport.height - anchor.bottom() - margin - gap)
-        .max(anchor.top() - margin - gap)
+    let initial = current(cx);
+    let height = (viewport.height - initial.bottom() - margin - gap)
+        .max(initial.top() - margin - gap)
         .max(scroll_body_min_height.unwrap_or(Pixels::ZERO))
         .min(viewport.height - margin * 2.);
     let scroll_body = scroll_body_min_height.is_some();
+    let hit = current.clone();
     deferred(WindowPlacement::new(
         div()
             .relative()
@@ -384,7 +412,7 @@ fn draw(
                         cx.stop_propagation();
                     })
                     .on_mouse_down_out(move |event, window, cx| {
-                        if !anchor.contains(&event.position)
+                        if !hit(cx).contains(&event.position)
                             && !menu_contains_point(event.position, window, cx)
                         {
                             close_window_overlay(window, cx, OverlayCloseReason::Outside);
@@ -392,7 +420,8 @@ fn draw(
                     })
                     .child(entity),
             ),
-        move |size, viewport| {
+        move |size, viewport, cx| {
+            let anchor = current(cx);
             let right = viewport.width - margin;
             let bottom = viewport.height - margin;
             let below = anchor.bottom() + gap;

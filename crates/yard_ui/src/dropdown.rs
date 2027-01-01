@@ -2,8 +2,9 @@
 
 use crate::button::TooltipBuilder;
 use crate::{
-    Icon, IconName, IconSize, Menu, OverlayCloseReason, TextColor, button::button_content,
-    menu::DropdownAnchor,
+    Icon, IconName, IconSize, Menu, OverlayCloseReason, TextColor,
+    button::button_content,
+    menu::{TriggerAnchor, update_trigger_anchor, use_trigger_anchor},
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -11,7 +12,7 @@ use gpui::{
     MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, accesskit::Action,
     div,
 };
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 use ui::{ButtonCommon, Clickable, Disableable};
 
 gpui::actions!(yard_ui, [DismissDropdownOnTab, DismissOpeningDropdown]);
@@ -118,7 +119,7 @@ impl Dropdown {
 impl Dropdown {
     fn open_menu(
         &self,
-        anchor: &Entity<DropdownAnchor>,
+        anchor: &Entity<TriggerAnchor>,
         trigger: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
@@ -187,19 +188,10 @@ impl RenderOnce for Dropdown {
             window,
             cx,
         );
-        let bounds = window.use_keyed_state((id.clone(), "bounds"), cx, {
+        let bounds = use_trigger_anchor(&id, window, cx, {
             let focus = focus.clone();
             move |window, cx| {
-                let handle = window.window_handle();
-                cx.on_release(move |_: &mut DropdownAnchor, cx| {
-                    cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, window, cx| {
-                            Menu::dismiss_unmounted_dropdown(&focus, window, cx);
-                        });
-                    });
-                })
-                .detach();
-                Cell::new(None)
+                Menu::dismiss_unmounted_dropdown(&focus, window, cx);
             }
         });
         let expanded = Menu::dropdown_is_open(&focus, window, cx);
@@ -293,12 +285,7 @@ impl RenderOnce for Dropdown {
             .on_children_prepainted({
                 let bounds = bounds.clone();
                 move |children, window, cx| {
-                    let anchor = children.first().copied();
-                    let previous = bounds.read(cx).replace(anchor);
-                    if expanded && anchor != previous {
-                        // The overlay was built before layout published the new anchor.
-                        window.defer(cx, |window, _| window.refresh());
-                    }
+                    update_trigger_anchor(&bounds, children.first().copied(), expanded, window, cx);
                     toolbar.position(&children);
                 }
             })

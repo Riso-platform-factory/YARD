@@ -418,6 +418,7 @@ fn popover_menu_button_replaces_popover_and_item_moving_focus_outside_keeps_focu
             .any(|(msg, reason)| msg == "closed popover" && reason == "replaced"),
         "expected popover close reason replaced on MenuButton open, got {open_events:?}"
     );
+    case.fixture.key("down");
     case.fixture.key("enter");
     settle_frames(&mut case.fixture.visual, 2);
     assert_eq!(case.ran.get(), 1);
@@ -465,6 +466,7 @@ fn popover_child_menu_item_leaving_focus_alone_keeps_popover_focused(cx: &mut Te
             .is_none(),
         "MenuButton inside popover replaces the popover per context-menu.md"
     );
+    case.fixture.key("down");
     case.fixture.key("enter");
     settle_frames(&mut case.fixture.visual, 2);
     assert_eq!(case.ran.get(), 1);

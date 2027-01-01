@@ -282,11 +282,46 @@ pub struct Menu {
     dropdown: Option<DropdownMenu>,
 }
 
-pub(crate) type DropdownAnchor = Cell<Option<Bounds<Pixels>>>;
+pub(crate) type TriggerAnchor = Cell<Option<Bounds<Pixels>>>;
+
+pub(crate) fn use_trigger_anchor(
+    id: &ElementId,
+    window: &mut Window,
+    cx: &mut App,
+    on_release: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Entity<TriggerAnchor> {
+    window.use_keyed_state((id.clone(), "bounds"), cx, move |window, cx| {
+        let handle = window.window_handle();
+        cx.on_release(move |_: &mut TriggerAnchor, cx| {
+            cx.defer(move |cx| {
+                // The window may already be closed when the deferred release runs.
+                handle
+                    .update(cx, |_, window, cx| on_release(window, cx))
+                    .ok();
+            });
+        })
+        .detach();
+        Cell::new(None)
+    })
+}
+
+pub(crate) fn update_trigger_anchor(
+    anchor: &gpui::Entity<TriggerAnchor>,
+    bounds: Option<Bounds<Pixels>>,
+    expanded: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let previous = anchor.read(cx).replace(bounds);
+    if expanded && bounds != previous {
+        // The overlay was built before layout published the new anchor.
+        window.defer(cx, |window, _| window.refresh());
+    }
+}
 
 struct DropdownMenu {
     trigger: FocusHandle,
-    anchor: WeakEntity<DropdownAnchor>,
+    anchor: WeakEntity<TriggerAnchor>,
     _dismiss: Vec<Subscription>,
 }
 
@@ -521,7 +556,7 @@ impl Menu {
     pub(crate) fn open_dropdown(
         mut self,
         trigger: &FocusHandle,
-        anchor: &gpui::Entity<DropdownAnchor>,
+        anchor: &gpui::Entity<TriggerAnchor>,
         dismiss: Vec<Subscription>,
         window: &mut Window,
         cx: &mut App,
@@ -1125,13 +1160,33 @@ impl OpenMenu {
         }
     }
 
-    fn selection(&mut self) -> (&[Item], &mut Option<usize>, &ScrollHandle, bool, &mut TypeAhead) {
+    fn selection(
+        &mut self,
+    ) -> (
+        &[Item],
+        &mut Option<usize>,
+        &ScrollHandle,
+        bool,
+        &mut TypeAhead,
+    ) {
         if let Some((parent, selected)) = self.sub.as_mut()
             && let ItemKind::Submenu(menu) = &self.menu.items[*parent].kind
         {
-            (&menu.items, selected, &self.sub_scroll, true, &mut self.type_ahead)
+            (
+                &menu.items,
+                selected,
+                &self.sub_scroll,
+                true,
+                &mut self.type_ahead,
+            )
         } else {
-            (&self.menu.items, &mut self.selected, &self.scroll, false, &mut self.type_ahead)
+            (
+                &self.menu.items,
+                &mut self.selected,
+                &self.scroll,
+                false,
+                &mut self.type_ahead,
+            )
         }
     }
 }
@@ -1189,13 +1244,9 @@ fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &m
         let Some(index) = matches.next() else {
             type_ahead.push(text, now);
             let prefix = type_ahead.prefix();
-            if let Some(index) = (1..=len)
-                .map(|step| (current + step) % len)
-                .find(|&index| {
-                    items[index].selectable()
-                        && items[index].label.to_lowercase().starts_with(prefix)
-                })
-            {
+            if let Some(index) = (1..=len).map(|step| (current + step) % len).find(|&index| {
+                items[index].selectable() && items[index].label.to_lowercase().starts_with(prefix)
+            }) {
                 *selected = Some(index);
                 scroll.scroll_to_item(index);
                 tracing::trace!("moved menu selection");
@@ -1339,7 +1390,7 @@ pub(super) struct WindowPlacement<F> {
     origin: F,
 }
 
-impl<F: Fn(Size<Pixels>, Size<Pixels>) -> Point<Pixels>> WindowPlacement<F> {
+impl<F: Fn(Size<Pixels>, Size<Pixels>, &App) -> Point<Pixels>> WindowPlacement<F> {
     pub(super) fn new(child: impl IntoElement, origin: F) -> Self {
         Self {
             child: child.into_any_element(),
@@ -1348,7 +1399,9 @@ impl<F: Fn(Size<Pixels>, Size<Pixels>) -> Point<Pixels>> WindowPlacement<F> {
     }
 }
 
-impl<F: Fn(Size<Pixels>, Size<Pixels>) -> Point<Pixels> + 'static> Element for WindowPlacement<F> {
+impl<F: Fn(Size<Pixels>, Size<Pixels>, &App) -> Point<Pixels> + 'static> Element
+    for WindowPlacement<F>
+{
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();
 
@@ -1386,7 +1439,7 @@ impl<F: Fn(Size<Pixels>, Size<Pixels>) -> Point<Pixels> + 'static> Element for W
         cx: &mut App,
     ) {
         let bounds = window.layout_bounds(*child);
-        let origin = (self.origin)(bounds.size, window.viewport_size());
+        let origin = (self.origin)(bounds.size, window.viewport_size(), cx);
         window.with_element_offset(origin - bounds.origin, |window| {
             self.child.prepaint(window, cx);
         });
@@ -2076,7 +2129,7 @@ fn surface(
         .h(size.height)
         .child(raised_frame(div(), cx).absolute().inset_0())
         .child(scroller);
-    WindowPlacement::new(child, move |_, _| at)
+    WindowPlacement::new(child, move |_, _, _| at)
 }
 
 /// Add a context menu to a GPUI container.

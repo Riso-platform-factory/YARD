@@ -2,8 +2,8 @@
 
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Window, div,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use yard_shell::Extension;
 use yard_ui::{
@@ -29,8 +29,9 @@ pub fn init(cx: &mut App, extension: &Extension) {
             let view: gpui::AnyView = {
                 let card = cx.new(|cx| Tour {
                     focus: cx.focus_handle().tab_stop(true),
-                    last: "No menu event",
+                    last: "No menu event".into(),
                     by_date: false,
+                    columns: [true; 3],
                     field: cx.new(|cx| TextField::new(_window, cx).placeholder("Single-line text")),
                     area: cx.new(|cx| TextArea::new(_window, cx).placeholder("Multi-line text")),
                 });
@@ -44,10 +45,26 @@ pub fn init(cx: &mut App, extension: &Extension) {
     );
 }
 
+const COLUMNS: [&str; 3] = ["Name", "Size", "Date"];
+
+fn columns_status(columns: [bool; 3]) -> SharedString {
+    let shown: Vec<&str> = COLUMNS
+        .into_iter()
+        .zip(columns)
+        .filter_map(|(label, on)| on.then_some(label))
+        .collect();
+    if shown.is_empty() {
+        "Columns: none".into()
+    } else {
+        format!("Columns: {}", shown.join(", ")).into()
+    }
+}
+
 struct Tour {
     focus: FocusHandle,
-    last: &'static str,
+    last: SharedString,
     by_date: bool,
+    columns: [bool; 3],
     field: Entity<TextField>,
     area: Entity<TextArea>,
 }
@@ -70,7 +87,7 @@ impl Render for Tour {
                     .check("Name", !by_date, move |_, cx| {
                         name.update(cx, |tour, cx| {
                             tour.by_date = false;
-                            tour.last = "Sorted by name";
+                            tour.last = "Sorted by name".into();
                             cx.notify();
                         })
                         .ok();
@@ -78,7 +95,7 @@ impl Render for Tour {
                     .check("Date", by_date, move |_, cx| {
                         date.update(cx, |tour, cx| {
                             tour.by_date = true;
-                            tour.last = "Sorted by date";
+                            tour.last = "Sorted by date".into();
                             cx.notify();
                         })
                         .ok();
@@ -86,7 +103,7 @@ impl Render for Tour {
                     .submenu("Share", move |menu| {
                         menu.entry("Mail", move |_, cx| {
                             mail.update(cx, |tour, cx| {
-                                tour.last = "Shared by mail";
+                                tour.last = "Shared by mail".into();
                                 cx.notify();
                             })
                             .ok();
@@ -103,7 +120,7 @@ impl Render for Tour {
             .py(Space::S4.rems(cx))
             .track_focus(&self.focus)
             .on_action(cx.listener(|tour, _: &Rename, _, cx| {
-                tour.last = "Renamed";
+                tour.last = "Renamed".into();
                 cx.notify();
             }))
             .context_menu({
@@ -123,6 +140,43 @@ impl Render for Tour {
                 })
             },
         );
+        let columns = MenuButton::new("context-tour-columns", "Columns").menu({
+            let card = card.clone();
+            move |window, cx| {
+                let card = card.clone();
+                Menu::persistent(
+                    "context-tour-columns",
+                    window,
+                    cx,
+                    move |mut menu, _, cx| {
+                        let shown = card
+                            .read_with(cx, |tour, _| tour.columns)
+                            .unwrap_or([true; 3]);
+                        for (index, label) in COLUMNS.into_iter().enumerate() {
+                            let card = card.clone();
+                            menu = menu.check(label, shown[index], move |_, cx| {
+                                card.update(cx, |tour, cx| {
+                                    tour.columns[index] = !tour.columns[index];
+                                    tour.last = columns_status(tour.columns);
+                                    cx.notify();
+                                })
+                                .ok();
+                            });
+                        }
+                        let reset = card.clone();
+                        menu.separator().entry("Reset", move |_, cx| {
+                            reset
+                                .update(cx, |tour, cx| {
+                                    tour.columns = [true; 3];
+                                    tour.last = columns_status(tour.columns);
+                                    cx.notify();
+                                })
+                                .ok();
+                        })
+                    },
+                )
+            }
+        });
         Card::new()
             .id("context-menu-tour-card")
             .debug_selector(|| "context-menu-tour-card".into())
@@ -156,9 +210,14 @@ impl Render for Tour {
                                 div()
                                     .debug_selector(|| "context-menu-tour-row-item-2".into())
                                     .child(CardScroll::focus_target(preview)),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "context-menu-tour-row-item-3".into())
+                                    .child(CardScroll::focus_target(columns)),
                             ),
                     )
-                    .child(StatusLine::new(self.last)),
+                    .child(StatusLine::new(self.last.clone())),
             ))
             .child(CardScroll::reveal_group(
                 v_flex()

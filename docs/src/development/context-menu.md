@@ -63,6 +63,13 @@ Menu::new("file-actions")
 
 The selected row scrolls into view in a long menu.
 
+**A menu that stays open.** `Menu::persistent(id, window, cx, |menu, window, cx| …)` takes the function that builds its rows:
+- a check row runs and leaves the menu open, in a submenu too; the function is then called again, so the rows show the new state;
+- an entry or an action runs and closes the menu, as in any menu;
+- a row with the same label is the same row: the selection, a screen reader's focus, and a click on the rows as they were drawn go on to it. When the selected row is gone, the nearest one that can be selected takes its place;
+- the menu keeps its scroll position;
+- when the choice closes the menu or opens another one, the function is not called.
+
 **Pointer:**
 - hover selects;
 - a click runs the item;

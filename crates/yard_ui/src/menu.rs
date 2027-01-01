@@ -35,6 +35,8 @@ use unicode_segmentation::UnicodeSegmentation;
 pub type MenuAccessibility = (NodeId, Node, Vec<(NodeId, Node)>);
 
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
+type MenuBuilder = Rc<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
+type Rebuild = (Entity<OpenMenu>, MenuBuilder);
 type RunItem = Box<dyn FnOnce(&mut Window, &mut App, &tracing::Span)>;
 type ContextMenuContent = (Menu, Option<Bounds<Pixels>>);
 
@@ -283,6 +285,7 @@ pub struct Menu {
     initial_submenu: Option<usize>,
     items: Vec<Item>,
     next_id: usize,
+    builder: Option<MenuBuilder>,
     first_row_update: Option<Box<Task<Menu>>>,
     pub(super) text_origin: Option<FocusHandle>,
     dropdown: Option<DropdownMenu>,
@@ -332,6 +335,24 @@ struct DropdownMenu {
 }
 
 impl Menu {
+    /// A menu whose check rows leave it open and whose rows are built again after each choice.
+    ///
+    /// Entries, actions, and submenus behave as in [`Menu::new`]. When rebuilt, a row is
+    /// recognised as the same row by its label (first unused match, in order) and keeps its id
+    /// for selection, screen reader focus, and pending clicks; an open submenu follows its parent
+    /// row the same way.
+    pub fn persistent(
+        id: impl Into<ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+        build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static,
+    ) -> Menu {
+        let builder: MenuBuilder = Rc::new(build);
+        let mut menu = builder(Menu::new(id), window, cx);
+        menu.builder = Some(builder);
+        menu
+    }
+
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -341,6 +362,7 @@ impl Menu {
             initial_submenu: None,
             items: Vec::new(),
             next_id: 0,
+            builder: None,
             first_row_update: None,
             text_origin: None,
             dropdown: None,
@@ -1242,6 +1264,79 @@ impl OpenMenu {
         self.menu.items.iter().position(|item| item.id == item_id)
     }
 
+    fn root_builder(&self, cx: &Context<Self>) -> Option<Rebuild> {
+        if let Some(parent) = self.parent.as_ref().and_then(WeakEntity::upgrade) {
+            let builder = parent.read(cx).menu.builder.clone()?;
+            Some((parent, builder))
+        } else {
+            let builder = self.menu.builder.clone()?;
+            Some((cx.entity(), builder))
+        }
+    }
+
+    fn replace_items(
+        &mut self,
+        mut new_items: Vec<Item>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old_selected = self.selected;
+        let selected_id = old_selected
+            .and_then(|index| self.menu.items.get(index))
+            .map(|item| item.id);
+        let sub_id = self
+            .submenu
+            .as_ref()
+            .and_then(|sub| self.menu.items.get(sub.row))
+            .map(|item| item.id);
+        let old_items = std::mem::take(&mut self.menu.items);
+        let mut used = vec![false; old_items.len()];
+        for item in &mut new_items {
+            let matched = old_items
+                .iter()
+                .enumerate()
+                .position(|(i, old)| !used[i] && old.label == item.label);
+            if let Some(i) = matched {
+                used[i] = true;
+                item.id = old_items[i].id;
+            } else {
+                item.id = self.menu.next_id;
+                self.menu.next_id += 1;
+            }
+        }
+        self.menu.items = new_items;
+        self.selected = selected_id
+            .and_then(|id| self.row_index(id))
+            .filter(|&index| self.menu.items[index].selectable())
+            .or_else(|| {
+                old_selected.and_then(|target| nearest_selectable(&self.menu.items, target))
+            });
+        if let Some(sub) = self.submenu.take() {
+            if let Some(row) = sub_id.and_then(|id| self.row_index(id))
+                && let Some(item) = self.menu.items.get_mut(row)
+                && item.selectable()
+                && let ItemKind::Submenu(slot) = &mut item.kind
+            {
+                let next = std::mem::replace(slot, Menu::new("submenu"));
+                sub.entity.update(cx, |child, cx| {
+                    child.replace_items(next.items, window, cx);
+                });
+                self.submenu = Some(OpenSubmenu { row, ..sub });
+            } else {
+                self.type_ahead.reset();
+                set_menu_overlay_focus(window, cx, vec![self.focus.clone()]);
+                self.focus.focus(window, cx);
+            }
+        }
+        self.hover_task = None;
+        let rows = MenuRows::new(window, cx);
+        let min_scroll =
+            (self.scroll.bounds().size.height - rows.offset(&self.menu.items)).min(Pixels::ZERO);
+        let y = self.scroll.offset().y.clamp(min_scroll, Pixels::ZERO);
+        self.scroll.set_offset(point(Pixels::ZERO, y));
+        cx.notify();
+    }
+
     fn replace_first_row(&mut self, mut rows: Menu, window: &Window, cx: &mut Context<Self>) {
         let count = rows.items.len();
         let first_new_id = self.menu.next_id;
@@ -1355,12 +1450,15 @@ impl OpenMenu {
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(ElementId, RunItem)> {
+    ) -> Option<(ElementId, RunItem, Option<Rebuild>)> {
         let item = self
             .menu
             .items
             .get(index)
             .filter(|item| item.selectable())?;
+        let rebuild = matches!(item.kind, ItemKind::Check(..))
+            .then(|| self.root_builder(cx))
+            .flatten();
         let run: RunItem = match &item.kind {
             ItemKind::Entry(run) | ItemKind::Check(_, run) | ItemKind::Action(_, _, Some(run)) => {
                 let run = run.clone();
@@ -1389,7 +1487,7 @@ impl OpenMenu {
             }
             _ => return None,
         };
-        Some((self.root_id(cx), run))
+        Some((self.root_id(cx), run, rebuild))
     }
 
     fn on_key(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> KeyOutcome {
@@ -1537,6 +1635,15 @@ impl OpenMenu {
     }
 }
 
+fn nearest_selectable(items: &[Item], target: usize) -> Option<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.selectable())
+        .min_by_key(|(index, _)| (index.abs_diff(target), usize::from(*index < target)))
+        .map(|(index, _)| index)
+}
+
 fn activate_item(entity: &WeakEntity<OpenMenu>, item_id: usize, window: &mut Window, cx: &mut App) {
     let Some(menu) = entity.upgrade() else {
         return;
@@ -1551,14 +1658,32 @@ fn activate_item(entity: &WeakEntity<OpenMenu>, item_id: usize, window: &mut Win
 }
 
 fn activate_index(menu: &Entity<OpenMenu>, index: usize, window: &mut Window, cx: &mut App) {
-    let Some((id, run)) = menu.update(cx, |this, cx| this.prepare_activate(index, window, cx))
+    let Some((id, run, rebuild)) =
+        menu.update(cx, |this, cx| this.prepare_activate(index, window, cx))
     else {
         return;
     };
     let span = tracing::info_span!("menu-run", id = %id, item = index);
-    let _group = span.enter();
-    close_top_window_overlay(window, cx, OverlayCloseReason::Run);
-    run(window, cx, &span);
+    let Some((root, builder)) = rebuild else {
+        let _group = span.enter();
+        close_top_window_overlay(window, cx, OverlayCloseReason::Run);
+        run(window, cx, &span);
+        return;
+    };
+    span.in_scope(|| run(window, cx, &span));
+    window.defer(cx, move |window, cx| {
+        if active(window, cx).is_none_or(|current| current != root) {
+            return;
+        }
+        let _group = span.enter();
+        let origin = window_overlay_origin_for(&root.read(cx).focus, window, cx);
+        let mut next = builder(Menu::new(id), window, cx);
+        next.resolve_actions(origin.as_ref(), window, cx);
+        root.update(cx, |this, cx| {
+            this.replace_items(next.items, window, cx);
+        });
+        tracing::debug!("rebuilt persistent menu");
+    });
 }
 
 fn handle_key(entity: &WeakEntity<OpenMenu>, command: &str, window: &mut Window, cx: &mut App) {

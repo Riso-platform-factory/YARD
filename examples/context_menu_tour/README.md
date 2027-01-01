@@ -18,6 +18,7 @@ The card follows the tour card template (`docs/src/development/ui-design-rules.m
   - **"Right-click for file actions":** a target with a right-click menu. Its node is a button named "File actions".
   - **"Actions":** a menu button that opens the same menu.
   - **"Preview":** a popover with a text input ("Preview text") and a "Done" button.
+  - **"Columns":** a menu button whose menu stays open: the checks "Name", "Size" and "Date", a separator, and "Reset".
   - **The last event,** in the group's status line, starting at "No menu event".
 - **Text menu fixtures:** **"Single-line text",** a framed `TextField`, and **"Multi-line text",** a `TextArea` in the same frame, each with its default menu.
 
@@ -37,6 +38,7 @@ The menu holds, in order:
 | Keyboard open | `tab` to the target and press `shift-f10`, and the Menu key on Windows and Linux. | The menu opens at the target's corner with "Rename" selected. The trace has `via=keyboard`. |
 | Menu button | Click "Actions", then click it again. Press `enter`, `space`, and `down` on it. | The menu attaches under the button. The button looks like any other button. A second click closes it. Each key opens it, with the first row selected. The trace has `via=button`. |
 | Keys | In the open menu, press `down` and `up`, `home` and `end`, and type `d`. | Selection wraps and skips "Delete", the separator, and the header. Typing `d` moves to "Date"; typing `sh` quickly moves to "Share". |
+| Columns | Click "Columns" and choose "Size" and "Date", with the pointer and then with `down` and `space`. Choose "Reset". | The menu stays open and the check marks change at once; the last event reads "Columns: Name". "Reset" closes the menu with all three shown. The trace has one `menu-run{id=context-tour-columns, …}` per choice, with no `closed menu` between them. |
 | Run | Select "Date" and press `enter`. Open it again and check "Name". | The menu closes, the last event reads "Sorted by date", then "Sorted by name", and the check mark moves. The trace has `menu-run{id=…, item=<index>}`, never a label. |
 | Rename | Run "Rename" from the target's menu. | The last event reads "Renamed": the action ran in the target's focus context. |
 | Submenu | Move to "Share" and press `right`, then `left`. Hover "Share", then move the pointer to "Mail" across "Date". | `right` opens the submenu with focus on "Mail"; `left` closes it with focus back on "Share". Hovering opens it after a short delay, and the diagonal move keeps it open. "Mail" sets "Shared by mail". |

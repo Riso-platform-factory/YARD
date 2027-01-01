@@ -415,9 +415,10 @@ impl RenderOnce for WindowButtons {
         let supported = self.supported.unwrap_or_else(|| window.window_controls());
         let shown = shown_button_slots(&self.buttons, supported);
         let colors = cx.theme().colors();
-        let forced = crate::forced_colors_active(cx);
-        let highlight_text = crate::colors::overlay_palette(cx)
-            .map(|p| gpui::Hsla::from(p[5]))
+        let palette = crate::forced_colors::active_palette(cx);
+        let forced = palette.is_some();
+        let highlight_text = palette
+            .map(|p| gpui::Hsla::from(p.highlight_text))
             .unwrap_or(colors.text);
         let (icon, icon_hover, icon_disabled, background_hover) = (
             colors.icon,
@@ -674,9 +675,10 @@ impl RenderOnce for WindowsWindowButtons {
         let preview = self.preview;
         tracing::trace!(maximized, preview, "rendering windows caption buttons");
         let colors = cx.theme().colors();
-        let forced = crate::forced_colors_active(cx);
-        let highlight_text = crate::colors::overlay_palette(cx)
-            .map(|p| gpui::Hsla::from(p[5]))
+        let palette = crate::forced_colors::active_palette(cx);
+        let forced = palette.is_some();
+        let highlight_text = palette
+            .map(|p| gpui::Hsla::from(p.highlight_text))
             .unwrap_or(colors.text);
         let (button_hover, button_active, text, text_disabled) = (
             colors.ghost_element_hover,

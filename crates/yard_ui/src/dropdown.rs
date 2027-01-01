@@ -266,12 +266,16 @@ impl RenderOnce for Dropdown {
                     })
             });
         let mut trigger = trigger.render(window, cx).into_element();
-        if crate::forced_colors_active(cx)
+        if let Some(palette) = crate::forced_colors::active_palette(cx)
             && let Some(root) = crate::button::stateful_div_mut(&mut trigger, "dropdown", cx)
         {
-            crate::button::style_forced_button(crate::ButtonStyle::Subtle, !enabled, expanded, cx)(
-                root,
-            );
+            crate::button::style_forced_button(
+                crate::ButtonStyle::Subtle,
+                !enabled,
+                expanded,
+                palette,
+                cx,
+            )(root);
         }
         let trigger = crate::a11y_producer::produce(trigger, move |_, node, _, _| {
             if !enabled {

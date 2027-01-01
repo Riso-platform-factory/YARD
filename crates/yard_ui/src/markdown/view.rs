@@ -405,20 +405,20 @@ impl Markdown {
                     let task = counts.task;
                     counts.task += 1;
                     let key = synthetic(NodeId(block.key), "task").0;
-                    let forced = crate::forced_colors_active(cx);
+                    let palette = crate::forced_colors::active_palette(cx);
+                    let forced = palette.is_some();
                     let background = if checked {
                         colors.element_selected
                     } else {
                         colors.element_background
                     };
-                    let border = crate::colors::overlay_palette(cx)
-                        .map(|p| Hsla::from(p[3]))
+                    let border = palette
+                        .map(|p| Hsla::from(p.button_text))
                         .unwrap_or(colors.border);
-                    let tint = if forced && checked {
-                        Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5])
-                    } else {
-                        colors.icon
-                    };
+                    let tint = palette
+                        .filter(|_| checked)
+                        .map(|p| Hsla::from(p.highlight_text))
+                        .unwrap_or(colors.icon);
                     let checkbox =
                         h_flex()
                             .size(Space::S16.rems(cx))

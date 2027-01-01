@@ -500,6 +500,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
         let selected_bg = color("ghost_element_selected", cx);
         let active_bg = color("ghost_element_active", cx);
         let focus_border = crate::palette(cx).border_focused;
+        let forced_palette = crate::forced_colors::active_palette(cx);
         let focused = self.focus.is_focused(window);
         let a11y_active = window.is_a11y_active();
         let active_index = self.active_index();
@@ -525,22 +526,22 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                         |row, color| row.bg(color),
                     )
                     .when_some(
-                        hover.filter(|_| {
-                            row.kind != RowKind::Loading && !crate::forced_colors_active(cx)
-                        }),
+                        hover.filter(|_| row.kind != RowKind::Loading && forced_palette.is_none()),
                         |row, color| row.hover(|style| style.bg(color)),
                     )
-                    .when(crate::forced_colors_active(cx), |row| {
-                        let fg = gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5]);
+                    .when_some(forced_palette, |row, p| {
+                        let fg = gpui::Hsla::from(p.highlight_text);
+                        let row_bg = crate::palette(cx).background;
+                        let row_text = crate::palette(cx).text;
                         row.bg(if selected || keyboard_active {
                             selected_bg.unwrap_or_default()
                         } else {
-                            crate::palette(cx).background
+                            row_bg
                         })
                         .text_color(if selected || keyboard_active {
                             fg
                         } else {
-                            crate::palette(cx).text
+                            row_text
                         })
                         .when(selected, |row| {
                             row.bg(selected_bg.unwrap_or_default())
@@ -548,34 +549,30 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                                 .border_color(fg)
                         })
                         .group("forced-tree")
-                        .group_hover("forced-tree", |s| {
+                        .group_hover("forced-tree", move |s| {
                             let text = if selected || keyboard_active {
                                 fg
                             } else {
-                                crate::palette(cx).text
+                                row_text
                             };
                             let style = s
                                 .bg(if selected || keyboard_active {
                                     selected_bg.unwrap_or_default()
                                 } else {
-                                    crate::palette(cx).background
+                                    row_bg
                                 })
                                 .text_color(text)
                                 .border_1()
                                 .border_color(text);
                             if selected { style.border_l_2() } else { style }
                         })
-                        .group_active("forced-tree", |s| {
-                            let text = if selected {
-                                fg
-                            } else {
-                                crate::palette(cx).text
-                            };
+                        .group_active("forced-tree", move |s| {
+                            let text = if selected { fg } else { row_text };
                             let style = s
                                 .bg(if selected {
                                     selected_bg.unwrap_or_default()
                                 } else {
-                                    crate::palette(cx).background
+                                    row_bg
                                 })
                                 .text_color(text)
                                 .border_1()
@@ -587,7 +584,7 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                             row.child(crate::button::focus_ring(cx))
                         })
                     })
-                    .when(keyboard_active && !crate::forced_colors_active(cx), |row| {
+                    .when(keyboard_active && forced_palette.is_none(), |row| {
                         let background = selected_bg
                             .filter(|_| selected)
                             .or(active_bg)

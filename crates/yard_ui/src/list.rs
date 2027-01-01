@@ -314,7 +314,8 @@ impl ListItem {
         cx: &mut App,
         render_root: impl FnOnce(ui::ListItem, &mut Window, &mut App) -> AnyElement,
     ) -> AnyElement {
-        let forced = crate::forced_colors_active(cx);
+        let palette = crate::forced_colors::active_palette(cx);
+        let forced = palette.is_some();
         let selected = self.selected;
         let disabled = self.disabled;
         let inner = if forced {
@@ -350,7 +351,7 @@ impl ListItem {
                     let mut child = render_root(inner, window, cx);
                     if let Some(root) = stateful_div_any_mut(&mut child, "list", cx) {
                         let row = std::mem::replace(root, div().id("forced-list-root"));
-                        *root = forced_list_row(row, forced, selected, disabled, cx);
+                        *root = forced_list_row(row, palette, selected, disabled, cx);
                     }
                     child
                 } else {
@@ -399,7 +400,7 @@ impl ListItem {
                     .when(self.listbox.is_none(), |row| row.cursor_pointer())
                     .on_click(handler);
             }
-            let row = forced_list_row(row, forced, selected, disabled, cx);
+            let row = forced_list_row(row, palette, selected, disabled, cx);
             crate::a11y_producer::produce(row, move |id, node, _, _| {
                 if let Some((state, position)) = &self.listbox {
                     node.set_position_in_set(*position);
@@ -459,51 +460,48 @@ impl RenderOnce for ListSeparator {
 
 fn forced_list_row(
     mut row: Stateful<Div>,
-    forced: bool,
+    palette: Option<crate::forced_colors::SystemPalette>,
     selected: bool,
     disabled: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    if forced {
+    if let Some(p) = palette {
         let c = crate::palette(cx);
-        let fg = gpui::Hsla::from(
-            crate::colors::overlay_palette(cx).unwrap()[if disabled {
-                6
-            } else if selected {
-                5
-            } else {
-                1
-            }],
-        );
+        let background = c.background;
+        let highlight: gpui::Hsla = p.highlight.into();
+        let highlight_text: gpui::Hsla = p.highlight_text.into();
+        let fg: gpui::Hsla = if disabled {
+            p.gray_text
+        } else if selected {
+            p.highlight_text
+        } else {
+            p.window_text
+        }
+        .into();
         row = row
             .text_color(fg)
             .bg(if selected && !disabled {
-                crate::colors::overlay_palette(cx).unwrap()[4].into()
+                highlight
             } else {
-                c.background
+                background
             })
             .when(selected, |r| r.border_l_2().border_color(fg));
         if !disabled {
             row = row
                 .group("forced-list")
-                .group_hover("forced-list", |s| {
+                .group_hover("forced-list", move |s| {
                     let style = s
-                        .bg(if selected {
-                            crate::colors::overlay_palette(cx).unwrap()[4].into()
-                        } else {
-                            c.background
-                        })
+                        .bg(if selected { highlight } else { background })
                         .text_color(fg)
                         .border_1()
                         .border_color(fg);
                     if selected { style.border_l_2() } else { style }
                 })
-                .group_active("forced-list", |s| {
-                    let palette = crate::colors::overlay_palette(cx).unwrap();
-                    s.bg(palette[4])
-                        .text_color(palette[5])
+                .group_active("forced-list", move |s| {
+                    s.bg(highlight)
+                        .text_color(highlight_text)
                         .border_b_2()
-                        .border_color(palette[5])
+                        .border_color(highlight_text)
                 });
         }
     }

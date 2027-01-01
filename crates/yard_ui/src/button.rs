@@ -547,9 +547,11 @@ impl ButtonControl {
 // https://github.com/Riso-platform-factory/YARD/issues/27
 impl RenderOnce for ButtonControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let forced = crate::forced_colors_active(cx);
-        let forced_style =
-            forced.then(|| style_forced_button(self.style, self.disabled, self.selected, cx));
+        let palette = crate::forced_colors::active_palette(cx);
+        let forced = palette.is_some();
+        let forced_style = palette.map(|palette| {
+            style_forced_button(self.style, self.disabled, self.selected, palette, cx)
+        });
         let element = self
             .inner
             // Subtle is set on Zed's builder before render, so it survives a root mismatch.
@@ -983,10 +985,10 @@ pub(crate) fn style_forced_button(
     style: ButtonStyle,
     disabled: bool,
     selected: bool,
+    palette: crate::forced_colors::SystemPalette,
     cx: &App,
 ) -> impl FnOnce(&mut gpui::Stateful<Div>) + use<> {
     let theme = cx.theme().clone();
-    let palette = crate::colors::overlay_palette(cx).unwrap();
     move |target| {
         let mut button = std::mem::replace(target, div().id("forced-button-root"));
         let c = theme.colors();
@@ -994,12 +996,13 @@ pub(crate) fn style_forced_button(
             style,
             ButtonStyle::Filled | ButtonStyle::Outlined | ButtonStyle::Tinted(_)
         );
+        let highlight_text = gpui::Hsla::from(palette.highlight_text);
         let fg = if disabled {
             c.text_disabled
         } else if selected {
-            gpui::Hsla::from(palette[5])
+            highlight_text
         } else if filled {
-            palette[3].into()
+            palette.button_text.into()
         } else {
             c.text
         };
@@ -1017,23 +1020,22 @@ pub(crate) fn style_forced_button(
             button = button.border_l_2().border_color(fg);
         }
         if !disabled {
-            let highlight_text = gpui::Hsla::from(palette[5]);
             button = button
                 .focus_visible(|s| s.bg(c.element_hover).text_color(highlight_text))
-                .group_hover("", |s| {
+                .group_hover("", move |s| {
                     let style = s
                         .visible()
                         .bg(c.element_hover)
-                        .text_color(gpui::Hsla::from(palette[5]))
+                        .text_color(highlight_text)
                         .border_1()
-                        .border_color(gpui::Hsla::from(palette[5]));
+                        .border_color(highlight_text);
                     if selected { style.border_l_2() } else { style }
                 })
-                .group_active("", |s| {
+                .group_active("", move |s| {
                     s.bg(c.element_active)
-                        .text_color(gpui::Hsla::from(palette[5]))
+                        .text_color(highlight_text)
                         .border_b_2()
-                        .border_color(gpui::Hsla::from(palette[5]))
+                        .border_color(highlight_text)
                 });
         }
         *target = button;

@@ -1,4 +1,5 @@
 mod builtin;
+mod controls;
 mod customizations;
 
 use self::{builtin::BUILTIN_COLORS, customizations::Customizations};
@@ -13,14 +14,16 @@ use std::{
 use theme::{Appearance, GlobalTheme};
 
 pub(crate) use builtin::canonical_name;
+pub(crate) use controls::{ToggleRole, ToggleState, indicator_surface, toggle_colors};
 pub(crate) use customizations::parse_hex;
 
+use crate::forced_colors::SystemPalette;
 use crate::theme_catalog::{Catalog, ThemeEntry};
 
 pub(crate) struct ThemeOverlay {
-    pub read: fn(&App) -> Option<[Rgba; 8]>,
-    pub resolve: fn(&str, [Rgba; 8]) -> Option<Hsla>,
-    pub apply: fn(&mut theme::Theme, [Rgba; 8]),
+    pub read: fn(&App) -> Option<SystemPalette>,
+    pub resolve: fn(&str, SystemPalette) -> Option<Hsla>,
+    pub apply: fn(&mut theme::Theme, SystemPalette),
 }
 impl Global for ThemeOverlay {}
 
@@ -28,14 +31,9 @@ pub(crate) fn install_overlay(cx: &mut App, overlay: ThemeOverlay) {
     cx.set_global(overlay);
 }
 
-pub(crate) fn overlay_palette(cx: &App) -> Option<[Rgba; 8]> {
-    cx.try_global::<ThemeOverlay>()
-        .and_then(|overlay| (overlay.read)(cx))
-}
-
 /// Whether the current theme is drawing with the system contrast palette.
 pub fn forced_colors_active(cx: &App) -> bool {
-    overlay_palette(cx).is_some()
+    crate::forced_colors::active_palette(cx).is_some()
 }
 
 /// A literal color or a reference to another color id.
@@ -139,7 +137,7 @@ impl Registry {
 }
 
 struct Snapshot {
-    forced_palette: Option<[Rgba; 8]>,
+    forced_palette: Option<SystemPalette>,
     base: Arc<ThemeEntry>,
     revision: Option<usize>,
     high_contrast: bool,
@@ -459,10 +457,10 @@ fn refresh(cx: &mut App) {
 }
 
 fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool {
-    let forced_palette = overlay_palette(cx);
-    let overlay = cx
+    let forced = cx
         .try_global::<ThemeOverlay>()
-        .map(|hook| (hook.resolve, hook.apply));
+        .and_then(|hook| (hook.read)(cx).map(|palette| (palette, hook.resolve, hook.apply)));
+    let forced_palette = forced.map(|(palette, _, _)| palette);
     let registry = cx.default_global::<Registry>();
     let revision = registry.registration_finished.then_some(registry.revision);
     let high_contrast = registry.contrast_for(&base, registry.preference_contrast);
@@ -494,8 +492,8 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
     let mut modified = None;
     let mut overridden_builtins = 0;
     for builtin in BUILTIN_COLORS {
-        if let Some(value) = forced_palette
-            .and_then(|palette| (overlay.unwrap().0)(builtin.name, palette))
+        if let Some(value) = forced
+            .and_then(|(palette, resolve, _)| resolve(builtin.name, palette))
             .or_else(|| overrides(builtin.name))
         {
             let theme = modified.get_or_insert_with(|| base.theme.as_ref().clone());
@@ -503,9 +501,9 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
             overridden_builtins += 1;
         }
     }
-    if let Some(palette) = forced_palette {
+    if let Some((palette, _, apply)) = forced {
         let theme = modified.get_or_insert_with(|| base.theme.as_ref().clone());
-        (overlay.unwrap().1)(theme, palette);
+        apply(theme, palette);
     }
     let theme = modified.map_or_else(|| base.theme.clone(), Arc::new);
     let mut colors = HashMap::with_capacity(BUILTIN_COLORS.len() + registry.definitions.len());
@@ -529,7 +527,7 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
             }
         }
         resolve_registered(&mut colors, registry, &base, high_contrast, overrides);
-        if let Some(palette) = forced_palette {
+        if let Some((palette, resolve, _)) = forced {
             // Aliases of a system role inherit its precedence over customizations.
             // Literal extension colors and aliases without a system role stay resolved above.
             for (id, definition) in &registry.definitions {
@@ -540,7 +538,7 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
                     }) else {
                         break;
                     };
-                    if let Some(value) = (overlay.unwrap().0)(target, palette) {
+                    if let Some(value) = resolve(target, palette) {
                         colors.insert(id.clone(), value);
                         break;
                     }

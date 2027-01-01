@@ -122,14 +122,12 @@ pub fn read_palette(
 }
 
 pub fn active_palette(cx: &App) -> Option<SystemPalette> {
-    crate::a11y_preferences::active_system_palette(cx).map(Into::into)
+    crate::a11y_preferences::active_system_palette(cx)
 }
 
 #[cfg(feature = "test-support")]
 pub fn set_system_forced_colors_for_test(cx: &mut App, mut source: impl PaletteSource + 'static) {
-    crate::a11y_preferences::set_palette_reader(cx, move |flag| {
-        read_palette(flag, &mut source).map(|p| p.map(Into::into))
-    });
+    crate::a11y_preferences::set_palette_reader(cx, move |flag| read_palette(flag, &mut source));
 }
 
 /// Installs the dev reader through the production provider's snapshot hook.
@@ -137,7 +135,7 @@ pub fn init(cx: &mut App) {
     crate::colors::install_overlay(
         cx,
         crate::colors::ThemeOverlay {
-            read: |cx| active_palette(cx).map(Into::into),
+            read: active_palette,
             resolve,
             apply: overlay,
         },
@@ -153,7 +151,7 @@ pub(crate) fn install_system_reader(cx: &mut App) {
     if !cx.is_test() {
         let mut source = WindowsColors;
         crate::a11y_preferences::set_palette_reader(cx, move |flag| {
-            read_palette(flag, &mut source).map(|p| p.map(Into::into))
+            read_palette(flag, &mut source)
         });
     }
 }
@@ -241,17 +239,22 @@ pub fn role_for(token: &str) -> Option<SystemColorRole> {
     })
 }
 
-fn resolve(token: &str, palette: [Rgba; 8]) -> Option<gpui::Hsla> {
-    let role = role_for(token)?;
-    let index = SystemColorRole::ALL
-        .iter()
-        .position(|candidate| *candidate == role)?;
-    let mut color = palette[index];
+fn resolve(token: &str, palette: SystemPalette) -> Option<gpui::Hsla> {
+    let mut color = match role_for(token)? {
+        SystemColorRole::Window => palette.window,
+        SystemColorRole::WindowText => palette.window_text,
+        SystemColorRole::ButtonFace => palette.button_face,
+        SystemColorRole::ButtonText => palette.button_text,
+        SystemColorRole::Highlight => palette.highlight,
+        SystemColorRole::HighlightText => palette.highlight_text,
+        SystemColorRole::GrayText => palette.gray_text,
+        SystemColorRole::Hotlight => palette.hotlight,
+    };
     color.a = 1.;
     Some(color.into())
 }
 
-fn overlay(theme: &mut theme::Theme, palette: [Rgba; 8]) {
+fn overlay(theme: &mut theme::Theme, palette: SystemPalette) {
     let foreground = resolve("text", palette).unwrap();
     let hotlight = resolve("text_accent", palette).unwrap();
     theme.styles.accents = theme::AccentColors(std::sync::Arc::from([hotlight]));

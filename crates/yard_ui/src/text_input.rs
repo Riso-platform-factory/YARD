@@ -1670,10 +1670,11 @@ impl Element for TextElement {
                 start * BULLET.len()..end * BULLET.len()
             })
         });
+        let forced_palette = crate::forced_colors::active_palette(cx);
         let lines = shape(
             &display,
             marked,
-            crate::colors::overlay_palette(cx)
+            forced_palette
                 .filter(|_| !input.disabled)
                 .map(|p| {
                     let selection = input.editing.selection();
@@ -1684,10 +1685,10 @@ impl Element for TextElement {
                         let end = offsets.partition_point(|&offset| offset < selection.end);
                         start * BULLET.len()..end * BULLET.len()
                     });
-                    (selection, p[5].into())
+                    (selection, p.highlight_text.into())
                 })
                 .filter(|(selection, _)| !selection.is_empty()),
-            if input.disabled && crate::forced_colors_active(cx) {
+            if input.disabled && forced_palette.is_some() {
                 colors.text_disabled
             } else if input.disabled {
                 colors.text_muted

@@ -72,7 +72,7 @@ enum FakeProvider {
     Read(Result<A11yPreferences, &'static str>),
 }
 
-type Palette = [gpui::Rgba; 8];
+type Palette = crate::forced_colors::SystemPalette;
 type PaletteReader = Box<dyn FnMut(Option<bool>) -> Result<Option<Palette>, &'static str>>;
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> EnteredSpan {
     };
     let group = tracing::info_span!(
         "a11y-apply",
-        forced_colors = crate::colors::overlay_palette(cx).is_some(),
+        forced_colors = crate::forced_colors::active_palette(cx).is_some(),
         high_contrast,
         reduce_motion,
         text_scale = f64::from(scale)

@@ -2,7 +2,10 @@
 
 use crate::button::{FieldAccessibility, TooltipBuilder};
 use crate::{
-    Icon, IconName, IconSize, Label, Space, TextColor, button::control_focus, h_flex,
+    Icon, IconName, IconSize, Label, Space,
+    button::control_focus,
+    colors::{ToggleRole, ToggleState, indicator_surface, toggle_colors},
+    h_flex,
     toolbar::toolbar_control,
 };
 use gpui::{
@@ -13,7 +16,6 @@ use gpui::{
     prelude::FluentBuilder,
 };
 use std::rc::Rc;
-use theme::ActiveTheme;
 
 pub(crate) fn control_row_focus_ring(cx: &App) -> Div {
     let outset = -Space::S2.rems(cx);
@@ -186,154 +188,106 @@ impl RenderOnce for Checkbox {
             window,
             || (self.a11y_node(), None),
         );
-        let theme = cx.theme();
-        let colors = theme.colors();
-        let forced = crate::forced_colors_active(cx);
-        let button_text = crate::colors::overlay_palette(cx)
-            .map(|p| gpui::Hsla::from(p[3]))
-            .unwrap_or(colors.text);
         let state = self.state;
         let icon = match state {
             CheckState::Unchecked => None,
             CheckState::Checked => Some(IconName::Check),
             CheckState::Indeterminate => Some(IconName::Dash),
         };
-        let icon_color = if forced {
-            if !enabled {
-                colors.text_disabled
-            } else if state != CheckState::Unchecked {
-                gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5])
-            } else {
-                button_text
-            }
-        } else if enabled {
-            colors.icon
-        } else {
-            colors.icon_disabled
-        };
+        let look = toggle_colors(
+            ToggleState {
+                role: ToggleRole::Checkbox,
+                on: state != CheckState::Unchecked,
+                disabled: self.disabled,
+            },
+            cx,
+        );
         let indicator = h_flex()
             .debug_selector(|| "checkbox-indicator".into())
             .size(Space::S16.rems(cx))
             .flex_none()
             .justify_center()
             .rounded_sm()
-            .when(!forced, |indicator| indicator.border_1())
-            .when(forced, |indicator| {
-                indicator
-                    .text_color(icon_color)
-                    .relative()
-                    .child(forced_indicator_surface(
-                        if state == CheckState::Unchecked || (forced && !enabled) {
-                            colors.element_background
-                        } else {
-                            colors.element_selected
-                        },
-                        if enabled {
-                            button_text
-                        } else {
-                            colors.text_disabled
-                        },
-                        gpui::px(1.), // ui-rules: 1 px control outline
-                    ))
-            }) // ui-rules: 1 px checkbox outline
-            .when(!forced, |indicator| indicator.border_color(colors.border))
-            .bg(if state == CheckState::Unchecked || (forced && !enabled) {
-                colors.element_background
-            } else {
-                colors.element_selected
+            .map(|indicator| match look.forced {
+                Some(_) => {
+                    indicator
+                        .text_color(look.mark)
+                        .relative()
+                        .child(indicator_surface(
+                            look.fill,
+                            look.border,
+                            gpui::px(1.), // ui-rules: 1 px control outline
+                            |_, window, cx| Space::S2.rems(cx).to_pixels(window.rem_size()),
+                        ))
+                }
+                // ui-rules: 1 px checkbox outline
+                None => indicator.border_1().border_color(look.border),
             })
-            .children(icon.map(|icon| Icon::new(icon).size(IconSize::Small).tint(icon_color)));
+            .bg(look.fill)
+            .children(icon.map(|icon| Icon::new(icon).size(IconSize::Small).tint(look.mark)));
         let label = self.label.clone();
         let checkbox = Rc::new(self);
-        let element =
-            h_flex()
-                .id(checkbox.id.clone())
-                .debug_selector(|| checkbox.id.to_string())
-                .role(Role::CheckBox)
-                .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
-                .track_focus(&focus)
-                .a11y_synthetic_children({
-                    let checkbox = checkbox.clone();
-                    move |builder| checkbox.write_a11y(builder.parent_node())
-                })
-                .on_a11y_action(Action::Click, {
-                    let checkbox = checkbox.clone();
-                    move |_, window, cx| checkbox.a11y_click(window, cx)
-                })
-                .gap(Space::S6.rems(cx))
-                .relative()
-                .when(forced && enabled, |e| {
-                    e.hover(|s| s.border_1().border_color(colors.text))
-                        .active(|s| s.border_b_2().border_color(colors.text))
-                })
-                .when(!enabled, |element| {
-                    element
-                        .opacity(if forced { 1.0 } else { 0.5 })
-                        .capture_any_mouse_down(|_, window, _| {
-                            window.prevent_default();
-                            tracing::trace!(
-                                control = "checkbox",
-                                action = "pointer",
-                                reason = "disabled",
-                                "form control action refused"
-                            );
-                        })
-                        .on_a11y_action(Action::Focus, |_, _, _| {
-                            tracing::trace!(
-                                control = "checkbox",
-                                action = "focus",
-                                reason = "disabled",
-                                "form control action refused"
-                            );
-                        })
-                })
-                .child(indicator)
-                .child(div().debug_selector(|| "checkbox-label".into()).child(
-                    Label::new(label).when(!enabled, |label| {
-                        label.color(if forced {
-                            TextColor::Disabled
-                        } else {
-                            TextColor::Muted
-                        })
-                    }),
-                ))
-                .when(
-                    enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
-                    |element| element.child(control_row_focus_ring(cx)),
-                )
-                .when(enabled && checkbox.on_change.is_some(), |element| {
-                    element.cursor_pointer().on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        checkbox.change(window, cx);
+        let element = h_flex()
+            .id(checkbox.id.clone())
+            .debug_selector(|| checkbox.id.to_string())
+            .role(Role::CheckBox)
+            .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
+            .track_focus(&focus)
+            .a11y_synthetic_children({
+                let checkbox = checkbox.clone();
+                move |builder| checkbox.write_a11y(builder.parent_node())
+            })
+            .on_a11y_action(Action::Click, {
+                let checkbox = checkbox.clone();
+                move |_, window, cx| checkbox.a11y_click(window, cx)
+            })
+            .gap(Space::S6.rems(cx))
+            .relative()
+            .when_some(look.forced.filter(|_| enabled), |e, forced| {
+                e.hover(move |s| s.border_1().border_color(forced.row_border))
+                    .active(move |s| s.border_b_2().border_color(forced.row_border))
+            })
+            .when(!enabled, |element| {
+                element
+                    .opacity(look.row_opacity)
+                    .capture_any_mouse_down(|_, window, _| {
+                        window.prevent_default();
+                        tracing::trace!(
+                            control = "checkbox",
+                            action = "pointer",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
                     })
-                });
+                    .on_a11y_action(Action::Focus, |_, _, _| {
+                        tracing::trace!(
+                            control = "checkbox",
+                            action = "focus",
+                            reason = "disabled",
+                            "form control action refused"
+                        );
+                    })
+            })
+            .child(indicator)
+            .child(
+                div()
+                    .debug_selector(|| "checkbox-label".into())
+                    .child(Label::new(label).when(!enabled, |label| label.color(look.label))),
+            )
+            .when(
+                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
+                |element| element.child(control_row_focus_ring(cx)),
+            )
+            .when(enabled && checkbox.on_change.is_some(), |element| {
+                element.cursor_pointer().on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    checkbox.change(window, cx);
+                })
+            });
         toolbar.wrap(
             div()
                 .child(element)
                 .when_some(row_control, |element, wrap| wrap(element)),
         )
     }
-}
-
-fn forced_indicator_surface(
-    fill: gpui::Hsla,
-    border: gpui::Hsla,
-    width: gpui::Pixels,
-) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let radius = crate::Space::S2.rems(cx).to_pixels(window.rem_size());
-            window.paint_quad(gpui::quad(
-                bounds,
-                gpui::Corners::all(radius),
-                fill,
-                width,
-                border,
-                gpui::BorderStyle::Solid,
-            ));
-        },
-    )
-    .absolute()
-    .inset_0()
 }

@@ -2,8 +2,9 @@
 
 use crate::button::{FieldAccessibility, TooltipBuilder};
 use crate::{
-    Label, Space, TextColor,
+    Label, Space,
     button::control_focus,
+    colors::{ToggleRole, ToggleState, indicator_surface, toggle_colors},
     h_flex,
     toolbar::{Activate, RovingGroup, RovingKind, roving_member},
     v_flex,
@@ -16,7 +17,6 @@ use gpui::{
     prelude::FluentBuilder,
 };
 use std::rc::Rc;
-use theme::ActiveTheme;
 
 type OnChange = Box<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -331,13 +331,15 @@ impl RenderOnce for RadioOption {
                 )
             },
         );
-        let theme = cx.theme();
-        let colors = theme.colors();
-        let forced = crate::forced_colors_active(cx);
-        let button_text = crate::colors::overlay_palette(cx)
-            .map(|p| gpui::Hsla::from(p[3]))
-            .unwrap_or(colors.text);
         let selected = group.selected == Some(index);
+        let look = toggle_colors(
+            ToggleState {
+                role: ToggleRole::Radio,
+                on: selected,
+                disabled: !enabled,
+            },
+            cx,
+        );
         let element = h_flex()
             .id(option.id.clone())
             .debug_selector(|| option.id.to_string())
@@ -370,10 +372,10 @@ impl RenderOnce for RadioOption {
             })
             .gap(Space::S6.rems(cx))
             .relative()
-            .when(forced && enabled, |e| {
+            .when_some(look.forced.filter(|_| enabled), |e, forced| {
                 e.group("forced-radio")
-                    .hover(|s| s.border_1().border_color(colors.text))
-                    .active(|s| s.border_b_2().border_color(colors.text))
+                    .hover(move |s| s.border_1().border_color(forced.row_border))
+                    .active(move |s| s.border_b_2().border_color(forced.row_border))
             })
             .when(enabled, |element| {
                 element.cursor_pointer().on_click(move |_, window, cx| {
@@ -383,7 +385,7 @@ impl RenderOnce for RadioOption {
             })
             .when(!enabled, |element| {
                 element
-                    .opacity(if forced { 1.0 } else { 0.5 })
+                    .opacity(look.row_opacity)
                     .capture_any_mouse_down(|_, window, _| {
                         window.prevent_default();
                         tracing::trace!(
@@ -408,77 +410,42 @@ impl RenderOnce for RadioOption {
                     .flex_none()
                     .justify_center()
                     .rounded_full()
-                    .when(!forced, |i| i.border_1())
                     .relative()
-                    .when(forced, |i| {
-                        i.child(forced_indicator_surface(
-                            if selected && enabled {
-                                colors.element_selected
-                            } else {
-                                colors.element_background
-                            },
-                            if enabled {
-                                button_text
-                            } else {
-                                colors.text_disabled
-                            },
+                    .map(|indicator| match look.forced {
+                        Some(_) => indicator.child(indicator_surface(
+                            look.fill,
+                            look.border,
                             gpui::px(1.), // ui-rules: 1 px radio outline
-                        ))
-                    }) // ui-rules: 1 px radio outline
-                    .border_color(if forced {
-                        if enabled {
-                            button_text
-                        } else {
-                            colors.text_disabled
-                        }
-                    } else {
-                        colors.border
+                            |bounds, _, _| bounds.size.height / 2.,
+                        )),
+                        // ui-rules: 1 px radio outline
+                        None => indicator.border_1(),
                     })
-                    .bg(if forced && selected && enabled {
-                        colors.element_selected
-                    } else {
-                        colors.element_background
-                    })
-                    .when(forced && enabled, |indicator| {
-                        indicator.child(
-                            div()
-                                .id("forced-radio-state")
-                                .absolute()
-                                .inset_0()
-                                .rounded_full()
-                                .group_hover("forced-radio", |s| {
-                                    s.border_1().border_color(if selected {
-                                        gpui::Hsla::from(
-                                            crate::colors::overlay_palette(cx).unwrap()[5],
-                                        )
-                                    } else {
-                                        button_text
+                    .border_color(look.border)
+                    .bg(look.fill)
+                    .when_some(
+                        look.forced
+                            .and_then(|forced| forced.indicator_hover_border)
+                            .filter(|_| enabled),
+                        |indicator, hover_border| {
+                            indicator.child(
+                                div()
+                                    .id("forced-radio-state")
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded_full()
+                                    .group_hover("forced-radio", move |s| {
+                                        s.border_1().border_color(hover_border)
                                     })
-                                })
-                                .group_active("forced-radio", |s| s.border_b_2()),
-                        )
-                    })
+                                    .group_active("forced-radio", |s| s.border_b_2()),
+                            )
+                        },
+                    )
                     .when(selected, |indicator| {
-                        indicator.child(div().size(Space::S8.rems(cx)).rounded_full().bg(
-                            if forced {
-                                if enabled {
-                                    gpui::Hsla::from(crate::colors::overlay_palette(cx).unwrap()[5])
-                                } else {
-                                    colors.text_disabled
-                                }
-                            } else {
-                                colors.text_accent
-                            },
-                        ))
+                        indicator.child(div().size(Space::S8.rems(cx)).rounded_full().bg(look.mark))
                     }),
             )
-            .child(Label::new(option.label.clone()).when(!enabled, |label| {
-                label.color(if forced {
-                    TextColor::Disabled
-                } else {
-                    TextColor::Muted
-                })
-            }))
+            .child(Label::new(option.label.clone()).when(!enabled, |label| label.color(look.label)))
             .when(
                 enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
                 |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
@@ -488,27 +455,4 @@ impl RenderOnce for RadioOption {
             None => element.into_any_element(),
         }
     }
-}
-
-fn forced_indicator_surface(
-    fill: gpui::Hsla,
-    border: gpui::Hsla,
-    width: gpui::Pixels,
-) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let radius = bounds.size.height / 2.;
-            window.paint_quad(gpui::quad(
-                bounds,
-                gpui::Corners::all(radius),
-                fill,
-                width,
-                border,
-                gpui::BorderStyle::Solid,
-            ));
-        },
-    )
-    .absolute()
-    .inset_0()
 }

@@ -47,9 +47,9 @@ fn tab_background(
     mut tab: Stateful<Div>,
     selected: bool,
     transparent: bool,
-    cx: &App,
+    forced: bool,
 ) -> Stateful<Div> {
-    if transparent && !selected && !crate::forced_colors_active(cx) {
+    if transparent && !selected && !forced {
         tab.style().background = None;
     }
     tab
@@ -202,15 +202,18 @@ impl Tab {
         position: ui::TabPosition,
         index: usize,
         accessibility_active: bool,
+        palette: Option<crate::forced_colors::SystemPalette>,
         cx: &App,
     ) -> (ui::Tab, crate::button::FieldAccessibility) {
         let icon_id = self.id.clone();
         let content = ui::h_flex()
             .gap_1()
-            .when(crate::forced_colors_active(cx), |content| {
-                content.text_color(gpui::Hsla::from(
-                    crate::colors::overlay_palette(cx).unwrap()[if self.selected { 5 } else { 1 }],
-                ))
+            .when_some(palette, |content, p| {
+                content.text_color(gpui::Hsla::from(if self.selected {
+                    p.highlight_text
+                } else {
+                    p.window_text
+                }))
             })
             .children(self.icon.map(|icon| {
                 div()
@@ -221,7 +224,7 @@ impl Tab {
                             .color(TextColor::Muted),
                     )
             }))
-            .child(if crate::forced_colors_active(cx) {
+            .child(if palette.is_some() {
                 crate::Label::new(self.label.clone())
                     .truncate()
                     .into_any_element()
@@ -337,15 +340,23 @@ impl RenderOnce for Tab {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let selected = self.selected;
         let transparent = self.transparent_background;
-        let (tab, field) = self.element(ui::TabPosition::First, 0, window.is_a11y_active(), cx);
+        let palette = crate::forced_colors::active_palette(cx);
+        let (tab, field) = self.element(
+            ui::TabPosition::First,
+            0,
+            window.is_a11y_active(),
+            palette,
+            cx,
+        );
         tab.when(field.invalid || field.description.is_some(), |tab| {
             tab.a11y_synthetic_children(move |builder| field.write(builder.parent_node()))
         })
         .render(window, cx)
-        .map(|tab| tab_background(tab, selected, transparent, cx))
-        .when(crate::forced_colors_active(cx) && selected, |tab| {
-            let palette = crate::colors::overlay_palette(cx).unwrap();
-            tab.bg(palette[4]).border_b_2().border_color(palette[5])
+        .map(|tab| tab_background(tab, selected, transparent, palette.is_some()))
+        .when_some(palette.filter(|_| selected), |tab, p| {
+            tab.bg(p.highlight)
+                .border_b_2()
+                .border_color(p.highlight_text)
         })
     }
 }
@@ -372,9 +383,14 @@ impl RenderOnce for BarTab {
         );
         let selected = self.tab.selected;
         let transparent = self.tab.transparent_background;
-        let (tab, field) = self
-            .tab
-            .element(self.position, self.index, window.is_a11y_active(), cx);
+        let palette = crate::forced_colors::active_palette(cx);
+        let (tab, field) = self.tab.element(
+            self.position,
+            self.index,
+            window.is_a11y_active(),
+            palette,
+            cx,
+        );
         let tab = tab
             .track_focus(&focus)
             .on_any_mouse_down(move |_, window, cx| {
@@ -386,13 +402,11 @@ impl RenderOnce for BarTab {
                 }
             })
             .render(window, cx)
-            .map(|tab| tab_background(tab, selected, transparent, cx))
-            .when(crate::forced_colors_active(cx), |tab| {
-                tab.when(selected, |t| {
-                    t.bg(crate::colors::overlay_palette(cx).unwrap()[4])
-                        .border_b_2()
-                        .border_color(crate::colors::overlay_palette(cx).unwrap()[5])
-                })
+            .map(|tab| tab_background(tab, selected, transparent, palette.is_some()))
+            .when_some(palette.filter(|_| selected), |tab, p| {
+                tab.bg(p.highlight)
+                    .border_b_2()
+                    .border_color(p.highlight_text)
             });
         let a11y_tabs = self.a11y_tabs;
         let tab = crate::a11y_producer::produce(tab.into_element(), move |id, node, _, _| {

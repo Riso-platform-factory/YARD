@@ -209,8 +209,7 @@ impl Label {
 
 impl RenderOnce for Label {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = if let Some(roles) = crate::colors::overlay_palette(cx) {
-            let roles = crate::forced_colors::SystemPalette::from(roles);
+        let color = if let Some(roles) = crate::forced_colors::active_palette(cx) {
             let inherited = window.text_style().color;
             ui::Color::Custom(if self.color == TextColor::Disabled {
                 roles.gray_text.into()

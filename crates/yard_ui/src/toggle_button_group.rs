@@ -397,8 +397,8 @@ impl ToggleOption {
                 cx,
             )
         });
-        if crate::forced_colors_active(cx) {
-            style_forced_button(ButtonStyle::Subtle, !enabled, selected, cx)(root);
+        if let Some(palette) = crate::forced_colors::active_palette(cx) {
+            style_forced_button(ButtonStyle::Subtle, !enabled, selected, palette, cx)(root);
         }
         let mut button = std::mem::replace(root, div().id("toggle-button-root"))
             .debug_selector(|| choice.id.to_string())

@@ -154,12 +154,13 @@ ext.set_item_hidden(cx, "sync", true);
 
 **How items are drawn and used:**
 - **The shell draws every item the same way:**
-  - with its tooltip;
+  - with its text on one line, at most `15rem` wide and cut at its end with an ellipsis;
+  - with its tooltip, else the whole text when it is cut. No tooltip shows while the item's popup is open;
   - as a focus stop that `enter` and `space` activate;
-  - with an accessible name: its text, else its tooltip, else its id.
+  - with an accessible name: its whole text, else its tooltip, else its id.
 - **Hidden items** are not drawn and take no focus.
 - **A bar** shows while it holds a visible item. The title bar always shows.
-- **Updates** reach every window.
+- **Updates** reach every window, and redraw only the bars. An update that changes nothing does nothing, so an item may be updated as often as its source changes. An open popup stays open, with its content and focus, when the icon, text, tooltip, or order changes; a new popup given to the click is used at the next opening.
 - **A click:**
   - `Click::action` dispatches the action from the item;
   - `Click::popup` opens or closes the item's popup.
@@ -176,7 +177,7 @@ ext.set_item_hidden(cx, "sync", true);
 - **Closing:**
   - `escape`, a click on its item, the view's `DismissEvent`, or the focus leaving it for anything but its item;
   - a click outside;
-  - a change to its item (update, register again, hide, or no longer shown);
+  - its item loses its popup, moves to another bar, is registered again, is hidden, or is no longer shown;
   - a modal opening in its window. A popup never draws over a modal;
   - no room for it in the window.
   - It stays open when the window stops being the active one.

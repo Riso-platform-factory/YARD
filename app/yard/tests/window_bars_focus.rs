@@ -239,9 +239,16 @@ fn focus_skips_a_fully_clipped_status_item(cx: &mut TestAppContext) {
         left_views(cx, ext);
         ext.register_item(
             cx,
+            yard_app::Item::new("lead-display")
+                .at(Bar::Status(Side::Left))
+                .text("W".repeat(10))
+                .order(-1),
+        );
+        ext.register_item(
+            cx,
             yard_app::Item::new("wide-display")
                 .at(Bar::Status(Side::Left))
-                .text("W".repeat(100))
+                .text("W".repeat(40))
                 .order(0),
         );
         ext.register_item(
@@ -277,6 +284,9 @@ fn focus_skips_a_fully_clipped_status_item(cx: &mut TestAppContext) {
     let status = focused(&mut visual);
     assert_ne!(status, body);
     assert_ne!(status, title);
+    press_key(&mut visual, "tab");
+    app.draw(cx);
+    assert_ne!(focused(&mut visual), title);
     press_key(&mut visual, "tab");
     app.draw(cx);
     assert_eq!(

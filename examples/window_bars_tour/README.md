@@ -81,6 +81,8 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 | Open "Recent Files", then press `escape` | The popup closes (`reason=escape`) and the focus is back on the item. |
 | Open a popup, then click the body | The popup closes (`reason=click outside`) and the body takes the focus. |
 | Open a popup, switch to another application, and come back | The popup is still open, with its focus. |
+| Look at "Status Bar · Middle", and rest on it | Its text is cut with an ellipsis; the tooltip shows all of it. |
+| Click "Status Bar · Right", whose text counts the seconds, and rest on it | Its popup stays open while the text changes, and the item shows no tooltip until the popup is closed. |
 | Open a popup, then press `f6` | The popup closes and the focus moves to the next region. |
 | Watch "Status Bar · Right" | Its count goes up every second, also while the window is in the background. |
 | Tab to an item and press `enter` or `space` | It acts as a click. |

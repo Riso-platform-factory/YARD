@@ -244,7 +244,7 @@ fn joined_groups_clip_oversized_slot_content_at_their_column_edges(cx: &mut Test
     ] {
         let group = bounds(&mut visual, group);
         let (unclipped, painted) = clipping::paint(&mut visual, item, group);
-        assert!(unclipped.size.width > group.size.width, "{item}");
+        assert!(unclipped.right() > group.right(), "{item}");
         assert!(
             painted.size.width > px(0.) && painted.size.width < unclipped.size.width,
             "{item}"

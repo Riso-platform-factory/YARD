@@ -715,8 +715,8 @@ fn focus_by_direction_reaches_a_bar_item_and_never_the_frame(cx: &mut TestAppCon
         ext.register_item(
             cx,
             Item::new("item")
-                .at(Bar::Title(Side::Left))
-                .text("W".repeat(65))
+                .at(Bar::Title(Side::Center))
+                .text("Item")
                 .on_click(Click::action(BarPress)),
         );
     });

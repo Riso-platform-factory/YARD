@@ -273,3 +273,241 @@ fn drawing_closed_or_open_popups_logs_nothing_above_trace(cx: &mut TestAppContex
         trace.assert_no_errors();
     });
 }
+
+fn hover_tooltip_titles(
+    visual: &mut gpui::VisualTestContext,
+    cx: &mut TestAppContext,
+    trace: &yard_test::Trace,
+    selector: &'static str,
+) -> Vec<String> {
+    let off = gpui::point(px(2.), px(2.));
+    visual.simulate_mouse_move(off, None, Default::default());
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let mark = trace.groups().len();
+    let at = bounds(visual, selector).center();
+    visual.simulate_mouse_move(at, None, Default::default());
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let early = trace.groups()[mark..]
+        .iter()
+        .filter(|g| g.name == "tooltip-show")
+        .count();
+    assert_eq!(early, 0, "{selector}: tooltip showed before hover delay");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    trace.groups()[mark..]
+        .iter()
+        .filter(|g| g.name == "tooltip-show")
+        .map(|g| field(g, "title").to_owned())
+        .collect()
+}
+
+#[gpui::test]
+fn item_tooltips_on_hover_follow_truncation_override_and_popup_state(cx: &mut TestAppContext) {
+    let long_auto = "Long item without tooltip ".repeat(8);
+    fn fixture(cx: &mut App, ext: &Extension) {
+        let long_auto = "Long item without tooltip ".repeat(8);
+        let long_own = "Long item with own tooltip ".repeat(8);
+        root(cx, ext);
+        ext.register_item(
+            cx,
+            Item::new("cut-auto")
+                .at(Bar::Status(Side::Left))
+                .text(long_auto),
+        );
+        ext.register_item(
+            cx,
+            Item::new("cut-own")
+                .at(Bar::Status(Side::Left))
+                .text(long_own)
+                .tooltip("Own tip"),
+        );
+        ext.register_item(cx, Item::new("fits").at(Bar::Status(Side::Left)).text("Ok"));
+        ext.register_item(
+            cx,
+            Item::new("pop")
+                .at(Bar::Status(Side::Right))
+                .text("Menu")
+                .tooltip("Menu tip")
+                .on_click(Click::popup(|_, cx| {
+                    let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                    cx.new(|_| Popup(focus)).into()
+                })),
+        );
+    }
+
+    capture_logs(|trace| {
+        let app = large_app(cx, Bars::default(), fixture);
+        let mut visual = app.visual(cx);
+        assert_eq!(
+            hover_tooltip_titles(&mut visual, cx, trace, "yard-item-cut-auto"),
+            [long_auto]
+        );
+        assert_eq!(
+            hover_tooltip_titles(&mut visual, cx, trace, "yard-item-cut-own"),
+            ["Own tip"]
+        );
+        assert!(
+            hover_tooltip_titles(&mut visual, cx, trace, "yard-item-fits").is_empty(),
+            "text that fits without a tooltip must show none"
+        );
+        assert_eq!(
+            hover_tooltip_titles(&mut visual, cx, trace, "yard-item-pop"),
+            ["Menu tip"]
+        );
+
+        click(&mut visual, "yard-item-pop");
+        app.draw(cx);
+        bounds(&mut visual, "yard-popup-pop");
+        assert!(
+            hover_tooltip_titles(&mut visual, cx, trace, "yard-item-pop").is_empty(),
+            "no tooltip may show while the item's popup is open"
+        );
+
+        press_key(&mut visual, "escape");
+        app.draw(cx);
+        absent(&mut visual, &["yard-popup-pop"]);
+        assert_eq!(
+            hover_tooltip_titles(&mut visual, cx, trace, "yard-item-pop"),
+            ["Menu tip"],
+            "tooltip must show again after the popup closes"
+        );
+        trace.assert_no_errors();
+    });
+}
+
+#[gpui::test]
+fn equal_update_logs_single_debug_line_and_open_popup_update_logs_no_close(
+    cx: &mut TestAppContext,
+) {
+    struct SavedClick(Click);
+    impl gpui::Global for SavedClick {}
+
+    capture_logs(|trace| {
+        let app = large_app(cx, Bars::default(), |cx, ext| {
+            root(cx, ext);
+            let click = Click::popup(|_, cx| {
+                let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                cx.new(|_| Popup(focus)).into()
+            });
+            cx.set_global(SavedClick(click.clone()));
+            ext.register_item(
+                cx,
+                Item::new("pop")
+                    .at(Bar::Status(Side::Right))
+                    .icon(IconName::Check.into())
+                    .text("Details")
+                    .tooltip("Tip")
+                    .order(1)
+                    .on_click(click),
+            );
+            ext.register_item(
+                cx,
+                Item::new("act")
+                    .at(Bar::Status(Side::Left))
+                    .icon(IconName::Check.into())
+                    .text("Run")
+                    .tooltip("Run tip")
+                    .order(2)
+                    .on_click(Click::action(LogItemAction)),
+            );
+        });
+        let mut visual = app.visual(cx);
+        click(&mut visual, "yard-item-pop");
+        app.draw(cx);
+        bounds(&mut visual, "yard-popup-pop");
+
+        let equal_mark = trace.groups().len();
+        let saved_click = cx.read(|cx| cx.global::<SavedClick>().0.clone());
+        cx.update(|cx| {
+            let ext = cx.global::<Probe>().0.clone();
+            ext.update_item(cx, "pop", move |item| {
+                item.at(Bar::Status(Side::Right))
+                    .icon(IconName::Check.into())
+                    .text("Details")
+                    .tooltip("Tip")
+                    .order(1)
+                    .on_click(saved_click)
+            });
+            ext.update_item(cx, "act", |item| {
+                item.at(Bar::Status(Side::Left))
+                    .icon(IconName::Check.into())
+                    .text("Run")
+                    .tooltip("Run tip")
+                    .order(2)
+                    .on_click(Click::action(LogItemAction))
+            });
+        });
+        app.draw(cx);
+        let groups = trace.groups();
+        let equal_updates: Vec<_> = groups[equal_mark..]
+            .iter()
+            .filter(|g| g.name == "item-update")
+            .collect();
+        assert_eq!(equal_updates.len(), 2, "{equal_updates:?}");
+        for (group, id) in equal_updates.iter().zip(["pop", "act"]) {
+            assert_eq!(group.level, Level::INFO);
+            assert_eq!(field(group, "extension"), "probe");
+            assert_eq!(field(group, "id"), id);
+            let debug_lines = trace
+                .lines_in(group)
+                .into_iter()
+                .filter(|line| line.level == Level::DEBUG)
+                .count();
+            assert_eq!(debug_lines, 1, "{id}: {:?}", trace.lines_in(group));
+        }
+        assert!(
+            groups[equal_mark..].iter().all(|g| g.name != "item-popup"
+                || g.fields.get("open").map(String::as_str) != Some("false")),
+            "equal update must not log item-popup open=false: {:?}",
+            &groups[equal_mark..]
+        );
+
+        let change_mark = groups.len();
+        cx.update(|cx| {
+            cx.global::<Probe>()
+                .0
+                .clone()
+                .update_item(cx, "pop", |item| item.text("Changed"));
+        });
+        app.draw(cx);
+        bounds(&mut visual, "yard-popup-pop");
+        let groups = trace.groups();
+        assert!(
+            groups[change_mark..]
+                .iter()
+                .any(|g| g.name == "item-update" && field(g, "id") == "pop")
+        );
+        assert!(
+            groups[change_mark..].iter().all(|g| g.name != "item-popup"
+                || g.fields.get("open").map(String::as_str) != Some("false")),
+            "updating an item with an open popup must not log item-popup open=false: {:?}",
+            &groups[change_mark..]
+        );
+
+        let close_mark = groups.len();
+        press_key(&mut visual, "escape");
+        app.draw(cx);
+        absent(&mut visual, &["yard-popup-pop"]);
+        assert!(
+            trace.groups()[close_mark..].iter().any(|g| {
+                g.name == "item-popup"
+                    && field(g, "id") == "pop"
+                    && g.fields.get("open").map(String::as_str) == Some("false")
+            }),
+            "closing the popup must log item-popup open=false"
+        );
+        trace.assert_no_errors();
+    });
+}

@@ -561,13 +561,17 @@ fn show_background_jobs_runs_from_the_palette_with_a_hidden_or_clipped_item(
             draw(window, &mut app);
             assert!(visual.debug_bounds("yard-item-background-jobs").is_some());
             app.update(|cx| {
-                ext.register_item(
-                    cx,
-                    Item::new("oversized")
-                        .at(Bar::Status(Side::Right))
-                        .order(i32::MIN)
-                        .text("Wide status text ".repeat(100)),
-                );
+                // Each bar item's text is capped at 15 rem, so several items are
+                // needed to push the jobs item past the 800 px viewport edge.
+                for index in 0..5 {
+                    ext.register_item(
+                        cx,
+                        Item::new(format!("oversized-{index}"))
+                            .at(Bar::Status(Side::Right))
+                            .order(i32::MIN + index)
+                            .text("Wide status text ".repeat(20)),
+                    );
+                }
             });
             draw(window, &mut app);
             let group = visual.debug_bounds("yard-status-right");

@@ -17,6 +17,9 @@ gpui::actions!(window_bars_tour, [OpenWorkspace]);
 
 const WORKSPACE: &str = "workspace";
 
+const LONG_ITEM: &str = "tour-status-center";
+const LONG_ITEM_TEXT: &str = "Status Bar · Middle, a text that is too long for its place";
+
 const ITEMS: [(&str, Bar, &str); 6] = [
     (
         "tour-title-left",
@@ -38,11 +41,7 @@ const ITEMS: [(&str, Bar, &str); 6] = [
         Bar::Status(Side::Left),
         "Status Bar · Left",
     ),
-    (
-        "tour-status-center",
-        Bar::Status(Side::Center),
-        "Status Bar · Middle",
-    ),
+    (LONG_ITEM, Bar::Status(Side::Center), LONG_ITEM_TEXT),
     (
         "tour-status-right",
         Bar::Status(Side::Right),
@@ -54,6 +53,19 @@ const ITEMS: [(&str, Bar, &str); 6] = [
 const LIST_ITEM: &str = "tour-status-left";
 /// The item whose text counts seconds.
 const TICKING_ITEM: &str = "tour-status-right";
+
+const POPUPS: [(&str, &str, &[&str]); 2] = [
+    (
+        LIST_ITEM,
+        "Recent Files",
+        &["main.rs", "shell.rs", "items.rs", "README.md"],
+    ),
+    (TICKING_ITEM, "Elapsed", &["Seconds", "Minutes"]),
+];
+
+fn popup_click(title: &'static str, rows: &'static [&'static str]) -> Click {
+    Click::popup(move |_, cx| cx.new(|cx| TourPopup::new(title, rows, cx)).into())
+}
 
 pub fn init(cx: &mut App, ext: &Extension) {
     if !matches!(
@@ -77,18 +89,13 @@ pub fn init(cx: &mut App, ext: &Extension) {
     }
     ext.set_view_badge(cx, "tasks", Some(3));
     for (id, bar, title) in ITEMS {
-        let mut item = Item::new(id).at(bar).text(title).tooltip(title);
-        if id == LIST_ITEM {
-            item = item.on_click(Click::popup(|_, cx| {
-                cx.new(|cx| {
-                    TourPopup::new(
-                        "Recent Files",
-                        &["main.rs", "shell.rs", "items.rs", "README.md"],
-                        cx,
-                    )
-                })
-                .into()
-            }));
+        let mut item = Item::new(id).at(bar).text(title);
+        if id != LONG_ITEM {
+            item = item.tooltip(title);
+        }
+        if let Some((_, popup_title, rows)) = POPUPS.iter().find(|(popup_id, _, _)| *popup_id == id)
+        {
+            item = item.on_click(popup_click(popup_title, rows));
         }
         ext.register_item(cx, item);
     }

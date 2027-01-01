@@ -173,7 +173,7 @@ const WINDOW_BARS_TOUR: TourSpec = TourSpec::simple(
     "Title Bar · Middle",
     "Title Bar · Right",
     "Status Bar · Left",
-    "Status Bar · Middle",
+    "Status Bar · Middle, a text that is too long for its place",
     "Status Bar · Right",
     "Workspace · a.rs",
     "a.rs",

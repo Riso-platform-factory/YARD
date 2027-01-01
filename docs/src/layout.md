@@ -188,7 +188,9 @@ ext.set_item_hidden(cx, "sync", true);
 - **At the end of a tabs bar:** `Bar::tabs("<node>")` draws the item at the end of the bar of the `yard.tabs` node with that id, in every window that shows it, after the item tabs' `+`, with the `+`'s size. Where no such node is shown, the item is not drawn, and that is not an error; a blank node id is refused with an `ERROR`. Its popup opens under it, lined up with its right edge ([tabs-trailing-actions](./development/tabs-trailing-actions.md)).
 - **Required content:** an item needs an icon or a non-empty text. An Activity Bar item needs an icon.
 - **Refusals:** an item without the content it needs, or with an id another extension has taken, is refused with an `ERROR`.
-- **Names and keys:** each item is a button named by its text, else its tooltip, else its id. `enter` and `space` activate it.
+- **Long text:** the text is at most `15rem` wide, on one line, cut at its end with an ellipsis. An item without a tooltip then shows its whole text as one.
+- **Updates:** `update_item` may be called as often as the source changes: an update that changes nothing does nothing, and an open popup stays open with its content and focus.
+- **Names and keys:** each item is a button named by its whole text, else its tooltip, else its id. `enter` and `space` activate it.
 
 **Clicks:**
 - **`Click::action`** dispatches an action from the item.
@@ -202,7 +204,7 @@ ext.set_item_hidden(cx, "sync", true);
   - a click outside or on its item;
   - the focus leaving it;
   - the view's `DismissEvent`;
-  - a change to its item;
+  - its item loses its popup, moves to another bar, is registered again, or is hidden;
   - a modal opening.
 
   It stays open when the user switches to another application.

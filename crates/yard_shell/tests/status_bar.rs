@@ -385,6 +385,12 @@ fn items_that_overflow_clip_and_leave_the_right_item_at_the_edge(cx: &mut TestAp
         );
         ext.register_item(
             cx,
+            Item::new("left4")
+                .at(Bar::Status(Side::Left))
+                .text("W".repeat(60)),
+        );
+        ext.register_item(
+            cx,
             Item::new("right1")
                 .at(Bar::Status(Side::Right))
                 .text("Item"),
@@ -407,23 +413,23 @@ fn items_that_overflow_clip_and_leave_the_right_item_at_the_edge(cx: &mut TestAp
         left1.left() >= bar.left() && left1.left() - bar.left() <= gpui::px(8.),
         "{left1:?} starts at the left edge of {bar:?}"
     );
-    // Three wide text items do not fit next to the right item: the left row shrinks
+    // Four capped text items do not fit next to the right item: the left row shrinks
     // and clips, so a later item runs past the right item instead of pushing it
     // out of the bar.
-    let left2 = visual
-        .debug_bounds("yard-item-left2")
-        .expect("left2 is laid out");
+    let left3 = visual
+        .debug_bounds("yard-item-left3")
+        .expect("left3 is laid out");
     assert!(
-        left2.right() > right1.left(),
-        "the left row clips {left2:?} at the right item {right1:?}"
+        left3.left() < right1.left() && left3.right() > right1.left(),
+        "the left row clips {left3:?} at the right item {right1:?}"
     );
-    let left3 = visual.debug_bounds("yard-item-left3");
+    let left4 = visual.debug_bounds("yard-item-left4");
     assert!(
-        left3.is_none_or(|bounds| bounds.left() >= right1.left()),
-        "left3 is clipped away or drawn past the right item: {left3:?}"
+        left4.is_none_or(|bounds| bounds.left() >= right1.left()),
+        "left4 is clipped away or drawn past the right item: {left4:?}"
     );
     cx.update(|cx| {
-        for id in ["left1", "left2", "left3"] {
+        for id in ["left1", "left2", "left3", "left4"] {
             ext.set_item_hidden(cx, id, true);
         }
     });
@@ -1001,8 +1007,8 @@ fn focus_by_direction_reaches_a_bar_item_and_never_the_frame(cx: &mut TestAppCon
         ext.register_item(
             cx,
             Item::new("item")
-                .at(Bar::Status(Side::Left))
-                .text("W".repeat(65))
+                .at(Bar::Status(Side::Center))
+                .text("Item")
                 .on_click(Click::action(BarPress)),
         );
     });

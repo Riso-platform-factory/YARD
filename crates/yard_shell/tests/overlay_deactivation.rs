@@ -785,7 +785,7 @@ fn bar_popup_same_update_focus_move_closes_after_first_frames(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn bar_popup_closes_while_inactive_when_item_updated_hidden_removed_or_page_left(
+fn bar_popup_stays_on_item_update_and_closes_when_hidden_removed_or_page_left_while_inactive(
     cx: &mut TestAppContext,
 ) {
     let mut harness = setup(cx, |cx, ext| {
@@ -846,8 +846,18 @@ fn bar_popup_closes_while_inactive_when_item_updated_hidden_removed_or_page_left
         harness
             .visual
             .debug_bounds("simple-popup-surface")
+            .is_some(),
+        "bar popup must stay open when its item text is updated while inactive"
+    );
+    activate(&mut harness.visual);
+    click(&mut harness.visual, "yard-item-mutable-popup");
+    settle_frames(&mut harness.visual, 2);
+    assert!(
+        harness
+            .visual
+            .debug_bounds("simple-popup-surface")
             .is_none(),
-        "bar popup must close when its item is updated while inactive"
+        "clicking the trigger closes the popup before the next check"
     );
 
     // 2. Item hidden while window is inactive.
@@ -1376,7 +1386,7 @@ fn menu_bar_escape_after_origin_removed_drops_dead_focus_and_tab_reaches_control
 }
 
 // Moving focus to another drawn control while shrinking the window below any
-// room (or closing via item update / hide in the same update) must keep focus on
+// room (or alongside an item update / hide in the same update) must keep focus on
 // that control instead of stealing it back to the bar item.
 #[gpui::test]
 fn bar_popup_unrendered_close_does_not_steal_focus_from_outside_control(cx: &mut TestAppContext) {

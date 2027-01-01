@@ -5,13 +5,33 @@ use yard_shell::Extension;
 
 pub(super) fn wide_items(cx: &mut App, ext: &Extension) {
     populated(cx, ext);
-    let wide = "W".repeat(100);
+    // Use bounded items so each joined column overflows past its edge even when labels are capped.
+    let wide = "W".repeat(40);
+    let lead = "W".repeat(10);
+    let title_lead = "W".repeat(6);
     for (id, at) in [
         ("wide-title-left", Bar::Title(Side::Left)),
         ("wide-title-right", Bar::Title(Side::Right)),
         ("wide-status-left", Bar::Status(Side::Left)),
         ("wide-status-right", Bar::Status(Side::Right)),
     ] {
+        // Without a left caption footprint (Linux and Windows), one capped title item fits in the
+        // joined left column; a short lead item overflows it on every platform while keeping part
+        // of the wide item visible even beside macOS traffic lights or Linux window buttons.
+        let lead_text = match at {
+            Bar::Status(_) => Some(&lead),
+            Bar::Title(Side::Left) => Some(&title_lead),
+            _ => None,
+        };
+        if let Some(lead_text) = lead_text {
+            ext.register_item(
+                cx,
+                yard_app::Item::new(format!("{id}-lead"))
+                    .at(at.clone())
+                    .text(lead_text.clone())
+                    .order(-1),
+            );
+        }
         text_item(cx, ext, id, at, &wide);
     }
 }

@@ -852,3 +852,167 @@ fn an_overfull_activity_bottom_group_clips_its_paint_hitboxes_and_tab_stops(
         "clipped Tab stops: {clipped_focus:?}, paint over status: {outside_paint:?}, actions: {after_clicks}"
     );
 }
+
+#[gpui::test]
+fn long_item_text_is_bounded_keeps_full_accessible_name_and_scales_with_ui_font(
+    cx: &mut TestAppContext,
+) {
+    let long_title = "Long title label ".repeat(10);
+    let long_status = "Long status label ".repeat(10);
+    let long_page = "Long page label ".repeat(10);
+
+    fn fixture(cx: &mut App, ext: &Extension) {
+        use gpui::AppContext;
+        let long_title = "Long title label ".repeat(10);
+        let long_status = "Long status label ".repeat(10);
+        root(cx, ext);
+        ext.register_page(cx, Page::new("wide").title("Wide"), |_, cx| {
+            cx.new(|_| gpui::Empty).into()
+        });
+        ext.register_item(
+            cx,
+            Item::new("title-before")
+                .at(Bar::Title(Side::Left))
+                .text("TL")
+                .order(0),
+        );
+        ext.register_item(
+            cx,
+            Item::new("title-long")
+                .at(Bar::Title(Side::Left))
+                .text(long_title)
+                .order(1),
+        );
+        ext.register_item(
+            cx,
+            Item::new("title-after")
+                .at(Bar::Title(Side::Left))
+                .text("TR")
+                .order(2),
+        );
+        ext.register_item(
+            cx,
+            Item::new("status-before")
+                .at(Bar::Status(Side::Left))
+                .text("SL")
+                .order(0),
+        );
+        ext.register_item(
+            cx,
+            Item::new("status-long")
+                .at(Bar::Status(Side::Left))
+                .text(long_status)
+                .order(1),
+        );
+        ext.register_item(
+            cx,
+            Item::new("status-after")
+                .at(Bar::Status(Side::Right))
+                .text("SR")
+                .order(2),
+        );
+    }
+
+    let measure = |font_size: f32, parent_cx: &mut TestAppContext| {
+        let mut app_cx = parent_cx.new_app();
+        let app = builder(Bars::default(), fixture)
+            .settings(serde_json::json!({"theme":{"ui_font_size":font_size}}))
+            .boot(&mut app_cx);
+        resize(app.window().into(), &mut app_cx, 1200., 900.);
+        let mut visual = app.visual(&app_cx);
+        let p = long_page.clone();
+        visual.update(|window, cx| {
+            let ext = cx.global::<Probe>().0.clone();
+            ext.open_page(window, cx, "wide");
+            ext.set_page_bars(
+                window,
+                cx,
+                "wide",
+                yard_app::PageBars::new().status_bar([
+                    Item::new("page-before").text("PL").order(0),
+                    Item::new("page-long").text(p).order(1),
+                    Item::new("page-after").text("PR").order(2),
+                ]),
+            );
+        });
+        visual.simulate_accessibility_activation();
+        app.draw(&mut app_cx);
+
+        let rem = visual.update(|window, _| window.rem_size());
+        assert_eq!(rem, px(font_size));
+        let window_rect = rect(px(0.), px(0.), px(1200.), px(900.));
+        // Text-only items in window bars and page bars use 0.375rem horizontal padding per side.
+        let max_width = rem * 15. + rem * 0.75 + px(2.);
+
+        for neighbour in [
+            "yard-item-title-before",
+            "yard-item-title-after",
+            "yard-item-status-before",
+            "yard-item-status-after",
+            "yard-item-page-before",
+            "yard-item-page-after",
+        ] {
+            let nb = bounds(&mut visual, neighbour);
+            assert!(nb.size.width > px(0.), "font={font_size} {neighbour}");
+            assert_eq!(
+                window_rect.intersect(&nb),
+                nb,
+                "font={font_size} {neighbour} must stay inside window"
+            );
+        }
+
+        let scale = visual.update(|window, _| window.scale_factor()) as f64;
+        let nodes =
+            visual.update(|window, _| window.last_a11y_tree_update().unwrap().nodes.clone());
+        let mut widths = Vec::new();
+        for (selector, expected_name) in [
+            ("yard-item-title-long", long_title.as_str()),
+            ("yard-item-status-long", long_status.as_str()),
+            ("yard-item-page-long", long_page.as_str()),
+        ] {
+            let item = bounds(&mut visual, selector);
+            assert!(
+                item.size.width <= max_width,
+                "font={font_size} {selector} width {:?} exceeds 15rem limit {:?}",
+                item.size.width,
+                max_width
+            );
+            let node = nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.role() != gpui::Role::Button {
+                        return None;
+                    }
+                    let b = node.bounds()?;
+                    let tol = 2.0;
+                    let matches = ((b.x0 / scale) as f32 - f32::from(item.left())).abs() <= tol
+                        && ((b.y0 / scale) as f32 - f32::from(item.top())).abs() <= tol
+                        && ((b.x1 / scale) as f32 - f32::from(item.right())).abs() <= tol
+                        && ((b.y1 / scale) as f32 - f32::from(item.bottom())).abs() <= tol;
+                    matches.then_some(node)
+                })
+                .unwrap_or_else(|| panic!("missing a11y button for {selector} at {item:?}"));
+            assert_eq!(
+                node.label(),
+                Some(expected_name),
+                "font={font_size} {selector} must keep full accessible name"
+            );
+            widths.push(item.size.width);
+        }
+        widths
+    };
+
+    let widths_16 = measure(16., cx);
+    let widths_24 = measure(24., cx);
+    for (name, w16, w24) in ["title", "status", "page"]
+        .into_iter()
+        .zip(widths_16)
+        .zip(widths_24)
+        .map(|((n, a), b)| (n, a, b))
+    {
+        assert!(
+            w24 > w16 && w24 >= px(24. * 14.),
+            "{name}: 24px font limit must grow above 16px: w16={w16:?}, w24={w24:?}"
+        );
+    }
+}

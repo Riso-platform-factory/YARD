@@ -395,7 +395,6 @@ fn clicking_outside_leaves_the_clicked_body_focused(cx: &mut TestAppContext) {
 
 #[derive(Clone, Copy, Debug)]
 enum Change {
-    Update,
     Reregister,
     Hide,
     ExcludeRegion,
@@ -436,7 +435,6 @@ fn assert_change_closes_both(cx: &mut TestAppContext, change: Change) {
     cx.update(|cx| {
         let ext = cx.global::<Probe>().0.clone();
         match change {
-            Change::Update => ext.update_item(cx, "changing", |item| item.text("Changed")),
             Change::Reregister => {
                 popup_item(cx, &ext, "changing", Bar::Status(Side::Left), 190., 120.)
             }
@@ -465,7 +463,7 @@ fn assert_change_closes_both(cx: &mut TestAppContext, change: Change) {
             .clone()
             .set_item_hidden(cx, "changing", false),
         Change::ExcludeRegion => yard_shell::configure_bars(cx, Bars::default()),
-        _ => {}
+        Change::Reregister => {}
     });
     for (window, visual) in [(first, &mut one), (second, &mut two)] {
         draw(window, cx);
@@ -481,8 +479,58 @@ fn assert_change_closes_both(cx: &mut TestAppContext, change: Change) {
 }
 
 #[gpui::test]
-fn updating_an_item_closes_its_popup_in_both_windows(cx: &mut TestAppContext) {
-    assert_change_closes_both(cx, Change::Update);
+fn updating_an_item_keeps_its_popup_open_in_both_windows(cx: &mut TestAppContext) {
+    fn fixture(cx: &mut App, ext: &Extension) {
+        root(cx, ext);
+        popup_item(cx, ext, "changing", Bar::Status(Side::Left), 180., 120.);
+    }
+    const TRIGGER: &str = "yard-item-changing";
+    const POPUP: &str = "yard-popup-changing";
+    let app = large_app(cx, Bars::default(), fixture);
+    let first = AnyWindowHandle::from(app.window());
+    let mut one = app.visual(cx);
+    dispatch(&mut one, "yard::NewWindow");
+    cx.run_until_parked();
+    let second = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != first)
+        .unwrap();
+    resize(second, cx, 1200., 900.);
+    let mut two = VisualTestContext::from_window(second, cx);
+    for (window, visual) in [(first, &mut one), (second, &mut two)] {
+        click(visual, TRIGGER);
+        draw(window, cx);
+        bounds(visual, POPUP);
+    }
+    assert_eq!(counts(cx), (2, 0));
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "changing", |item| item.text("Changed"));
+    });
+    for (window, visual) in [(first, &mut one), (second, &mut two)] {
+        draw(window, cx);
+        bounds(visual, POPUP);
+    }
+    assert_eq!(counts(cx), (2, 0));
+    for (window, visual) in [(first, &mut one), (second, &mut two)] {
+        click(visual, TRIGGER);
+        draw(window, cx);
+        absent(visual, &[POPUP]);
+    }
+    assert_eq!(counts(cx), (2, 2));
+    for (window, visual) in [(first, &mut one), (second, &mut two)] {
+        click(visual, TRIGGER);
+        draw(window, cx);
+        bounds(visual, POPUP);
+    }
+    assert_eq!(
+        counts(cx),
+        (4, 2),
+        "reopening after closing creates a fresh popup in each window"
+    );
 }
 
 #[gpui::test]
@@ -1111,10 +1159,17 @@ fn a_previously_focused_side_bar_toggle_ignores_keys_after_being_fully_clipped(
     app.draw(cx);
     assert_state(&mut visual, SideBar::Left, true, "first");
     visual.update(|_, cx| {
-        cx.global::<Probe>()
-            .0
-            .clone()
-            .update_item(cx, "leading", |item| item.text("W".repeat(100)));
+        let ext = cx.global::<Probe>().0.clone();
+        ext.update_item(cx, "leading", |item| item.text("W".repeat(24)));
+        // Several bounded items are needed to overflow a joined segment once
+        // each item's label is capped.
+        ext.register_item(
+            cx,
+            Item::new("leading-extra")
+                .at(Bar::Title(Side::Left))
+                .text("W".repeat(24))
+                .order(1),
+        );
     });
     app.draw(cx);
     let group = bounds(&mut visual, "yard-title-left");
@@ -1377,4 +1432,704 @@ fn a_deferred_item_update_does_not_steal_focus_from_a_modal(cx: &mut TestAppCont
     bounds(&mut visual, "overlap-modal");
     assert_eq!(focused(&mut visual), modal);
     assert_eq!(counts(cx), (1, 1));
+}
+
+gpui::actions!(probe, [SwitchedAction, EqualAction]);
+
+struct InputPopup {
+    input: gpui::Entity<yard_ui::TextInput>,
+    focus: FocusHandle,
+    selector: &'static str,
+}
+
+impl Focusable for InputPopup {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EventEmitter<DismissEvent> for InputPopup {}
+
+impl Render for InputPopup {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let selector = self.selector;
+        div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .w(px(220.))
+            .h(px(48.))
+            .track_focus(&self.focus)
+            .child(self.input.clone())
+    }
+}
+
+#[derive(Default)]
+struct InputPopups {
+    created: usize,
+    dropped: usize,
+    by_window: std::collections::BTreeMap<
+        gpui::WindowId,
+        (
+            gpui::EntityId,
+            gpui::Entity<yard_ui::TextInput>,
+            FocusHandle,
+        ),
+    >,
+}
+impl Global for InputPopups {}
+
+fn input_popup_stats(cx: &TestAppContext) -> (usize, usize) {
+    cx.read(|cx| {
+        cx.try_global::<InputPopups>()
+            .map_or((0, 0), |stats| (stats.created, stats.dropped))
+    })
+}
+
+fn input_popup_for(
+    cx: &TestAppContext,
+    window: AnyWindowHandle,
+) -> (
+    gpui::EntityId,
+    gpui::Entity<yard_ui::TextInput>,
+    FocusHandle,
+) {
+    cx.read(|cx| {
+        cx.global::<InputPopups>()
+            .by_window
+            .get(&window.window_id())
+            .cloned()
+            .expect("input popup recorded for window")
+    })
+}
+
+fn input_popup_click() -> Click {
+    Click::popup(|window, cx| {
+        let input = cx.new(|cx| yard_ui::TextInput::new(window, cx));
+        let focus = input.focus_handle(cx);
+        let window_id = window.window_handle().window_id();
+        let entity = cx.new(|cx| {
+            cx.on_release(|_, cx| cx.default_global::<InputPopups>().dropped += 1)
+                .detach();
+            InputPopup {
+                input: input.clone(),
+                focus: focus.clone(),
+                selector: "input-popup-surface",
+            }
+        });
+        focus.focus(window, cx);
+        let stats = cx.default_global::<InputPopups>();
+        stats.created += 1;
+        stats
+            .by_window
+            .insert(window_id, (entity.entity_id(), input, focus));
+        entity.into()
+    })
+}
+
+fn assert_attached_above(
+    visual: &mut VisualTestContext,
+    trigger: &'static str,
+    popup: &'static str,
+    label: &str,
+) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    let item = bounds(visual, trigger);
+    let panel = bounds(visual, popup);
+    near(panel.left(), item.left(), &format!("{label} left"));
+    near(panel.bottom(), item.top(), &format!("{label} bottom"));
+    (item, panel)
+}
+
+#[test]
+fn popup_with_focused_input_survives_updates_and_follows_item_in_both_windows() {
+    let text = std::sync::Arc::new(TextRecorder::default());
+    let mut context =
+        TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text.clone());
+    let cx = &mut context;
+
+    fn fixture(cx: &mut App, ext: &Extension) {
+        root(cx, ext);
+        ext.register_item(
+            cx,
+            Item::new("neighbor")
+                .at(Bar::Status(Side::Left))
+                .text("N")
+                .order(-1),
+        );
+        ext.register_item(
+            cx,
+            Item::new("tracked")
+                .at(Bar::Status(Side::Left))
+                .icon(IconName::Check.into())
+                .text("Sync")
+                .tooltip("Initial tip")
+                .order(0)
+                .on_click(input_popup_click()),
+        );
+        ext.register_item(
+            cx,
+            Item::new("after")
+                .at(Bar::Status(Side::Left))
+                .text("After")
+                .order(1),
+        );
+    }
+
+    let app = large_app(cx, Bars::default(), fixture);
+    let first = AnyWindowHandle::from(app.window());
+    let mut one = app.visual(cx);
+    click(&mut one, "yard-item-tracked");
+    draw(first, cx);
+    let (entity_id, input, input_focus) = input_popup_for(cx, first);
+    assert_eq!(focused(&mut one), input_focus);
+    one.simulate_input("hello");
+    draw(first, cx);
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_owned()), "hello");
+    let (initial_item, _) =
+        assert_attached_above(&mut one, "yard-item-tracked", "yard-popup-tracked", "open");
+
+    for label in ["Syncing 1", "Syncing longer text 2", "S3"] {
+        cx.update(|cx| {
+            cx.global::<Probe>()
+                .0
+                .clone()
+                .update_item(cx, "tracked", |item| item.text(label));
+        });
+        draw(first, cx);
+        assert_eq!(input_popup_stats(cx), (1, 0), "{label}");
+        let (now_id, _, _) = input_popup_for(cx, first);
+        assert_eq!(now_id, entity_id, "{label}");
+        assert_eq!(
+            cx.read(|cx| input.read(cx).text().to_owned()),
+            "hello",
+            "{label}"
+        );
+        assert_eq!(focused(&mut one), input_focus, "{label}");
+        assert_attached_above(&mut one, "yard-item-tracked", "yard-popup-tracked", label);
+    }
+
+    // A wider neighbor shifts the trigger right while the popup stays open.
+    let before_neighbor = bounds(&mut one, "yard-item-tracked");
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "neighbor", |item| item.text("Much wider neighbor"));
+    });
+    draw(first, cx);
+    let (after_neighbor, _) = assert_attached_above(
+        &mut one,
+        "yard-item-tracked",
+        "yard-popup-tracked",
+        "neighbor widened",
+    );
+    assert!(
+        after_neighbor.left() > before_neighbor.left()
+            && after_neighbor.left() != initial_item.left()
+    );
+    assert_eq!(input_popup_stats(cx), (1, 0));
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_owned()), "hello");
+    assert_eq!(focused(&mut one), input_focus);
+
+    // Icon, tooltip, and order updates keep the view and follow the new slot.
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "tracked", |item| item.icon(IconName::Plus.into()));
+    });
+    draw(first, cx);
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "tracked", |item| item.tooltip("Updated tip"));
+    });
+    draw(first, cx);
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "tracked", |item| item.order(5));
+    });
+    draw(first, cx);
+    let after_bounds = bounds(&mut one, "yard-item-after");
+    let (reordered, _) = assert_attached_above(
+        &mut one,
+        "yard-item-tracked",
+        "yard-popup-tracked",
+        "reordered",
+    );
+    assert!(reordered.left() >= after_bounds.right());
+    assert_eq!(input_popup_stats(cx), (1, 0));
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_owned()), "hello");
+    assert_eq!(focused(&mut one), input_focus);
+
+    // Two windows with the first inactive: both show new text and keep their popups.
+    dispatch(&mut one, "yard::NewWindow");
+    cx.run_until_parked();
+    let second = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != first)
+        .unwrap();
+    resize(second, cx, 1200., 900.);
+    let mut two = VisualTestContext::from_window(second, cx);
+    click(&mut two, "yard-item-tracked");
+    draw(second, cx);
+    let (second_id, second_input, second_focus) = input_popup_for(cx, second);
+    assert_ne!(second_id, entity_id);
+    assert_eq!(focused(&mut two), second_focus);
+    two.simulate_input("win2");
+    draw(second, cx);
+    two.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(!one.update(|window, _| window.is_window_active()));
+    assert!(two.update(|window, _| window.is_window_active()));
+    let widths = [
+        bounds(&mut one, "yard-item-tracked").size.width,
+        bounds(&mut two, "yard-item-tracked").size.width,
+    ];
+    text.lines.lock().unwrap().clear();
+
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "tracked", |item| item.text("Synced everywhere"));
+    });
+    cx.run_until_parked();
+    let inactive_callbacks = one.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(inactive_callbacks > 0, "update must wake inactive window");
+    draw(first, cx);
+    draw(second, cx);
+    assert!(
+        text.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line == "Synced everywhere"),
+        "updated label must be drawn"
+    );
+    for (window, visual, old_width, expected_id, expected_input, expected_text, expected_focus) in [
+        (
+            first,
+            &mut one,
+            widths[0],
+            entity_id,
+            &input,
+            "hello",
+            &input_focus,
+        ),
+        (
+            second,
+            &mut two,
+            widths[1],
+            second_id,
+            &second_input,
+            "win2",
+            &second_focus,
+        ),
+    ] {
+        let (now_id, _, _) = input_popup_for(cx, window);
+        assert_eq!(now_id, expected_id);
+        assert_eq!(
+            cx.read(|cx| expected_input.read(cx).text().to_owned()),
+            expected_text
+        );
+        assert_eq!(focused(visual), *expected_focus);
+        let (item, _) = assert_attached_above(
+            visual,
+            "yard-item-tracked",
+            "yard-popup-tracked",
+            "both windows after update",
+        );
+        assert!(item.size.width > old_width);
+    }
+    assert_eq!(input_popup_stats(cx), (2, 0));
+}
+
+#[derive(Default)]
+struct FactoryCounts {
+    a: usize,
+    b: usize,
+    a_id: Option<gpui::EntityId>,
+}
+impl Global for FactoryCounts {}
+
+struct TaggedPopup {
+    focus: FocusHandle,
+    selector: &'static str,
+}
+
+impl Focusable for TaggedPopup {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EventEmitter<DismissEvent> for TaggedPopup {}
+
+impl Render for TaggedPopup {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let selector = self.selector;
+        div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .w(px(160.))
+            .h(px(80.))
+            .track_focus(&self.focus)
+    }
+}
+
+#[gpui::test]
+fn updating_popup_factory_keeps_open_view_and_uses_new_factory_on_next_open(
+    cx: &mut TestAppContext,
+) {
+    fn fixture(cx: &mut App, ext: &Extension) {
+        root(cx, ext);
+        ext.register_item(
+            cx,
+            Item::new("factory")
+                .at(Bar::Status(Side::Left))
+                .text("Factory")
+                .on_click(Click::popup(|_, cx| {
+                    let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                    let entity = cx.new(|_| TaggedPopup {
+                        focus,
+                        selector: "popup-factory-a",
+                    });
+                    let counts = cx.default_global::<FactoryCounts>();
+                    counts.a += 1;
+                    counts.a_id = Some(entity.entity_id());
+                    entity.into()
+                })),
+        );
+    }
+    let app = large_app(cx, Bars::default(), fixture);
+    let mut visual = app.visual(cx);
+    click(&mut visual, "yard-item-factory");
+    app.draw(cx);
+    bounds(&mut visual, "popup-factory-a");
+    absent(&mut visual, &["popup-factory-b"]);
+    let first_id = cx.read(|cx| cx.global::<FactoryCounts>().a_id.unwrap());
+    assert_eq!(
+        cx.read(|cx| {
+            let counts = cx.global::<FactoryCounts>();
+            (counts.a, counts.b)
+        }),
+        (1, 0)
+    );
+
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "factory", |item| {
+                item.on_click(Click::popup(|_, cx| {
+                    let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                    cx.default_global::<FactoryCounts>().b += 1;
+                    cx.new(|_| TaggedPopup {
+                        focus,
+                        selector: "popup-factory-b",
+                    })
+                    .into()
+                }))
+            });
+    });
+    app.draw(cx);
+    bounds(&mut visual, "popup-factory-a");
+    absent(&mut visual, &["popup-factory-b"]);
+    assert_eq!(
+        cx.read(|cx| {
+            let counts = cx.global::<FactoryCounts>();
+            (counts.a, counts.b, counts.a_id)
+        }),
+        (1, 0, Some(first_id))
+    );
+
+    press_key(&mut visual, "escape");
+    app.draw(cx);
+    absent(&mut visual, &["yard-popup-factory"]);
+    click(&mut visual, "yard-item-factory");
+    app.draw(cx);
+    bounds(&mut visual, "popup-factory-b");
+    absent(&mut visual, &["popup-factory-a"]);
+    assert_eq!(
+        cx.read(|cx| {
+            let counts = cx.global::<FactoryCounts>();
+            (counts.a, counts.b)
+        }),
+        (1, 1)
+    );
+}
+
+#[gpui::test]
+fn changing_item_away_from_popup_or_to_another_bar_closes_it(cx: &mut TestAppContext) {
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+        Action,
+        Nothing,
+        OtherBar,
+    }
+    for kind in [Kind::Action, Kind::Nothing, Kind::OtherBar] {
+        let mut app_cx = cx.new_app();
+        let app = large_app(&mut app_cx, Bars::default(), |cx, ext| {
+            root(cx, ext);
+            popup_item(cx, ext, "leaving", Bar::Status(Side::Left), 180., 120.);
+        });
+        let mut visual = app.visual(&app_cx);
+        click(&mut visual, "yard-item-leaving");
+        app.draw(&mut app_cx);
+        bounds(&mut visual, "yard-popup-leaving");
+        assert_eq!(counts(&app_cx), (1, 0), "{kind:?}");
+
+        app_cx.update(|cx| {
+            cx.global::<Probe>()
+                .0
+                .clone()
+                .update_item(cx, "leaving", |item| match kind {
+                    Kind::Action => item.on_click(Click::action(SwitchedAction)),
+                    Kind::Nothing => Item::new("leaving")
+                        .at(Bar::Status(Side::Left))
+                        .icon(IconName::Check.into())
+                        .tooltip("leaving"),
+                    Kind::OtherBar => item.at(Bar::Title(Side::Right)),
+                });
+        });
+        app.draw(&mut app_cx);
+        absent(&mut visual, &["yard-popup-leaving"]);
+        assert_eq!(counts(&app_cx), (1, 1), "{kind:?}");
+    }
+}
+
+#[derive(Default)]
+struct RenderCounts {
+    body: usize,
+    popup: usize,
+}
+impl Global for RenderCounts {}
+
+struct CountingBody(FocusHandle);
+impl Render for CountingBody {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.default_global::<RenderCounts>().body += 1;
+        div()
+            .id("counting-body")
+            .debug_selector(|| "document".into())
+            .track_focus(&self.0)
+            .size_full()
+    }
+}
+
+struct CountingPopup(FocusHandle);
+impl Focusable for CountingPopup {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_ref()
+    }
+}
+impl CountingPopup {
+    fn focus_ref(&self) -> FocusHandle {
+        self.0.clone()
+    }
+}
+impl EventEmitter<DismissEvent> for CountingPopup {}
+impl Render for CountingPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.default_global::<RenderCounts>().popup += 1;
+        div()
+            .id("counting-popup")
+            .debug_selector(|| "counting-popup".into())
+            .w(px(160.))
+            .h(px(80.))
+            .track_focus(&self.0)
+    }
+}
+
+struct StoredClick(Click);
+impl Global for StoredClick {}
+
+#[test]
+fn equal_item_update_does_not_redraw_and_changed_update_draws_inactive_window() {
+    let text = std::sync::Arc::new(TextRecorder::default());
+    let mut context =
+        TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text.clone());
+    let cx = &mut context;
+
+    fn fixture(cx: &mut App, ext: &Extension) {
+        cx.set_global(Probe(ext.clone()));
+        ext.register(cx, "probe.counting", &[], |node, _, _, cx| {
+            let focus = yard_shell::focus_handle(cx, node.as_str())
+                .unwrap()
+                .tab_stop(true);
+            cx.new(|_| CountingBody(focus)).into()
+        });
+        ext.place_root(cx, "document", "probe.counting");
+        let click = Click::popup(|_, cx| {
+            let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+            cx.new(|_| CountingPopup(focus)).into()
+        });
+        cx.set_global(StoredClick(click.clone()));
+        ext.register_item(
+            cx,
+            Item::new("same-popup")
+                .at(Bar::Status(Side::Left))
+                .icon(IconName::Check.into())
+                .text("Same")
+                .tooltip("Tip")
+                .order(1)
+                .on_click(click),
+        );
+        ext.register_item(
+            cx,
+            Item::new("same-action")
+                .at(Bar::Status(Side::Left))
+                .icon(IconName::Check.into())
+                .text("Act")
+                .tooltip("Act tip")
+                .order(2)
+                .on_click(Click::action(EqualAction)),
+        );
+    }
+
+    let app = large_app(cx, Bars::default(), fixture);
+    let first = AnyWindowHandle::from(app.window());
+    let mut one = app.visual(cx);
+    click(&mut one, "yard-item-same-popup");
+    draw(first, cx);
+    bounds(&mut one, "yard-popup-same-popup");
+
+    // Confirm both counters advance on a real redraw before trusting a zero delta.
+    let after_open = cx.read(|cx| {
+        let c = cx.global::<RenderCounts>();
+        (c.body, c.popup)
+    });
+    assert!(after_open.0 > 0 && after_open.1 > 0, "{after_open:?}");
+    draw(first, cx);
+    let baseline = cx.read(|cx| {
+        let c = cx.global::<RenderCounts>();
+        (c.body, c.popup)
+    });
+    assert!(
+        baseline.0 > after_open.0 && baseline.1 > after_open.1,
+        "counters must increment on refresh: {after_open:?} -> {baseline:?}"
+    );
+    // window_bars_support::draw does not run on_next_frame callbacks; drain the one queued by show_popup.
+    one.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let baseline = cx.read(|cx| {
+        let c = cx.global::<RenderCounts>();
+        (c.body, c.popup)
+    });
+
+    // Equal update with a cloned Click must neither schedule a frame nor redraw.
+    let saved_click = cx.read(|cx| cx.global::<StoredClick>().0.clone());
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "same-popup", move |item| {
+                item.at(Bar::Status(Side::Left))
+                    .icon(IconName::Check.into())
+                    .text("Same")
+                    .tooltip("Tip")
+                    .order(1)
+                    .on_click(saved_click)
+            });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        one.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "equal cloned-click update must not schedule a frame"
+    );
+    assert_eq!(
+        cx.read(|cx| {
+            let c = cx.global::<RenderCounts>();
+            (c.body, c.popup)
+        }),
+        baseline,
+        "equal cloned-click update must not re-render body or popup"
+    );
+    bounds(&mut one, "yard-popup-same-popup");
+
+    // Equal update with a separate equal action value must not schedule a frame or redraw.
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "same-action", |item| {
+                item.at(Bar::Status(Side::Left))
+                    .icon(IconName::Check.into())
+                    .text("Act")
+                    .tooltip("Act tip")
+                    .order(2)
+                    .on_click(Click::action(EqualAction))
+            });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        one.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "equal action update must not schedule a frame"
+    );
+    assert_eq!(
+        cx.read(|cx| {
+            let c = cx.global::<RenderCounts>();
+            (c.body, c.popup)
+        }),
+        baseline,
+        "equal action update must not re-render body or popup"
+    );
+
+    // A changed update wakes an inactive window and draws the bars.
+    dispatch(&mut one, "yard::NewWindow");
+    cx.run_until_parked();
+    let second = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != first)
+        .unwrap();
+    let mut two = VisualTestContext::from_window(second, cx);
+    two.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(second, cx);
+    assert!(!one.update(|window, _| window.is_window_active()));
+    let before_inactive_change = cx.read(|cx| {
+        let c = cx.global::<RenderCounts>();
+        (c.body, c.popup)
+    });
+    let old_width = bounds(&mut one, "yard-item-same-action").size.width;
+    text.lines.lock().unwrap().clear();
+
+    cx.update(|cx| {
+        cx.global::<Probe>()
+            .0
+            .clone()
+            .update_item(cx, "same-action", |item| {
+                item.text("Changed inactive label")
+            });
+    });
+    cx.run_until_parked();
+    let callbacks = one.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(callbacks > 0, "changed update must wake inactive window");
+    cx.run_until_parked();
+    let after_inactive_change = cx.read(|cx| {
+        let c = cx.global::<RenderCounts>();
+        (c.body, c.popup)
+    });
+    assert!(
+        after_inactive_change.0 > before_inactive_change.0
+            && after_inactive_change.1 > before_inactive_change.1,
+        "changed update must draw by itself after simulate_next_frame: {before_inactive_change:?} -> {after_inactive_change:?}"
+    );
+    one.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        text.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line == "Changed inactive label"),
+        "changed update must draw new text in inactive window"
+    );
+    assert!(bounds(&mut one, "yard-item-same-action").size.width > old_width);
 }

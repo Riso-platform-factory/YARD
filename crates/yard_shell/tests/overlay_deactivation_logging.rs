@@ -766,13 +766,20 @@ fn bar_popup_close_reasons_log_once_with_present_words_and_no_secrets(cx: &mut T
             h.visual.deactivate_window();
             next_frame(&mut h.visual);
             h.visual.update(|_, cx| {
+                // Moving the item to another bar closes its open popup.
                 h.ext
-                    .update_item(cx, "log-popup", |item| item.text("Updated"));
+                    .update_item(cx, "log-popup", |item| item.at(Bar::Title(Side::Right)));
             });
             settle_frames(&mut h.visual, 2);
         },
         "item updated",
     );
+    harness.visual.update(|_, cx| {
+        harness
+            .ext
+            .update_item(cx, "log-popup", |item| item.at(Bar::Status(Side::Left)));
+    });
+    settle_frames(&mut harness.visual, 2);
     check_bar_popup(
         &mut harness,
         "bar-popup-item-hidden-inactive",

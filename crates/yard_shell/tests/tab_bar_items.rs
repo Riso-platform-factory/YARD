@@ -785,7 +785,7 @@ fn same_tabs_node_id_in_two_windows_shows_item_in_each(cx: &mut TestAppContext) 
     bounds(&mut one, "yard-popup-shared");
     absent(&mut two, &["yard-popup-shared"]);
 
-    // Updating the item closes the open popup and reaches both windows.
+    // Updating the item keeps the open popup and reaches both windows.
     cx.update(|cx| {
         ext.update_item(cx, "shared", |item| {
             item.text("Updated text across both windows")
@@ -796,7 +796,11 @@ fn same_tabs_node_id_in_two_windows_shows_item_in_each(cx: &mut TestAppContext) 
         .zip(widths)
     {
         draw(win, cx);
-        absent(visual, &["yard-popup-shared"]);
+        if win == first {
+            bounds(visual, "yard-popup-shared");
+        } else {
+            absent(visual, &["yard-popup-shared"]);
+        }
         assert!(
             bounds(visual, "yard-item-shared").size.width > old_width,
             "updated text must widen the item in each window"
@@ -1975,4 +1979,175 @@ fn releasing_a_tab_over_blank_tab_bar_area_appends_with_and_without_items(cx: &m
             assert!(tab_a.right() <= bounds(&mut visual, "yard-item-first").left());
         }
     }
+}
+
+#[gpui::test]
+fn long_tab_bar_item_text_is_bounded_keeps_full_accessible_name_and_scales_with_ui_font(
+    cx: &mut TestAppContext,
+) {
+    let long_text = "Long tab action label ".repeat(10);
+
+    let measure = |font_size: f32, parent_cx: &mut TestAppContext| {
+        let mut app = parent_cx.new_app();
+        let home = tempfile::tempdir().unwrap();
+        let settings_path = home.path().join("settings.json");
+        let settings = serde_json::json!({
+            "theme": { "ui_font_size": font_size, "mode": "dark" }
+        });
+        std::fs::write(&settings_path, settings.to_string()).unwrap();
+
+        let label = long_text.clone();
+        let (_ext, _window, mut visual) = open_shell(&mut app, 1000., 600., move |cx, ext| {
+            yard_settings::init(cx);
+            yard_settings::load(cx, settings_path);
+            yard_ui::apply_theme_setting(cx);
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "a", "probe.card", "tabs", "children");
+            ext.place(cx, "b", "probe.card", "tabs", "children");
+            ext.register_item(
+                cx,
+                Item::new("long").at(Bar::tabs("tabs")).text(label).order(0),
+            );
+            ext.register_item(
+                cx,
+                Item::new("tail")
+                    .at(Bar::tabs("tabs"))
+                    .text("Tail")
+                    .order(1),
+            );
+        });
+
+        let (rem, pad) =
+            visual.update(|window, cx| (window.rem_size(), yard_ui::Space::S4.px(window, cx)));
+        assert_eq!(rem, px(font_size));
+        let max_width = rem * 15. + pad * 2. + px(2.);
+        let bar = tab_bar_rect(&mut visual, "tabs");
+        let item = bounds(&mut visual, "yard-item-long");
+        let tail = bounds(&mut visual, "yard-item-tail");
+        assert!(
+            item.size.width <= max_width,
+            "font={font_size}: width {:?} exceeds 15rem limit {:?}",
+            item.size.width,
+            max_width
+        );
+        assert_inside(bar, tail, "neighbour stays inside tabs bar");
+        assert!(tail.right() <= px(1000.), "neighbour stays inside window");
+
+        let tree = a11y_nodes(&mut visual);
+        let node = find_a11y_button(&tree, &mut visual, "yard-item-long").unwrap_or_else(|| {
+            panic!("missing accessible Role::Button for yard-item-long at {item:?}")
+        });
+        assert_eq!(
+            node.label(),
+            Some(long_text.as_str()),
+            "font={font_size}: accessible name must stay whole"
+        );
+        item.size.width
+    };
+
+    let w16 = measure(16., cx);
+    let w24 = measure(24., cx);
+    assert!(
+        w24 > w16 && w24 >= px(24. * 14.),
+        "24px font limit must grow above 16px: w16={w16:?}, w24={w24:?}"
+    );
+}
+
+#[gpui::test]
+fn tab_bar_popup_with_input_survives_updates_and_closes_when_moved(cx: &mut TestAppContext) {
+    struct TabInputPopup {
+        input: gpui::Entity<yard_ui::TextInput>,
+        focus: FocusHandle,
+    }
+    impl Focusable for TabInputPopup {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus.clone()
+        }
+    }
+    impl EventEmitter<DismissEvent> for TabInputPopup {}
+    impl Render for TabInputPopup {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("tab-input-popup")
+                .debug_selector(|| "tab-input-popup".into())
+                .w(px(200.))
+                .h(px(48.))
+                .track_focus(&self.focus)
+                .child(self.input.clone())
+        }
+    }
+    #[derive(Default)]
+    struct Recorded(
+        Option<(
+            gpui::EntityId,
+            gpui::Entity<yard_ui::TextInput>,
+            FocusHandle,
+        )>,
+    );
+    impl Global for Recorded {}
+
+    let (ext, window, mut visual) = open_shell(cx, 960., 600., |cx, ext| {
+        ext.place_root(cx, "tabs", "yard.tabs");
+        ext.place(cx, "a", "probe.card", "tabs", "children");
+        ext.place(cx, "b", "probe.card", "tabs", "children");
+        ext.register_item(
+            cx,
+            Item::new("tab-pop")
+                .at(Bar::tabs("tabs"))
+                .icon(IconName::Check.into())
+                .text("Opt")
+                .order(0)
+                .on_click(Click::popup(|window, cx| {
+                    let input = cx.new(|cx| yard_ui::TextInput::new(window, cx));
+                    let focus = input.focus_handle(cx);
+                    let entity = cx.new(|_| TabInputPopup {
+                        input: input.clone(),
+                        focus: focus.clone(),
+                    });
+                    focus.focus(window, cx);
+                    cx.set_global(Recorded(Some((entity.entity_id(), input, focus))));
+                    entity.into()
+                })),
+        );
+        ext.register_item(
+            cx,
+            Item::new("tab-other")
+                .at(Bar::tabs("tabs"))
+                .text("Other")
+                .order(1),
+        );
+    });
+
+    click(&mut visual, "yard-item-tab-pop");
+    draw(window, cx);
+    let (entity_id, input, input_focus) = cx.read(|cx| cx.global::<Recorded>().0.clone().unwrap());
+    assert_eq!(focused(&mut visual), Some(input_focus.clone()));
+    visual.simulate_input("note");
+    draw(window, cx);
+
+    cx.update(|cx| {
+        ext.update_item(cx, "tab-pop", |item| item.text("Options updated").order(5));
+    });
+    draw(window, cx);
+    let item = bounds(&mut visual, "yard-item-tab-pop");
+    let panel = bounds(&mut visual, "yard-popup-tab-pop");
+    assert!(item.left() >= bounds(&mut visual, "yard-item-tab-other").right());
+    near(
+        panel.right(),
+        item.right(),
+        "reordered tab popup right edge",
+    );
+    near(panel.top(), item.bottom(), "reordered tab popup top edge");
+    assert_eq!(
+        cx.read(|cx| cx.global::<Recorded>().0.as_ref().unwrap().0),
+        entity_id
+    );
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_owned()), "note");
+    assert_eq!(focused(&mut visual), Some(input_focus));
+
+    cx.update(|cx| {
+        ext.update_item(cx, "tab-pop", |item| item.at(Bar::Status(Side::Right)));
+    });
+    draw(window, cx);
+    absent(&mut visual, &["yard-popup-tab-pop"]);
 }

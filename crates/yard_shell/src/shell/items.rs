@@ -198,10 +198,22 @@ struct ShownPopup {
     _dismiss: Subscription,
 }
 
+const MAX_LABEL_REMS: f32 = 15.;
+
 #[derive(Clone)]
 enum ClickKind {
     Action(Rc<dyn Action>),
     Popup(PopupFactory),
+}
+
+impl ClickKind {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Action(a), Self::Action(b)) => a.partial_eq(b.as_ref()),
+            (Self::Popup(a), Self::Popup(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// What a click on an item does.
@@ -322,6 +334,24 @@ impl Item {
             .or_else(|| self.tooltip.clone())
             .unwrap_or_else(|| self.id.clone().into())
     }
+
+    fn same_as(&self, other: &Self) -> bool {
+        self.bar == other.bar
+            && self.icon == other.icon
+            && self.text == other.text
+            && self.tooltip == other.tooltip
+            && self.order == other.order
+            && match (&self.click, &other.click) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.0.same(&b.0),
+                _ => false,
+            }
+            && match (&self.shell_content, &other.shell_content) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
 }
 
 struct RegisteredItem {
@@ -344,11 +374,17 @@ struct OpenPopup {
 }
 
 #[derive(Default)]
+struct ItemLayout {
+    bounds: Bounds<Pixels>,
+    hit_bounds: Bounds<Pixels>,
+    offered_width: Option<Pixels>,
+    truncated: bool,
+}
+
+#[derive(Default)]
 struct ItemWindow {
     popup: Option<OpenPopup>,
-    bounds: BTreeMap<ItemKey, Bounds<Pixels>>,
-    hit_bounds: BTreeMap<ItemKey, Bounds<Pixels>>,
-    offered_widths: BTreeMap<ItemKey, Pixels>,
+    items: BTreeMap<ItemKey, ItemLayout>,
 }
 
 #[derive(Default)]
@@ -460,16 +496,24 @@ impl Extension {
         let Some(current) = self.own_item(cx, id) else {
             return;
         };
-        let mut updated = update(current);
+        let mut updated = update(current.clone());
         updated.id = id.into();
         if let Some(reason) = updated.problem() {
             tracing::info!(reason, "update refused");
             return;
         }
+        if updated.same_as(&current) {
+            tracing::debug!("unchanged");
+            return;
+        }
+        let close_popup = current.bar != updated.bar
+            || !matches!(updated.click, Some(Click(ClickKind::Popup(_))));
         if let Some(entry) = cx.global_mut::<ItemRegistry>().items.get_mut(id) {
             entry.item = updated;
         }
-        close_everywhere(cx, id.into(), PopupCloseReason::Updated);
+        if close_popup {
+            close_everywhere(cx, id.into(), PopupCloseReason::Updated);
+        }
         tracing::debug!("updated");
         redraw_everywhere(cx);
     }
@@ -539,17 +583,16 @@ pub(crate) fn redraw_everywhere(cx: &mut App) {
         if !hidden.is_empty() {
             for window in cx.global_mut::<ItemRegistry>().windows.values_mut() {
                 for key in &hidden {
-                    window.bounds.remove(key);
-                    window.hit_bounds.remove(key);
-                    window.offered_widths.remove(key);
+                    window.items.remove(key);
                 }
             }
         }
     }
-    cx.refresh_windows();
     cx.defer(|cx| {
         for window in cx.windows() {
-            let _ = window.update(cx, |_, window, cx| side_bars::redraw_bars(window, cx));
+            window
+                .update(cx, |_, window, cx| side_bars::redraw_bars(window, cx))
+                .ok(); // The window may have closed before the deferred update.
         }
     });
 }
@@ -659,7 +702,7 @@ fn shown_item_in(cx: &App, window: Option<WindowId>, key: &ItemKey) -> Option<(S
 pub(super) fn forget_page_items(cx: &mut App, window: WindowId, page: &str) {
     if let Some(items) = cx.default_global::<ItemRegistry>().windows.get_mut(&window) {
         items
-            .bounds
+            .items
             .retain(|key, _| !matches!(key, ItemKey::Page { page: owner, .. } if owner == page));
     }
     side_bars::forget_controls(cx, window, &page_control_prefix(page));
@@ -775,16 +818,20 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
     let name = item.name();
     let content = item.shell_content;
     let dynamic = content.is_some();
-    let offered_width = cx
+    let layout = cx
         .try_global::<ItemRegistry>()
         .and_then(|registry| registry.windows.get(&window_id))
-        .and_then(|items| items.offered_widths.get(&key))
-        .copied();
+        .and_then(|items| items.items.get(&key));
+    let offered_width = layout.and_then(|layout| layout.offered_width);
+    let truncated = layout.is_some_and(|layout| layout.truncated);
+    let has_own_tooltip = item.tooltip.is_some();
     let name = content.as_ref().map_or(name, |content| (content.name)(cx));
-    let tooltip = if content.is_some() {
+    let tooltip = if open {
+        None
+    } else if content.is_some() {
         Some(name.clone())
     } else {
-        item.tooltip
+        item.tooltip.or_else(|| text.clone().filter(|_| truncated))
     };
     let has_text = text.is_some() || content.is_some();
     let popup = matches!(item.click, Some(Click(ClickKind::Popup(_))));
@@ -860,34 +907,40 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
                         let window_id = window.window_handle().window_id();
                         // An open popup reads these bounds in this frame's prepaint.
                         let mask = window.content_mask().bounds;
+                        let hit_bounds = bounds.intersect(&mask);
                         let items = item_window(cx, window_id);
-                        items.bounds.insert(id.clone(), bounds);
-                        items.hit_bounds.insert(id.clone(), bounds.intersect(&mask));
-                        let mut width_changed = false;
-                        if dynamic {
+                        let offered = dynamic.then(|| {
                             // The right group's trailing edge is fixed by the
                             // bar. Reserve the space its neighbors took first.
                             let available_start = items
-                                .hit_bounds
+                                .items
                                 .iter()
-                                .filter(|(other, hit)| {
+                                .filter(|(other, layout)| {
+                                    let hit = layout.hit_bounds;
                                     *other != &id
                                         && hit.size.width > Pixels::ZERO
                                         && hit.top() <= bounds.center().y
                                         && hit.bottom() >= bounds.center().y
                                         && hit.center().x < bounds.center().x
                                 })
-                                .fold(mask.left(), |start, (_, hit)| start.max(hit.right()));
-                            let offered = (bounds.right().min(mask.right()) - available_start)
-                                .max(Pixels::ZERO);
-                            let previous = items.offered_widths.get(&id).copied();
+                                .fold(mask.left(), |start, (_, layout)| {
+                                    start.max(layout.hit_bounds.right())
+                                });
+                            (bounds.right().min(mask.right()) - available_start).max(Pixels::ZERO)
+                        });
+                        let layout = items.items.entry(id.clone()).or_default();
+                        layout.bounds = bounds;
+                        layout.hit_bounds = hit_bounds;
+                        let mut width_changed = false;
+                        if let Some(offered) = offered {
+                            let previous = layout.offered_width;
                             if !clipped
                                 && (previous.is_some() || offered < bounds.size.width)
                                 && previous.is_none_or(|width| {
                                     (width - offered).abs() > window.rem_size() / 32.
                                 })
                             {
-                                items.offered_widths.insert(id.clone(), offered);
+                                layout.offered_width = Some(offered);
                                 width_changed = true;
                             }
                         }
@@ -911,9 +964,39 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             })
         }))
         .children(text.map(|text| {
-            yard_ui::Label::new(text)
-                .id(format!("bar-item-text:{id:?}"))
-                .size(yard_ui::LabelSize::Small)
+            let id = id.clone();
+            div()
+                .relative()
+                .max_w(rems(MAX_LABEL_REMS))
+                .min_w_0()
+                .child(
+                    yard_ui::Label::new(text)
+                        .id(format!("bar-item-text:{id:?}"))
+                        .size(yard_ui::LabelSize::Small)
+                        .truncate(),
+                )
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let limit = window
+                                .pixel_snap(rems(MAX_LABEL_REMS).to_pixels(window.rem_size()));
+                            let truncated = bounds.size.width >= limit;
+                            let window_id = window.window_handle().window_id();
+                            let layout = item_window(cx, window_id)
+                                .items
+                                .entry(id.clone())
+                                .or_default();
+                            let was_truncated = std::mem::replace(&mut layout.truncated, truncated);
+                            if !has_own_tooltip && !open && was_truncated != truncated {
+                                side_bars::redraw_bars(window, cx);
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
         }))
         .cursor_pointer()
         .when(cfg!(target_os = "windows") && !tabs, |element| {
@@ -1188,7 +1271,7 @@ pub(super) fn popup(window: &Window, cx: &App) -> Option<AnyElement> {
     let id = open.id.clone();
     let (item, detached) = popup_item(cx, &id)?;
     if !detached {
-        items.bounds.get(&id)?;
+        items.items.get(&id)?;
     }
     let fallback_anchor = detached && !focusable(cx, window_id, &id);
     let view = open.view.view.clone();
@@ -1221,8 +1304,9 @@ pub(super) fn popup(window: &Window, cx: &App) -> Option<AnyElement> {
                     .global::<ItemRegistry>()
                     .windows
                     .get(&window_id)
-                    .and_then(|items| items.hit_bounds.get(&id))
-                    .is_some_and(|bounds| {
+                    .and_then(|items| items.items.get(&id))
+                    .is_some_and(|layout| {
+                        let bounds = layout.hit_bounds;
                         bounds.size.width > Pixels::ZERO
                             && bounds.size.height > Pixels::ZERO
                             && bounds.contains(&event.position)
@@ -1287,7 +1371,7 @@ pub(crate) fn shell_popup_open(name: &str, window: &Window, cx: &App) -> bool {
 
 fn item_bounds(cx: &App, window: WindowId, id: &ItemKey) -> Option<Bounds<Pixels>> {
     let items = cx.try_global::<ItemRegistry>()?.windows.get(&window)?;
-    items.bounds.get(id).copied()
+    items.items.get(id).map(|layout| layout.bounds)
 }
 
 /// Places its child next to an item, inside the window less a margin. It reads
@@ -1384,7 +1468,7 @@ fn direction(action: LayoutAction, id: &ItemKey, window: &mut Window, cx: &mut A
     let bounds = cx
         .try_global::<ItemRegistry>()
         .and_then(|registry| registry.windows.get(&window.window_handle().window_id()))
-        .and_then(|items| items.bounds.get(id).copied());
+        .and_then(|items| items.items.get(id).map(|layout| layout.bounds));
     let Some(bounds) = bounds else {
         tracing::info!(reason = "no bounds for the focused item", "refused");
         return;
@@ -1400,9 +1484,9 @@ pub(super) fn item_at(cx: &App, window: &Window, point: Point<Pixels>) -> Option
     let window_id = window.window_handle().window_id();
     let items = cx.try_global::<ItemRegistry>()?.windows.get(&window_id)?;
     let id = items
-        .bounds
+        .items
         .iter()
-        .filter(|(_, bounds)| bounds.contains(&point))
+        .filter(|(_, layout)| layout.bounds.contains(&point))
         .map(|(id, _)| id)
         .find(|id| focusable(cx, window_id, id))?;
     side_bars::control_handle(cx, window_id, &id.control())

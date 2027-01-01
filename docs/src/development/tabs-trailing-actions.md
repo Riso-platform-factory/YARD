@@ -44,7 +44,7 @@ ext.register_item(cx, Item::new("crew.bot_context")
 ### 4. Clicks, popups, keys
 
 - **`Click::action`** dispatches the action from the item, so a handler on the tabs node or its ancestors gets it.
-- **`Click::popup`** opens the popup under the item, lined up with the item's right edge, and flipped above it or moved inward when the window has no room. One popup per window, shared with the other bars; it closes as the other bars' popups close (Escape, a click outside or on its item, the focus leaving it, `DismissEvent`, a change to its item, the item hidden, a modal opening), and the focus goes back to the item.
+- **`Click::popup`** opens the popup under the item, lined up with the item's right edge, and flipped above it or moved inward when the window has no room. One popup per window, shared with the other bars; it closes as the other bars' popups close (Escape, a click outside or on its item, the focus leaving it, `DismissEvent`, the item losing its popup, moving to another bar, or hidden, a modal opening), and the focus goes back to the item.
 - Each item is a button for screen readers, named by its text, else its tooltip, else its id. `Tab` reaches the items after the tabs and the `+` of the same bar; `enter` and `space` activate the focused one.
 - A popup open on an item whose tabs node is removed or hidden closes.
 

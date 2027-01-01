@@ -524,6 +524,24 @@ pub struct OverlayFrame {
     pub on_loss: fn(OverlayCloseReason, &mut Window, &mut App),
 }
 
+fn check_underlay(underlay: Option<FocusHandle>, window: &mut Window, cx: &mut App) -> bool {
+    let Some(surface) = underlay else {
+        return false;
+    };
+    let Some(on_loss) = overlays(window, cx)
+        .and_then(|state| state.underlay.as_ref())
+        .filter(|entry| entry.focus.first() == Some(&surface))
+        .and_then(|entry| Some(entry.render.as_ref()?.on_loss))
+    else {
+        return false;
+    };
+    if !surface.is_rendered(window) {
+        on_loss(OverlayCloseReason::NoRoom, window, cx);
+        return true;
+    }
+    false
+}
+
 fn check_overlay(surface: FocusHandle, window: &mut Window, cx: &mut App) {
     let Some(entry) = overlays(window, cx)
         .and_then(|state| state.active.as_ref())
@@ -695,7 +713,13 @@ pub(crate) fn window_overlay_root(window: &Window, cx: &App) -> Option<FocusHand
 }
 
 #[doc(hidden)]
-pub fn finish_window_overlay(window: &Window, cx: &mut App, focus: &FocusHandle) -> bool {
+pub fn finish_window_overlay(
+    window: &Window,
+    cx: &mut App,
+    focus: &FocusHandle,
+    draw: OverlayRender,
+    close: OverlayClose,
+) -> bool {
     let Some(overlay) = overlays_mut(window, cx)
         .active
         .as_mut()
@@ -704,6 +728,10 @@ pub fn finish_window_overlay(window: &Window, cx: &mut App, focus: &FocusHandle)
         return false;
     };
     overlay.pending = false;
+    if let Some(frame) = overlay.render.as_mut() {
+        frame.draw = Some(draw);
+    }
+    overlay.close = close;
     true
 }
 
@@ -799,7 +827,15 @@ pub fn close_window_overlay(window: &mut Window, cx: &mut App, reason: OverlayCl
         return;
     }
     let state = overlays_mut(window, cx);
-    for entry in state.active.take().into_iter().chain(state.underlay.take()) {
+    let active = state.active.take();
+    let underlay = state.underlay.take();
+    // When a menu and the popup under it close together, keep the popup's origin.
+    let origin = underlay
+        .as_ref()
+        .or(active.as_ref())
+        .and_then(|entry| entry.origin.clone());
+    for mut entry in active.into_iter().chain(underlay) {
+        entry.origin = origin.clone();
         finish_close(entry, window, cx, reason);
     }
 }
@@ -880,10 +916,18 @@ pub(crate) fn render_window_overlay(window: &mut Window, cx: &mut App) -> gpui::
         .and_then(|entry| entry.focus.first())
         .cloned()
     {
+        let underlay = state
+            .underlay
+            .as_ref()
+            .and_then(|entry| entry.focus.first())
+            .cloned();
         // GPUI can draw before dispatching a key that opens a submenu. A focus
         // move since that draw belongs to the next frame.
         let focused = window.focused(cx);
         window.defer(cx, move |window, cx| {
+            if check_underlay(underlay, window, cx) {
+                return;
+            }
             if window.focused(cx) == focused {
                 check_overlay(surface, window, cx);
             } else {

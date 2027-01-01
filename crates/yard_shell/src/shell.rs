@@ -930,7 +930,6 @@ impl Render for WindowFrame {
                     .includes(Region::StatusBar)
                     .then_some(status),
             )
-            .children(items::popup(window, cx))
     }
 }
 

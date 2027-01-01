@@ -688,8 +688,9 @@ impl Menu {
         let dropdown_trigger = self.dropdown.as_ref().map(|menu| menu.trigger.clone());
         let dropdown = dropdown_trigger.is_some();
         // Menu buttons retain their overlay replacement behavior.
+        let parent_focus = self.text_origin.as_ref().or(dropdown_trigger.as_ref());
         let in_popover = (trigger.is_none() || dropdown)
-            && self.text_origin.as_ref().map_or_else(
+            && parent_focus.map_or_else(
                 || popover_contains_point(anchor.origin, window, cx),
                 |origin| window_overlay_contains_focus("popover", origin, window, cx),
             );
@@ -1723,7 +1724,7 @@ pub(super) struct WindowPlacement<F> {
     origin: F,
 }
 
-impl<F: Fn(Size<Pixels>, Size<Pixels>, &App) -> Point<Pixels>> WindowPlacement<F> {
+impl<F: Fn(Size<Pixels>, &Window, &App) -> Point<Pixels>> WindowPlacement<F> {
     pub(super) fn new(child: impl IntoElement, origin: F) -> Self {
         Self {
             child: child.into_any_element(),
@@ -1732,9 +1733,7 @@ impl<F: Fn(Size<Pixels>, Size<Pixels>, &App) -> Point<Pixels>> WindowPlacement<F
     }
 }
 
-impl<F: Fn(Size<Pixels>, Size<Pixels>, &App) -> Point<Pixels> + 'static> Element
-    for WindowPlacement<F>
-{
+impl<F: Fn(Size<Pixels>, &Window, &App) -> Point<Pixels> + 'static> Element for WindowPlacement<F> {
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();
 
@@ -1772,7 +1771,7 @@ impl<F: Fn(Size<Pixels>, Size<Pixels>, &App) -> Point<Pixels> + 'static> Element
         cx: &mut App,
     ) {
         let bounds = window.layout_bounds(*child);
-        let origin = (self.origin)(bounds.size, window.viewport_size(), cx);
+        let origin = (self.origin)(bounds.size, window, cx);
         window.with_element_offset(origin - bounds.origin, |window| {
             self.child.prepaint(window, cx);
         });

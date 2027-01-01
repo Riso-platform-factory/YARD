@@ -1,9 +1,9 @@
 use super::*;
-use gpui::{
-    AnyElement, DismissEvent, Display, Focusable, LayoutId, ManagedView, Position, Style,
-    WeakFocusHandle, WindowId, deferred, point, rems,
+use gpui::{AnyElement, ManagedView, WeakFocusHandle, WindowId, point, rems};
+use yard_ui::{
+    FactoryOverlay, Icon, IconId, OnPopoverDismiss, OverlayCloseReason, PopoverContent,
+    PopoverSpec, PopupAlign, PopupAnchor, PopupPlacement, PopupSide,
 };
-use yard_ui::{Icon, IconId, OverlayCloseReason};
 
 /// The side of the title bar or the status bar that holds an item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,116 +61,40 @@ impl Bar {
 
     /// Where a popup goes: toward the inside of the window, attached to the
     /// item, and lined up with the item's side or its center.
-    fn popup_origin(
-        &self,
-        item: Bounds<Pixels>,
-        size: Size<Pixels>,
-        viewport: Size<Pixels>,
-        margin: Pixels,
-    ) -> Point<Pixels> {
-        let (x_room, y_room) = (
-            (margin, viewport.width - margin),
-            (margin, viewport.height - margin),
-        );
-        let x_span = (item.left(), item.right());
-        let y_span = (item.top(), item.bottom());
+    fn popup_placement(&self, margin: Pixels) -> PopupPlacement {
         let aligned = |side| match side {
-            Side::Left => Align::Start,
-            Side::Center => Align::Center,
-            Side::Right => Align::End,
+            Side::Left => PopupAlign::Start,
+            Side::Center => PopupAlign::Center,
+            Side::Right => PopupAlign::End,
         };
-        match self {
-            Self::Title(side) => point(
-                along(x_span, size.width, x_room, aligned(*side)),
-                outward(y_span, size.height, y_room, true),
+        let (side, align, keep_edge) = match self {
+            Self::Title(side) => (PopupSide::Below, aligned(*side), false),
+            // Keep the item edge when it fits in the window, including
+            // the tab bar end slot, whose inset is smaller than a popup margin.
+            Self::Tabs(_) => (PopupSide::Below, PopupAlign::End, true),
+            Self::Status(side) => (PopupSide::Above, aligned(*side), false),
+            Self::Activity(end) => (
+                PopupSide::Beside,
+                match end {
+                    End::Top => PopupAlign::Start,
+                    End::Bottom => PopupAlign::End,
+                },
+                false,
             ),
-            Self::Tabs(_) => point(
-                // Keep the item edge when it fits in the window, including
-                // the tab bar end slot, whose inset is smaller than a popup margin.
-                along(
-                    x_span,
-                    size.width,
-                    (
-                        margin.min(item.left()),
-                        (viewport.width - margin).max(item.right()),
-                    ),
-                    Align::End,
-                ),
-                outward(y_span, size.height, y_room, true),
-            ),
-            Self::Status(side) => point(
-                along(x_span, size.width, x_room, aligned(*side)),
-                outward(y_span, size.height, y_room, false),
-            ),
-            Self::Activity(end) => point(
-                outward(x_span, size.width, x_room, true),
-                along(
-                    y_span,
-                    size.height,
-                    y_room,
-                    match end {
-                        End::Top => Align::Start,
-                        End::Bottom => Align::End,
-                    },
-                ),
-            ),
+        };
+        PopupPlacement {
+            side,
+            align,
+            margin,
+            gap: Pixels::ZERO,
+            keep_edge,
+            round: true,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Align {
-    Start,
-    Center,
-    End,
-}
-
-fn fit(origin: Pixels, size: Pixels, (low, high): (Pixels, Pixels)) -> Pixels {
-    origin.min(high - size).max(low)
-}
-
-/// Lined up with the item along the bar, then moved inside the room.
-fn along(
-    (start, end): (Pixels, Pixels),
-    size: Pixels,
-    room: (Pixels, Pixels),
-    align: Align,
-) -> Pixels {
-    let origin = match align {
-        Align::Start => start,
-        Align::Center => (start + end - size) / 2.,
-        Align::End => end - size,
-    };
-    fit(origin, size, room)
-}
-
-/// Past the item toward the inside, or flipped to its other side when that
-/// overflows less, then moved inside the room.
-fn outward(
-    (start, end): (Pixels, Pixels),
-    size: Pixels,
-    room: (Pixels, Pixels),
-    after: bool,
-) -> Pixels {
-    let overflow = |origin: Pixels| {
-        (room.0 - origin).max(Pixels::ZERO) + (origin + size - room.1).max(Pixels::ZERO)
-    };
-    let (preferred, flipped) = if after {
-        (end, start - size)
-    } else {
-        (start - size, end)
-    };
-    let origin = if overflow(flipped) < overflow(preferred) {
-        flipped
-    } else {
-        preferred
-    };
-    fit(origin, size, room)
-}
-
-type OnDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 type PopupFactory = Rc<dyn Fn(&mut Window, &mut App) -> PopupView>;
-type ShowPopup = Box<dyn FnOnce(&mut Window, &mut App, OnDismiss) -> ShownPopup>;
+type ShowPopup = Box<dyn FnOnce(&mut Window, &mut App, OnPopoverDismiss) -> PopoverContent>;
 
 /// The view of an item's popup: an entity that takes the focus and closes
 /// itself with `DismissEvent`, made with `.into()`.
@@ -179,23 +103,9 @@ pub struct PopupView(ShowPopup);
 impl<V: ManagedView> From<Entity<V>> for PopupView {
     fn from(view: Entity<V>) -> Self {
         Self(Box::new(move |window, cx, on_dismiss| {
-            let focus = view.focus_handle(cx);
-            let dismiss = window.subscribe(&view, cx, move |_, _: &DismissEvent, window, cx| {
-                on_dismiss(window, cx)
-            });
-            ShownPopup {
-                view: view.into(),
-                focus,
-                _dismiss: dismiss,
-            }
+            yard_ui::popover_content(view, window, cx, on_dismiss)
         }))
     }
-}
-
-struct ShownPopup {
-    view: AnyView,
-    focus: FocusHandle,
-    _dismiss: Subscription,
 }
 
 const MAX_LABEL_REMS: f32 = 15.;
@@ -365,7 +275,6 @@ struct OpenPopup {
     /// The item's id, for the logs.
     name: String,
     owner: String,
-    view: ShownPopup,
     /// Tracked on the popup's surface: its subtree is everything the popup draws.
     surface: FocusHandle,
     restore_previous: bool,
@@ -427,6 +336,37 @@ impl PopupCloseReason {
             Self::FocusLeft => "focus left",
             Self::NoRoom => OverlayCloseReason::NoRoom.as_str(),
             Self::ClickOutside => "click outside",
+        }
+    }
+
+    fn from_overlay(reason: OverlayCloseReason, item_present: bool) -> Self {
+        match reason {
+            OverlayCloseReason::Outside => Self::ClickOutside,
+            OverlayCloseReason::Dismiss => Self::DismissedByView,
+            OverlayCloseReason::Escape => Self::Escape,
+            OverlayCloseReason::FocusOut => Self::FocusLeft,
+            OverlayCloseReason::Toggle => Self::ItemClicked,
+            OverlayCloseReason::Modal => Self::ModalOpened,
+            OverlayCloseReason::TriggerRemoved => Self::ItemNoLongerShown,
+            OverlayCloseReason::NoRoom if item_present => Self::NoRoom,
+            OverlayCloseReason::NoRoom => Self::ItemNoLongerShown,
+            other => Self::Overlay(other),
+        }
+    }
+
+    fn overlay_reason(self) -> OverlayCloseReason {
+        match self {
+            Self::Overlay(reason) => reason,
+            Self::Escape => OverlayCloseReason::Escape,
+            Self::ItemClicked => OverlayCloseReason::Toggle,
+            Self::DismissedByView => OverlayCloseReason::Dismiss,
+            Self::ModalOpened => OverlayCloseReason::Modal,
+            Self::ItemNoLongerShown | Self::RegisteredAgain | Self::Updated | Self::Hidden => {
+                OverlayCloseReason::TriggerRemoved
+            }
+            Self::FocusLeft => OverlayCloseReason::FocusOut,
+            Self::NoRoom => OverlayCloseReason::NoRoom,
+            Self::ClickOutside => OverlayCloseReason::Outside,
         }
     }
 
@@ -1131,44 +1071,95 @@ fn show_popup(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let window_id = window.window_handle().window_id();
     yard_ui::close_window_overlay(window, cx, OverlayCloseReason::Replaced);
     let before = yard_ui::window_overlay_origin(window, cx);
-    let surface = cx.focus_handle();
-    yard_ui::set_window_overlay(
-        window,
-        cx,
-        yard_ui::WindowOverlay {
-            owner: "bar-item",
-            pending: true,
-            origin: before.clone(),
-            focus: vec![surface.clone()],
-            render: Some(yard_ui::OverlayFrame {
-                draw: None,
-                on_loss: popup_focus_lost,
-            }),
-            close: Rc::new(|window, cx, reason| {
-                close_popup(window, cx, PopupCloseReason::Overlay(reason))
-            }),
-        },
-    );
     let _group =
         tracing::info_span!("item-popup", extension = owner, id = name, open = true).entered();
-    let target = surface.clone();
-    let on_dismiss: OnDismiss = Rc::new(move |window, cx| {
-        if popup_surface_matches(cx, window.window_handle().window_id(), &target) {
-            close_popup(window, cx, PopupCloseReason::DismissedByView);
-        }
-    });
-    let focused_before = window.focused(cx);
-    let view = (factory(window, cx).0)(window, cx, on_dismiss);
-    if !yard_ui::finish_window_overlay(window, cx, &surface) {
+    let (anchor_id, close_id, control) = (id.clone(), id.clone(), id.control());
+    let selector = format!("yard-popup-{name}");
+    let debug_id = selector.clone();
+    let trace_id = name.clone();
+    let Some(surface) = yard_ui::open_popover(
+        PopoverSpec {
+            id: selector.into(),
+            trigger: None,
+            factory_overlay: FactoryOverlay::Yield,
+            origin: before.clone(),
+            build: Box::new(move |window, cx, on_dismiss| {
+                (factory(window, cx).0)(window, cx, on_dismiss)
+            }),
+            anchor: Rc::new(move |window, cx| {
+                let (item, detached) = popup_item(cx, window_id, &anchor_id)?;
+                let (viewport, margin) = (window.viewport_size(), window.rem_size() / 2.);
+                if viewport.width <= margin * 2. || viewport.height <= margin * 2. {
+                    return None;
+                }
+                let layout = item_window(cx, window_id)?.read(cx).items.get(&anchor_id);
+                let (bounds, hit) = match (detached, layout) {
+                    (false, None) => return None,
+                    (true, _) if !focusable(cx, window_id, &anchor_id) => {
+                        let fallback = Bounds::new(
+                            point(
+                                viewport.width - margin,
+                                viewport.height - yard_ui::Space::S32.px(window, cx),
+                            ),
+                            Size::default(),
+                        );
+                        (fallback, Bounds::default())
+                    }
+                    (true, Some(layout)) => {
+                        let hit = if shown_item_in(cx, Some(window_id), &anchor_id).is_some()
+                            && layout.hit_bounds.size.width > Pixels::ZERO
+                            && layout.hit_bounds.size.height > Pixels::ZERO
+                        {
+                            layout.hit_bounds
+                        } else {
+                            Bounds::default()
+                        };
+                        (layout.bounds, hit)
+                    }
+                    (true, None) => (Bounds::default(), Bounds::default()),
+                    (false, Some(layout)) => (layout.bounds, layout.bounds),
+                };
+                Some(PopupAnchor {
+                    bounds,
+                    hit,
+                    placement: item.bar.popup_placement(margin),
+                })
+            }),
+            keep_focus_out: Rc::new(move |window, cx| {
+                side_bars::control_handle(cx, window_id, &control)
+                    .is_some_and(|item| item.is_focused(window))
+            }),
+            wrap_surface: Rc::new(move |surface, view, _, _, _| {
+                tracing::trace!(id = trace_id, "rendering popup");
+                let selector = debug_id.clone();
+                surface
+                    .debug_selector(move || selector.clone())
+                    .overflow_scroll()
+                    .key_context("ItemPopup")
+                    .on_action(|_: &CloseItemPopup, window, cx| {
+                        close_popup(window, cx, PopupCloseReason::Escape)
+                    })
+                    .child(view)
+                    .into_any_element()
+            }),
+            on_close: Rc::new(move |reason, _, window, cx| {
+                let reason = PopupCloseReason::from_overlay(
+                    reason,
+                    reason != OverlayCloseReason::NoRoom
+                        || popup_item(cx, window_id, &close_id).is_some(),
+                );
+                close_popup(window, cx, reason);
+            }),
+        },
+        window,
+        cx,
+    ) else {
         return;
-    }
-    // A factory may focus a control of its own; otherwise the view takes the focus.
-    if window.focused(cx) == focused_before {
-        view.focus.focus(window, cx);
-    }
-    let Some(items) = item_window(cx, window.window_handle().window_id()) else {
+    };
+    let Some(items) = item_window(cx, window_id) else {
         return;
     };
     items.update(cx, |items, _| {
@@ -1176,7 +1167,6 @@ fn show_popup(
             id: id.clone(),
             name,
             owner,
-            view,
             surface,
             restore_previous,
             previous: before.map(|focus| focus.downgrade()),
@@ -1185,28 +1175,6 @@ fn show_popup(
     tracing::debug!("opened");
     side_bars::wake_entity(window, items.downgrade());
     window.refresh();
-}
-
-fn popup_focus_lost(reason: OverlayCloseReason, window: &mut Window, cx: &mut App) {
-    let window_id = window.window_handle().window_id();
-    let Some(popup_id) = item_window(cx, window_id)
-        .and_then(|items| items.read(cx).popup.as_ref().map(|p| p.id.clone()))
-    else {
-        return;
-    };
-    if reason == OverlayCloseReason::NoRoom {
-        let _scope = window_scope(window, cx);
-        let reason = if popup_item(cx, &popup_id).is_some() {
-            PopupCloseReason::NoRoom
-        } else {
-            PopupCloseReason::ItemNoLongerShown
-        };
-        close_popup(window, cx, reason);
-    } else if !side_bars::control_handle(cx, window_id, &popup_id.control())
-        .is_some_and(|item| item.is_focused(window))
-    {
-        close_popup(window, cx, PopupCloseReason::FocusLeft);
-    }
 }
 
 /// Closes the window's open popup, if any.
@@ -1218,7 +1186,7 @@ pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseR
     else {
         return;
     };
-    yard_ui::clear_window_overlay(window, cx, "bar-item");
+    yard_ui::close_popover(window, cx, &popup.surface, reason.overlay_reason());
     let _group = tracing::info_span!(
         "item-popup",
         extension = popup.owner,
@@ -1283,88 +1251,13 @@ pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseR
     window.refresh();
 }
 
-fn popup_item(cx: &App, id: &ItemKey) -> Option<(Item, bool)> {
+fn popup_item(cx: &App, window_id: WindowId, id: &ItemKey) -> Option<(Item, bool)> {
     if let ItemKey::Registered(name) = id
         && let Some((_, item)) = shell_item(cx, name)
     {
         return Some((item, true));
     }
-    shown_item(cx, id).map(|(_, item)| (item, false))
-}
-
-pub(super) fn popup(window: &Window, cx: &App) -> Option<AnyElement> {
-    let window_id = window.window_handle().window_id();
-    let (id, has_layout, view, surface_focus) = {
-        let items = item_window(cx, window_id)?;
-        let items = items.read(cx);
-        let open = items.popup.as_ref()?;
-        (
-            open.id.clone(),
-            items.items.contains_key(&open.id),
-            open.view.view.clone(),
-            open.surface.clone(),
-        )
-    };
-    let (item, detached) = popup_item(cx, &id)?;
-    if !detached && !has_layout {
-        return None;
-    }
-    let fallback_anchor = detached && !focusable(cx, window_id, &id);
-    let viewport = window.viewport_size();
-    let margin = window.rem_size() / 2.;
-    if viewport.width <= margin * 2. || viewport.height <= margin * 2. {
-        return None;
-    }
-    let selector = format!("yard-popup-{}", item.id);
-    tracing::trace!(id = item.id, "rendering popup");
-    let surface = div()
-        .id(selector.clone())
-        .debug_selector(move || selector.clone())
-        .track_focus(&surface_focus)
-        .max_w((viewport.width - margin * 2.).max(Pixels::ZERO))
-        .max_h((viewport.height - margin * 2.).max(Pixels::ZERO))
-        .overflow_scroll()
-        .occlude()
-        .key_context("ItemPopup")
-        .on_action(|_: &CloseItemPopup, window, cx| {
-            close_popup(window, cx, PopupCloseReason::Escape)
-        })
-        .on_mouse_down_out({
-            let id = id.clone();
-            move |event, window, cx| {
-                // A press on the item closes the popup with the item's click. A
-                // press elsewhere acts as usual, and closes the popup.
-                let hittable = item_window(cx, window_id).is_some_and(|items| {
-                    items.read(cx).items.get(&id).is_some_and(|layout| {
-                        let bounds = layout.hit_bounds;
-                        bounds.size.width > Pixels::ZERO
-                            && bounds.size.height > Pixels::ZERO
-                            && bounds.contains(&event.position)
-                    })
-                });
-                if !(if detached {
-                    hittable && shown_item_in(cx, Some(window_id), &id).is_some()
-                } else {
-                    item_bounds(cx, window_id, &id)
-                        .is_some_and(|item| item.contains(&event.position))
-                }) {
-                    close_popup(window, cx, PopupCloseReason::ClickOutside);
-                }
-            }
-        })
-        .child(view);
-    Some(
-        deferred(PopupPlacement {
-            id,
-            window: window_id,
-            bar: item.bar,
-            margin,
-            fallback_anchor,
-            child: surface.into_any_element(),
-        })
-        .with_priority(1)
-        .into_any_element(),
-    )
+    shown_item_in(cx, Some(window_id), id).map(|(_, item)| (item, false))
 }
 
 fn shell_item(cx: &App, id: &str) -> Option<(String, Item)> {
@@ -1403,88 +1296,6 @@ pub(crate) fn shell_popup_open(name: &str, window: &Window, cx: &App) -> bool {
 fn item_bounds(cx: &App, window: WindowId, id: &ItemKey) -> Option<Bounds<Pixels>> {
     let items = item_window(cx, window)?;
     items.read(cx).items.get(id).map(|layout| layout.bounds)
-}
-
-/// Places its child next to an item, inside the window less a margin. It reads
-/// the item's bounds in its own prepaint, after the item wrote them this frame.
-struct PopupPlacement {
-    id: ItemKey,
-    window: WindowId,
-    bar: Bar,
-    margin: Pixels,
-    fallback_anchor: bool,
-    child: AnyElement,
-}
-
-impl Element for PopupPlacement {
-    type RequestLayoutState = LayoutId;
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, LayoutId) {
-        let child = self.child.request_layout(window, cx);
-        let style = Style {
-            position: Position::Absolute,
-            display: Display::Flex,
-            ..Style::default()
-        };
-        (window.request_layout(style, [child], cx), child)
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        child: &mut LayoutId,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let size = window.layout_bounds(*child).size;
-        let viewport = window.viewport_size();
-        let item = if self.fallback_anchor {
-            Bounds::new(
-                point(
-                    viewport.width - self.margin,
-                    viewport.height - yard_ui::Space::S32.px(window, cx),
-                ),
-                Size::default(),
-            )
-        } else {
-            item_bounds(cx, self.window, &self.id).unwrap_or_default()
-        };
-        let origin = self.bar.popup_origin(item, size, viewport, self.margin);
-        let offset = origin - bounds.origin;
-        window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| {
-            self.child.prepaint(window, cx)
-        });
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut LayoutId,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
-    }
 }
 
 fn direction(action: LayoutAction, id: &ItemKey, window: &mut Window, cx: &mut App) {

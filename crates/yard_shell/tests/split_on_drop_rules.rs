@@ -35,24 +35,16 @@ impl gpui::Render for Card {
     }
 }
 
-struct SavedLayout(std::path::PathBuf);
+struct SavedLayout {
+    path: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl SavedLayout {
     fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        Self(std::env::temp_dir().join(format!(
-            "yard-splitdrop-rules-{}-{nanos}.json",
-            std::process::id()
-        )))
-    }
-}
-
-impl Drop for SavedLayout {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("layout.json");
+        Self { path, _dir: dir }
     }
 }
 
@@ -156,7 +148,7 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
     yard_log_capture::capture_logs(|trace| {
         let (extension, cards) = setup(cx);
         let saved = SavedLayout::new();
-        let path = &saved.0;
+        let path = &saved.path;
         cx.update(|cx| shell::set_layout_file(cx, path.clone()));
         let window = {
             let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
@@ -331,7 +323,7 @@ fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
     let (extension, _) = setup(cx);
     let saved = SavedLayout::new();
     cx.update(|cx| {
-        shell::set_layout_file(cx, saved.0.clone());
+        shell::set_layout_file(cx, saved.path.clone());
     });
     let window = {
         let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
@@ -357,14 +349,14 @@ fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
     draw(window, cx);
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(150));
-    let before = std::fs::read(&saved.0).unwrap();
+    let before = std::fs::read(&saved.path).unwrap();
     let bounds =
         ["a", "c", "left", "right"].map(|node| cx.update(|cx| shell::node_bounds(cx, node)));
     drag(window, cx, "TAB-b", "c", "center");
     assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(150));
-    assert_eq!(std::fs::read(&saved.0).unwrap(), before);
+    assert_eq!(std::fs::read(&saved.path).unwrap(), before);
     assert_eq!(
         cx.update(|cx| shell::selected_tab(cx, "left"))
             .unwrap()
@@ -392,7 +384,7 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
             extension.place(cx, "leaf", "rules.card", "nested", "children");
         });
         let saved = SavedLayout::new();
-        cx.update(|cx| shell::set_layout_file(cx, saved.0.clone()));
+        cx.update(|cx| shell::set_layout_file(cx, saved.path.clone()));
         let window = {
             let __yard_open = cx.update(|cx| cx.open_window(Default::default(), shell::new_shell));
             let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -420,7 +412,7 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         draw(window, cx);
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
-        let before = std::fs::read(&saved.0).unwrap();
+        let before = std::fs::read(&saved.path).unwrap();
         let nodes = [
             "root", "provider", "left", "a", "right", "nested", "leaf", "frame", "inside", "e",
         ];
@@ -431,7 +423,7 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
-        assert_eq!(std::fs::read(&saved.0).unwrap(), before);
+        assert_eq!(std::fs::read(&saved.path).unwrap(), before);
         assert_eq!(
             bounds,
             nodes.map(|node| cx.update(|cx| shell::node_bounds(cx, node)))

@@ -1897,6 +1897,7 @@ pub(super) struct WindowState {
     pub(super) tree: Rc<RefCell<Layers>>,
     nodes: Rc<NodeMap>,
     root_focus_handle: Option<FocusHandle>,
+    shell: Option<WeakEntity<Shell>>,
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<TabsView>>,
     tab_drag: Option<WeakEntity<DraggedNode>>,
@@ -2270,6 +2271,7 @@ impl WindowState {
             tree: Rc::new(RefCell::new(Layers::new(tree))),
             nodes: Rc::default(),
             root_focus_handle: None,
+            shell: None,
             splits: Vec::new(),
             tabs: Vec::new(),
             tab_drag: None,
@@ -2563,7 +2565,7 @@ fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
     let _window_scope = window_scope(window, cx);
     if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-        shell_move(cx, node, shown, 0);
+        shell_move(window, cx, node, shown, 0);
         return;
     }
     let (parent, component) = {
@@ -2593,7 +2595,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
     };
     if component.as_str() == "yard.tabs" {
         if zone == DropZone::Center {
-            drop_on_tab_bar(cx, node, &parent);
+            drop_on_tab_bar(window, cx, node, &parent);
             let in_target = {
                 let state_handle = window_state(cx);
                 let layout_state = state_handle.borrow();
@@ -2634,7 +2636,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
                         .flatten()
                 });
             if let Some(index) = shown_index {
-                drop_on_edge(cx, node, &parent, index, zone.edge());
+                drop_on_edge(window, cx, node, &parent, index, zone.edge());
             }
             return;
         }
@@ -2722,9 +2724,31 @@ fn split_on_drop(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeI
     apply_tab_change(cx, Some(window), operations, &span);
 }
 
-fn refresh_after_drop(cx: &mut App) {
-    let _window_scope = selected_scope(cx);
-    cx.refresh_windows();
+fn refresh_after_drop(window: &mut Window) {
+    window.refresh();
+}
+
+fn refresh_window(window: Option<&mut Window>, state: &Rc<RefCell<WindowState>>, cx: &mut App) {
+    if let Some(window) = window {
+        window.refresh();
+        return;
+    }
+    let (handle, shell) = {
+        let state = state.borrow();
+        (
+            state.item_window.as_ref().map(|(handle, _)| *handle),
+            state.shell.as_ref().and_then(WeakEntity::upgrade),
+        )
+    };
+    let Some(handle) = handle else {
+        return;
+    };
+    // Re-entrant updates cannot re-enter the window handle; notify its root view directly.
+    if handle.update(cx, |_, window, _| window.refresh()).is_err()
+        && let Some(shell) = shell
+    {
+        cx.notify(shell.entity_id());
+    }
 }
 
 /// The props of a split: its children's shares by node ID.
@@ -3551,7 +3575,7 @@ impl Render for TabsView {
                     })
                     .on_drop::<DraggedNode>(move |dragged, window, cx| {
                         let _window_scope = window_scope(window, cx);
-                        drop_on_tab(cx, &dragged.node, &target_parent, &target_node);
+                        drop_on_tab(window, cx, &dragged.node, &target_parent, &target_node);
                     })
             })
             .collect();
@@ -3563,7 +3587,7 @@ impl Render for TabsView {
             .focus_on_mouse_down(self.focus.clone())
             .on_drop::<DraggedNode>(move |dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
-                drop_on_tab_bar(cx, &dragged.node, &bar_parent);
+                drop_on_tab_bar(window, cx, &dragged.node, &bar_parent);
             });
         // As Zed's `render_tab_bar`: the new button at the bar's end.
         let bar = if item_tabs {
@@ -3606,7 +3630,7 @@ impl Render for TabsView {
                         })
                         .on_drop::<DraggedNode>(move |dragged, window, cx| {
                             let _window_scope = window_scope(window, cx);
-                            drop_on_tab_bar(cx, &dragged.node, &append_parent);
+                            drop_on_tab_bar(window, cx, &dragged.node, &append_parent);
                         })
                         .children(items.into_iter().enumerate().map(|(index, item)| {
                             tab_region(index as isize + 2, div()).child(item)
@@ -3897,11 +3921,17 @@ fn is_own_position(tree: &Tree, node: &NodeId, parent: &NodeId, slot: &str, inde
     })
 }
 
-fn drop_on_tab(cx: &mut App, node: &NodeId, parent: &NodeId, target_tab: &NodeId) {
-    let _window_scope = selected_scope(cx);
-    refresh_after_drop(cx);
+fn drop_on_tab(
+    window: &mut Window,
+    cx: &mut App,
+    node: &NodeId,
+    parent: &NodeId,
+    target_tab: &NodeId,
+) {
+    let _window_scope = window_scope(window, cx);
+    refresh_after_drop(window);
     if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-        shell_move(cx, node, parent, 0);
+        shell_move(window, cx, node, parent, 0);
         return;
     }
     let index = {
@@ -3917,12 +3947,12 @@ fn drop_on_tab(cx: &mut App, node: &NodeId, parent: &NodeId, target_tab: &NodeId
         }
         index
     };
-    shell_move(cx, node, parent, index);
+    shell_move(window, cx, node, parent, index);
 }
 
-fn drop_on_tab_bar(cx: &mut App, node: &NodeId, parent: &NodeId) {
-    let _window_scope = selected_scope(cx);
-    refresh_after_drop(cx);
+fn drop_on_tab_bar(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId) {
+    let _window_scope = window_scope(window, cx);
+    refresh_after_drop(window);
     {
         let tree_handle = window_state(cx).borrow().tree.clone();
         let layers = tree_handle.borrow();
@@ -3932,12 +3962,19 @@ fn drop_on_tab_bar(cx: &mut App, node: &NodeId, parent: &NodeId) {
             return;
         }
     }
-    shell_move(cx, node, parent, usize::MAX);
+    shell_move(window, cx, node, parent, usize::MAX);
 }
 
-fn drop_on_edge(cx: &mut App, node: &NodeId, split_id: &NodeId, shown_index: usize, edge: Edge) {
-    let _window_scope = selected_scope(cx);
-    refresh_after_drop(cx);
+fn drop_on_edge(
+    window: &mut Window,
+    cx: &mut App,
+    node: &NodeId,
+    split_id: &NodeId,
+    shown_index: usize,
+    edge: Edge,
+) {
+    let _window_scope = window_scope(window, cx);
+    refresh_after_drop(window);
     let shown_child = try_window_state(cx).and_then(|state_handle| {
         let layout_state = state_handle.borrow();
         layout_state
@@ -3977,7 +4014,7 @@ fn drop_on_edge(cx: &mut App, node: &NodeId, split_id: &NodeId, shown_index: usi
         }
         index
     };
-    shell_move(cx, node, split_id, index);
+    shell_move(window, cx, node, split_id, index);
 }
 
 /// A position as a log field: an index logs as its number.
@@ -3991,10 +4028,10 @@ fn index_field(at: &Position) -> String {
     }
 }
 
-fn shell_move(cx: &mut App, node: &NodeId, parent: &NodeId, index: usize) {
+fn shell_move(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId, index: usize) {
     tab_operation(
         cx,
-        None,
+        Some(window),
         Operation::Move {
             node: node.clone(),
             parent: parent.clone(),
@@ -5558,7 +5595,7 @@ fn layout_changed(
         | LayoutChange::Tabs {
             focus: Some(focus), ..
         } => {
-            if let Some(window) = window {
+            if let Some(window) = window.as_deref_mut() {
                 focus.restore(window, cx);
             } else if let Some((handle, _)) = state.borrow().item_window.as_ref() {
                 // An extension may already be updating this window. Keep its old
@@ -5578,7 +5615,7 @@ fn layout_changed(
             }
         }
         LayoutChange::Switch { focused, before } => {
-            let window = window.unwrap();
+            let window = window.as_deref_mut().unwrap();
             let focus_kept = focused.is_some_and(|node| {
                 find_in_drawn(cx.global::<Registry>(), &state.borrow(), cx, |shown| {
                     (shown == &node).then_some(())
@@ -5600,11 +5637,10 @@ fn layout_changed(
                 created = after.len() - kept,
                 "switched"
             );
-            window.refresh();
         }
         _ => {}
     }
-    cx.refresh_windows();
+    refresh_window(window, &state, cx);
     if replacing && zoom_cleared {
         state_changed(cx);
     }
@@ -7568,7 +7604,7 @@ impl Extension {
             tracing::debug!(previous = %previous, "replaced");
         }
         tracing::debug!(node, "zoomed");
-        cx.refresh_windows();
+        refresh_window(None, &state_handle, cx);
         if previous.as_ref() != Some(&id) {
             view_state_changed(cx);
         }
@@ -7582,12 +7618,13 @@ impl Extension {
             tracing::info!("no window");
             return;
         }
-        let Some(node) = window_state(cx).borrow_mut().zoomed.take() else {
+        let state_handle = window_state(cx);
+        let Some(node) = state_handle.borrow_mut().zoomed.take() else {
             tracing::debug!("nothing zoomed");
             return;
         };
         tracing::debug!(node = %node, "zoomed out");
-        cx.refresh_windows();
+        refresh_window(None, &state_handle, cx);
         view_state_changed(cx);
     }
 
@@ -7616,7 +7653,7 @@ impl Extension {
                 if let Some(node) = zoomed {
                     tracing::debug!(node = %node, "zoom cleared");
                     state_changed(cx);
-                    cx.refresh_windows();
+                    window.refresh();
                 }
                 return;
             };
@@ -9026,7 +9063,11 @@ pub fn create_shell(
     }
     cx.new(|cx| {
         let handle = cx.focus_handle();
-        owned_state.borrow_mut().root_focus_handle = Some(handle.clone());
+        {
+            let mut state = owned_state.borrow_mut();
+            state.root_focus_handle = Some(handle.clone());
+            state.shell = Some(cx.entity().downgrade());
+        }
         let modal_layer = cx.new(|_| yard_ui::ModalLayer::new().with_focus_fallback(&handle));
         if window.focused(cx).is_none() {
             handle.focus(window, cx);
@@ -9878,7 +9919,7 @@ impl Render for Shell {
             .text_color(yard_ui::palette(cx).text)
             .on_drop::<DraggedNode>(|dragged, window, cx| {
                 let _window_scope = window_scope(window, cx);
-                refresh_after_drop(cx);
+                refresh_after_drop(window);
                 tracing::debug!(node = %dragged.node, "drop ignored");
             })
             .children(view)

@@ -1,21 +1,22 @@
 //! Linux desktop proxy sources, in desktop-specific order.
 use super::failure;
+use crate::HttpError;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const SHARED_READ_TTL: Duration = Duration::from_secs(5);
 
-pub struct SharedRead<T> {
-    last: Mutex<Option<(Instant, Result<T, String>)>>,
+pub struct SharedRead<T, E = String> {
+    last: Mutex<Option<(Instant, Result<T, E>)>>,
 }
 
-impl<T: Clone> Default for SharedRead<T> {
+impl<T: Clone, E: Clone> Default for SharedRead<T, E> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T: Clone> SharedRead<T> {
+impl<T: Clone, E: Clone> SharedRead<T, E> {
     pub const fn new() -> Self {
         Self {
             last: Mutex::new(None),
@@ -25,8 +26,8 @@ impl<T: Clone> SharedRead<T> {
     pub fn get(
         &self,
         now: impl Fn() -> Instant,
-        read: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
+        read: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         let asked = now();
         let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
         if let Some((ended, result)) = last.as_ref()
@@ -62,7 +63,7 @@ fn desktop_source<T: Into<String>>(
     flatpak: bool,
     read_kde: impl FnOnce() -> KdeRead<T>,
     run_gsettings: impl FnOnce() -> Gsettings<T>,
-) -> Result<Option<(&'static str, String)>, String> {
+) -> Result<Option<(&'static str, String)>, HttpError> {
     let desktop = desktop.to_ascii_lowercase();
     let kde = desktop.contains("kde");
     let supported = kde || desktop.contains("gnome");
@@ -111,11 +112,11 @@ pub fn desktop_source_for_tests(
     kde_file: KdeFile<'_>,
     gsettings: GsettingsRun<'_>,
 ) -> Result<Option<(&'static str, String)>, String> {
-    desktop_source(desktop, flatpak, || kde_file, || gsettings)
+    desktop_source(desktop, flatpak, || kde_file, || gsettings).map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
+pub(super) fn desktop_settings() -> Result<Option<(&'static str, String)>, HttpError> {
     tracing::debug!("desktop proxy settings read");
     #[allow(
         clippy::disallowed_methods,
@@ -161,6 +162,7 @@ pub fn gsettings_program_for_tests(
         || KdeRead::Missing,
         || run_gsettings(program),
     )
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]

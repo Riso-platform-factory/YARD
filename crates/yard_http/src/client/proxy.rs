@@ -1,4 +1,4 @@
-use super::{Url, bypass_proxy, parse_proxy};
+use super::{HttpError, HttpErrorKind, Url, bypass_proxy, parse_proxy};
 use std::collections::HashMap;
 
 fn normalize(value: &str) -> Option<String> {
@@ -36,7 +36,7 @@ fn environment_routes(
     no_proxy: &str,
     environment: &[(&str, &str)],
     url: &Url,
-) -> Result<Option<Vec<String>>, String> {
+) -> Result<Option<Vec<String>>, HttpError> {
     let explicit = setting
         .filter(|value| !value.is_empty())
         .map(|setting| {
@@ -82,7 +82,7 @@ fn routes(
     desktop: Option<(&str, &str)>,
     os_answer: Option<Result<&[&str], &str>>,
     url: &Url,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, HttpError> {
     if let Some((kind, text)) = desktop
         && let Some(routes) = desktop_routes(kind, text, url)
     {
@@ -120,7 +120,7 @@ fn routes(
     }
 }
 
-pub(super) fn failure(cause: &'static str) -> String {
+pub(super) fn failure(cause: &'static str) -> HttpError {
     static WARNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let mut warned = WARNED.lock().unwrap();
     if !warned.contains(&cause) {
@@ -128,10 +128,13 @@ pub(super) fn failure(cause: &'static str) -> String {
         log::warn!("HTTP proxy: {cause}; set network.proxy");
     }
     tracing::warn!("HTTP proxy: {cause}; set network.proxy");
-    format!("HTTP proxy: {cause}; set network.proxy")
+    HttpError::new(
+        HttpErrorKind::Proxy,
+        format!("HTTP proxy: {cause}; set network.proxy"),
+    )
 }
 
-fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String>, String>> {
+fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String>, HttpError>> {
     let mut values = HashMap::new();
     if kind == "gnome" {
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -219,7 +222,7 @@ fn desktop_routes(kind: &str, text: &str, url: &Url) -> Option<Result<Vec<String
 
 const KDE_UNREADABLE: &str = "kioslaverc could not be read";
 
-fn kde_settings(text: &str, values: &mut HashMap<String, String>) -> Result<(), String> {
+fn kde_settings(text: &str, values: &mut HashMap<String, String>) -> Result<(), HttpError> {
     let mut active = false;
     for line in text
         .trim_start_matches('\u{feff}')
@@ -314,7 +317,7 @@ pub(super) struct Resolver {
     #[cfg(feature = "test-support")]
     pub(super) injected: std::sync::OnceLock<super::ProxyResolver>,
     #[cfg(target_os = "linux")]
-    desktop: linux::SharedRead<Option<(&'static str, String)>>,
+    desktop: linux::SharedRead<Option<(&'static str, String)>, HttpError>,
     #[cfg(windows)]
     windows: windows::Resolver,
 }
@@ -332,7 +335,7 @@ impl Resolver {
         }
     }
 
-    pub(super) fn discover(&self, url: &Url) -> Result<Vec<String>, String> {
+    pub(super) fn discover(&self, url: &Url) -> Result<Vec<String>, HttpError> {
         let environment: Vec<_> = std::env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
@@ -346,7 +349,7 @@ impl Resolver {
         }
         #[cfg(feature = "test-support")]
         if let Some(resolve) = self.injected.get() {
-            return resolve(url);
+            return resolve(url).map_err(|reason| HttpError::new(HttpErrorKind::Proxy, reason));
         }
         #[cfg(target_os = "linux")]
         let desktop = self
@@ -372,7 +375,7 @@ impl Resolver {
             answer
                 .as_ref()
                 .map(|routes| routes.iter().map(String::as_str).collect::<Vec<_>>())
-                .map_err(String::as_str)
+                .map_err(|_| "")
         });
         routes(
             desktop.as_ref().map(|(kind, text)| (*kind, text.as_str())),
@@ -397,7 +400,7 @@ pub use linux::{
 };
 
 #[cfg(not(target_os = "linux"))]
-fn desktop_settings() -> Result<Option<(&'static str, String)>, String> {
+fn desktop_settings() -> Result<Option<(&'static str, String)>, HttpError> {
     Ok(None)
 }
 
@@ -429,11 +432,13 @@ pub fn proxy_routes_for_tests(
     os_answer: Option<Result<&[&str], &str>>,
     url: &str,
 ) -> Result<Vec<String>, String> {
-    let url = Url::parse(url).map_err(|_| failure("invalid proxy destination"))?;
-    match environment_routes(setting, "", environment, &url)? {
-        Some(selected) => Ok(selected),
-        None => routes(desktop, os_answer, &url),
-    }
+    let url = Url::parse(url).map_err(|_| failure("invalid proxy destination").to_string())?;
+    let result = match environment_routes(setting, "", environment, &url) {
+        Ok(Some(selected)) => Ok(selected),
+        Ok(None) => routes(desktop, os_answer, &url),
+        Err(error) => Err(error),
+    };
+    result.map_err(|error| error.to_string())
 }
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

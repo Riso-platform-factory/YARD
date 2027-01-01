@@ -751,6 +751,81 @@ fn corrupt_no_store_response_keeps_expired_disk_entry_for_offline_fallback() {
     assert_eq!(script.hits(), [URL, URL, URL]);
 }
 
+struct TruncatedBody {
+    sent: bool,
+}
+
+impl AsyncRead for TruncatedBody {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if !this.sent {
+            this.sent = true;
+            let prefix = &support::PNG[..16];
+            buf[..prefix.len()].copy_from_slice(prefix);
+            Poll::Ready(Ok(prefix.len()))
+        } else {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed mid-body",
+            )))
+        }
+    }
+}
+
+#[test]
+fn stale_entry_is_shown_when_new_body_breaks_mid_read() {
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    let clock = Clock::default();
+    script.respond(cached_as("max-age=0"));
+    let mut first = Remote::new(Some(cache.path()), &script, &clock);
+    raster(first.show(URL));
+    let initial = entries(cache.path());
+    assert_eq!(initial.len(), 1);
+
+    first.advance(Duration::from_secs(1));
+    script.respond(
+        Response::builder()
+            .header("content-type", "image/png")
+            .body(AsyncBody::from_reader(TruncatedBody { sent: false }))
+            .unwrap(),
+    );
+    let paint = Remote::new(Some(cache.path()), &script, &clock).show(URL);
+    assert!(
+        matches!(paint, Paint::Raster { rgba_at_origin: [r, _, b, _], .. } if r > b),
+        "expected stale image when replacement body breaks mid-read, got {paint:?}"
+    );
+    assert_eq!(script.hits(), [URL, URL]);
+    assert_eq!(entries(cache.path()), initial);
+}
+
+#[test]
+fn stale_entry_is_not_shown_when_new_body_exceeds_limit_without_content_length() {
+    let cache = tempfile::tempdir().unwrap();
+    let script = Script::default();
+    let clock = Clock::default();
+    script.respond(cached_as("max-age=0"));
+    let mut first = Remote::new(Some(cache.path()), &script, &clock);
+    raster(first.show(URL));
+    assert_eq!(entries(cache.path()).len(), 1);
+
+    first.advance(Duration::from_secs(1));
+    let read = Arc::new(AtomicUsize::new(0));
+    script.respond(
+        Response::builder()
+            .header("content-type", "image/png")
+            .body(AsyncBody::from_reader(OversizedBody { read: read.clone() }))
+            .unwrap(),
+    );
+    fallback(Remote::new(Some(cache.path()), &script, &clock).show(URL));
+    assert!(read.load(Ordering::Relaxed) >= 8 * MIB);
+    assert_eq!(script.hits(), [URL, URL]);
+}
+
 struct SampleAsset;
 
 impl gpui::AssetSource for SampleAsset {

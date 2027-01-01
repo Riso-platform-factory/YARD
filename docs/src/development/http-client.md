@@ -33,6 +33,18 @@ let task = cx.background_spawn(async move {
   - **Redirects:** up to 10. A redirect from `https` to `http` is refused.
   - **Schemes:** `http` and `https` are allowed. Any other is refused.
 - **`yard_http::read_limited(response, max)`** reads a body up to a limit, and refuses a larger one.
+- **Errors have a type.** Every error YARD makes for a request or its body is a `yard_http::HttpError`, reached with `error.downcast_ref::<HttpError>()` from the `anyhow::Error` of `send` and `read_limited`, and with `io::Error::get_ref` while a body is read. `kind()` says what happened; the text is for people, is fixed, carries no URL, and decides nothing.
+
+  | `HttpErrorKind` | When |
+  |---|---|
+  | `Unavailable` | no client is installed, or it could not be initialized |
+  | `Refused` | YARD's own rules refuse the request: its URL, its scheme, a redirect, or the redirect limit |
+  | `Proxy` | the proxy setting is invalid, no proxy could be found for the request, or a SOCKS proxy could not be reached in time |
+  | `Connect` | no connection to the server, or to an HTTP proxy, could be made; nothing was sent |
+  | `Timeout` | the request's time limit ran out, or connecting took too long |
+  | `Transport` | the connection failed after it was made |
+  | `BodyRead` | the body broke off or stopped arriving |
+  | `TooLarge` | `read_limited`'s limit |
 
 ## Trust and proxy
 
@@ -61,6 +73,7 @@ let task = cx.background_spawn(async move {
   - A change to the section rebuilds the client for the next requests.
   - **An invalid `proxy` value fails closed:** an unparsable URL, another scheme, a username or password in the URL ([proxy-credentials](./proxy-credentials.md)), or a value that is not a string. The settings editor refuses these before writing them. Requests fail with a proxy error until it is fixed, and a `WARN` names the problem. Nothing goes out unproxied by mistake: an excepted host is refused too. A `no_proxy` that is not a string counts as no exceptions, with a `WARN`, and leaves `proxy` in force.
   - A SOCKS proxy's host name, set or from the environment, is resolved off the UI thread, at the request. Each resolved address is tried in order, and the first that accepts a connection is used. A failure fails that request, never sends it direct, and is tried again at the next one.
+  - **When the system names more than one proxy,** the next one is tried after a failure, within the same time limit. `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT`, and `DELETE` go on after any failure. Another method, such as `POST`, goes on only when nothing was sent (`Proxy` and `Connect`), since the server may already have acted on it. A body that is a stream is never sent twice.
   - A request's time limit covers building the connection too. Requests that arrive while one is being built for the same setting wait for it.
 - **The user agent** is `<Name>/<version> (<os>; <arch>)`, from the product. The engine hardcodes no name.
 - `network` is a section name an extension cannot take, like `yard` and `extensions`.

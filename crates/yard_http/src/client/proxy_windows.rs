@@ -1,5 +1,6 @@
 //! WinHTTP owns PAC and WPAD resolution for the current user's Internet Options.
 use super::Url;
+use crate::HttpError;
 use std::net::IpAddr;
 
 #[doc(hidden)]
@@ -21,7 +22,7 @@ fn decision(
     auto_result: Option<Result<WindowsProxyAnswer, u32>>,
     default_config: Option<WindowsProxyAnswer>,
     url: &Url,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, HttpError> {
     let answer = match ie {
         None => {
             default_config.ok_or_else(|| super::failure("Windows proxy settings unavailable"))?
@@ -58,7 +59,7 @@ fn decision(
     answer_routes(answer, url)
 }
 
-fn answer_routes(answer: WindowsProxyAnswer, url: &Url) -> Result<Vec<String>, String> {
+fn answer_routes(answer: WindowsProxyAnswer, url: &Url) -> Result<Vec<String>, HttpError> {
     let result = match answer {
         WindowsProxyAnswer::NoProxy => vec!["DIRECT".into()],
         WindowsProxyAnswer::Named { proxy, bypass } => routes(&proxy, &bypass, url),
@@ -78,8 +79,9 @@ pub fn windows_proxy_decision_for_tests(
     default_config: Option<WindowsProxyAnswer>,
     url: &str,
 ) -> Result<Vec<String>, String> {
-    let url = Url::parse(url).map_err(|_| super::failure("invalid proxy destination"))?;
-    decision(ie, auto_result, default_config, &url)
+    let url =
+        Url::parse(url).map_err(|_| super::failure("invalid proxy destination").to_string())?;
+    decision(ie, auto_result, default_config, &url).map_err(|error| error.to_string())
 }
 
 fn autoproxy_options(auto_detect: bool, pac_url: bool) -> (u32, u32) {
@@ -384,7 +386,7 @@ mod native {
         result
     }
     impl Resolver {
-        pub(crate) fn resolve(&self, url: &Url) -> Option<Result<Vec<String>, String>> {
+        pub(crate) fn resolve(&self, url: &Url) -> Option<Result<Vec<String>, crate::HttpError>> {
             let mut config = Config::default();
             let available = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut config) } != 0;
             let (ie, auto_result, default_config) = if available {

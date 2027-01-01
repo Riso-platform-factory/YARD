@@ -1,4 +1,6 @@
+mod error;
 mod proxy;
+pub use error::{HttpError, HttpErrorKind};
 #[cfg(all(target_os = "linux", feature = "test-support"))]
 #[doc(hidden)]
 pub use proxy::gsettings_program_for_tests;
@@ -10,7 +12,7 @@ pub use proxy::{
     windows_autoproxy_options_for_tests, windows_proxy_decision_for_tests,
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use futures::{
     channel::oneshot,
     future::{BoxFuture, Either, FutureExt as _, Shared, select},
@@ -47,7 +49,7 @@ type ResponseFuture = Pin<Box<dyn Future<Output = Result<Response<AsyncBody>>> +
 
 struct SharedClient {
     user_agent: HeaderValue,
-    transport: RwLock<Result<Arc<Routes>, &'static str>>,
+    transport: RwLock<Result<Arc<Routes>, HttpError>>,
     stream_context: OnceLock<Arc<dyn Any + Send + Sync>>,
     direct_streams: OnceLock<Arc<Transport>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -122,13 +124,16 @@ impl Routes {
             Box::pin(tokio::time::sleep(budget))
         };
         let routes = match select(resolve, timer).await {
-            Either::Left((Ok(routes), _)) => routes.map_err(|cause| anyhow!(cause))?,
+            Either::Left((Ok(routes), _)) => routes?,
             Either::Left((Err(_), _)) => {
                 return Err(anyhow!(proxy::failure("OS proxy resolution failed")));
             }
             Either::Right(_) => {
                 if timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
-                    return Err(warn_failure("HTTP request timed out"));
+                    return Err(warn_failure(
+                        HttpErrorKind::Timeout,
+                        "HTTP request timed out",
+                    ));
                 }
                 return Err(anyhow!(proxy::failure("OS proxy resolution timed out")));
             }
@@ -190,7 +195,7 @@ impl Routes {
                 Ok(response) => return Ok(response),
                 Err(error) => {
                     // A response may have been lost after an origin accepted a request.
-                    // Replay only idempotent methods or a diagnosed proxy failure.
+                    // Replay only idempotent methods or when nothing was sent (Proxy or Connect).
                     if !matches!(
                         parts.method,
                         Method::GET
@@ -199,15 +204,17 @@ impl Routes {
                             | Method::TRACE
                             | Method::PUT
                             | Method::DELETE
-                    ) && !error.to_string().starts_with("HTTP proxy")
-                    {
+                    ) && !error.downcast_ref::<HttpError>().is_some_and(|error| {
+                        matches!(error.kind(), HttpErrorKind::Proxy | HttpErrorKind::Connect)
+                    }) {
                         return Err(error);
                     }
                     failure = Some(error);
                 }
             }
         }
-        Err(failure.unwrap_or_else(|| warn_failure("HTTP proxy resolution failed")))
+        Err(failure
+            .unwrap_or_else(|| warn_failure(HttpErrorKind::Proxy, "HTTP proxy resolution failed")))
     }
 }
 
@@ -241,7 +248,7 @@ struct Transport {
     stream_profiles: OnceLock<Box<dyn Any + Send + Sync>>,
 }
 
-type BuildResult = Result<Arc<ReqwestClient>, &'static str>;
+type BuildResult = Result<Arc<ReqwestClient>, HttpError>;
 type Build = Shared<BoxFuture<'static, BuildResult>>;
 
 enum BuildState {
@@ -282,7 +289,14 @@ impl Transport {
         }
         let (sender, receiver) = oneshot::channel();
         let pending = receiver
-            .map(|result| result.unwrap_or(Err("HTTP client could not be initialized")))
+            .map(|result| {
+                result.unwrap_or_else(|_| {
+                    Err(HttpError::new(
+                        HttpErrorKind::Unavailable,
+                        "HTTP client could not be initialized",
+                    ))
+                })
+            })
             .boxed()
             .shared();
         *state = BuildState::Building(pending.clone());
@@ -293,9 +307,12 @@ impl Transport {
         let runtime = reqwest_client::runtime();
         let build = runtime.spawn_blocking(build);
         runtime.spawn(async move {
-            let result = build
-                .await
-                .unwrap_or(Err("HTTP client could not be initialized"));
+            let result = build.await.unwrap_or_else(|_| {
+                Err(HttpError::new(
+                    HttpErrorKind::Unavailable,
+                    "HTTP client could not be initialized",
+                ))
+            });
             *transport.state.lock().unwrap() = match &result {
                 Ok(client) => BuildState::Ready(client.clone()),
                 Err(_) => BuildState::Idle,
@@ -331,12 +348,17 @@ impl Transport {
             };
             match select(pending, timer).await {
                 Either::Left((result, _)) => result,
-                Either::Right(_) => return Err(warn_failure("HTTP request timed out")),
+                Either::Right(_) => {
+                    return Err(warn_failure(
+                        HttpErrorKind::Timeout,
+                        "HTTP request timed out",
+                    ));
+                }
             }
         } else {
             pending.await
         };
-        result.map_err(warn_failure)
+        result.map_err(warn_error)
     }
 
     async fn send(
@@ -360,7 +382,7 @@ impl Transport {
             return transport
                 .send(request)
                 .await
-                .map_err(|_| warn_failure("HTTP request failed"));
+                .map_err(|_| warn_failure(HttpErrorKind::Transport, "HTTP request failed"));
         }
         #[cfg(any(test, feature = "test-support"))]
         let lookup = self.socks_lookup.get().cloned();
@@ -391,7 +413,7 @@ impl Transport {
                 .map_or((false, false), |error| {
                     (error.is_timeout(), error.is_connect())
                 });
-            warn_failure(self.send_failure(&client, timed_out, connect))
+            warn_error(self.send_failure(&client, timed_out, connect))
         })
     }
 
@@ -400,7 +422,7 @@ impl Transport {
         client: &Arc<ReqwestClient>,
         timed_out: bool,
         connect: bool,
-    ) -> &'static str {
+    ) -> HttpError {
         let socks = self.proxy.as_ref().is_some_and(is_socks);
         if socks && (connect || timed_out) {
             let mut state = self.state.lock().unwrap();
@@ -409,11 +431,15 @@ impl Transport {
             }
         }
         if timed_out {
-            "HTTP request timed out"
-        } else if socks && connect {
-            "HTTP proxy connection failed"
+            HttpError::new(HttpErrorKind::Timeout, "HTTP request timed out")
+        } else if connect {
+            if socks {
+                HttpError::new(HttpErrorKind::Proxy, "HTTP proxy connection failed")
+            } else {
+                HttpError::new(HttpErrorKind::Connect, "HTTP request failed")
+            }
         } else {
-            "HTTP request failed"
+            HttpError::new(HttpErrorKind::Transport, "HTTP request failed")
         }
     }
 }
@@ -649,7 +675,11 @@ impl StreamRoute {
     }
 
     pub(crate) fn builder(self) -> Result<zed_reqwest::ClientBuilder, &'static str> {
-        let proxy = self.proxy.map(explicit_proxy).transpose()?;
+        let proxy = self
+            .proxy
+            .map(explicit_proxy)
+            .transpose()
+            .map_err(|_| "HTTP proxy could not be configured")?;
         Ok(apply_proxy(
             client_builder_without_tls(self.user_agent),
             proxy,
@@ -683,14 +713,17 @@ impl http_client::HttpClient for HttpClient {
                 let started = Instant::now();
                 let Some(shared) = shared.get() else {
                     tracing::info!("HTTP client unavailable");
-                    bail!("HTTP client unavailable");
+                    return Err(anyhow!(HttpError::new(
+                        HttpErrorKind::Unavailable,
+                        "HTTP client unavailable",
+                    )));
                 };
                 let transport = shared
                     .transport
                     .read()
                     .unwrap()
                     .clone()
-                    .map_err(|reason| anyhow!(reason))?;
+                    .map_err(|error| anyhow!(error))?;
                 let idle_timeout = request
                     .extensions()
                     .get::<BodyIdleTimeout>()
@@ -710,7 +743,7 @@ impl http_client::HttpClient for HttpClient {
     }
 }
 
-fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Routes>, &'static str> {
+fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Routes>, HttpError> {
     let proxy = network
         .proxy
         .as_deref()
@@ -742,7 +775,7 @@ fn configure(network: &NetworkSettings, managed_proxy: bool) -> Result<Arc<Route
     if invalid_no_proxy {
         log::warn!("network.no_proxy must be text, ignoring proxy exceptions");
     }
-    match proxy {
+    match &proxy {
         Ok(_) => tracing::debug!("configured"),
         Err(reason) => log::warn!("{reason}"),
     }
@@ -830,7 +863,7 @@ fn resolve_socks_proxy(
     mut proxy: Url,
     deadline: Instant,
     #[cfg(any(test, feature = "test-support"))] lookup: Option<SocksLookup>,
-) -> Result<Url, &'static str> {
+) -> Result<Url, HttpError> {
     if !is_socks(&proxy)
         || proxy
             .host_str()
@@ -844,15 +877,26 @@ fn resolve_socks_proxy(
         Some(lookup) => lookup(proxy.host_str().unwrap(), proxy.port().unwrap_or(1080)),
         None => resolve(),
     };
-    let addresses = resolve().map_err(|_| "HTTP proxy host could not be resolved")?;
+    let addresses = resolve().map_err(|_| {
+        HttpError::new(
+            HttpErrorKind::Proxy,
+            "HTTP proxy host could not be resolved",
+        )
+    })?;
     let mut addresses = addresses.into_iter();
     let address = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("HTTP proxy connection timed out");
+            return Err(HttpError::new(
+                HttpErrorKind::Proxy,
+                "HTTP proxy connection timed out",
+            ));
         }
         let Some(address) = addresses.next() else {
-            return Err("HTTP proxy host could not be reached");
+            return Err(HttpError::new(
+                HttpErrorKind::Proxy,
+                "HTTP proxy host could not be reached",
+            ));
         };
         // Reserve part of the remaining build time for later addresses.
         let attempt = remaining.div_f64(addresses.len() as f64 + 1.0);
@@ -862,10 +906,10 @@ fn resolve_socks_proxy(
     };
     proxy
         .set_ip_host(address.ip())
-        .map_err(|_| "invalid HTTP proxy host")?;
+        .map_err(|_| HttpError::new(HttpErrorKind::Proxy, "invalid HTTP proxy host"))?;
     proxy
         .set_port(Some(address.port()))
-        .map_err(|_| "invalid HTTP proxy port")?;
+        .map_err(|_| HttpError::new(HttpErrorKind::Proxy, "invalid HTTP proxy port"))?;
     Ok(proxy)
 }
 
@@ -875,12 +919,16 @@ fn build_client(
     user_agent: HeaderValue,
     connect_deadline: Instant,
     #[cfg(any(test, feature = "test-support"))] lookup: Option<SocksLookup>,
-) -> Result<ReqwestClient, &'static str> {
+) -> Result<ReqwestClient, HttpError> {
     if automatic {
         let agent = std::str::from_utf8(user_agent.as_bytes())
             .expect("the user agent was constructed from a string");
-        return ReqwestClient::proxy_and_user_agent(None, agent)
-            .map_err(|_| "HTTP transport could not be configured");
+        return ReqwestClient::proxy_and_user_agent(None, agent).map_err(|_| {
+            HttpError::new(
+                HttpErrorKind::Unavailable,
+                "HTTP transport could not be configured",
+            )
+        });
     }
 
     let socks_deadline = proxy
@@ -903,16 +951,19 @@ fn build_client(
     apply_proxy(builder, proxy, false)
         .build()
         .map(ReqwestClient::from)
-        .map_err(|_| "HTTP proxy could not be configured")
+        .map_err(|_| HttpError::new(HttpErrorKind::Proxy, "HTTP proxy could not be configured"))
 }
 
 fn client_builder(
     user_agent: HeaderValue,
     socks_deadline: Option<Instant>,
-) -> Result<zed_reqwest::ClientBuilder, &'static str> {
+) -> Result<zed_reqwest::ClientBuilder, HttpError> {
     let tls = http_client_tls::tls_config();
     if socks_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        return Err("HTTP proxy connection timed out");
+        return Err(HttpError::new(
+            HttpErrorKind::Proxy,
+            "HTTP proxy connection timed out",
+        ));
     }
     // Probe time belongs to the build. A cached transport gets a fresh
     // connection budget when it opens any connection.
@@ -932,9 +983,10 @@ fn client_builder_without_tls(user_agent: HeaderValue) -> zed_reqwest::ClientBui
         .default_headers(headers)
 }
 
-fn explicit_proxy(proxy: Url) -> Result<zed_reqwest::Proxy, &'static str> {
+fn explicit_proxy(proxy: Url) -> Result<zed_reqwest::Proxy, HttpError> {
     // Zed's explicit proxy constructor attaches NO_PROXY. Build this route without exclusions.
-    zed_reqwest::Proxy::all(proxy).map_err(|_| "HTTP proxy could not be configured")
+    zed_reqwest::Proxy::all(proxy)
+        .map_err(|_| HttpError::new(HttpErrorKind::Proxy, "HTTP proxy could not be configured"))
 }
 
 fn apply_proxy(
@@ -949,11 +1001,16 @@ fn apply_proxy(
     }
 }
 
-fn parse_proxy(value: &str) -> Result<Url, &'static str> {
+fn parse_proxy(value: &str) -> Result<Url, HttpError> {
     if let Some(problem) = yard_settings::proxy_problem(value) {
-        return Err(problem.diagnostic());
+        return Err(HttpError::new(HttpErrorKind::Proxy, problem.diagnostic()));
     }
-    Url::parse(value.trim()).map_err(|_| yard_settings::ProxyProblem::Invalid.diagnostic())
+    Url::parse(value.trim()).map_err(|_| {
+        HttpError::new(
+            HttpErrorKind::Proxy,
+            yard_settings::ProxyProblem::Invalid.diagnostic(),
+        )
+    })
 }
 
 async fn send_request(
@@ -1071,7 +1128,10 @@ async fn send_request(
 fn remaining_timeout(timeout: Duration, started: Instant) -> Result<Duration> {
     let remaining = timeout.saturating_sub(started.elapsed());
     if remaining.is_zero() {
-        return Err(warn_failure("HTTP request timed out"));
+        return Err(warn_failure(
+            HttpErrorKind::Timeout,
+            "HTTP request timed out",
+        ));
     }
     Ok(remaining)
 }
@@ -1094,46 +1154,28 @@ fn check_redirect(from: &Url, to: &Url) -> Result<()> {
 
 fn refuse(reason: &'static str) -> anyhow::Error {
     tracing::info!("{reason}");
-    anyhow!(reason)
+    anyhow!(HttpError::new(HttpErrorKind::Refused, reason))
 }
 
-fn warn_failure(reason: &'static str) -> anyhow::Error {
+fn warn_error(error: HttpError) -> anyhow::Error {
     // Transport and body errors can contain request URLs or arbitrary caller data.
-    log::warn!("{reason}");
-    anyhow!(reason)
+    log::warn!("{error}");
+    anyhow!(error)
+}
+
+fn warn_failure(kind: HttpErrorKind, reason: &'static str) -> anyhow::Error {
+    warn_error(HttpError::new(kind, reason))
 }
 
 const BODY_READ_ERROR: &str = "HTTP response body could not be read";
+const BODY_IDLE_TIMEOUT: &str = "HTTP response body idle timeout";
 
-#[derive(Clone, Copy, Debug)]
-enum BodyReadError {
-    Read,
-    Idle,
+fn body_io_error(error: &HttpError, kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, error.clone())
 }
-
-impl BodyReadError {
-    fn into_io(self) -> io::Error {
-        let kind = match self {
-            Self::Read => io::ErrorKind::Other,
-            Self::Idle => io::ErrorKind::TimedOut,
-        };
-        io::Error::new(kind, self)
-    }
-}
-
-impl std::fmt::Display for BodyReadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Read => BODY_READ_ERROR,
-            Self::Idle => "HTTP response body idle timeout",
-        })
-    }
-}
-
-impl std::error::Error for BodyReadError {}
 
 struct LoggedBody {
-    reader: Result<Pin<Box<dyn AsyncRead + Send + Sync>>, BodyReadError>,
+    reader: Result<Pin<Box<dyn AsyncRead + Send + Sync>>, (HttpError, io::ErrorKind)>,
     idle_timeout: Option<Duration>,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
     span: tracing::Span,
@@ -1146,16 +1188,22 @@ impl AsyncRead for LoggedBody {
         buffer: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let reader = this.reader.as_mut().map_err(|error| error.into_io())?;
+        let reader = this
+            .reader
+            .as_mut()
+            .map_err(|(error, kind)| body_io_error(error, *kind))?;
         if buffer.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let error = match reader.as_mut().poll_read(cx, buffer) {
+        let failure = match reader.as_mut().poll_read(cx, buffer) {
             Poll::Ready(Ok(count)) => {
                 this.timer = None;
                 return Poll::Ready(Ok(count));
             }
-            Poll::Ready(Err(_)) => BodyReadError::Read,
+            Poll::Ready(Err(_)) => (
+                HttpError::new(HttpErrorKind::BodyRead, BODY_READ_ERROR),
+                io::ErrorKind::Other,
+            ),
             Poll::Pending => {
                 let Some(timeout) = this.idle_timeout else {
                     return Poll::Pending;
@@ -1165,13 +1213,17 @@ impl AsyncRead for LoggedBody {
                     Box::pin(tokio::time::sleep(timeout))
                 });
                 ready!(timer.as_mut().poll(cx));
-                BodyReadError::Idle
+                (
+                    HttpError::new(HttpErrorKind::BodyRead, BODY_IDLE_TIMEOUT),
+                    io::ErrorKind::TimedOut,
+                )
             }
         };
         this.timer = None;
-        this.reader = Err(error);
-        this.span.in_scope(|| log::warn!("{error}"));
-        Poll::Ready(Err(error.into_io()))
+        let io_error = body_io_error(&failure.0, failure.1);
+        this.span.in_scope(|| log::warn!("{}", failure.0));
+        this.reader = Err(failure);
+        Poll::Ready(Err(io_error))
     }
 }
 
@@ -1202,18 +1254,22 @@ pub async fn read_limited(response: Response<AsyncBody>, max: usize) -> Result<V
         let read = body.read(chunk).await.map_err(|error| {
             if error
                 .get_ref()
-                .is_some_and(|source| source.is::<BodyReadError>())
+                .and_then(|source| source.downcast_ref::<HttpError>())
+                .is_some_and(|source| source.kind() == HttpErrorKind::BodyRead)
             {
-                anyhow!(BODY_READ_ERROR)
+                anyhow!(HttpError::new(HttpErrorKind::BodyRead, BODY_READ_ERROR))
             } else {
-                warn_failure(BODY_READ_ERROR)
+                warn_failure(HttpErrorKind::BodyRead, BODY_READ_ERROR)
             }
         })?;
         if read == 0 {
             return Ok(output);
         }
         if read > max - output.len() {
-            return Err(warn_failure("HTTP response body exceeds the size limit"));
+            return Err(warn_failure(
+                HttpErrorKind::TooLarge,
+                "HTTP response body exceeds the size limit",
+            ));
         }
         output.extend_from_slice(&chunk[..read]);
     }
@@ -1291,7 +1347,10 @@ mod tests {
             move |deadline| {
                 building.send(deadline).unwrap();
                 blocked.recv().unwrap();
-                Err("shared producer finished")
+                Err(HttpError::new(
+                    HttpErrorKind::Unavailable,
+                    "shared producer finished",
+                ))
             },
         ));
         assert!(short.as_mut().now_or_never().is_none());
@@ -1300,9 +1359,12 @@ mod tests {
             .unwrap();
         assert!(deadline >= started + CONNECT_TIMEOUT);
 
-        let mut long = std::pin::pin!(
-            transport.client(None, Instant::now(), |_| Err("unexpected second build"),)
-        );
+        let mut long = std::pin::pin!(transport.client(None, Instant::now(), |_| {
+            Err(HttpError::new(
+                HttpErrorKind::Unavailable,
+                "unexpected second build",
+            ))
+        }));
         assert!(long.as_mut().now_or_never().is_none());
         let timeout = futures::executor::block_on(short).err().unwrap();
         assert_eq!(timeout.to_string(), "HTTP request timed out");
@@ -1320,7 +1382,8 @@ mod tests {
         assert!(format!("{builder:?}").contains("connect_timeout: 10s"));
 
         let expired = client_builder(user_agent, Some(Instant::now())).unwrap_err();
-        assert_eq!(expired, "HTTP proxy connection timed out");
+        assert_eq!(expired.to_string(), "HTTP proxy connection timed out");
+        assert_eq!(expired.kind(), HttpErrorKind::Proxy);
     }
 
     #[test]
@@ -1339,12 +1402,19 @@ mod tests {
             (false, true, "HTTP proxy connection failed"),
         ] {
             *transport.state.lock().unwrap() = BuildState::Ready(current.clone());
-            assert_eq!(transport.send_failure(&stale, timed_out, connect), message);
+            assert_eq!(
+                transport
+                    .send_failure(&stale, timed_out, connect)
+                    .to_string(),
+                message
+            );
             assert!(
                 matches!(&*transport.state.lock().unwrap(), BuildState::Ready(client) if Arc::ptr_eq(client, &current))
             );
             assert_eq!(
-                transport.send_failure(&current, timed_out, connect),
+                transport
+                    .send_failure(&current, timed_out, connect)
+                    .to_string(),
                 message
             );
             assert!(matches!(
@@ -1367,14 +1437,20 @@ mod tests {
             first_starts.fetch_add(1, Ordering::SeqCst);
             signal_started.send(()).unwrap();
             building.recv().unwrap();
-            Err("first attempt failed")
+            Err(HttpError::new(
+                HttpErrorKind::Unavailable,
+                "first attempt failed",
+            ))
         });
         first_started.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(first);
         let waiter = |count: Arc<AtomicUsize>| {
             transport.build(move || {
                 count.fetch_add(1, Ordering::SeqCst);
-                Err("unexpected overlapping build")
+                Err(HttpError::new(
+                    HttpErrorKind::Unavailable,
+                    "unexpected overlapping build",
+                ))
             })
         };
         let second = waiter(starts.clone());
@@ -1382,16 +1458,34 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         release.send(()).unwrap();
         let (second, third) = futures::executor::block_on(futures::future::join(second, third));
-        assert_eq!(second.err(), Some("first attempt failed"));
-        assert_eq!(third.err(), Some("first attempt failed"));
+        assert_eq!(
+            second.err(),
+            Some(HttpError::new(
+                HttpErrorKind::Unavailable,
+                "first attempt failed"
+            ))
+        );
+        assert_eq!(
+            third.err(),
+            Some(HttpError::new(
+                HttpErrorKind::Unavailable,
+                "first attempt failed"
+            ))
+        );
         let retry_starts = starts.clone();
         let retry = transport.build(move || {
             retry_starts.fetch_add(1, Ordering::SeqCst);
-            Err("second attempt failed")
+            Err(HttpError::new(
+                HttpErrorKind::Unavailable,
+                "second attempt failed",
+            ))
         });
         assert_eq!(
             futures::executor::block_on(retry).err(),
-            Some("second attempt failed")
+            Some(HttpError::new(
+                HttpErrorKind::Unavailable,
+                "second attempt failed"
+            ))
         );
         assert_eq!(starts.load(Ordering::SeqCst), 2);
     }

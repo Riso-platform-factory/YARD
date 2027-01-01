@@ -17,7 +17,7 @@ use std::{
 };
 use tracing::Instrument;
 use yard_http::{
-    HttpClient,
+    HttpClient, HttpError, HttpErrorKind,
     http_client::{
         AsyncBody, HttpClient as _, HttpRequestExt, RedirectPolicy, Request, Response, StatusCode,
         Url,
@@ -472,9 +472,12 @@ async fn read_response(
     let bytes = read_limited(response, MAX_BODY_BYTES)
         .await
         .map_err(|error| {
-            // The HTTP client's bounded reader reports body I/O and size failures
-            // with fixed messages. Only body I/O can qualify for stale reuse.
-            if error.to_string() == "HTTP response body could not be read" {
+            // Only a failed body read can qualify for stale reuse; size limits
+            // and other refusals must not reuse an expired image.
+            if error
+                .downcast_ref::<HttpError>()
+                .is_some_and(|error| error.kind() == HttpErrorKind::BodyRead)
+            {
                 Failure::ReportedNetwork("image response body could not be read")
             } else {
                 Failure::Refused("image body exceeds size limit")

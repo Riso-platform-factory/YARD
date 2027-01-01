@@ -70,11 +70,12 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "acee04f9affc704e",
-      "crates/yard_http/src/client/proxy.rs": "2294df3c0335eb2e",
-      "crates/yard_http/src/client/proxy_linux.rs": "1b64e00cb6e361d8",
+      "crates/yard_http/src/client.rs": "1e882350627736e4",
+      "crates/yard_http/src/client/error.rs": "e009c5a02d21860e",
+      "crates/yard_http/src/client/proxy.rs": "e0cf0a2da0aede70",
+      "crates/yard_http/src/client/proxy_linux.rs": "5485c233775de258",
       "crates/yard_http/src/client/proxy_macos.rs": "2897a6cbe7b9614d",
-      "crates/yard_http/src/client/proxy_windows.rs": "ece330904781c047"
+      "crates/yard_http/src/client/proxy_windows.rs": "6aca41536598c5fd"
     },
     "promoted": "2027-01-01"
   },
@@ -768,11 +769,11 @@
       "crates/yard_ui/src/image.rs": "c20ac62bfadccd3e",
       "crates/yard_ui/src/image/decode.rs": "21869daee3be6adb",
       "crates/yard_ui/src/image/loader.rs": "aa498d6b280e0b9e",
-      "crates/yard_ui/src/image/remote.rs": "ec3c0903f5ebe6ba",
+      "crates/yard_ui/src/image/remote.rs": "0ccd034e14391520",
       "crates/yard_ui/src/image/remote/disk.rs": "b28de321b423f988",
       "crates/yard_ui/src/image/test_support.rs": "8e8698c0954e14d8"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/key_hint": {
     "files": {

@@ -531,6 +531,10 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         "yard::FocusRight",
         "yard::FocusUp",
         "yard::FocusDown",
+        "yard::IncreaseInterfaceSize",
+        "yard::DecreaseInterfaceSize",
+        "yard::ResetInterfaceSize",
+        "yard::ToggleThemeMode",
         "text_input::Backspace",
         "text_input::SelectAll",
         "text_input::Cut",
@@ -950,4 +954,90 @@ fn previous_page_has_a_searchable_vietnamese_name() {
 #[test]
 fn close_page_has_a_searchable_vietnamese_name() {
     page_action_uses_searchable_vietnamese_name("action.close_page", "yard::ClosePage");
+}
+
+fn action_has_english_and_searchable_vietnamese_name(action_name: &str, english: &str) {
+    let recorder = RecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(recorder.clone()),
+    );
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("input_host", init_input_host)
+        .boot(&mut cx);
+    let mut visual = app.visual(&cx);
+    let available = visual.update(|window, cx| window.available_actions(cx));
+    assert!(
+        available.iter().any(|action| action.name() == action_name),
+        "{action_name} must be available before the modal opens"
+    );
+
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(&mut cx);
+    let en_lines =
+        collect_palette_lines(&app, &mut visual, &mut cx, &recorder, available.len() + 4);
+    assert!(
+        en_lines.contains(english),
+        "{action_name} must show {english:?} in English: {en_lines:?}"
+    );
+    visual.simulate_keystrokes(SELECT_ALL);
+    visual.simulate_input(english);
+    app.draw(&mut cx);
+    recorder.clear(&cx);
+    app.draw(&mut cx);
+    assert!(
+        recorder.snapshot().iter().any(|line| line == english),
+        "searching {english:?} must find {action_name}"
+    );
+    assert!(visual.debug_bounds("PALETTE-ROW-0").is_some());
+
+    write_locale_setting(&app, &mut cx, "vi");
+    visual.simulate_keystrokes(SELECT_ALL);
+    visual.simulate_keystrokes("backspace");
+    app.draw(&mut cx);
+    let vi_lines =
+        collect_palette_lines(&app, &mut visual, &mut cx, &recorder, available.len() + 4);
+    assert!(
+        !vi_lines.contains(english),
+        "{action_name} must not stay English ({english:?}) under vi: {vi_lines:?}"
+    );
+    let raw = command_palette::humanize_action_name(action_name);
+    assert!(
+        !vi_lines.contains(&raw),
+        "{action_name} must not fall back to raw {raw:?} under vi: {vi_lines:?}"
+    );
+}
+
+#[test]
+fn increase_interface_size_has_english_and_vietnamese_names() {
+    action_has_english_and_searchable_vietnamese_name(
+        "yard::IncreaseInterfaceSize",
+        "Increase Interface Size",
+    );
+}
+
+#[test]
+fn decrease_interface_size_has_english_and_vietnamese_names() {
+    action_has_english_and_searchable_vietnamese_name(
+        "yard::DecreaseInterfaceSize",
+        "Decrease Interface Size",
+    );
+}
+
+#[test]
+fn reset_interface_size_has_english_and_vietnamese_names() {
+    action_has_english_and_searchable_vietnamese_name(
+        "yard::ResetInterfaceSize",
+        "Reset Interface Size",
+    );
+}
+
+#[test]
+fn toggle_theme_mode_has_english_and_vietnamese_names() {
+    action_has_english_and_searchable_vietnamese_name(
+        "yard::ToggleThemeMode",
+        "Switch Between Light and Dark Theme",
+    );
 }

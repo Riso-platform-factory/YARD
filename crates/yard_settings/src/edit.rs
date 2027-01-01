@@ -197,8 +197,50 @@ impl<'a> Document<'a> {
         aliases: FieldAliases,
         content: &Content,
     ) -> Result<Vec<u8>, serde_json::Error> {
+        self.apply_with_deferred(section, field, aliases, content, &[])
+    }
+
+    pub(crate) fn apply_fields(
+        &self,
+        section: &str,
+        fields: &[&str],
+        aliases: FieldAliases,
+        content: &Content,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        if fields.len() <= 1
+            || content.get(section).is_none()
+            || self.root.get_object(section).is_none()
+        {
+            return self.apply(section, fields.first().copied(), aliases, content);
+        }
+        let mut bytes = Vec::new();
+        for (index, &key) in fields.iter().enumerate() {
+            // Keep former names of fields updated later in this batch so each
+            // field can still reuse its own position in the file.
+            let deferred: Vec<&str> = fields[index + 1..]
+                .iter()
+                .flat_map(|later| former_names(aliases, later))
+                .collect();
+            bytes = if index == 0 {
+                self.apply_with_deferred(section, Some(key), aliases, content, &deferred)?
+            } else {
+                let (doc, _) = Document::parse(&bytes).map_err(serde_json::Error::custom)?;
+                doc.apply_with_deferred(section, Some(key), aliases, content, &deferred)?
+            };
+        }
+        Ok(bytes)
+    }
+
+    fn apply_with_deferred(
+        &self,
+        section: &str,
+        field: Option<&str>,
+        aliases: FieldAliases,
+        content: &Content,
+        deferred: &[&str],
+    ) -> Result<Vec<u8>, serde_json::Error> {
         let Some(new_section) = content.get(section) else {
-            return self.edit_object(&self.root, content, None);
+            return self.edit_object(&self.root, content, None, &[]);
         };
         let Some(object) = self.root.get_object(section) else {
             return self.append(&self.root, section, new_section);
@@ -216,13 +258,11 @@ impl<'a> Document<'a> {
                     .filter(|old| !fields.contains_key(*old))
                     .find_map(|old| object.get(old))
             }) else {
-                if object
-                    .properties
-                    .iter()
-                    .any(|p| !fields.contains_key(p.name.as_str()))
-                {
+                if object.properties.iter().any(|p| {
+                    !fields.contains_key(p.name.as_str()) && !deferred.contains(&p.name.as_str())
+                }) {
                     // Removing properties changes the offsets and the last separator for append.
-                    let bytes = self.edit_object(object, fields, None)?;
+                    let bytes = self.edit_object(object, fields, None, deferred)?;
                     let (trimmed, _) =
                         Document::parse(&bytes).map_err(serde_json::Error::custom)?;
                     let object = trimmed
@@ -233,9 +273,14 @@ impl<'a> Document<'a> {
                 }
                 return self.append(object, key, value);
             };
-            return self.edit_object(object, fields, Some((prop.name.as_str(), key, value)));
+            return self.edit_object(
+                object,
+                fields,
+                Some((prop.name.as_str(), key, value)),
+                deferred,
+            );
         }
-        self.edit_object(object, fields, None)
+        self.edit_object(object, fields, None, deferred)
     }
 
     fn comma_after(&self, prop: &ObjectProp) -> Option<usize> {
@@ -251,6 +296,7 @@ impl<'a> Document<'a> {
         object: &Object,
         kept: &Content,
         replacement: Option<(&str, &str, &Value)>,
+        deferred: &[&str],
     ) -> Result<Vec<u8>, serde_json::Error> {
         let trailing = object
             .properties
@@ -259,6 +305,7 @@ impl<'a> Document<'a> {
             .is_some();
         let keep = |p: &ObjectProp| {
             kept.contains_key(p.name.as_str())
+                || deferred.contains(&p.name.as_str())
                 || replacement.is_some_and(|(old, _, _)| p.name.as_str() == old)
         };
         let last = object.properties.iter().rposition(keep);

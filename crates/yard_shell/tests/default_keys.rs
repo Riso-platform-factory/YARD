@@ -2,8 +2,8 @@
 
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
 use yard_shell::{
-    FocusDown, FocusLeft, FocusRight, FocusUp, Hide, Redo, SelectNextTab, SelectPreviousTab,
-    ToggleZoom, Undo,
+    DecreaseInterfaceSize, FocusDown, FocusLeft, FocusRight, FocusUp, Hide, IncreaseInterfaceSize,
+    Redo, ResetInterfaceSize, SelectNextTab, SelectPreviousTab, ToggleThemeMode, ToggleZoom, Undo,
 };
 
 struct Card {
@@ -157,7 +157,7 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         let shell = gpui::KeyBindingContextPredicate::parse("Shell").unwrap();
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        let table: [(&dyn gpui::Action, &[&str]); 13] = [
+        let table: [(&dyn gpui::Action, &[&str]); 17] = [
             (&yard_shell::SelectNextPage, &["ctrl-tab"]),
             (&yard_shell::SelectPreviousPage, &["ctrl-shift-tab"]),
             (&yard_shell::ClosePage, &[]),
@@ -169,6 +169,10 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
             (&FocusRight, &["cmd-k cmd-right"]),
             (&FocusUp, &["cmd-k cmd-up"]),
             (&FocusDown, &["cmd-k cmd-down"]),
+            (&IncreaseInterfaceSize, &["cmd-=", "cmd-+"]),
+            (&DecreaseInterfaceSize, &["cmd--"]),
+            (&ResetInterfaceSize, &["cmd-0"]),
+            (&ToggleThemeMode, &[]),
             (&Undo, &["cmd-z"]),
             (&Redo, &["cmd-shift-z"]),
         ];
@@ -232,6 +236,6 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].keystrokes()[0].unparse(os), "escape");
         assert_eq!(bindings[0].predicate().as_deref(), Some(&modal_layer));
-        assert_eq!(keymap.bindings().len(), 25, "every bound key");
+        assert_eq!(keymap.bindings().len(), 29, "every bound key");
     });
 }

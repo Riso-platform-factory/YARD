@@ -1,5 +1,5 @@
-use gpui::{App, Global, SharedString};
-use theme::{Appearance, SystemAppearance, ThemeRegistry};
+use gpui::{App, Global, SharedString, Task};
+use theme::{ActiveTheme, Appearance, SystemAppearance, ThemeRegistry};
 use tracing::Instrument;
 
 use crate::{
@@ -124,8 +124,59 @@ pub fn theme_picker_list(cx: &App) -> Vec<ThemeEntry> {
 }
 
 #[derive(Default)]
-struct PendingModeChanges(usize);
-impl Global for PendingModeChanges {}
+struct PendingMode {
+    last: Option<Mode>,
+    pending: usize,
+}
+impl Global for PendingMode {}
+
+fn effective_mode(cx: &App) -> Mode {
+    cx.try_global::<PendingMode>()
+        .and_then(|pending| pending.last)
+        .unwrap_or_else(|| yard_settings::get::<ThemeSettings>(cx).mode)
+}
+
+fn track_mode_write(
+    cx: &mut App,
+    mode: Mode,
+    task: Task<yard_settings::WriteOutcome>,
+    span: tracing::Span,
+    on_done: impl FnOnce(yard_settings::WriteOutcome) + 'static,
+) {
+    let state = cx.default_global::<PendingMode>();
+    state.last = Some(mode);
+    state.pending += 1;
+    cx.spawn(async move |cx| {
+        async move {
+            let outcome = task.await;
+            cx.update(|cx| {
+                let state = cx.global_mut::<PendingMode>();
+                state.pending -= 1;
+                if state.pending == 0 {
+                    state.last = None;
+                }
+            });
+            on_done(outcome);
+        }
+        .instrument(span)
+        .await
+    })
+    .detach();
+}
+
+/// Switches between explicit light and dark modes; `system` flips from what shows now.
+pub fn toggle_theme_mode(cx: &mut App) {
+    let next = match effective_mode(cx) {
+        Mode::Light => Mode::Dark,
+        Mode::Dark => Mode::Light,
+        Mode::System => match cx.theme().appearance() {
+            Appearance::Light => Mode::Dark,
+            Appearance::Dark => Mode::Light,
+        },
+    };
+    let task = yard_settings::write::<ThemeSettings>(cx, "mode", serde_json::json!(next.name()));
+    track_mode_write(cx, next, task, tracing::Span::none(), |_| {});
+}
 
 /// Writes the theme setting so that `name` shows, as Zed's selector does.
 pub fn choose_theme(cx: &mut App, name: &str) {
@@ -136,43 +187,42 @@ pub fn choose_theme(cx: &mut App, name: &str) {
         return;
     };
     let appearance = theme.appearance();
-    let field = match appearance {
-        Appearance::Light => "light",
-        Appearance::Dark => "dark",
+    let (field, target_mode) = match appearance {
+        Appearance::Light => ("light", Mode::Light),
+        Appearance::Dark => ("dark", Mode::Dark),
     };
-    let keep_system = matches!(yard_settings::get::<ThemeSettings>(cx).mode, Mode::System)
-        && appearance == SystemAppearance::global(cx).0
-        && cx.default_global::<PendingModeChanges>().0 == 0;
-    let mode = if keep_system { "system" } else { field };
-    let name = serde_json::json!(name);
-    let (write_name, write_mode) = if keep_system {
-        (yard_settings::write::<ThemeSettings>(cx, field, name), None)
+    let keep_system =
+        matches!(effective_mode(cx), Mode::System) && appearance == SystemAppearance::global(cx).0;
+    let mode = if keep_system {
+        "system"
     } else {
-        cx.default_global::<PendingModeChanges>().0 += 1;
-        let [name, mode] = yard_settings::write_pair::<ThemeSettings>(
+        target_mode.name()
+    };
+    let name = serde_json::json!(name);
+    let task = if keep_system {
+        yard_settings::write_fields::<ThemeSettings>(cx, &[(field, name)])
+    } else {
+        yard_settings::write_fields::<ThemeSettings>(
             cx,
-            [(field, name), ("mode", serde_json::json!(mode))],
-            span.clone(),
-        );
-        (name, Some(mode))
+            &[(field, name), ("mode", serde_json::json!(mode))],
+        )
     };
     drop(_group);
-    cx.spawn(async move |cx| {
-        async move {
-            let name = write_name.await;
-            if let Some(write_mode) = write_mode {
-                let result = write_mode.await;
-                cx.update(|cx| cx.global_mut::<PendingModeChanges>().0 -= 1);
-                if matches!(result, yard_settings::WriteOutcome::Refused(_)) {
-                    return;
-                }
-            }
-            if !matches!(name, yard_settings::WriteOutcome::Refused(_)) {
-                tracing::debug!(field, mode, "theme chosen");
-            }
+    let log_chosen = move |outcome: yard_settings::WriteOutcome| {
+        if !matches!(outcome, yard_settings::WriteOutcome::Refused(_)) {
+            tracing::debug!(field, mode, "theme chosen");
         }
-        .instrument(span)
-        .await
-    })
-    .detach();
+    };
+    if keep_system {
+        cx.spawn(async move |_| {
+            async move {
+                log_chosen(task.await);
+            }
+            .instrument(span)
+            .await
+        })
+        .detach();
+    } else {
+        track_mode_write(cx, target_mode, task, span, log_chosen);
+    }
 }

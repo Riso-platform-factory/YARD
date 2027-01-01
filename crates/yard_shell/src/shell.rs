@@ -48,7 +48,11 @@ gpui::actions!(
         FocusToast,
         NewWindow,
         CopySystemInfo,
-        CopyFrameTiming
+        CopyFrameTiming,
+        IncreaseInterfaceSize,
+        DecreaseInterfaceSize,
+        ResetInterfaceSize,
+        ToggleThemeMode
     ]
 );
 
@@ -4442,8 +4446,26 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-y", Box::new(Redo), Some("Shell")),
         ("ctrl-shift-z", Box::new(Redo), Some("Shell")),
     ];
-    let count =
-        DEFAULT_KEYS.len() + 5 + standard_menu_keys.len() + undo_keys.len() + tab_keys.len();
+    #[cfg(target_os = "macos")]
+    let size_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
+        ("cmd-=", Box::new(IncreaseInterfaceSize), Some("Shell")),
+        ("cmd-+", Box::new(IncreaseInterfaceSize), Some("Shell")),
+        ("cmd--", Box::new(DecreaseInterfaceSize), Some("Shell")),
+        ("cmd-0", Box::new(ResetInterfaceSize), Some("Shell")),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let size_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
+        ("ctrl-=", Box::new(IncreaseInterfaceSize), Some("Shell")),
+        ("ctrl-+", Box::new(IncreaseInterfaceSize), Some("Shell")),
+        ("ctrl--", Box::new(DecreaseInterfaceSize), Some("Shell")),
+        ("ctrl-0", Box::new(ResetInterfaceSize), Some("Shell")),
+    ];
+    let count = DEFAULT_KEYS.len()
+        + size_keys.len()
+        + 5
+        + standard_menu_keys.len()
+        + undo_keys.len()
+        + tab_keys.len();
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
         .iter()
@@ -4461,6 +4483,7 @@ pub fn bind_default_keys(cx: &mut App) {
             (keys, action, Some("Shell"))
         })
         .collect();
+    keys.extend(size_keys);
     keys.push(("tab", Box::new(FocusNext), Some("Shell")));
     keys.push(("shift-tab", Box::new(FocusPrevious), Some("Shell")));
     keys.push(("escape", Box::new(Dismiss), Some("ModalLayer")));
@@ -9977,6 +10000,18 @@ impl Render for Shell {
                 system_info::copy(Some(window), cx);
             })
             .on_action(|_: &CopyFrameTiming, window, cx| frame_timing::copy(window, cx))
+            .on_action(|_: &IncreaseInterfaceSize, _, cx| {
+                yard_ui::change_interface_scale(cx, yard_ui::InterfaceScale::Increase);
+            })
+            .on_action(|_: &DecreaseInterfaceSize, _, cx| {
+                yard_ui::change_interface_scale(cx, yard_ui::InterfaceScale::Decrease);
+            })
+            .on_action(|_: &ResetInterfaceSize, _, cx| {
+                yard_ui::change_interface_scale(cx, yard_ui::InterfaceScale::Reset);
+            })
+            .on_action(|_: &ToggleThemeMode, _, cx| {
+                yard_ui::toggle_theme_mode(cx);
+            })
             .when(side_bar_state(cx, SideBar::Left).is_some(), |root| {
                 root.on_action(|_: &ToggleLeftSideBar, window, cx| {
                     side_bars::toggle(cx, window, SideBar::Left)

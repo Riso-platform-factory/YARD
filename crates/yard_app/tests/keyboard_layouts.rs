@@ -59,6 +59,20 @@ fn shell_keys() -> Vec<Key> {
         .into_iter()
         .map(|(key, action)| (key, action, Some("Shell")))
         .collect();
+    #[cfg(target_os = "macos")]
+    keys.extend([
+        ("cmd-=", "IncreaseInterfaceSize", Some("Shell")),
+        ("cmd-+", "IncreaseInterfaceSize", Some("Shell")),
+        ("cmd--", "DecreaseInterfaceSize", Some("Shell")),
+        ("cmd-0", "ResetInterfaceSize", Some("Shell")),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    keys.extend([
+        ("ctrl-=", "IncreaseInterfaceSize", Some("Shell")),
+        ("ctrl-+", "IncreaseInterfaceSize", Some("Shell")),
+        ("ctrl--", "DecreaseInterfaceSize", Some("Shell")),
+        ("ctrl-0", "ResetInterfaceSize", Some("Shell")),
+    ]);
     keys.extend([
         ("tab", "FocusNext", Some("Shell")),
         ("shift-tab", "FocusPrevious", Some("Shell")),

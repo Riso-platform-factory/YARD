@@ -327,11 +327,13 @@ impl yard_settings::PolicySource for ModePolicy {
 }
 
 #[gpui::test]
-fn mode_write_runs_after_name_write_and_checks_both_outcomes(cx: &mut TestAppContext) {
+fn choosing_a_theme_updates_name_and_mode_in_one_edit_and_refuses_both_on_failure(
+    cx: &mut TestAppContext,
+) {
     let _guard = trace_lock();
     let temp = TempDir::new();
 
-    // 1. Both succeed: `light` write completes before `mode` write opens.
+    // 1. Both succeed: one edit writes `light` and `mode` together.
     let settings = temp.path().join("ordered.json");
     cx.update(|cx| {
         startup(
@@ -347,13 +349,13 @@ fn mode_write_runs_after_name_write_and_checks_both_outcomes(cx: &mut TestAppCon
     });
     assert_eq!(
         sequence,
-        vec!["open:light", "close:light", "open:mode", "close:mode"],
-        "mode write must start only after the name write completes"
+        vec!["open:light,mode", "close:light,mode"],
+        "name and mode must be written in one edit"
     );
     assert_eq!(chosen, 1);
     cx.read(|cx| assert_eq!(active_theme(cx), "One Light"));
 
-    // 2. Name write refused (malformed settings file): `mode` write never starts.
+    // 2. Malformed settings file: neither field is written.
     let broken_settings = temp.path().join("broken.json");
     let broken_app = cx.new_app();
     broken_app.update(|cx| {
@@ -370,16 +372,12 @@ fn mode_write_runs_after_name_write_and_checks_both_outcomes(cx: &mut TestAppCon
         broken_app.update(|cx| choose_theme(cx, "One Light"));
         broken_app.run_until_parked();
     });
-    assert_eq!(
-        sequence,
-        vec!["open:light", "close:light"],
-        "a refused name write must prevent the mode write"
-    );
+    assert_eq!(sequence, vec!["open:light,mode", "close:light,mode"]);
     assert_eq!(chosen, 0);
     assert_eq!(fs::read(&broken_settings).unwrap(), broken);
     broken_app.read(|cx| assert_eq!(active_theme(cx), "One Dark"));
 
-    // 3. Name write succeeds, mode write refused by policy: does not report theme chosen.
+    // 3. Mode refused by policy: neither `light` nor `mode` is written.
     let managed_settings = temp.path().join("managed.json");
     let managed_app = cx.new_app();
     managed_app.update(|cx| {
@@ -395,16 +393,60 @@ fn mode_write_runs_after_name_write_and_checks_both_outcomes(cx: &mut TestAppCon
         managed_app.update(|cx| choose_theme(cx, "One Light"));
         managed_app.run_until_parked();
     });
-    assert_eq!(
-        sequence,
-        vec!["open:light", "close:light", "open:mode", "close:mode"]
-    );
+    assert_eq!(sequence, vec!["open:light,mode", "close:light,mode"]);
     assert_eq!(chosen, 0, "a refused mode write must not log theme chosen");
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(&managed_settings).unwrap()).unwrap();
-    assert_eq!(saved["theme"]["light"], "One Light");
+    assert!(
+        saved["theme"].get("light").is_none(),
+        "when mode is managed, light must not be written either: {saved}"
+    );
     assert_eq!(saved["theme"]["mode"], "dark");
     managed_app.read(|cx| assert_eq!(active_theme(cx), "One Dark"));
+}
+
+#[gpui::test]
+fn choosing_a_theme_preserves_comments_other_fields_and_symlink(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let initial = "{\n  // keep top comment\n  \"other\": 7,\n  \"theme\": {\n    // keep mode comment\n    \"mode\": \"dark\",\n    \"dark\": \"One Dark\"\n  }\n}\n";
+    let settings = temp.path().join("settings.json");
+
+    #[cfg(unix)]
+    let target = {
+        let dir = temp.path().join("real");
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("user.json");
+        fs::write(&target, initial).unwrap();
+        std::os::unix::fs::symlink("real/user.json", &settings).unwrap();
+        target
+    };
+    #[cfg(not(unix))]
+    let target = {
+        fs::write(&settings, initial).unwrap();
+        settings.clone()
+    };
+
+    cx.update(|cx| {
+        yard_settings::init(cx);
+        yard_settings::load(cx, settings.clone());
+        yard_ui::init(cx);
+        theme::SystemAppearance::global_mut(cx).0 = theme::Appearance::Light;
+        apply_theme_setting(cx);
+        choose_theme(cx, "One Light");
+    });
+    cx.run_until_parked();
+
+    #[cfg(unix)]
+    assert!(settings.is_symlink(), "settings.json symlink must remain");
+    let written = fs::read_to_string(&target).unwrap();
+    assert!(written.contains("// keep top comment"), "{written}");
+    assert!(written.contains("// keep mode comment"), "{written}");
+    assert!(written.contains("\"other\": 7"), "{written}");
+    assert!(written.contains("\"dark\": \"One Dark\""), "{written}");
+    assert!(written.contains("\"mode\": \"light\""), "{written}");
+    assert!(written.contains("\"light\": \"One Light\""), "{written}");
+    cx.read(|cx| assert_eq!(active_theme(cx), "One Light"));
 }
 
 #[gpui::test]

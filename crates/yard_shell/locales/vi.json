@@ -76,5 +76,9 @@
   "close_named_page": "Đóng {title}",
   "action.next_page": "Chọn trang tiếp theo",
   "action.previous_page": "Chọn trang trước",
-  "action.close_page": "Đóng trang"
+  "action.close_page": "Đóng trang",
+  "action.increase_interface_size": "Phóng to giao diện",
+  "action.decrease_interface_size": "Thu nhỏ giao diện",
+  "action.reset_interface_size": "Đặt lại cỡ giao diện",
+  "action.toggle_theme_mode": "Chuyển giữa giao diện sáng và tối"
 }

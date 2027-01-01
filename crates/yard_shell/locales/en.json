@@ -76,5 +76,9 @@
   "close_named_page": "Close {title}",
   "action.next_page": "Select Next Page",
   "action.previous_page": "Select Previous Page",
-  "action.close_page": "Close Page"
+  "action.close_page": "Close Page",
+  "action.increase_interface_size": "Increase Interface Size",
+  "action.decrease_interface_size": "Decrease Interface Size",
+  "action.reset_interface_size": "Reset Interface Size",
+  "action.toggle_theme_mode": "Switch Between Light and Dark Theme"
 }

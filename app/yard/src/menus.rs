@@ -99,6 +99,19 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
             MenuItem::action(t(cx, "app.menu.focus_right"), yard_shell::FocusRight),
             MenuItem::action(t(cx, "app.menu.focus_up"), yard_shell::FocusUp),
             MenuItem::action(t(cx, "app.menu.focus_down"), yard_shell::FocusDown),
+            MenuItem::separator(),
+            MenuItem::action(
+                t(cx, "yard_shell.action.increase_interface_size"),
+                yard_shell::IncreaseInterfaceSize,
+            ),
+            MenuItem::action(
+                t(cx, "yard_shell.action.decrease_interface_size"),
+                yard_shell::DecreaseInterfaceSize,
+            ),
+            MenuItem::action(
+                t(cx, "yard_shell.action.reset_interface_size"),
+                yard_shell::ResetInterfaceSize,
+            ),
         ]),
         window_menu.items(vec![
             MenuItem::action(t(cx, "app.menu.next_page"), yard_shell::SelectNextPage),
@@ -209,6 +222,10 @@ mod tests {
                     ("Focus Right", "yard::FocusRight"),
                     ("Focus Up", "yard::FocusUp"),
                     ("Focus Down", "yard::FocusDown"),
+                    ("", ""),
+                    ("Increase Interface Size", "yard::IncreaseInterfaceSize"),
+                    ("Decrease Interface Size", "yard::DecreaseInterfaceSize"),
+                    ("Reset Interface Size", "yard::ResetInterfaceSize"),
                 ],
                 vec![
                     ("Select Next Page", "yard::SelectNextPage"),

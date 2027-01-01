@@ -16,7 +16,7 @@ pub use raised_frame::raised_frame;
 pub use spacing::Space;
 
 use crate::theme_setting::AppliedTheme;
-use gpui::{App, Font, Hsla, Pixels, font, px};
+use gpui::{App, Font, Global, Hsla, Pixels, font, px};
 use std::borrow::Cow;
 use theme::ActiveTheme;
 
@@ -202,9 +202,52 @@ pub fn ui_font(cx: &App) -> Font {
     cx.global::<AppliedTheme>().font.face.clone()
 }
 
+const DEFAULT_INTERFACE_SCALE: u32 = 100;
+const MIN_INTERFACE_SCALE: u32 = 50;
+const MAX_INTERFACE_SCALE: u32 = 300;
+const INTERFACE_SCALE_STEP: u32 = 10;
+
+struct InterfaceScaleLevel(u32);
+impl Global for InterfaceScaleLevel {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterfaceScale {
+    Increase,
+    Decrease,
+    Reset,
+}
+
+/// The session-only interface size percentage (100 by default).
+pub fn interface_scale(cx: &App) -> u32 {
+    cx.try_global::<InterfaceScaleLevel>()
+        .map_or(DEFAULT_INTERFACE_SCALE, |level| level.0)
+}
+
+/// Adjusts the session-only interface size and redraws every window on change.
+pub fn change_interface_scale(cx: &mut App, change: InterfaceScale) {
+    let current = interface_scale(cx);
+    let next = match change {
+        InterfaceScale::Increase => current
+            .saturating_add(INTERFACE_SCALE_STEP)
+            .min(MAX_INTERFACE_SCALE),
+        InterfaceScale::Decrease => current
+            .saturating_sub(INTERFACE_SCALE_STEP)
+            .max(MIN_INTERFACE_SCALE),
+        InterfaceScale::Reset => DEFAULT_INTERFACE_SCALE,
+    };
+    if next == current {
+        return;
+    }
+    let _group = tracing::info_span!("interface-scale", percent = next).entered();
+    cx.set_global(InterfaceScaleLevel(next));
+    cx.refresh_windows();
+}
+
 /// The size of UI text, used as a window's rem size.
 pub fn ui_font_size(cx: &App) -> Pixels {
-    px(cx.global::<AppliedTheme>().font.size) * crate::a11y_preferences::text_scale(cx)
+    px(cx.global::<AppliedTheme>().font.size)
+        * crate::a11y_preferences::text_scale(cx)
+        * (interface_scale(cx) as f32 / DEFAULT_INTERFACE_SCALE as f32)
 }
 
 /// Colors by name, for components drawn with GPUI.

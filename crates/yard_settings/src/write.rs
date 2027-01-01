@@ -177,7 +177,34 @@ pub fn write<T: Settings + serde::Serialize>(
     field: &str,
     value: Value,
 ) -> Task<WriteOutcome> {
-    write_edit::<T>(cx, field, Edit::Set(value))
+    write_fields::<T>(cx, &[(field, value)])
+}
+
+/// Queues changes to `fields` as one read, validation, replacement, and publication.
+/// Dropping the task does not cancel the write.
+pub fn write_fields<T: Settings + serde::Serialize>(
+    cx: &mut App,
+    fields: &[(&str, Value)],
+) -> Task<WriteOutcome> {
+    if fields.is_empty() {
+        return Task::ready(WriteOutcome::Unchanged);
+    }
+    debug_assert!(
+        fields
+            .iter()
+            .enumerate()
+            .all(|(i, (name, _))| !fields[..i].iter().any(|(prev, _)| prev == name)),
+        "duplicate field name in write_fields"
+    );
+    let names: Vec<String> = fields.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let joined = names.join(",");
+    let span = tracing::info_span!("settings-write", section = T::KEY, field = %joined);
+    let edits = fields
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), Edit::Set(value.clone())))
+        .collect();
+    let change = edit_fields::<T>(cx, edits);
+    update_with_fields::<T>(cx, span, Operation::Write(joined), names, change)
 }
 
 type ModifyField = dyn Fn(&mut Value) -> Result<(), WriteRefusal> + Send;
@@ -193,82 +220,57 @@ pub(crate) fn write_edit<T: Settings + serde::Serialize>(
     edit: Edit,
 ) -> Task<WriteOutcome> {
     let span = tracing::info_span!("settings-write", section = T::KEY, field);
-    let change = edit_field::<T>(cx, edit);
-    update::<T>(cx, span, Operation::Write(field.to_owned()), change)
+    let owned = field.to_owned();
+    let change = edit_fields::<T>(cx, vec![(owned.clone(), edit)]);
+    update_with_fields::<T>(
+        cx,
+        span,
+        Operation::Write(owned.clone()),
+        vec![owned],
+        change,
+    )
 }
 
-/// Queue two dependent writes together. The second starts only if the first
-/// succeeds, even during GPUI shutdown when publication can no longer run.
-pub fn write_pair<T: Settings + serde::Serialize>(
-    cx: &mut App,
-    fields: [(&str, Value); 2],
-    parent: tracing::Span,
-) -> [Task<WriteOutcome>; 2] {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let refused = Arc::new(AtomicBool::new(false));
-    fields.map(|(field, value)| {
-        let path = prepare::<T>(cx, Some(field));
-        let change = edit_field::<T>(cx, Edit::Set(value));
-        let field = field.to_owned();
-        let operation = Operation::Write(field.clone());
-        let refused = refused.clone();
-        sections::enqueue_write(
-            cx,
-            parent.clone(),
-            move || {
-                if refused.load(Ordering::Acquire) {
-                    return None;
-                }
-                let span = tracing::info_span!("settings-write", section = T::KEY, field);
-                let result = span.in_scope(|| update_field_impl::<T>(path?, Some(&field), change));
-                refused.store(result.is_err(), Ordering::Release);
-                Some((span, result))
-            },
-            move |cx, saved| match saved {
-                Some((span, result)) => span.in_scope(|| complete(cx, T::KEY, operation, result)),
-                None => WriteOutcome::Unchanged,
-            },
-        )
-    })
-}
-
-fn edit_field<T: Settings + serde::Serialize>(
+fn edit_fields<T: Settings + serde::Serialize>(
     cx: &App,
-    edit: Edit,
-) -> impl Fn(Content, &str) -> Result<Option<Content>, WriteRefusal> + Send + use<T> {
+    edits: Vec<(String, Edit)>,
+) -> impl Fn(Content) -> Result<Option<Content>, WriteRefusal> + Send + use<T> {
     use WriteRefusal::*;
     let key = T::KEY;
     let policy = sections::policy_fields(cx, key);
     let defaults = sections::field_defaults(cx, key).cloned();
-    move |content, field| {
-        let value = match &edit {
-            Edit::Set(value) => value.clone(),
-            Edit::Modify(modify) => {
-                // A structured edit targets the effective root from this attempt,
-                // including any earlier queued changes and defaulted fields.
-                let fields = match content.get(key) {
-                    Some(Value::Object(fields)) => fields,
-                    Some(_) => return Err(NonObjectSection),
-                    None => &Map::new(),
-                };
-                let section =
-                    sections::decode_with_policy::<T>(fields, policy.as_ref(), defaults.as_ref())
-                        .value
-                        .map_err(|_| InvalidValue)?;
-                let mut root = serde_json::to_value(section)
-                    .map_err(|_| InvalidValue)?
-                    .get_mut(field)
-                    .ok_or(UnknownField)?
-                    .take();
-                modify(&mut root)?;
-                root
-            }
-        };
-        change_content_with_policy::<T>(content, field, value, policy.as_ref(), defaults.as_ref())
+    move |content| {
+        let mut resolved = Vec::with_capacity(edits.len());
+        for (field, edit) in &edits {
+            let value = match edit {
+                Edit::Set(value) => value.clone(),
+                Edit::Modify(modify) => {
+                    // A structured edit targets the effective root from this attempt,
+                    // including any earlier queued changes and defaulted fields.
+                    let fields = match content.get(key) {
+                        Some(Value::Object(fields)) => fields,
+                        Some(_) => return Err(NonObjectSection),
+                        None => &Map::new(),
+                    };
+                    let section = sections::decode_with_policy::<T>(
+                        fields,
+                        policy.as_ref(),
+                        defaults.as_ref(),
+                    )
+                    .value
+                    .map_err(|_| InvalidValue)?;
+                    let mut root = serde_json::to_value(section)
+                        .map_err(|_| InvalidValue)?
+                        .get_mut(field)
+                        .ok_or(UnknownField)?
+                        .take();
+                    modify(&mut root)?;
+                    root
+                }
+            };
+            resolved.push((field.as_str(), value));
+        }
+        change_fields_with_policy::<T>(content, &resolved, policy.as_ref(), defaults.as_ref())
             .map_err(|error| match error {
                 ChangeError::NotObject => NonObjectSection,
                 ChangeError::Decode(_) => InvalidValue,
@@ -428,28 +430,41 @@ pub(crate) fn update<T: Settings + serde::Serialize>(
     cx: &mut App,
     span: tracing::Span,
     operation: Operation,
-    change: impl FnMut(Content, &str) -> Result<Option<Content>, WriteRefusal> + Send + 'static,
+    mut change: impl FnMut(Content, &str) -> Result<Option<Content>, WriteRefusal> + Send + 'static,
+) -> Task<WriteOutcome> {
+    let fields: Vec<String> = operation.field().map(str::to_owned).into_iter().collect();
+    let field = operation.field().map(str::to_owned);
+    update_with_fields::<T>(cx, span, operation, fields, move |content| {
+        change(content, field.as_deref().unwrap_or_default())
+    })
+}
+
+fn update_with_fields<T: Settings + serde::Serialize>(
+    cx: &mut App,
+    span: tracing::Span,
+    operation: Operation,
+    fields: Vec<String>,
+    change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal> + Send + 'static,
 ) -> Task<WriteOutcome> {
     let group = span.enter();
-    let path = match prepare::<T>(cx, operation.field()) {
+    let path = match prepare::<T>(cx, &fields) {
         Ok(path) => path,
         Err(reason) => {
             return Task::ready(complete(cx, T::KEY, operation, Err(reason.into())));
         }
     };
-    let field = operation.field().map(str::to_owned);
     drop(group);
     sections::enqueue_write(
         cx,
         span,
-        move || update_field_impl::<T>(path, field.as_deref(), change),
+        move || update_field_impl::<T>(path, &fields, change),
         move |cx, result| complete(cx, T::KEY, operation, result),
     )
 }
 
 fn prepare<T: Settings + serde::Serialize>(
     cx: &App,
-    field: Option<&str>,
+    fields: &[String],
 ) -> Result<PathBuf, WriteRefusal> {
     use WriteRefusal::*;
     if !sections::is_registered(cx, T::KEY) {
@@ -458,17 +473,18 @@ fn prepare<T: Settings + serde::Serialize>(
     if !sections::is_registered_type::<T>(cx) {
         return Err(TypeMismatch);
     }
-    if let Some(field) = field {
-        if sections::is_managed(cx, T::KEY, field) {
-            return Err(Managed);
-        }
+    if !fields.is_empty() {
         let defaults = serde_json::to_value(T::default()).map_err(|_| InvalidValue)?;
-        if !crate::schema::described_field(cx, T::KEY, field)
-            && !defaults
-                .as_object()
-                .is_some_and(|defaults| defaults.contains_key(field))
-        {
-            return Err(UnknownField);
+        let defaults = defaults.as_object();
+        for field in fields {
+            if sections::is_managed(cx, T::KEY, field) {
+                return Err(Managed);
+            }
+            if !crate::schema::described_field(cx, T::KEY, field)
+                && !defaults.is_some_and(|defaults| defaults.contains_key(field.as_str()))
+            {
+                return Err(UnknownField);
+            }
         }
     }
     sections::file_path(cx).ok_or(UnreadableFile)
@@ -476,10 +492,11 @@ fn prepare<T: Settings + serde::Serialize>(
 
 fn update_field_impl<T: Settings>(
     path: PathBuf,
-    field: Option<&str>,
-    mut change: impl FnMut(Content, &str) -> Result<Option<Content>, WriteRefusal>,
+    fields: &[String],
+    mut change: impl FnMut(Content) -> Result<Option<Content>, WriteRefusal>,
 ) -> Result<FieldUpdate, UpdateError> {
     use WriteRefusal::*;
+    let field_refs: Vec<&str> = fields.iter().map(String::as_str).collect();
     // Keep the configured path for publication and watching. A retargeted
     // link also invalidates the snapshot, even if both files have equal bytes.
     for _ in 0..=3 {
@@ -492,9 +509,11 @@ fn update_field_impl<T: Settings>(
             }
             None => (None, Map::new()),
         };
-        if let Some(content) = change(content, field.unwrap_or_default())? {
+        if let Some(content) = change(content)? {
             let bytes = match document {
-                Some(document) => document.apply(T::KEY, field, T::FIELD_ALIASES, &content),
+                Some(document) => {
+                    document.apply_fields(T::KEY, &field_refs, T::FIELD_ALIASES, &content)
+                }
                 None => format_content(&content),
             }
             .map_err(|_| WriteFailed)?;
@@ -583,13 +602,12 @@ fn change_content<T: Settings>(
     field: &str,
     value: Value,
 ) -> Result<Option<Content>, ChangeError> {
-    change_content_with_policy::<T>(content, field, value, None, None)
+    change_fields_with_policy::<T>(content, &[(field, value)], None, None)
 }
 
-fn change_content_with_policy<T: Settings>(
+fn change_fields_with_policy<T: Settings>(
     mut content: Content,
-    field: &str,
-    value: Value,
+    fields: &[(&str, Value)],
     policy: Option<&Map<String, Value>>,
     defaults: Option<&Value>,
 ) -> Result<Option<Content>, ChangeError> {
@@ -597,11 +615,17 @@ fn change_content_with_policy<T: Settings>(
         .entry(T::KEY)
         .or_insert_with(|| Value::Object(Map::new()));
     let object = section.as_object_mut().ok_or(ChangeError::NotObject)?;
-    let unchanged =
-        !sections::remove_aliases::<T>(object, field) && object.get(field) == Some(&value);
-    object.insert(field.to_owned(), value);
+    let mut unchanged = true;
+    for (field, value) in fields {
+        unchanged &=
+            !sections::remove_aliases::<T>(object, field) && object.get(*field) == Some(value);
+        object.insert((*field).to_owned(), value.clone());
+    }
     let decoded = sections::decode_with_policy::<T>(object, policy, defaults);
-    if decoded.skipped().any(|key| key == field) {
+    if fields
+        .iter()
+        .any(|(field, _)| decoded.skipped().any(|key| key == field))
+    {
         return Err(ChangeError::Decode(()));
     }
     decoded

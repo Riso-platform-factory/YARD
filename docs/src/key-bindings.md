@@ -19,6 +19,10 @@ Every visible layout node can take keyboard focus, and actions run against the f
 | `yard::FocusRight` | `cmd-k cmd-right` | `ctrl-k ctrl-right` | `Shell` | Move focus to the visible leaf node to the right |
 | `yard::FocusUp` | `cmd-k cmd-up` | `ctrl-k ctrl-up` | `Shell` | Move focus to the visible leaf node above |
 | `yard::FocusDown` | `cmd-k cmd-down` | `ctrl-k ctrl-down` | `Shell` | Move focus to the visible leaf node below |
+| `yard::IncreaseInterfaceSize` | `cmd-=`, `cmd-+` | `ctrl-=`, `ctrl-+` | `Shell` | Make the whole interface larger, in steps of 10% up to 300% ([Interface size](./themes.md#interface-size)) |
+| `yard::DecreaseInterfaceSize` | `cmd--` | `ctrl--` | `Shell` | Make the whole interface smaller, down to 50% |
+| `yard::ResetInterfaceSize` | `cmd-0` | `ctrl-0` | `Shell` | Return to 100% |
+| `yard::ToggleThemeMode` | *(unbound)* | *(unbound)* | `Shell` | Switch between the light and the dark theme |
 | `yard::NewWindow` | `cmd-shift-n` | `ctrl-shift-n` | `Shell` | Open a new window |
 | `yard::Dismiss` | `escape` | `escape` | `ModalLayer` | Close the open modal |
 | `yard::Quit` | `cmd-q` | `ctrl-q` | *(global)* | Quit the application |

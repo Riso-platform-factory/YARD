@@ -252,11 +252,35 @@ fn diagnostics_since(
     slice
 }
 
+fn file_write_parents(trace: &Trace) -> Vec<Option<u64>> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|g| g.name == "file-write")
+        .map(|g| g.parent)
+        .collect()
+}
+
+struct ManagedModePolicy;
+
+impl yard_settings::PolicySource for ManagedModePolicy {
+    fn name(&self) -> &'static str {
+        "test-mode-policy"
+    }
+
+    fn read(&self) -> yard_settings::PolicyRead {
+        yard_settings::PolicyRead::Loaded(BTreeMap::from([(
+            "ThemeMode".to_owned(),
+            serde_json::json!("dark"),
+        )]))
+    }
+}
+
 #[gpui::test]
 fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestAppContext) {
     let temp = TempDir::new();
 
-    yard_log_capture::capture_logs(|trace| {
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
         let dark = temp.path().join("dark.json");
         cx.update(|cx| {
             startup(
@@ -269,6 +293,7 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
         let mut groups_cursor = watched_groups(trace).len();
         let mut events_cursor = watched_events(trace).len();
         let mut diagnostics_cursor = watched_diagnostics(trace).len();
+        let mut file_writes_cursor = file_write_parents(trace).len();
 
         // 1. Reading the list logs nothing.
         cx.read(|cx| assert_eq!(theme_list(cx).len(), 2));
@@ -277,29 +302,30 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
         assert_eq!(watched_events(trace).len(), events_cursor);
         assert_eq!(watched_diagnostics(trace).len(), diagnostics_cursor);
 
-        // 2. Choosing One Light opens theme-choose{name=One Light}.
+        // 2. Choosing One Light opens theme-choose{name=One Light} with one combined
+        // settings-write{section="theme", field="light,mode"}, one file-write, and one reload.
         cx.update(|cx| choose_theme(cx, "One Light"));
         cx.run_until_parked();
         {
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
+            let file_writes = file_write_parents(trace);
             assert_only_choice_groups(&groups, groups_cursor);
             let choose = choose_group(&groups, groups_cursor, "One Light");
             let writes = writes_inside(&groups, groups_cursor, choose.id);
-            let fields: BTreeSet<String> = writes.iter().map(|(_, field)| field.clone()).collect();
             assert_eq!(
-                fields,
-                BTreeSet::from(["light".to_owned(), "mode".to_owned()]),
-                "the choice must write `light` and `mode`: {writes:#?}"
+                writes.len(),
+                1,
+                "choosing a theme must open one settings-write: {writes:#?}"
             );
-            assert_reloads(
-                &groups,
-                groups_cursor,
-                &writes.iter().map(|(group, _)| *group).collect::<Vec<_>>(),
-                2,
-                &dark,
+            assert_eq!(writes[0].1, "light,mode");
+            assert_eq!(
+                &file_writes[file_writes_cursor..],
+                &[Some(writes[0].0.id)],
+                "choosing a theme must replace settings.json once inside settings-write"
             );
+            assert_reloads(&groups, groups_cursor, &[writes[0].0], 1, &dark);
             assert_chosen(&events, events_cursor, choose.id, "light", "light");
             assert!(
                 groups[groups_cursor..]
@@ -356,23 +382,9 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
             assert_only_choice_groups(&groups, groups_cursor);
             let choose = choose_group(&groups, groups_cursor, "One Dark");
             let writes = writes_inside(&groups, groups_cursor, choose.id);
-            assert!(
-                writes.iter().any(|(_, field)| field.as_str() == "dark"),
-                "the dark theme must be written to `dark`: {writes:#?}"
-            );
-            assert!(
-                writes
-                    .iter()
-                    .all(|(_, field)| matches!(field.as_str(), "dark" | "mode")),
-                "only `dark` and `mode` may be written: {writes:#?}"
-            );
-            assert_reloads(
-                &groups,
-                groups_cursor,
-                &writes.iter().map(|(group, _)| *group).collect::<Vec<_>>(),
-                1,
-                &system,
-            );
+            assert_eq!(writes.len(), 1, "{writes:#?}");
+            assert_eq!(writes[0].1, "dark");
+            assert_reloads(&groups, groups_cursor, &[writes[0].0], 1, &system);
             assert_chosen(&events, events_cursor, choose.id, "dark", "system");
             assert!(
                 groups[groups_cursor..]
@@ -380,6 +392,49 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
                     .any(|group| group.name == "theme-apply"),
                 "the write must reach the theme setting at once"
             );
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+        }
+
+        // 5. Managed `mode` refuses the combined write once and writes nothing.
+        let managed = temp.path().join("managed.json");
+        let managed_app = cx.new_app();
+        managed_app.update(|cx| {
+            fs::write(&managed, r#"{"theme": {"mode": "dark"}}"#).unwrap();
+            yard_settings::init(cx);
+            yard_settings::load(cx, managed.clone());
+            yard_settings::load_policies(cx, &ManagedModePolicy);
+            yard_ui::init(cx);
+            theme::SystemAppearance::global_mut(cx).0 = theme::Appearance::Light;
+            yard_ui::apply_theme_setting(cx);
+        });
+        groups_cursor = watched_groups(trace).len();
+        events_cursor = watched_events(trace).len();
+        diagnostics_cursor = watched_diagnostics(trace).len();
+        file_writes_cursor = file_write_parents(trace).len();
+        managed_app.update(|cx| choose_theme(cx, "One Light"));
+        managed_app.run_until_parked();
+        {
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            let file_writes = file_write_parents(trace);
+            let choose = choose_group(&groups, groups_cursor, "One Light");
+            let writes = writes_inside(&groups, groups_cursor, choose.id);
+            assert_eq!(writes.len(), 1, "{writes:#?}");
+            assert_eq!(writes[0].1, "light,mode");
+            assert!(
+                file_writes[file_writes_cursor..].is_empty(),
+                "managed refusal must not replace settings.json"
+            );
+            assert_reloads(&groups, groups_cursor, &[writes[0].0], 0, &managed);
+            events_since(&events, events_cursor, 1);
+            let matched: Vec<_> = events[events_cursor..]
+                .iter()
+                .filter(|event| event.level != tracing::Level::TRACE)
+                .collect();
+            assert_eq!(matched[0].group, Some(writes[0].0.id));
+            assert_eq!(matched[0].level, tracing::Level::INFO);
+            assert_eq!(matched[0].message, "refused");
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
         }
     });

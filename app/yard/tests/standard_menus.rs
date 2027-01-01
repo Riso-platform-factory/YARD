@@ -326,6 +326,25 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 ),
                 action("Focus Up", "yard::FocusUp", None, &["cmd-k cmd-up"]),
                 action("Focus Down", "yard::FocusDown", None, &["cmd-k cmd-down"]),
+                MenuEntry::Separator,
+                action(
+                    "Increase Interface Size",
+                    "yard::IncreaseInterfaceSize",
+                    None,
+                    &["cmd-=", "cmd-+"],
+                ),
+                action(
+                    "Decrease Interface Size",
+                    "yard::DecreaseInterfaceSize",
+                    None,
+                    &["cmd--"],
+                ),
+                action(
+                    "Reset Interface Size",
+                    "yard::ResetInterfaceSize",
+                    None,
+                    &["cmd-0"],
+                ),
             ];
             #[cfg(not(target_os = "macos"))]
             let view_expected = vec![
@@ -360,10 +379,29 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
                 ),
                 action("Focus Up", "yard::FocusUp", None, &["ctrl-k ctrl-up"]),
                 action("Focus Down", "yard::FocusDown", None, &["ctrl-k ctrl-down"]),
+                MenuEntry::Separator,
+                action(
+                    "Increase Interface Size",
+                    "yard::IncreaseInterfaceSize",
+                    None,
+                    &["ctrl-=", "ctrl-+"],
+                ),
+                action(
+                    "Decrease Interface Size",
+                    "yard::DecreaseInterfaceSize",
+                    None,
+                    &["ctrl--"],
+                ),
+                action(
+                    "Reset Interface Size",
+                    "yard::ResetInterfaceSize",
+                    None,
+                    &["ctrl-0"],
+                ),
             ];
             assert_eq!(
                 view_entries, view_expected,
-                "View menu must remain as today"
+                "View menu must list the interface size actions last after a separator"
             );
 
             // 5. Window menu: Minimize, Zoom, and Always on Top.

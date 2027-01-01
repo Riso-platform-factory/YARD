@@ -30,11 +30,13 @@ Components in extensions and applications should draw using `yard_ui` components
 ## Theme Helpers
 
 - `yard_ui::palette(cx) -> Palette`: exposes `background`, `text`, `border`, and `drop_target` colors from the active theme.
-- `yard_ui::ui_font(cx)` and `yard_ui::ui_font_size(cx)`: current UI font and size.
+- `yard_ui::ui_font(cx)` and `yard_ui::ui_font_size(cx)`: current UI font and size, with the system's text scale and the interface size in it.
+- `yard_ui::interface_scale(cx)` and `yard_ui::change_interface_scale(cx, InterfaceScale::Increase | Decrease | Reset)`: the [interface size](../themes.md#interface-size) in percent, for an application that offers its own control for it.
 - `yard_ui::active_theme(cx) -> String`: name of the currently active theme.
 - `yard_ui::theme_list(cx) -> Vec<ThemeEntry>`: all registered themes (`ThemeAppearance::Dark` first, then `Light`, sorted alphabetically).
 - `yard_ui::load_user_themes(cx, dir) -> usize`: loads custom theme files from `dir` (normally `Paths::themes_dir()`) and returns the number of registered themes. See [Themes](../themes.md#bundled-and-user-themes) for file format and collision rules.
 - `yard_ui::choose_theme(cx, name)`: writes the chosen theme into `settings.json` and updates `mode` when needed. If `name` is not registered, it logs an `ERROR` and writes nothing.
+- `yard_ui::toggle_theme_mode(cx)`: switches between light and dark, as the command `yard::ToggleThemeMode` does.
 
 ## Component Gallery (`examples/ui_gallery`)
 

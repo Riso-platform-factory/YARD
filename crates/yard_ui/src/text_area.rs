@@ -330,6 +330,14 @@ impl TextArea {
                 this.stop_drag();
                 cx.notify();
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !this.disabled && has_focus(&this.focus, window) {
+                    this.blink.restart(cx, |field| &mut field.blink);
+                    cx.notify();
+                } else {
+                    this.blink.stop();
+                }
+            }),
         ];
         Self {
             focus,

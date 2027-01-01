@@ -458,6 +458,12 @@ impl Fixture {
         self.notifications[index].get()
     }
 
+    fn is_focused(&mut self, index: usize) -> bool {
+        let field = self.field(index);
+        self.visual
+            .update(|window, cx| field.focus_handle(cx).is_focused(window))
+    }
+
     fn set_reduce_motion(&mut self, on: bool) {
         self.visual.update(|_, cx| cx.set_reduce_motion(on));
     }
@@ -1069,6 +1075,77 @@ fn case_blink_notifies_only_focused_field(cx: &mut TestAppContext, kind: FieldKi
     }
 }
 
+fn case_focus_moved_while_window_inactive(cx: &mut TestAppContext, kind: FieldKind) {
+    let mut f = Fixture::open_two(cx, kind);
+    f.focus(0);
+    f.assert_caret(0, true, "field 0 focused before deactivate");
+    f.assert_caret(1, false, "field 1 unfocused before deactivate");
+
+    f.visual.deactivate_window();
+
+    let field1 = f.field(1);
+    f.visual.update(|window, cx| {
+        field1.focus_handle(cx).focus(window, cx);
+    });
+    f.visual.run_until_parked();
+    assert!(!f.is_focused(0));
+    assert!(f.is_focused(1));
+
+    f.reset_notifications(0);
+    f.reset_notifications(1);
+    for step in 1..=3 {
+        f.advance(BLINK);
+        assert_eq!(
+            f.notification_count(0),
+            0,
+            "{kind:?}: previously focused field 0 must not notify while inactive at step {step}"
+        );
+        assert_eq!(
+            f.notification_count(1),
+            0,
+            "{kind:?}: newly focused field 1 must not notify while inactive at step {step}"
+        );
+    }
+
+    f.visual.update(|window, _| window.activate_window());
+    f.visual.run_until_parked();
+
+    f.draw();
+    assert_eq!(
+        f.total_carets(),
+        1,
+        "{kind:?}: only one caret after activation"
+    );
+    f.assert_caret(0, false, "field 0 lost focus while inactive");
+    f.assert_caret(1, true, "field 1 gained focus while inactive");
+
+    f.reset_notifications(0);
+    f.reset_notifications(1);
+    f.advance_and_draw(BEFORE_BLINK);
+    f.assert_caret(0, false, "field 0 at +499ms");
+    f.assert_caret(1, true, "field 1 at +499ms");
+    assert_eq!(f.notification_count(0), 0);
+    assert_eq!(f.notification_count(1), 0);
+
+    f.advance_and_draw(ONE_MS);
+    f.assert_caret(0, false, "field 0 at +500ms");
+    f.assert_caret(1, false, "field 1 at +500ms");
+    assert_eq!(f.notification_count(0), 0);
+    assert_eq!(f.notification_count(1), 1);
+
+    f.advance_and_draw(BLINK);
+    f.assert_caret(0, false, "field 0 at +1000ms");
+    f.assert_caret(1, true, "field 1 at +1000ms");
+    assert_eq!(f.notification_count(0), 0);
+    assert_eq!(f.notification_count(1), 2);
+
+    f.advance_and_draw(BLINK);
+    f.assert_caret(0, false, "field 0 at +1500ms");
+    f.assert_caret(1, false, "field 1 at +1500ms");
+    assert_eq!(f.notification_count(0), 0);
+    assert_eq!(f.notification_count(1), 3);
+}
+
 #[gpui::test]
 fn text_input_focus_blinks_at_500ms_intervals(cx: &mut TestAppContext) {
     case_focus_blinks_at_500ms_intervals(cx, FieldKind::Input);
@@ -1319,4 +1396,18 @@ fn text_input_blink_notifies_only_focused_field(cx: &mut TestAppContext) {
 #[gpui::test]
 fn text_area_blink_notifies_only_focused_field(cx: &mut TestAppContext) {
     case_blink_notifies_only_focused_field(cx, FieldKind::Area);
+}
+
+#[gpui::test]
+fn text_input_focus_moved_while_window_inactive_blinks_only_focused_after_activation(
+    cx: &mut TestAppContext,
+) {
+    case_focus_moved_while_window_inactive(cx, FieldKind::Input);
+}
+
+#[gpui::test]
+fn text_area_focus_moved_while_window_inactive_blinks_only_focused_after_activation(
+    cx: &mut TestAppContext,
+) {
+    case_focus_moved_while_window_inactive(cx, FieldKind::Area);
 }

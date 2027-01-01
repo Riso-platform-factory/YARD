@@ -230,6 +230,31 @@ fn check_kind(cx: &mut TestAppContext, kind: FieldKind) {
     drop(spans);
     drop(events);
 
+    // No `caret blink` line while the window is inactive.
+    let inactive_trace = Trace::default();
+    tracing::subscriber::with_default(inactive_trace.clone(), || {
+        visual.deactivate_window();
+        for _ in 0..3 {
+            visual.executor().advance_clock(BLINK);
+            visual.run_until_parked();
+        }
+    });
+    let while_inactive = inactive_trace
+        .events
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let inactive_blinks: Vec<&EventRecord> = while_inactive
+        .iter()
+        .filter(|event| event.fields.get("message").map(String::as_str) == Some("caret blink"))
+        .collect();
+    assert!(
+        inactive_blinks.is_empty(),
+        "{kind:?}: expected no `caret blink` event while window is inactive, got {inactive_blinks:?}"
+    );
+    drop(while_inactive);
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+
     // No `caret blink` line after blur.
     let quiet_trace = Trace::default();
     tracing::subscriber::with_default(quiet_trace.clone(), || {

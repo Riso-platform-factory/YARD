@@ -4,6 +4,7 @@ use gpui::{
     AppContext, Entity, EntityInputHandler, Focusable, InteractiveElement, ParentElement, Styled,
     TestAppContext, VisualTestContext, div, px, size,
 };
+use std::{cell::RefCell, rc::Rc};
 
 struct Host {
     area: Entity<TextArea>,
@@ -288,5 +289,169 @@ fn blink_timer_runs_while_focused_with_reduced_motion_already_on(cx: &mut TestAp
     assert!(
         !area.read_with(&cx, |area, _| area.blink.running()),
         "blur with reduced motion must stop blink timer"
+    );
+}
+
+type ActivationLog = Rc<RefCell<Vec<(bool, bool, bool)>>>;
+
+fn open_disabled_area(
+    cx: &mut TestAppContext,
+) -> (Entity<BlinkHost>, Entity<TextArea>, VisualTestContext) {
+    cx.update(|cx| {
+        crate::init(cx);
+        bind_text_area_keys(cx);
+    });
+    let window = cx.open_window(size(px(400.), px(400.)), |window, cx| BlinkHost {
+        other: cx.focus_handle().tab_stop(true),
+        area: Some(cx.new(|cx| TextArea::new(window, cx).rows(4).disabled(true))),
+    });
+    let host = window.root(cx).expect("the window has a root view");
+    let area = host.read_with(cx, |host, _| host.area.clone().unwrap());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    (host, area, visual)
+}
+
+fn observe_blink(
+    host: &Entity<BlinkHost>,
+    area: &Entity<TextArea>,
+    cx: &mut VisualTestContext,
+) -> (gpui::Subscription, ActivationLog) {
+    let observations = Rc::new(RefCell::new(Vec::new()));
+    let recorded = observations.clone();
+    let area = area.clone();
+    let sub = cx.update(|window, cx| {
+        host.update(cx, |_, cx| {
+            cx.observe_window_activation(window, move |_, window, cx| {
+                let state = area.read(cx);
+                recorded.borrow_mut().push((
+                    window.is_window_active(),
+                    state.blink.running(),
+                    state.blink.visible(),
+                ));
+            })
+        })
+    });
+    (sub, observations)
+}
+
+#[gpui::test]
+fn blink_timer_stops_on_window_deactivation_before_draw(cx: &mut TestAppContext) {
+    let (host, area, mut cx) = open_unfocused_area(cx);
+    let (_sub, observations) = observe_blink(&host, &area, &mut cx);
+
+    cx.update(|window, cx| {
+        area.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(area.read_with(&cx, |area, _| area.blink.running()));
+
+    cx.deactivate_window();
+    let recorded = observations.borrow();
+    assert_eq!(recorded.len(), 1, "expected one deactivation observation");
+    assert!(
+        !recorded[0].0,
+        "observer must see window as inactive on deactivation"
+    );
+    assert!(
+        !recorded[0].1,
+        "blink timer must already be stopped when window deactivates"
+    );
+}
+
+#[gpui::test]
+fn blink_timer_restarts_and_shows_caret_on_window_activation_before_draw(cx: &mut TestAppContext) {
+    let (host, area, mut cx) = open_unfocused_area(cx);
+    let (_sub, observations) = observe_blink(&host, &area, &mut cx);
+
+    cx.update(|window, cx| {
+        area.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(BLINK);
+    cx.run_until_parked();
+    assert!(
+        !area.read_with(&cx, |area, _| area.blink.visible()),
+        "caret must be hidden before deactivation"
+    );
+
+    cx.deactivate_window();
+    observations.borrow_mut().clear();
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let recorded = observations.borrow();
+    assert_eq!(recorded.len(), 1, "expected one activation observation");
+    assert!(
+        recorded[0].0,
+        "observer must see window as active on reactivation"
+    );
+    assert!(
+        recorded[0].1,
+        "blink timer must already be running when window reactivates"
+    );
+    assert!(
+        recorded[0].2,
+        "caret must already be visible when window reactivates"
+    );
+}
+
+#[gpui::test]
+fn blink_timer_stays_stopped_on_window_activation_when_unfocused(cx: &mut TestAppContext) {
+    let (host, area, mut cx) = open_unfocused_area(cx);
+    let (_sub, observations) = observe_blink(&host, &area, &mut cx);
+    assert!(!cx.update(|window, cx| area.focus_handle(cx).is_focused(window)));
+
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    let recorded = observations.borrow();
+    assert_eq!(recorded.len(), 2);
+    assert!(
+        !recorded[0].0 && !recorded[0].1,
+        "deactivated unfocused: {recorded:?}"
+    );
+    assert!(
+        recorded[1].0 && !recorded[1].1,
+        "reactivated unfocused: {recorded:?}"
+    );
+}
+
+#[gpui::test]
+fn blink_timer_stays_stopped_on_window_activation_when_disabled_and_focused(
+    cx: &mut TestAppContext,
+) {
+    let (host, area, mut cx) = open_disabled_area(cx);
+    let (_sub, observations) = observe_blink(&host, &area, &mut cx);
+
+    cx.update(|window, cx| {
+        area.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, cx| area.focus_handle(cx).is_focused(window)),
+        "disabled area must retain focus"
+    );
+    assert!(!area.read_with(&cx, |area, _| area.blink.running()));
+
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    let recorded = observations.borrow();
+    assert_eq!(recorded.len(), 2);
+    assert!(
+        !recorded[0].0 && !recorded[0].1,
+        "deactivated disabled: {recorded:?}"
+    );
+    assert!(
+        recorded[1].0 && !recorded[1].1,
+        "reactivated disabled: {recorded:?}"
     );
 }

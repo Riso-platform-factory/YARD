@@ -37,9 +37,11 @@ fn split_camel_words(piece: &str) -> String {
     out
 }
 
-/// Rank of a subsequence match: smaller is better.
+/// Smaller ranks win. A contiguous word prefix outranks a subsequence
+/// even when the latter hits more word starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct MatchRank {
+    non_prefix_words: usize,
     /// How many matched query characters did NOT land at a word start.
     non_word_starts: usize,
     /// `false` when the first matched character is at a word start, so
@@ -113,6 +115,7 @@ impl Candidate {
             if index == 0 {
                 rank.first_inside_word = part.first_inside_word;
             }
+            rank.non_prefix_words += part.non_prefix_words;
             rank.non_word_starts += part.non_word_starts;
             rank.gaps += part.gaps;
         }
@@ -126,6 +129,20 @@ impl Candidate {
         if m > n {
             return None;
         }
+        if let Some(start) = self
+            .chars
+            .windows(m)
+            .zip(&self.word_starts)
+            .position(|(chars, &start)| start && chars == query_chars)
+        {
+            return Some(MatchRank {
+                non_word_starts: self.word_starts[start..start + m]
+                    .iter()
+                    .filter(|&&start| !start)
+                    .count(),
+                ..MatchRank::default()
+            });
+        }
 
         let mut prev: Vec<Option<MatchRank>> = self
             .chars
@@ -133,6 +150,7 @@ impl Candidate {
             .zip(&self.word_starts)
             .map(|(&ch, &word_start)| {
                 (ch == query_chars[0]).then_some(MatchRank {
+                    non_prefix_words: 1,
                     non_word_starts: usize::from(!word_start),
                     first_inside_word: !word_start,
                     gaps: 0,
@@ -154,8 +172,8 @@ impl Candidate {
                     };
                     let candidate_rank = MatchRank {
                         non_word_starts: rank.non_word_starts + penalty,
-                        first_inside_word: rank.first_inside_word,
                         gaps: rank.gaps + (j - prev_j - 1),
+                        ..*rank
                     };
                     if best.is_none_or(|current| candidate_rank < current) {
                         best = Some(candidate_rank);

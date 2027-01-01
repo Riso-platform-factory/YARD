@@ -1,18 +1,18 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "19b132e097e65956",
-      "extensions/command_palette/src/palette/matching.rs": "8ac258c89d72a0c0"
+      "extensions/command_palette/src/palette.rs": "e92d079fc9e55a52",
+      "extensions/command_palette/src/palette/matching.rs": "1f5e278ac32a70a2"
     },
     "promoted": "2027-01-01"
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "c64cbcf37e366298",
+      "extensions/settings_editor/src/editor.rs": "75a94d5418d1efb0",
       "extensions/settings_editor/src/editor/fields.rs": "f8f83530b03b7244",
       "extensions/settings_editor/src/editor/labels.rs": "54c00864c4a83613",
       "extensions/settings_editor/src/editor/shortcuts.rs": "f5b46031e0c603b1",
-      "extensions/settings_editor/src/editor/structured.rs": "76a79e29bfa926e3"
+      "extensions/settings_editor/src/editor/structured.rs": "60dd516be7f2a60c"
     },
     "promoted": "2027-01-01"
   },
@@ -799,9 +799,9 @@
   },
   "yard_ui/list": {
     "files": {
-      "crates/yard_ui/src/list.rs": "bf5bf55467d308df"
+      "crates/yard_ui/src/list.rs": "e8c684ecd5f5a003"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/markdown": {
     "files": {

@@ -251,6 +251,51 @@ fn confirming_after_a_reorder_preserves_the_moved_item_and_pending_edit(cx: &mut
 }
 
 #[gpui::test]
+fn half_typed_list_item_moves_with_its_item_between_pending_writes(cx: &mut TestAppContext) {
+    let mut f = sample(cx, r#"{"sample":{"folders":["one","two","three"]}}"#);
+    let reorder = hold_writes(&mut f);
+    f.focus("move-down:sample.folders:1");
+    f.visual.simulate_keystrokes("enter");
+    f.draw();
+    let edit = hold_writes(&mut f);
+    f.edit_with_keyboard("item:sample.folders:0", "edited one");
+    f.focus("item:sample.folders:2");
+    f.visual.simulate_keystrokes(ALL);
+    f.visual.simulate_input("half typed three");
+    f.draw();
+    let before = f.tree();
+    assert_eq!(
+        node_at(&mut f, &before, "item:sample.folders:2", Role::TextInput).value(),
+        Some("half typed three")
+    );
+    assert_eq!(
+        f.json()["sample"]["folders"],
+        json!(["one", "two", "three"])
+    );
+
+    f.visual.update(|_, cx| reorder.release(cx));
+    f.draw();
+    assert_eq!(
+        f.json()["sample"]["folders"],
+        json!(["one", "three", "two"])
+    );
+    let tree = f.tree();
+    let moved = node_at(&mut f, &tree, "item:sample.folders:1", Role::TextInput)
+        .value()
+        .map(str::to_owned);
+    let displaced = node_at(&mut f, &tree, "item:sample.folders:2", Role::TextInput)
+        .value()
+        .map(str::to_owned);
+    f.visual.update(|_, cx| edit.release(cx));
+    f.draw();
+    assert_eq!(
+        (moved.as_deref(), displaced.as_deref()),
+        (Some("half typed three"), Some("two")),
+        "the unsaved text follows three from row 2 to row 1 while the second write is held"
+    );
+}
+
+#[gpui::test]
 fn leaving_a_string_field_commits_a_draft_allowed_by_new_choices(cx: &mut TestAppContext) {
     let mut f = sample(cx, r#"{"sample":{"greeting":"hello"}}"#);
     f.focus(GREETING);

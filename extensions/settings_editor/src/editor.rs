@@ -249,6 +249,8 @@ struct PublishedInput {
 struct PendingWrites {
     latest: usize,
     remaining: usize,
+    list_edits: usize,
+    displayed: Option<Rc<Value>>,
 }
 
 #[derive(Default)]
@@ -1148,6 +1150,11 @@ impl SettingsEditor {
                     .into_any_element()
             }
             FieldKind::FileOnly => {
+                let displayed = self
+                    .fields
+                    .get(&path)
+                    .and_then(|state| state.pending.displayed.clone());
+                let value = displayed.as_deref().unwrap_or(value);
                 if fields::supported_value(&section.schema, schema, value) {
                     self.render_structured_at(&path, schema, value, &[], window, cx)
                 } else {
@@ -2342,7 +2349,9 @@ fn sync_field(
     }
     let pending = state.pending.remaining > 0;
     if pending {
-        state.sync_parts(value, false, true, cx);
+        if state.pending.list_edits == 0 {
+            state.sync_parts(value, false, true, cx);
+        }
     } else {
         let changed = state
             .value

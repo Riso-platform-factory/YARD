@@ -1,5 +1,6 @@
 use gpui::{
-    InteractiveElement, ParentElement, Styled, TestAppContext, VisualTestContext, div, px, size,
+    InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, TestAppContext,
+    VisualTestContext, div, px, size,
 };
 use std::{cell::Cell, rc::Rc};
 use theme::ActiveTheme;
@@ -501,6 +502,99 @@ fn a_separator_draws_zeds_thin_line_between_two_items(cx: &mut TestAppContext) {
         line.is_some(),
         "a 1px line in the border_variant color spans the row between the items: {quads:?}"
     );
+}
+
+struct ListboxCursor {
+    disabled: bool,
+    clickable: bool,
+    clicks: Rc<Cell<usize>>,
+    state: yard_ui::ListBoxState,
+}
+
+impl gpui::Render for ListboxCursor {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.state.set_options(vec![(0, "Choose".into())], None);
+        let mut item = ListItem::new("cursor-option")
+            .listbox_option(&self.state, 0)
+            .disabled(self.disabled)
+            .child(Label::new("Choose"));
+        if self.clickable {
+            let clicks = self.clicks.clone();
+            item = item.on_click(move |_, _| clicks.set(clicks.get() + 1));
+        }
+        v_flex()
+            .child(
+                self.state
+                    .element(
+                        div()
+                            .id("cursor-listbox")
+                            .role(gpui::Role::ListBox)
+                            .child(List::new().child(
+                                div().debug_selector(|| "CURSOR_OPTION".into()).child(item),
+                            )),
+                    ),
+            )
+            .child(
+                div().debug_selector(|| "POINTER_REFERENCE".into()).child(
+                    ListItem::new("reference")
+                        .child(Label::new("Reference"))
+                        .on_click(|_, _| {}),
+                ),
+            )
+    }
+}
+
+fn check_listbox_cursor(cx: &mut TestAppContext, disabled: bool, clickable: bool) {
+    cx.update(yard_ui::init);
+    let clicks = Rc::new(Cell::new(0));
+    let mut visual = open_test_window(
+        ListboxCursor {
+            disabled,
+            clickable,
+            clicks: clicks.clone(),
+            state: yard_ui::ListBoxState::default(),
+        },
+        cx,
+    );
+    draw_a_frame(&mut visual);
+    let reference = visual.debug_bounds("POINTER_REFERENCE").unwrap().center();
+    visual.simulate_mouse_move(reference, None, Default::default());
+    draw_a_frame(&mut visual);
+    assert_eq!(
+        visual.read(|cx| cx.debug_state()["windows"][0]["cursor_style"].clone()),
+        serde_json::json!("PointingHand"),
+        "the window reports the pointer on a plain clickable row"
+    );
+    let at = visual.debug_bounds("CURSOR_OPTION").unwrap().center();
+    visual.simulate_mouse_move(at, None, Default::default());
+    draw_a_frame(&mut visual);
+    let cursor = visual.read(|cx| cx.debug_state()["windows"][0]["cursor_style"].clone());
+    visual.simulate_click(at, Default::default());
+    assert_eq!(clicks.get(), usize::from(clickable && !disabled));
+    assert_eq!(
+        cursor == serde_json::json!("PointingHand"),
+        clickable && !disabled,
+        "hovered listbox option cursor: {cursor}"
+    );
+}
+
+#[gpui::test]
+fn enabled_clickable_listbox_option_shows_pointer(cx: &mut TestAppContext) {
+    check_listbox_cursor(cx, false, true);
+}
+
+#[gpui::test]
+fn disabled_listbox_option_does_not_show_pointer(cx: &mut TestAppContext) {
+    check_listbox_cursor(cx, true, true);
+}
+
+#[gpui::test]
+fn listbox_option_without_click_does_not_show_pointer(cx: &mut TestAppContext) {
+    check_listbox_cursor(cx, false, false);
 }
 
 struct DescribedRow;

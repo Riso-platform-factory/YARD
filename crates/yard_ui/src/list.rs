@@ -396,9 +396,7 @@ impl ListItem {
                 row = row.aria_description(description);
             }
             if let Some(handler) = on_click {
-                row = row
-                    .when(self.listbox.is_none(), |row| row.cursor_pointer())
-                    .on_click(handler);
+                row = row.cursor_pointer().on_click(handler);
             }
             let row = forced_list_row(row, palette, selected, disabled, cx);
             crate::a11y_producer::produce(row, move |id, node, _, _| {

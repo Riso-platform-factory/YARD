@@ -23,6 +23,8 @@ use std::{
 use yard_app::{Bar, Bars, Click, Item, PopupView, Side};
 use yard_shell::{Extension, Shell};
 
+yard_test::install_before_main!();
+
 #[derive(Clone, Default)]
 struct RecordShadows {
     shadows: Rc<RefCell<Vec<gpui::Shadow>>>,
@@ -557,6 +559,138 @@ mod tour_popup {
                 Some("items.rs"),
                 Some("README.md"),
             ]
+        );
+    }
+
+    fn check_tour_popup_keyboard(
+        cx: &mut TestAppContext,
+        trigger: &'static str,
+        popup: &'static str,
+        title: &str,
+        rows: [&str; 2],
+        choose: bool,
+    ) {
+        let _lock = TOUR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvGuard::set("WINDOW_BARS_TOUR", "plain");
+        yard_test::capture_trace(|trace| {
+            let app = yard_test::TestApp::builder()
+                .application(yard::startup::application().bars(Bars::default()))
+                .extension("window_bars_tour", window_bars_tour::init)
+                .boot(cx);
+            window_bars_support::resize(app.window().into(), cx, 1200., 900.);
+            let mut visual = app.visual(cx);
+            let target = window_bars_support::bounds(&mut visual, trigger);
+            let mut reached = false;
+            for _ in 0..48 {
+                yard_test::press_key(&mut visual, "tab");
+                app.draw(cx);
+                let tree = a11y::draw_tree(&mut visual);
+                let (_, focused) = a11y::focused_node(&tree);
+                let scale = visual.update(|window, _| f64::from(window.scale_factor()));
+                if focused.role() == Role::Button
+                    && focused.bounds().is_some_and(|bounds| {
+                        (bounds.x0 / scale - f64::from(f32::from(target.left()))).abs() < 1.
+                            && (bounds.y0 / scale - f64::from(f32::from(target.top()))).abs() < 1.
+                    })
+                {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab reaches {trigger}");
+            let item_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+            yard_test::press_key(&mut visual, "enter");
+            app.draw(cx);
+            window_bars_support::bounds(&mut visual, popup);
+            let tree = a11y::draw_tree(&mut visual);
+            let root = a11y::root_id(&tree);
+            let (list, _) = a11y::find_in(&tree, root, Role::ListBox, title);
+            for label in rows {
+                a11y::find_in(&tree, list, Role::ListBoxOption, label);
+            }
+            if choose {
+                let (_, focused) = a11y::focused_node(&tree);
+                assert_eq!(
+                    (focused.role(), focused.label()),
+                    (Role::ListBoxOption, Some(rows[0])),
+                    "{title}: keyboard opening focuses the first row"
+                );
+                yard_test::press_key(&mut visual, "down");
+                app.draw(cx);
+                let tree = a11y::draw_tree(&mut visual);
+                let (_, focused) = a11y::focused_node(&tree);
+                assert_eq!(
+                    (focused.role(), focused.label()),
+                    (Role::ListBoxOption, Some(rows[1])),
+                    "{title}: Down focuses the second row"
+                );
+                yard_test::press_key(&mut visual, "enter");
+            } else {
+                yard_test::press_key(&mut visual, "escape");
+            }
+            app.draw(cx);
+            window_bars_support::absent(&mut visual, &[popup]);
+            assert_eq!(
+                visual.update(|window, cx| window.focused(cx)),
+                Some(item_focus)
+            );
+            if choose {
+                let groups: Vec<_> = trace
+                    .groups()
+                    .into_iter()
+                    .filter(|group| group.name == "window-bars-tour-choose")
+                    .collect();
+                assert_eq!(groups.len(), 1, "Enter chooses exactly one row");
+                assert_eq!(groups[0].fields["row"], rows[1]);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn recent_files_popup_rows_accept_keyboard_navigation(cx: &mut TestAppContext) {
+        check_tour_popup_keyboard(
+            cx,
+            "yard-item-tour-status-left",
+            "yard-popup-tour-status-left",
+            "Recent Files",
+            ["main.rs", "shell.rs"],
+            true,
+        );
+    }
+
+    #[gpui::test]
+    fn elapsed_popup_rows_accept_keyboard_navigation(cx: &mut TestAppContext) {
+        check_tour_popup_keyboard(
+            cx,
+            "yard-item-tour-status-right",
+            "yard-popup-tour-status-right",
+            "Elapsed",
+            ["Seconds", "Minutes"],
+            true,
+        );
+    }
+
+    #[gpui::test]
+    fn recent_files_popup_escape_returns_focus_to_item(cx: &mut TestAppContext) {
+        check_tour_popup_keyboard(
+            cx,
+            "yard-item-tour-status-left",
+            "yard-popup-tour-status-left",
+            "Recent Files",
+            ["main.rs", "shell.rs"],
+            false,
+        );
+    }
+
+    #[gpui::test]
+    fn elapsed_popup_escape_returns_focus_to_item(cx: &mut TestAppContext) {
+        check_tour_popup_keyboard(
+            cx,
+            "yard-item-tour-status-right",
+            "yard-popup-tour-status-right",
+            "Elapsed",
+            ["Seconds", "Minutes"],
+            false,
         );
     }
 

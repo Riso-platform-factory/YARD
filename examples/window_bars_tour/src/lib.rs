@@ -218,23 +218,21 @@ impl Render for TourLabel {
 /// A popup holding a list. Choosing a row closes it.
 struct TourPopup {
     title: &'static str,
-    rows: Vec<&'static str>,
-    focus: FocusHandle,
+    rows: Vec<(&'static str, FocusHandle)>,
 }
 
 impl TourPopup {
     fn new(title: &'static str, rows: &[&'static str], cx: &mut Context<Self>) -> Self {
         Self {
             title,
-            rows: rows.to_vec(),
-            focus: cx.focus_handle(),
+            rows: rows.iter().map(|&row| (row, cx.focus_handle())).collect(),
         }
     }
 }
 
 impl Focusable for TourPopup {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.rows[0].1.clone()
     }
 }
 
@@ -243,31 +241,33 @@ impl EventEmitter<DismissEvent> for TourPopup {}
 impl Render for TourPopup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popup = cx.entity().downgrade();
-        let rows = self.rows.iter().map(|&row| {
+        let rows = self.rows.iter().map(|&(row, ref focus)| {
             let popup = popup.clone();
             ListItem::new(row)
+                .track_focus(focus)
                 .aria_role(Role::ListBoxOption)
                 .aria_label(row)
                 .child(Label::new(row))
                 .on_click(move |_, cx| {
                     let _group = tracing::info_span!("window-bars-tour-choose", row).entered();
                     tracing::debug!("chosen");
-                    let _ = popup.update(cx, |_, cx| cx.emit(DismissEvent));
+                    // The popup may already have closed.
+                    popup.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
                 })
         });
         div()
             .id("window-bars-tour-popup")
-            .track_focus(&self.focus)
             .w(rems(14.))
             .p_1()
             .child(ListHeader::new(self.title))
-            .child(
-                div()
+            .child(List::navigation(
+                v_flex()
                     .id("window-bars-tour-popup-list")
                     .role(Role::ListBox)
                     .aria_label(self.title)
-                    .child(List::new().children(rows)),
-            )
+                    .children(rows),
+                false,
+            ))
     }
 }
 

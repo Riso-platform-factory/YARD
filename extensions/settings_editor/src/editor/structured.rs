@@ -16,6 +16,44 @@ enum ScalarEdit {
     Value(Value),
 }
 
+enum DraftChange {
+    Added(Vec<Rc<str>>),
+    List {
+        nested: Vec<Rc<str>>,
+        index: usize,
+        swap_with: Option<usize>,
+    },
+}
+
+impl FieldState {
+    fn list_value(path: &FieldPath, cx: &App) -> Option<Value> {
+        let mut section = yard_settings::described_sections(cx)
+            .into_iter()
+            .find(|section| section.key == path.section)?;
+        Some(section.value[path.field.as_ref()].take())
+    }
+
+    fn move_list_inputs(&mut self, nested: &[Rc<str>], index: usize, swap_with: Option<usize>) {
+        self.parts = std::mem::take(&mut self.parts)
+            .into_iter()
+            .filter_map(|(mut key, input)| {
+                if key.nested == nested
+                    && let PartRole::Item(row) = &mut key.role
+                {
+                    if *row == index {
+                        *row = swap_with?;
+                    } else if swap_with == Some(*row) {
+                        *row = index;
+                    } else if swap_with.is_none() && *row > index {
+                        *row -= 1;
+                    }
+                }
+                Some((key, input))
+            })
+            .collect();
+    }
+}
+
 impl PartKey {
     pub(super) fn at(nested: &[Rc<str>], role: PartRole) -> Self {
         Self {
@@ -177,9 +215,10 @@ impl SettingsEditor {
             }
             PartRole::NewMapValue | PartRole::NewMapKey => unreachable!(),
         };
-        let draft_nested = (part.role == PartRole::NewItem).then(|| part.nested.clone());
+        let draft =
+            (part.role == PartRole::NewItem).then(|| DraftChange::Added(part.nested.clone()));
         drop(_group);
-        self.finish_structured(path.clone(), task, span, draft_nested, window, cx);
+        self.finish_structured(path.clone(), task, span, draft, window, cx);
     }
 
     fn finish_structured(
@@ -187,12 +226,21 @@ impl SettingsEditor {
         path: FieldPath,
         task: gpui::Task<WriteOutcome>,
         span: tracing::Span,
-        draft: Option<Vec<Rc<str>>>,
+        draft: Option<DraftChange>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let target = path.clone();
-        self.await_write(path, task, span, window, cx, move |this, outcome, _, _| {
+        // The settings observer can draw a shorter list before the write callback
+        // moves the inputs, briefly dropping the focused row from the window.
+        if matches!(draft, Some(DraftChange::List { .. })) {
+            let state = self.fields.entry(target.clone()).or_default();
+            if state.pending.list_edits == 0 {
+                state.pending.displayed = FieldState::list_value(&target, cx).map(Rc::new);
+            }
+            state.pending.list_edits += 1;
+        }
+        self.await_write(path, task, span, window, cx, move |this, outcome, _, cx| {
             tracing::debug!(
                 kind = match &outcome {
                     WriteOutcome::Written => "written",
@@ -202,14 +250,37 @@ impl SettingsEditor {
                 count = 1,
                 "structured commit completed"
             );
-            if !matches!(outcome, WriteOutcome::Refused(_))
-                && let Some(nested) = draft
-                && let Some(state) = this.fields.get_mut(&target)
-            {
-                state.drafts.remove(&nested);
-                state
-                    .parts
-                    .retain(|key, _| !(key.nested == nested && key.role.is_new_entry()));
+            let Some(state) = this.fields.get_mut(&target) else {
+                return;
+            };
+            let accepted = !matches!(outcome, WriteOutcome::Refused(_));
+            match draft {
+                Some(DraftChange::Added(nested)) if accepted => {
+                    state.drafts.remove(&nested);
+                    state
+                        .parts
+                        .retain(|key, _| !(key.nested == nested && key.role.is_new_entry()));
+                }
+                Some(DraftChange::List {
+                    nested,
+                    index,
+                    swap_with,
+                }) => {
+                    state.pending.list_edits -= 1;
+                    state.pending.displayed = None;
+                    if accepted && state.pending.remaining > 0 {
+                        state.move_list_inputs(&nested, index, swap_with);
+                    }
+                    if state.pending.remaining > 0
+                        && let Some(value) = FieldState::list_value(&target, cx)
+                    {
+                        state.sync_parts(&value, false, true, cx);
+                        if state.pending.list_edits > 0 {
+                            state.pending.displayed = Some(Rc::new(value));
+                        }
+                    }
+                }
+                _ => {}
             }
         });
     }
@@ -240,20 +311,21 @@ impl SettingsEditor {
         });
         let focus = input.focus_handle(cx);
         let path_for_sub = path.clone();
-        let part_for_sub = part.clone();
         let subscription =
             cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
                 if *event != TextInputEvent::Confirmed {
                     return;
                 }
+                // A row can move between creating the input and confirming its text.
+                let Some(part) = this.fields[&path_for_sub]
+                    .parts
+                    .iter()
+                    .find_map(|(key, state)| (&state.input == input).then(|| key.clone()))
+                else {
+                    return;
+                };
                 let text = input.read(cx).text().to_owned();
-                this.apply_structured(
-                    &path_for_sub,
-                    ScalarEdit::Text(text),
-                    &part_for_sub,
-                    window,
-                    cx,
-                );
+                this.apply_structured(&path_for_sub, ScalarEdit::Text(text), &part, window, cx);
             });
         self.fields.entry(path.clone()).or_default().parts.insert(
             part,
@@ -515,13 +587,12 @@ impl SettingsEditor {
                     cx,
                 );
                 let mut row = h_flex().w_full().flex_wrap().gap_2().child(input);
-                for (label, prefix, delta) in [
-                    ("Move up", "move-up", -1_i32),
-                    ("Move down", "move-down", 1),
-                    ("Remove", "remove", 0),
+                for (label, prefix, swap_with) in [
+                    ("Move up", "move-up", Some(index.saturating_sub(1))),
+                    ("Move down", "move-down", Some(index + 1)),
+                    ("Remove", "remove", None),
                 ] {
-                    let at_boundary =
-                        (delta < 0 && index == 0) || (delta > 0 && index + 1 == items.len());
+                    let at_boundary = swap_with == Some(index) || swap_with == Some(items.len());
                     let nested = nested.to_vec();
                     let path = path.clone();
                     let button = self.structured_button(
@@ -544,21 +615,32 @@ impl SettingsEditor {
                                     let items = value
                                         .as_array_mut()
                                         .ok_or(WriteRefusal::ConcurrentChange)?;
-                                    if index >= items.len() {
+                                    if index >= items.len()
+                                        || swap_with.is_some_and(|other| other >= items.len())
+                                    {
                                         return Err(WriteRefusal::ConcurrentChange);
                                     }
-                                    if delta == 0 {
-                                        items.remove(index);
-                                    } else if let Some(other) =
-                                        index.checked_add_signed(delta as isize)
-                                        && other < items.len()
-                                    {
+                                    if let Some(other) = swap_with {
                                         items.swap(index, other);
+                                    } else {
+                                        items.remove(index);
                                     }
                                     Ok(())
                                 })
                             });
-                            this.finish_structured(path.clone(), task, span, None, window, cx);
+                            let change = DraftChange::List {
+                                nested: nested.clone(),
+                                index,
+                                swap_with,
+                            };
+                            this.finish_structured(
+                                path.clone(),
+                                task,
+                                span,
+                                Some(change),
+                                window,
+                                cx,
+                            );
                         },
                     );
                     row = row.child(button);
@@ -736,7 +818,7 @@ impl SettingsEditor {
                             path_for_add.clone(),
                             task,
                             span,
-                            Some(nested_for_add.clone()),
+                            Some(DraftChange::Added(nested_for_add.clone())),
                             window,
                             cx,
                         );

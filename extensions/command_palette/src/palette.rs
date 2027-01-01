@@ -16,8 +16,8 @@ use yard_i18n::t;
 use yard_shell::Extension;
 use yard_ui::ModalSurface;
 use yard_ui::{
-    Divider, KeyHint, Label, List, ListItem, ListItemSpacing, ModalView, ScrollList, TextInput,
-    TextInputEvent, h_flex, v_flex,
+    Divider, KeyHint, Label, List, ListItem, ListItemSpacing, ModalView, ScrollList, Space,
+    TextField, TextInput, TextInputEvent, h_flex, v_flex,
 };
 
 gpui::actions!(command_palette, [Toggle]);
@@ -545,12 +545,13 @@ impl Render for CommandPalette {
                         // Resolve option identities before the input publishes its reference.
                         .with_dynamic_prepaint_order(|_, _| [2, 0, 1].into_iter().collect())
                         .child(
-                            h_flex()
-                                .h_9()
-                                .px_2p5()
-                                .flex_none()
-                                .overflow_hidden()
-                                .child(div().flex_1().child(self.input.clone())),
+                            h_flex().flex_none().p(Space::S8.rems(cx)).child(
+                                TextField::frame(
+                                    self.input.focus_handle(cx).is_focused(window),
+                                    cx,
+                                )
+                                .child(self.input.clone()),
+                            ),
                         )
                         .child(Divider::horizontal())
                         .child(body),

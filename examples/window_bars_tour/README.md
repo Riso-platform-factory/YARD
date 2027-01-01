@@ -18,6 +18,7 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 - **A ticking item:** "Status Bar · Right" counts seconds through `update_item`, so you can see that the window keeps redrawing.
 - **Popups:**
   - "Status Bar · Left" opens a "Recent Files" list. Choosing a row closes it.
+  - Opened with Enter, the first row has the focus. Up and Down move, Enter or Space chooses, and Escape closes the popup and returns to the item.
 - **A page:** the Activity Bar item at the top (`+`, tooltip "Workspace") opens the page "Workspace" through the action `window_bars_tour::OpenWorkspace`.
   - The page shows a "Workspace" heading, "Tab: <selected>", and a "Close page" button.
   - It opens as a tab "Workspace" in the title bar's page tabs, after the root's tab ([page-tabs](../../docs/src/development/page-tabs.md)).

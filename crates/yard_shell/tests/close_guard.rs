@@ -6,222 +6,78 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    fmt::Write as _,
     rc::Rc,
-    sync::{Arc, Mutex, Once},
     time::Duration,
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::{
     CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt, Quit, Shell, bind_default_keys,
     handle_quit, is_window_edited, new_shell,
 };
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock with its own lifecycle subscriber, so no test sees another
-// test's records and no thread reaches the shell's log lines without a
-// subscriber.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    INIT.call_once(|| {
-        // Keep tracing's `log` bridge out of the diagnostic logger before any
-        // scoped subscriber is installed.
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    });
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn line_mark(trace: &Trace) -> usize {
+    trace.lines().len()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        if fields.0.is_empty() {
-            return;
-        }
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(span) = captured.spans.get_mut(&id.into_u64()) {
-            span.push_str(&fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .and_then(|id| captured.spans.get(id))
-            .map(String::as_str)
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
+fn lines_since(trace: &Trace, mark: usize) -> Vec<String> {
+    let groups: BTreeMap<u64, String> = trace
+        .groups()
+        .into_iter()
+        .map(|group| (group.id, format_group(&group)))
+        .collect();
+    trace.lines()[mark..]
+        .iter()
+        .filter(|line| line.target.starts_with("yard_shell") && line.level != tracing::Level::TRACE)
+        .map(|line| {
+            let group = line
+                .group
+                .and_then(|id| groups.get(&id))
+                .map(String::as_str)
+                .unwrap_or("none");
+            let mut text = format!("{group}: {}", line.level);
+            if !line.message.is_empty() {
+                write!(text, " message={}", line.message).unwrap();
+            }
+            for (key, value) in &line.fields {
+                write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+            }
+            text
+        })
+        .collect()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
+fn span_mark(trace: &Trace) -> usize {
+    trace.groups().len()
+}
 
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-
-    fn span_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .len()
-    }
-
-    fn spans_since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .values()
-            .skip(mark)
-            .map(|span| span.replace('"', ""))
-            .collect()
-    }
+fn spans_since(trace: &Trace, mark: usize) -> Vec<String> {
+    trace.groups()[mark..].iter().map(format_group).collect()
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    let run = trace.clone();
-    let check = trace.clone();
-    tracing::subscriber::with_default(run, move || test(cx, &trace));
-    assert!(
-        check
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 fn setup_shell(app: &mut TestAppContext) {
@@ -358,12 +214,12 @@ fn no_guard_closes_window_and_quits_as_today(cx: &mut TestAppContext) {
         assert_eq!(quits.get(), 0);
 
         // `Quit` runs directly into `app-quit` and quits without a prompt.
-        let line_mark = trace.mark();
-        let span_mark = trace.span_mark();
+        let mark = line_mark(trace);
+        let smark = span_mark(trace);
         dispatch_quit(&app);
         assert!(!app.has_pending_prompt());
-        let spans = trace.spans_since(span_mark);
-        let lines = trace.since(line_mark);
+        let spans = spans_since(trace, smark);
+        let lines = lines_since(trace, mark);
         assert!(
             spans.iter().any(|span| span.starts_with("app-quit")),
             "Quit must open `app-quit`: {spans:#?}"
@@ -382,14 +238,14 @@ fn no_guard_closes_window_and_quits_as_today(cx: &mut TestAppContext) {
         request_close(second, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
         assert_eq!(quits.get(), 1);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // 2a. One guard returning `Allow` closes the window.
 #[gpui::test]
 fn guard_allow_closes_the_window(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         app.update(|cx| {
@@ -404,14 +260,14 @@ fn guard_allow_closes_the_window(cx: &mut TestAppContext) {
             app.read(|cx| cx.windows().is_empty()),
             "an Allow guard must close the window"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // 2b. One guard returning `Cancel` keeps the window open.
 #[gpui::test]
 fn guard_cancel_keeps_the_window_open(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         app.update(|cx| {
@@ -427,7 +283,7 @@ fn guard_cancel_keeps_the_window_open(cx: &mut TestAppContext) {
             1,
             "a Cancel guard must keep the window open"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -435,7 +291,7 @@ fn guard_cancel_keeps_the_window_open(cx: &mut TestAppContext) {
 // `Wait` of a task resolving `true`: the window closes only after the task.
 #[gpui::test]
 fn guard_prompt_save_waits_for_task_then_closes(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let pending: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::new(RefCell::new(None));
@@ -480,14 +336,14 @@ fn guard_prompt_save_waits_for_task_then_closes(cx: &mut TestAppContext) {
             app.read(|cx| cx.windows().is_empty()),
             "the window must close once the Wait task resolves true"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // 2d. One guard returning `Prompt`, answered "Don't Save" (`Allow`): closes.
 #[gpui::test]
 fn guard_prompt_dont_save_allows_and_closes(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         app.update(|cx| {
@@ -512,14 +368,14 @@ fn guard_prompt_dont_save_allows_and_closes(cx: &mut TestAppContext) {
             app.read(|cx| cx.windows().is_empty()),
             "answering Don't Save (Allow) must close the window"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // 2e. One guard returning `Prompt`, answered "Cancel": stays open.
 #[gpui::test]
 fn guard_prompt_cancel_keeps_the_window_open(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         app.update(|cx| {
@@ -544,14 +400,14 @@ fn guard_prompt_cancel_keeps_the_window_open(cx: &mut TestAppContext) {
             1,
             "answering Cancel must keep the window open"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // 2f. One guard returning `Wait(false)`: stays open, and a later close runs.
 #[gpui::test]
 fn guard_wait_false_keeps_the_window_open(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let pending: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::new(RefCell::new(None));
@@ -587,7 +443,7 @@ fn guard_wait_false_keeps_the_window_open(cx: &mut TestAppContext) {
         allow_next.set(true);
         request_close(window, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -595,7 +451,7 @@ fn guard_wait_false_keeps_the_window_open(cx: &mut TestAppContext) {
 // the window open.
 #[gpui::test]
 fn guard_prompt_closed_without_answer_keeps_the_window_open(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let allow_next = Rc::new(Cell::new(false));
@@ -645,14 +501,14 @@ fn guard_prompt_closed_without_answer_keeps_the_window_open(cx: &mut TestAppCont
         app.update(|cx| cx.reset_prompt_builder());
         request_close(window, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // 3. The intent: `CloseWindow` for a window close, `Quit` for the `Quit` action.
 #[gpui::test]
 fn guard_receives_close_window_for_close_and_quit_for_quit_action(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let intents: Rc<RefCell<Vec<CloseIntent>>> = Rc::new(RefCell::new(Vec::new()));
@@ -675,7 +531,7 @@ fn guard_receives_close_window_for_close_and_quit_for_quit_action(cx: &mut TestA
             "window close must pass CloseWindow and Quit action must pass Quit"
         );
         assert_eq!(app.read(|cx| cx.windows().len()), 1);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -683,7 +539,7 @@ fn guard_receives_close_window_for_close_and_quit_for_quit_action(cx: &mut TestA
 // When the first cancels, the second is not called.
 #[gpui::test]
 fn two_extensions_guards_run_in_order_and_stop_when_first_cancels(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let calls: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
@@ -727,7 +583,7 @@ fn two_extensions_guards_run_in_order_and_stop_when_first_cancels(cx: &mut TestA
             "guards must run in extension listing order"
         );
         assert!(app.read(|cx| cx.windows().is_empty()));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -769,9 +625,9 @@ fn quit_with_two_windows_runs_active_first_cancels_all_or_quits_when_both_allow(
             });
         });
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert_eq!(
             *calls.borrow(),
             vec![
@@ -797,9 +653,9 @@ fn quit_with_two_windows_runs_active_first_cancels_all_or_quits_when_both_allow(
         // Now allow on both windows: the application quits.
         calls.borrow_mut().clear();
         cancel_first.set(false);
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert_eq!(
             *calls.borrow(),
             vec![
@@ -815,7 +671,7 @@ fn quit_with_two_windows_runs_active_first_cancels_all_or_quits_when_both_allow(
             !app_quit_logged(&lines, "cancelled"),
             "allowed Quit must not log `cancelled`: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -850,7 +706,7 @@ fn closing_the_last_window_quits_once_and_runs_guards_once_with_close_window(
         });
 
         let window = open_window(&mut app);
-        let span_mark = trace.span_mark();
+        let smark = span_mark(trace);
         request_close(window, &app);
 
         assert!(app.read(|cx| cx.windows().is_empty()));
@@ -864,12 +720,12 @@ fn closing_the_last_window_quits_once_and_runs_guards_once_with_close_window(
             vec![CloseIntent::CloseWindow],
             "guards must run once with CloseWindow and not run again for Quit"
         );
-        let spans = trace.spans_since(span_mark);
+        let spans = spans_since(trace, smark);
         assert!(
             !spans.iter().any(|span| span.starts_with("app-quit")),
             "closing the last window must not run a second app-quit pass: {spans:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -877,7 +733,7 @@ fn closing_the_last_window_quits_once_and_runs_guards_once_with_close_window(
 // is open shows no second prompt; likewise for a second `Quit`.
 #[gpui::test]
 fn repeated_close_or_quit_while_prompt_is_open_does_not_stack(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let calls = Rc::new(Cell::new(0usize));
@@ -934,7 +790,7 @@ fn repeated_close_or_quit_while_prompt_is_open_does_not_stack(cx: &mut TestAppCo
             "no second prompt may be stacked for Quit"
         );
         assert_eq!(app.read(|cx| cx.windows().len()), 1);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -942,7 +798,7 @@ fn repeated_close_or_quit_while_prompt_is_open_does_not_stack(cx: &mut TestAppCo
 // system's close.
 #[gpui::test]
 fn close_window_action_runs_the_same_guards_as_system_close(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let intents: Rc<RefCell<Vec<CloseIntent>>> = Rc::new(RefCell::new(Vec::new()));
@@ -992,7 +848,7 @@ fn close_window_action_runs_the_same_guards_as_system_close(cx: &mut TestAppCont
             app.read(|cx| cx.windows().is_empty()),
             "yard::CloseWindow must close the window once guards allow"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1000,7 +856,7 @@ fn close_window_action_runs_the_same_guards_as_system_close(cx: &mut TestAppCont
 // other, and leaves other windows unaffected.
 #[gpui::test]
 fn window_edited_combines_extensions_per_window(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let (alpha, beta) = app.update(|cx| {
@@ -1058,7 +914,7 @@ fn window_edited_combines_extensions_per_window(cx: &mut TestAppContext) {
             "window clears edited once every extension clears it"
         );
         assert!(!edited(window_b, &mut app));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1066,7 +922,7 @@ fn window_edited_combines_extensions_per_window(cx: &mut TestAppContext) {
 // `ERROR`, and the first guard still runs.
 #[gpui::test]
 fn second_on_close_request_from_same_extension_is_refused_with_error(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let first_calls = Rc::new(Cell::new(0usize));
@@ -1080,7 +936,7 @@ fn second_on_close_request_from_same_extension_is_refused_with_error(cx: &mut Te
                 first_in_guard.set(first_in_guard.get() + 1);
                 CloseDecision::Cancel
             });
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
             ext.on_close_request(cx, move |_, _, _| {
                 second_in_guard.set(second_in_guard.get() + 1);
                 CloseDecision::Allow
@@ -1088,10 +944,10 @@ fn second_on_close_request_from_same_extension_is_refused_with_error(cx: &mut Te
         });
 
         assert_eq!(
-            errors().len(),
+            errors(trace).len(),
             1,
             "the second registration must be refused with an ERROR: {:?}",
-            errors()
+            errors(trace)
         );
 
         let window = open_window(&mut app);
@@ -1107,7 +963,7 @@ fn second_on_close_request_from_same_extension_is_refused_with_error(cx: &mut Te
             "the refused second guard must not run"
         );
         assert_eq!(app.read(|cx| cx.windows().len()), 1);
-        assert_eq!(errors().len(), 1, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 1, "{:?}", errors(trace));
     });
 }
 
@@ -1138,7 +994,7 @@ fn quit_skips_window_closed_during_the_pass(cx: &mut TestAppContext) {
             });
         });
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
         assert!(app.has_pending_prompt());
 
@@ -1151,7 +1007,7 @@ fn quit_skips_window_closed_during_the_pass(cx: &mut TestAppContext) {
 
         app.simulate_prompt_answer("Don't Save");
         app.run_until_parked();
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert!(!app.has_pending_prompt());
         assert!(
             app_quit_logged(&lines, "quitting"),
@@ -1161,7 +1017,7 @@ fn quit_skips_window_closed_during_the_pass(cx: &mut TestAppContext) {
             !app_quit_logged(&lines, "cancelled"),
             "removing another window during the quit pass must not log `cancelled`: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1193,7 +1049,7 @@ fn quit_checks_window_opened_during_the_pass(cx: &mut TestAppContext) {
             });
         });
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
         assert!(app.has_pending_prompt());
 
@@ -1202,7 +1058,7 @@ fn quit_checks_window_opened_during_the_pass(cx: &mut TestAppContext) {
 
         app.simulate_prompt_answer("Don't Save");
         app.run_until_parked();
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert!(!app.has_pending_prompt());
         assert_eq!(
             *calls.borrow(),
@@ -1225,7 +1081,7 @@ fn quit_checks_window_opened_during_the_pass(cx: &mut TestAppContext) {
             !app_quit_logged(&lines, "quitting"),
             "cancelling on a window opened during the quit pass must not quit: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1254,9 +1110,9 @@ fn quit_during_close_prompt_does_nothing_and_logs_close_in_progress(cx: &mut Tes
         assert!(app.has_pending_prompt());
         assert_eq!(calls.get(), 1);
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert_eq!(
             calls.get(),
             1,
@@ -1288,7 +1144,7 @@ fn quit_during_close_prompt_does_nothing_and_logs_close_in_progress(cx: &mut Tes
         app.run_until_parked();
         assert!(!app.has_pending_prompt());
         assert_eq!(app.read(|cx| cx.windows().len()), 1);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1324,7 +1180,7 @@ fn quit_wait_task_survives_window_removal(cx: &mut TestAppContext) {
             });
         });
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
         assert!(
             !saved.get(),
@@ -1335,11 +1191,11 @@ fn quit_wait_task_survives_window_removal(cx: &mut TestAppContext) {
             .update(&mut app, |_, window, _| window.remove_window())
             .unwrap();
         app.run_until_parked();
-        let quit_before_wait_finished = app_quit_logged(&trace.since(mark), "quitting");
+        let quit_before_wait_finished = app_quit_logged(&lines_since(trace, mark), "quitting");
 
         app.executor().advance_clock(Duration::from_secs(2));
         app.run_until_parked();
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
 
         assert!(
             saved.get(),
@@ -1357,7 +1213,7 @@ fn quit_wait_task_survives_window_removal(cx: &mut TestAppContext) {
             !app_quit_logged(&lines, "cancelled"),
             "removing the window while its Wait task runs must not cancel Quit: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1365,7 +1221,7 @@ fn quit_wait_task_survives_window_removal(cx: &mut TestAppContext) {
 // its window is removed while it waits.
 #[gpui::test]
 fn close_window_wait_task_survives_window_removal(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         setup_shell(&mut app);
         let window = open_window(&mut app);
@@ -1407,7 +1263,7 @@ fn close_window_wait_task_survives_window_removal(cx: &mut TestAppContext) {
             "a CloseWindow Wait task must complete even when its window is removed while waiting"
         );
         assert!(app.read(|cx| cx.windows().is_empty()));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1445,9 +1301,9 @@ fn quit_rescan_is_bounded_and_allows_later_quit(cx: &mut TestAppContext) {
             });
         });
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
 
         assert!(
             app_quit_logged_info(&lines, "windows keep opening"),
@@ -1469,9 +1325,9 @@ fn quit_rescan_is_bounded_and_allows_later_quit(cx: &mut TestAppContext) {
 
         // Once cancelled, the in-progress flag must be cleared so a later `Quit` runs.
         keep_opening.set(false);
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
 
         assert!(
             !app_quit_logged(&lines, "already in progress"),
@@ -1485,7 +1341,7 @@ fn quit_rescan_is_bounded_and_allows_later_quit(cx: &mut TestAppContext) {
             !app_quit_logged(&lines, "cancelled"),
             "a later allowed Quit must not log `cancelled`: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1524,7 +1380,7 @@ fn quit_prompt_stops_waiting_when_window_is_removed(cx: &mut TestAppContext) {
             });
         });
 
-        let mark = trace.mark();
+        let mark = line_mark(trace);
         dispatch_quit(&app);
         assert!(app.has_pending_prompt());
         assert_eq!(*calls.borrow(), vec![(first_handle, CloseIntent::Quit)]);
@@ -1534,7 +1390,7 @@ fn quit_prompt_stops_waiting_when_window_is_removed(cx: &mut TestAppContext) {
             .unwrap();
         app.run_until_parked();
 
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert!(
             window_close_logged(&lines, "already closed"),
             "removing the prompting window must skip it with `already closed`: {lines:#?}"
@@ -1560,7 +1416,7 @@ fn quit_prompt_stops_waiting_when_window_is_removed(cx: &mut TestAppContext) {
         app.simulate_prompt_answer("Cancel");
         app.run_until_parked();
         assert!(!app.has_pending_prompt());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1596,7 +1452,7 @@ fn close_window_prompt_stops_waiting_when_window_is_removed(cx: &mut TestAppCont
             });
         });
 
-        let close_mark = trace.mark();
+        let close_mark = line_mark(trace);
         request_close(first, &app);
         assert!(app.has_pending_prompt());
         assert_eq!(
@@ -1609,16 +1465,16 @@ fn close_window_prompt_stops_waiting_when_window_is_removed(cx: &mut TestAppCont
             .unwrap();
         app.run_until_parked();
 
-        let close_lines = trace.since(close_mark);
+        let close_lines = lines_since(trace, close_mark);
         assert!(
             window_close_logged(&close_lines, "already closed"),
             "removing the prompting window must end the close pass with `already closed`: {close_lines:#?}"
         );
 
         activate(second, &mut app);
-        let quit_mark = trace.mark();
+        let quit_mark = line_mark(trace);
         dispatch_quit(&app);
-        let quit_lines = trace.since(quit_mark);
+        let quit_lines = lines_since(trace, quit_mark);
         assert!(
             !app_quit_logged_info(&quit_lines, "a close is in progress"),
             "a later Quit must not be refused with `a close is in progress`: {quit_lines:#?}"
@@ -1644,6 +1500,6 @@ fn close_window_prompt_stops_waiting_when_window_is_removed(cx: &mut TestAppCont
         app.simulate_prompt_answer("Cancel");
         app.run_until_parked();
         assert!(!app.has_pending_prompt());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

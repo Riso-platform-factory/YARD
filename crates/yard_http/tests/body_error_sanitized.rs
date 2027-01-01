@@ -1,9 +1,6 @@
 //! Body read errors are sanitized: when a server sends headers and closes mid-body,
 //! both `read_limited` and a caller streaming the body directly get an error with no
-//! URL, path, or query, and exactly one `WARN` is logged (in diagnostics and in the
-//! bridged lifecycle trace).
-//!
-//! Installs a process-wide logger bridge and tracing subscriber; alone in its binary.
+//! URL, path, or query, and exactly one `WARN` is logged.
 
 use std::{
     error::Error as _,
@@ -24,138 +21,44 @@ use yard_http::{
     http_client::{AsyncBody, HttpClient as _, Inner, Response, StatusCode},
     read_limited,
 };
+use yard_log_capture::{Trace, capture_logs_on_all_threads};
 
-const PROBE: &str = "yard_http_body_error_probe";
 const SECRET_PATH: &str = "secret-body-path";
 const SECRET_QUERY: &str = "token=body-secret-999";
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static TRACE_EVENTS: Mutex<Vec<(tracing::Level, String)>> = Mutex::new(Vec::new());
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}").replace('"', "");
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_http") && target != PROBE {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((*event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-fn clear() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-fn diag_warnings() -> Vec<String> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, msg)| msg.clone())
+fn diag_warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_http") && d.level == log::Level::Warn)
+        .map(|d| d.message)
         .collect()
 }
 
-fn diag_errors() -> Vec<String> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, msg)| msg.clone())
+fn diag_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_http") && d.level == log::Level::Error)
+        .map(|d| d.message)
         .collect()
 }
 
-fn trace_warnings() -> Vec<String> {
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == tracing::Level::WARN)
-        .map(|(_, fields)| fields.clone())
+fn trace_warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_http") && e.level == tracing::Level::WARN)
+        .map(|e| e.message)
         .collect()
 }
 
-fn trace_errors() -> Vec<String> {
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == tracing::Level::ERROR)
-        .map(|(_, fields)| fields.clone())
+fn trace_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_http") && e.level == tracing::Level::ERROR)
+        .map(|e| e.message)
         .collect()
 }
 
@@ -303,17 +206,12 @@ fn assert_no_url_leak(context: &str, text: &str, addr: SocketAddr) {
 
 #[test]
 fn truncated_body_errors_are_sanitized_with_one_warn_for_read_limited_and_streaming() {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    tracing::subscriber::set_global_default(Trace).unwrap();
-
     let (server, release) = TruncatedBodyServer::start();
     let client = HttpClient::new("BodyErrorTest/1.0", &NetworkSettings::default()).unwrap();
     let url = format!("http://{}/{SECRET_PATH}?{SECRET_QUERY}", server.addr);
 
     // 1. `read_limited` on a truncated body: sanitized error and exactly one WARN.
-    {
-        clear();
+    capture_logs_on_all_threads(|trace| {
         let response = block_on(client.get(&url, AsyncBody::empty(), true)).unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         release.send(()).unwrap();
@@ -323,7 +221,7 @@ fn truncated_body_errors_are_sanitized_with_one_warn_for_read_limited_and_stream
         let rendered = format!("{err:#}");
         assert_no_url_leak("read_limited error", &rendered, server.addr);
 
-        let diag_warns = diag_warnings();
+        let diag_warns = diag_warnings(trace);
         assert_eq!(
             diag_warns.len(),
             1,
@@ -331,28 +229,24 @@ fn truncated_body_errors_are_sanitized_with_one_warn_for_read_limited_and_stream
         );
         assert_no_url_leak("read_limited diagnostic WARN", &diag_warns[0], server.addr);
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "read_limited body error must not log ERROR: {:?}",
-            diag_errors()
+            diag_errors(trace)
         );
-
-        let trace_warns = trace_warnings();
-        assert_eq!(
-            trace_warns.len(),
-            1,
-            "read_limited body error must produce exactly one WARN in trace: {trace_warns:#?}"
-        );
-        assert_no_url_leak("read_limited trace WARN", &trace_warns[0], server.addr);
         assert!(
-            trace_errors().is_empty(),
-            "read_limited body error must not emit ERROR in trace: {:?}",
-            trace_errors()
+            trace_warnings(trace).is_empty(),
+            "read_limited body error must not emit a duplicate trace WARN: {:?}",
+            trace_warnings(trace)
         );
-    }
+        assert!(
+            trace_errors(trace).is_empty(),
+            "read_limited body error must not emit ERROR in trace: {:?}",
+            trace_errors(trace)
+        );
+    });
 
     // 2. Streaming the body directly on a truncated body: sanitized error and exactly one WARN.
-    {
-        clear();
+    capture_logs_on_all_threads(|trace| {
         let response = block_on(client.get(&url, AsyncBody::empty(), true)).unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         release.send(()).unwrap();
@@ -367,7 +261,7 @@ fn truncated_body_errors_are_sanitized_with_one_warn_for_read_limited_and_stream
         }
         assert_no_url_leak("direct body stream error", &full_chain, server.addr);
 
-        let diag_warns = diag_warnings();
+        let diag_warns = diag_warnings(trace);
         assert_eq!(
             diag_warns.len(),
             1,
@@ -379,26 +273,19 @@ fn truncated_body_errors_are_sanitized_with_one_warn_for_read_limited_and_stream
             server.addr,
         );
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "direct body stream error must not log ERROR: {:?}",
-            diag_errors()
-        );
-
-        let trace_warns = trace_warnings();
-        assert_eq!(
-            trace_warns.len(),
-            1,
-            "direct body stream error must produce exactly one WARN in trace: {trace_warns:#?}"
-        );
-        assert_no_url_leak(
-            "direct body stream trace WARN",
-            &trace_warns[0],
-            server.addr,
+            diag_errors(trace)
         );
         assert!(
-            trace_errors().is_empty(),
-            "direct body stream error must not emit ERROR in trace: {:?}",
-            trace_errors()
+            trace_warnings(trace).is_empty(),
+            "direct body stream error must not emit a duplicate trace WARN: {:?}",
+            trace_warnings(trace)
         );
-    }
+        assert!(
+            trace_errors(trace).is_empty(),
+            "direct body stream error must not emit ERROR in trace: {:?}",
+            trace_errors(trace)
+        );
+    });
 }

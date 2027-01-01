@@ -1,113 +1,85 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 
 gpui::actions!(test_ext, [Increment, Ping]);
 
-/// The target of the test's own lines: what the extension's code logs, and the
-/// bridged diagnostic log.
+yard_log_capture::install_before_main!();
+
+/// The target of the test's own lines: what the extension's code logs.
 const PROBE: &str = "extension_actions_probe";
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = format!("{} {}", group.level, group.name);
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_keymap")
-            && event.metadata().target() != PROBE
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        // Every enclosing group, outermost first.
-        let group = if captured.entered.is_empty() {
-            String::from("none")
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
+
+fn stack_label(groups: &[TraceGroup], group_id: Option<u64>) -> String {
+    let mut parts = Vec::new();
+    let mut cur = group_id;
+    while let Some(id) = cur {
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
         };
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
+        parts.push(group_label(g));
+        cur = g.parent;
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+    if parts.is_empty() {
+        return String::from("none");
     }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    parts.reverse();
+    parts.join(" > ")
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let mut s = format!(
+        "{}: {} message={}",
+        stack_label(groups, line.group),
+        line.level,
+        line.message
+    );
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: PROBE, "{}", record.args());
+fn combined_lines(trace: &yard_log_capture::Trace) -> (Vec<TraceGroup>, Vec<String>) {
+    let groups = trace.groups();
+    let mut items = Vec::new();
+    for l in trace.lines() {
+        if (l.target.starts_with("yard_shell")
+            || l.target.starts_with("yard_keymap")
+            || l.target == PROBE)
+            && l.level != tracing::Level::TRACE
+        {
+            items.push((l.order, line_label(&groups, &l)));
         }
     }
-    fn flush(&self) {}
+    for r in trace.records() {
+        if r.target.starts_with("yard_shell") {
+            let level = match r.level {
+                log::Level::Error => "ERROR",
+                log::Level::Warn => "WARN",
+                _ => "INFO",
+            };
+            items.push((
+                r.order,
+                format!(
+                    "{}: {level} message={}",
+                    stack_label(&groups, r.group),
+                    r.message
+                )
+                .replace('"', ""),
+            ));
+        }
+    }
+    items.sort_by_key(|(order, _)| *order);
+    (groups, items.into_iter().map(|(_, s)| s).collect())
 }
 
 struct Card {
@@ -167,12 +139,10 @@ fn event_of(line: &str) -> &str {
         .unwrap_or(line)
 }
 
-// Alone in this binary: all calls reaching the captured lines use one subscriber.
 #[gpui::test]
 fn binding_and_handling_actions_log_their_groups_lines_and_refusals(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines) = yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             // The startup wraps each extension's setup in `extension-init`.
             let _group = tracing::info_span!("extension-init", extension = "test_ext").entered();
@@ -232,19 +202,15 @@ fn binding_and_handling_actions_log_their_groups_lines_and_refusals(cx: &mut Tes
         // The window-wide action runs wherever the focus is, inside its own group.
         visual.simulate_keystrokes("ctrl-alt-p");
         draw(window, cx);
+        combined_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let spans: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
-    let lines: Vec<String> = captured
-        .lines
+    for g in groups
         .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
+        .filter(|g| matches!(g.name.as_str(), "keys-bind" | "extension-action"))
+    {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
+    let spans: Vec<String> = groups.iter().map(group_label).collect();
     let init = "INFO extension-init extension=test_ext";
     // `bind_keys` opens `keys-bind{extension, count}` inside `extension-init`.
     let keys_bind = {

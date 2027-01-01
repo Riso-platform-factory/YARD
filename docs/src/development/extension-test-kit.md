@@ -77,11 +77,13 @@ fn saving_logs_its_group() {
   - The home is deleted when the `TestApp` is dropped, and again when the app quits at the end of the test, in case work still scheduled wrote into it.
 - **It hides nothing of GPUI.** The test keeps its `&mut TestAppContext`, with `simulate_*`, the executor, notifications, file dialogs, prompts, and seeds.
 
-### `yard_test/logs`: `capture_trace` and `capture_logs`
+### `yard_log_capture`: `capture_trace` and `capture_logs`
+
+The captures are a crate of their own, `yard_log_capture`, which depends on nothing of YARD, so the engine crates below `yard_shell` test their logs with it too. `yard_test` re-exports it, also as `yard_test::logs`: an extension's test needs only `yard_test`.
 
 - **How it captures.** The first capture in a test binary installs one global `tracing` dispatcher, the kit's router.
   - The router answers `Interest::sometimes()` for every callsite, so no callsite is ever cached as "nobody listens", whichever thread reaches it first. This is the "callsite cache" problem of `AGENTS.md`, solved rather than worked around.
-  - It records only on a thread that is running a capture, into that capture. On every other thread it is disabled and costs one check.
+  - It records only on a thread that is running a capture, into that capture. On every other thread it is disabled and costs one check, except during a `capture_logs_on_all_threads`.
   - Right after publishing it, the kit rebuilds `tracing`'s callsite cache, so a callsite another thread reached while the router was being installed is not left cached as "nobody listens".
   - Installing it also turns off `tracing`'s forwarding to `log` (GPUI's Linux dependencies turn that on), since a global dispatcher now exists.
   - If the binary already has a global `tracing` subscriber, or `capture_logs` finds a `log` logger, installation fails before anything is published, neither the router nor the kit's logger, and every later capture repeats that error. A test binary that uses the kit's captures installs no global subscriber or logger of its own. It also does not use `Dispatch::none()` as a scoped default on another thread, since a callsite first reached there can still be cached as "nobody listens".
@@ -98,14 +100,16 @@ fn saving_logs_its_group() {
   - If the binary already has a `log` logger, the first `capture_logs` panics and says so.
 - **`install_before_main!()`**, written once at the top of a test file, installs the kit's `log` logger before `main`, with `ctor`, so a test runner that sets up its own logger before each test body (GPUI's `#[gpui::test]` does, with `env_logger`'s `try_init`) finds the slot taken and leaves it. The function it runs only installs the static logger: it does not panic, spawn, or touch thread locals or the environment. The `tracing` router is still installed by the first capture. `yard_test::logs::installed_before_main()` tells a test whether it ran.
   - Every test file with `#[gpui::test]` that uses a capture writes it. A file that installs its own `log` logger does so in a `#[ctor::ctor(unsafe)]` function, never inside a test. `cargo test -p yard --test test_loggers_before_main` checks every test file of the workspace for both.
-- **What a capture sees is what ran on its own thread.** GPUI's test dispatcher runs the app's foreground and background work on the test thread, so that is all of a `TestApp`'s work. Work on threads the test starts itself is not captured.
+- **What a capture sees is what ran on its own thread.** GPUI's test dispatcher runs the app's foreground and background work on the test thread, so that is all of a `TestApp`'s work.
+- **`capture_logs_on_all_threads(f)`** also records the work of every other thread that has no capture of its own, for code with worker threads (the database, the HTTP client, a file watcher). Each thread keeps its own stack of entered groups. It sees the whole process, so it is alone in its test file, or every test of the file holds one lock until its worker threads have stopped.
 - **`Trace`:**
   - `groups() -> Vec<TraceGroup>`, `lines() -> Vec<TraceLine>`, `records() -> Vec<DiagnosticRecord>`;
   - `group(name) -> Option<TraceGroup>` (the first group with that name);
-  - `lines_in(&TraceGroup) -> Vec<TraceLine>`;
+  - `lines_in(&TraceGroup) -> Vec<TraceLine>` and `records_in(&TraceGroup) -> Vec<DiagnosticRecord>`;
+  - `group_and_descendants(&groups, id)`, a function: the ids of a group and of every group under it;
   - `errors()` and `warnings()`, which take lines and records at that level;
-  - `assert_no_errors()`.
-- **`TraceGroup { id, parent, name, level, target, fields }`**, **`TraceLine { group, level, target, message, fields }`**, and **`DiagnosticRecord { level, target, message }`**, with `fields: BTreeMap<String, String>`. These are plain `Clone + Debug` data, read after the work ran. A field recorded after a group opened (`Span::record`) is added to it.
+  - `assert_no_errors()`, and `assert_absent(&[…], context)`, which fails when one of the texts is in any group, line or record: a test of what must never be logged.
+- **`TraceGroup { id, order, parent, name, level, target, fields, entered, closed }`**, **`TraceLine { order, group, level, target, message, fields }`**, and **`DiagnosticRecord { order, group, level, target, message }`**, where `order` counts over groups, lines and records together, and `group` is the one that was current, with `fields: BTreeMap<String, String>`. These are plain `Clone + Debug` data, read after the work ran. A field recorded after a group opened (`Span::record`) is added to it.
 - A test that captures nothing still runs in parallel with the others. Two tests that capture take turns.
 - **Boot outside the capture when a test checks one operation.** Long-lived groups that boot opens, such as the settings watcher's, keep their lines. A `write_settings` inside the same capture as `boot` has its reload lines under the watcher's group, not under `test-settings-write`.
 
@@ -141,7 +145,7 @@ fn saving_logs_its_group() {
 
 - **`test-app-boot{extensions}`** surrounds `boot`. `extensions` is the count, with a `debug` line for the home made, the settings written, and the window drawn.
 - **`test-settings-write`** surrounds `write_settings`.
-- `logs` logs nothing of its own, since it is what captures.
+- The captures log nothing of their own.
 
 ## Checks
 
@@ -168,7 +172,6 @@ fn saving_logs_its_group() {
 
 ## Not in this slice
 
-- Moving YARD's own 282 tests to the kit.
-- A global capture for work on other threads (a test that needs it keeps its own file, as `yard_data` and `yard_http` do).
+- Moving YARD's own 282 tests to the kit. Their subscribers and loggers went later, to `yard_log_capture` (#124).
 - A fake file system or database: the home is real and temporary, so the tests run the real atomic writes and SQLite.
 - A restart helper (boot, quit, boot again on the same home).

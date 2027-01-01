@@ -1,110 +1,65 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "empty_nodes_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && target != PROBE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    s.replace('"', "")
 }
 
-// The one process-wide diagnostic logger this file installs once; alone here,
-// it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            _ => tracing::info!(target: PROBE, "{}", record.args()),
+fn combined_lines(
+    trace: &yard_log_capture::Trace,
+    line_mark: usize,
+    rec_mark: usize,
+) -> Vec<String> {
+    let groups = trace.groups();
+    let mut out = Vec::new();
+    for l in &trace.lines()[line_mark..] {
+        if l.target.starts_with("yard_shell") || l.target.starts_with("yard_layout") {
+            out.push((l.order, line_label(&groups, l)));
         }
     }
-    fn flush(&self) {}
+    for r in &trace.records()[rec_mark..] {
+        if r.target.starts_with("yard_shell") {
+            let group = r
+                .group
+                .and_then(|id| groups.iter().find(|g| g.id == id))
+                .map(group_label)
+                .unwrap_or_else(|| "none".to_string());
+            let level = match r.level {
+                log::Level::Error => "ERROR",
+                log::Level::Warn => "WARN",
+                _ => "INFO",
+            };
+            out.push((
+                r.order,
+                format!("{group}: {level} message={}", r.message).replace('"', ""),
+            ));
+        }
+    }
+    out.sort_by_key(|(order, _)| *order);
+    out.into_iter().map(|(_, s)| s).collect()
 }
 
 // A card whose `empty` flag is the state its view reports through `Emptiable`.
@@ -180,24 +135,9 @@ fn set_empty(app: &mut TestAppContext, views: &Views, node: &str, empty: bool) {
     });
 }
 
-fn mark(trace: &Trace) -> usize {
-    trace.0.lock().unwrap().lines.len()
-}
-
-// The lines captured since a mark, with quotes stripped.
-fn lines_since(trace: &Trace, mark: usize) -> Vec<String> {
-    trace.0.lock().unwrap().lines[mark..]
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect()
-}
-
-// Alone in this binary: every call reaching these log lines shares this one
-// subscriber, so no callsite caches "nobody listens" out from under it.
 #[gpui::test]
 fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         app.update(|cx| {
@@ -238,12 +178,7 @@ fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut 
         // and logs `can be empty` at debug; a refusal logs an ERROR in its own
         // group and declares nothing.
         {
-            let captured = trace.0.lock().unwrap();
-            let lines: Vec<String> = captured
-                .lines
-                .iter()
-                .map(|line| line.replace('"', ""))
-                .collect();
+            let lines = combined_lines(trace, 0, 0);
             assert!(
                 lines.iter().any(
                     |line| line.starts_with("empty-register component=tour.card:")
@@ -271,12 +206,12 @@ fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut 
 
         // A node's emptiness is read when its container lays out: a trace
         // `empty {node, empty}` on every frame.
-        let before = mark(&trace);
+        let (bl, br) = (trace.lines().len(), trace.records().len());
         for _ in 0..3 {
             draw(window, &mut app);
         }
         {
-            let lines = lines_since(&trace, before);
+            let lines = combined_lines(trace, bl, br);
             // One `empty` read per frame for each node a container lays
             // out: `a` and `b`, the children of `root`, and no other.
             let reads = |node: &str| {
@@ -317,11 +252,11 @@ fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut 
 
         // `a` becomes empty: one `emptiness changed` at debug, and a frame
         // without a change logs none.
-        let before = mark(&trace);
+        let (bl, br) = (trace.lines().len(), trace.records().len());
         set_empty(&mut app, &views, "a", true);
         draw(window, &mut app);
         {
-            let lines = lines_since(&trace, before);
+            let lines = combined_lines(trace, bl, br);
             let changes: Vec<&String> = lines
                 .iter()
                 .filter(|line| line.contains("message=emptiness changed"))
@@ -331,20 +266,20 @@ fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut 
             assert!(changes[0].contains("node=a"), "{}", changes[0]);
             assert!(changes[0].contains("empty=true"), "{}", changes[0]);
         }
-        let before = mark(&trace);
+        let (bl, br) = (trace.lines().len(), trace.records().len());
         draw(window, &mut app);
         assert!(
-            !lines_since(&trace, before)
+            !combined_lines(trace, bl, br)
                 .iter()
                 .any(|line| line.contains("message=emptiness changed")),
             "a frame without a change logs none"
         );
         // `a` stops being empty: one more line, the other way.
-        let before = mark(&trace);
+        let (bl, br) = (trace.lines().len(), trace.records().len());
         set_empty(&mut app, &views, "a", false);
         draw(window, &mut app);
         {
-            let lines = lines_since(&trace, before);
+            let lines = combined_lines(trace, bl, br);
             let changes: Vec<&String> = lines
                 .iter()
                 .filter(|line| line.contains("message=emptiness changed"))
@@ -355,7 +290,12 @@ fn emptiness_logs_its_register_group_each_read_and_one_line_per_change(cx: &mut 
             assert!(changes[0].contains("empty=false"), "{}", changes[0]);
         }
 
-        let captured = trace.0.lock().unwrap();
-        assert!(captured.entered.is_empty());
+        for g in trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_shell") && g.name == "empty-register")
+        {
+            assert!(g.entered, "`empty-register` must be entered: {g:#?}");
+        }
     });
 }

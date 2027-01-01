@@ -11,7 +11,7 @@ path = "src/yard_settings.rs"
 [features]
 default = ["dev"]
 test-support = []
-dev = ["yard_paths/dev", "yard_product/dev", "yard_test/dev"]
+dev = ["yard_paths/dev", "yard_product/dev", "yard_test/dev", "yard_log_capture/dev"]
 
 [dependencies]
 futures.workspace = true
@@ -38,6 +38,7 @@ windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Founda
 [dev-dependencies]
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+yard_log_capture = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }
 

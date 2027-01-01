@@ -1,11 +1,8 @@
-// Alone in this binary: captures tracing output and installs the process-wide
-// diagnostic logger, either of which would race with another test reaching the
-// same log lines.
+yard_log_capture::install_before_main!();
+
 use gpui::{ParentElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use tracing::Level;
+use yard_log_capture::{Trace, TraceLine};
 use yard_ui::{
     Button, ButtonStyle, ElevationIndex, IconButton, IconName, Label, Modal, ModalFooter,
     ModalHeader, Section, SectionHeader, h_flex, v_flex,
@@ -73,311 +70,186 @@ impl gpui::Render for Bare {
     }
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .and_then(|id| captured.spans.get(id))
-            .map_or_else(|| "none".to_string(), String::clone);
-        captured.lines.push(format!(
-            "{group}: {} {}{}",
-            event.metadata().level(),
-            event.metadata().target(),
-            fields.0
-        ));
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_ui")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-// Every `TRACE` event from the modal part: one for the modal's own line, and
-// none from its sections, section headers, or footer.
-fn modal_draw_lines(captured: &Captured) -> Vec<&str> {
-    captured
-        .lines
+fn button_draw_line(lines: &[TraceLine], id: &str) -> TraceLine {
+    lines
         .iter()
-        .map(String::as_str)
-        .filter(|line| line.contains(": TRACE yard_ui::modal"))
-        .collect()
+        .find(|line| {
+            line.level == Level::TRACE
+                && line.target.starts_with("yard_ui")
+                && line.fields.get("id").map(String::as_str) == Some(id)
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("a trace line names {id}: {lines:?}"))
 }
 
-fn button_draw_line<'a>(captured: &'a Captured, id: &str) -> &'a str {
-    captured
-        .lines
-        .iter()
-        .map(String::as_str)
-        .find(|line| line.contains(": TRACE yard_ui") && line.contains(&format!("id={id}")))
-        .unwrap_or_else(|| panic!("a trace line names {id}: {:?}", captured.lines))
-}
-
-fn nothing_at_warn_or_error(captured: &Captured) -> bool {
-    !captured
-        .lines
-        .iter()
-        .any(|line| line.contains(": WARN ") || line.contains(": ERROR "))
-        && !captured
-            .spans
-            .values()
-            .any(|span| span.starts_with("WARN") || span.starts_with("ERROR"))
+fn assert_nothing_at_warn_or_error(trace: &Trace, context: &str) {
+    assert!(
+        trace.lines().iter().all(|line| line.level > Level::WARN)
+            && trace.groups().iter().all(|group| group.level > Level::WARN),
+        "nothing at warn or error while {context}: {:?} {:?}",
+        trace.groups(),
+        trace.lines()
+    );
+    let yard_diagnostics: Vec<_> = trace
+        .records()
+        .into_iter()
+        .filter(|record| record.target.starts_with("yard_ui"))
+        .collect();
+    assert!(
+        yard_diagnostics.is_empty(),
+        "must log nothing to the diagnostic log while {context}: {yard_diagnostics:?}"
+    );
 }
 
 #[gpui::test]
 fn drawing_a_modal_logs_one_trace_line_and_a_close_click_groups_the_owners_line(
     cx: &mut TestAppContext,
 ) {
-    // Workspace tests enable the tracing log feature, which forwards events
-    // to the diagnostic logger until the first dispatcher is set.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-        cx.update(yard_ui::init);
-    });
+    cx.update(yard_ui::init);
     let (_page, cx) = cx.add_window_view(|_, _| Page);
-    let trace = Trace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-    });
 
-    {
-        let mut captured = trace.0.lock().unwrap();
-        let draws = modal_draw_lines(&captured);
+        let lines = trace.lines();
+        let draws: Vec<_> = lines
+            .iter()
+            .filter(|line| line.level == Level::TRACE && line.target.contains("yard_ui::modal"))
+            .collect();
         assert_eq!(
             draws.len(),
             1,
-            "the modal and its parts log exactly one trace line per draw: {:?}",
-            captured.lines
+            "the modal and its parts log exactly one trace line per draw: {lines:?}"
         );
         let modal = draws[0];
-        assert!(
-            modal.contains("id=") && modal.contains("preferences"),
-            "the line names the modal's id: {modal}"
+        assert_eq!(
+            modal.fields.get("id").map(String::as_str),
+            Some("preferences"),
+            "the line names the modal's id: {modal:?}"
         );
-        assert!(
-            modal.contains("headline=") && modal.contains("Quarterly report"),
-            "the line names the headline: {modal}"
+        assert_eq!(
+            modal.fields.get("headline").map(String::as_str),
+            Some("Quarterly report"),
+            "the line names the headline: {modal:?}"
         );
-        for field in [
-            "description=true",
-            "close_button=true",
-            "sections=2",
-            "footer=true",
+        for (key, value) in [
+            ("description", "true"),
+            ("close_button", "true"),
+            ("sections", "2"),
+            ("footer", "true"),
         ] {
-            assert!(modal.contains(field), "the line has {field}: {modal}");
+            assert_eq!(
+                modal.fields.get(key).map(String::as_str),
+                Some(value),
+                "the line has {key}={value}: {modal:?}"
+            );
         }
-        let confirm = button_draw_line(&captured, "confirm");
+        let confirm = button_draw_line(&lines, "confirm");
         assert!(
-            confirm.contains("layer=") && confirm.contains("ModalSurface"),
-            "a layered button's draw line names its layer: {confirm}"
+            confirm
+                .fields
+                .get("layer")
+                .is_some_and(|layer| layer.contains("ModalSurface")),
+            "a layered button's draw line names its layer: {confirm:?}"
         );
-        let help = button_draw_line(&captured, "help");
+        let help = button_draw_line(&lines, "help");
         assert!(
-            help.contains("layer=") && help.contains("ModalSurface"),
-            "a layered icon button's draw line names its layer: {help}"
+            help.fields
+                .get("layer")
+                .is_some_and(|layer| layer.contains("ModalSurface")),
+            "a layered icon button's draw line names its layer: {help:?}"
         );
-        let cancel = button_draw_line(&captured, "cancel");
+        let cancel = button_draw_line(&lines, "cancel");
         assert!(
-            !cancel.contains(" layer="),
-            "a button without a layer logs no layer field: {cancel}"
+            !cancel.fields.contains_key("layer"),
+            "a button without a layer logs no layer field: {cancel:?}"
         );
-        let add = button_draw_line(&captured, "add");
+        let add = button_draw_line(&lines, "add");
         assert!(
-            !add.contains(" layer="),
-            "an icon button without a layer logs no layer field: {add}"
+            !add.fields.contains_key("layer"),
+            "an icon button without a layer logs no layer field: {add:?}"
         );
-        assert!(
-            nothing_at_warn_or_error(&captured),
-            "nothing at warn or error while drawing: {:?} {:?}",
-            captured.spans,
-            captured.lines
-        );
-        captured.lines.clear();
-        captured.entered.clear();
-    }
+        assert_nothing_at_warn_or_error(trace, "drawing");
+    });
 
     let close = cx
         .debug_bounds("ICON-Close")
         .expect("the close button's bounds")
         .center();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.simulate_click(close, gpui::Modifiers::default());
-    });
 
-    {
-        let mut captured = trace.0.lock().unwrap();
-        let clicks: Vec<_> = captured
-            .spans
-            .values()
-            .filter(|span| span.starts_with("DEBUG button-click"))
+        let groups = trace.groups();
+        let clicks: Vec<_> = groups
+            .iter()
+            .filter(|group| group.level == Level::DEBUG && group.name == "button-click")
             .collect();
         assert_eq!(
             clicks.len(),
             1,
-            "the click opens one click group: {:?}",
-            captured.spans
+            "the click opens one click group: {groups:?}"
         );
         assert!(
-            clicks[0].contains("id=") && clicks[0].contains("preferences"),
+            clicks[0]
+                .fields
+                .get("id")
+                .is_some_and(|id| id.contains("preferences")),
             "the close button's id comes from the modal's: {clicks:?}"
         );
         assert!(
-            captured
-                .lines
+            trace
+                .lines_in(clicks[0])
                 .iter()
-                .any(|line| line.starts_with("DEBUG button-click")
-                    && line.contains("owner dismissed")),
+                .any(|line| line.message.contains("owner dismissed")),
             "the owner's line is inside the click group: {:?}",
-            captured.lines
+            trace.lines()
         );
-        assert!(
-            nothing_at_warn_or_error(&captured),
-            "nothing at warn or error while clicking: {:?} {:?}",
-            captured.spans,
-            captured.lines
-        );
-        captured.lines.clear();
-        captured.entered.clear();
-    }
+        assert_nothing_at_warn_or_error(trace, "clicking");
+    });
 
     let (_bare, cx) = cx.add_window_view(|_, _| Bare);
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-    });
 
-    {
-        let captured = trace.0.lock().unwrap();
-        let draws = modal_draw_lines(&captured);
+        let lines = trace.lines();
+        let draws: Vec<_> = lines
+            .iter()
+            .filter(|line| line.level == Level::TRACE && line.target.contains("yard_ui::modal"))
+            .collect();
         assert_eq!(
             draws.len(),
             1,
-            "a bare modal logs exactly one trace line per draw: {:?}",
-            captured.lines
+            "a bare modal logs exactly one trace line per draw: {lines:?}"
         );
         let modal = draws[0];
-        assert!(
-            modal.contains("id=bare "),
-            "the line names the modal's id: {modal}"
+        assert_eq!(
+            modal.fields.get("id").map(String::as_str),
+            Some("bare"),
+            "the line names the modal's id: {modal:?}"
         );
-        assert!(
-            modal.contains("headline= "),
-            "the line's headline field is empty: {modal}"
+        assert_eq!(
+            modal.fields.get("headline").map(String::as_str),
+            Some(""),
+            "the line's headline field is empty: {modal:?}"
         );
-        for field in [
-            "description=false",
-            "close_button=false",
-            "sections=0",
-            "footer=false",
+        for (key, value) in [
+            ("description", "false"),
+            ("close_button", "false"),
+            ("sections", "0"),
+            ("footer", "false"),
         ] {
-            assert!(modal.contains(field), "the line has {field}: {modal}");
+            assert_eq!(
+                modal.fields.get(key).map(String::as_str),
+                Some(value),
+                "the line has {key}={value}: {modal:?}"
+            );
         }
-        assert!(
-            nothing_at_warn_or_error(&captured),
-            "nothing at warn or error while drawing the bare modal: {:?} {:?}",
-            captured.spans,
-            captured.lines
-        );
-    }
-
-    assert!(
-        DIAGNOSTICS.lock().unwrap().is_empty(),
-        "two draws and a click log nothing to the diagnostic log"
-    );
+        assert_nothing_at_warn_or_error(trace, "drawing the bare modal");
+    });
 }

@@ -1,13 +1,9 @@
 //! Isolated child processes keep process-wide WARN suppression deterministic.
 #![cfg(feature = "test-support")]
 
-use std::{
-    process::Command,
-    sync::{Arc, Mutex},
-};
+use std::process::Command;
 use yard_http::{WindowsIeConfig, WindowsProxyAnswer, windows_proxy_decision_for_tests as decide};
 
-type Records = Vec<(log::Level, String)>;
 type FailureCase = (&'static str, u32, &'static [&'static str]);
 
 const FAILURES: &[FailureCase] = &[
@@ -16,48 +12,6 @@ const FAILURES: &[FailureCase] = &[
     ("timeout", 12002, &["timeout", "timed out", "12002"]),
 ];
 const URL: &str = "http://service.example/items";
-static RECORDS: Mutex<Records> = Mutex::new(Vec::new());
-
-struct Logger;
-impl log::Log for Logger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-struct TraceWarnings(Arc<Mutex<Vec<String>>>);
-impl tracing::Subscriber for TraceWarnings {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http") && *metadata.level() == tracing::Level::WARN
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut message = String::new();
-        event.record(
-            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                if field.name() == "message" {
-                    message = format!("{value:?}");
-                }
-            },
-        );
-        self.0.lock().unwrap().push(message);
-    }
-}
 
 fn config(pac: bool) -> WindowsIeConfig {
     WindowsIeConfig {
@@ -99,13 +53,8 @@ fn explicit_pac_failure_warns_once_per_cause_and_traces_every_attempt() {
         .filter(|case| name == "all-causes" || name == case.0)
         .collect();
     assert!(!cases.is_empty(), "known child case");
-    log::set_logger(&Logger).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    let trace_warnings = Arc::new(Mutex::new(Vec::new()));
 
-    // Avoid lifecycle events being forwarded to the diagnostic logger through
-    // tracing/log feature unification, as in linux_pac_logging.rs.
-    tracing::subscriber::with_default(TraceWarnings(Arc::clone(&trace_warnings)), || {
+    yard_log_capture::capture_logs(|trace| {
         assert_eq!(
             decide(Some(config(false)), Some(Err(12180)), None, URL).unwrap(),
             ["PROXY manual.example:8080"]
@@ -130,39 +79,63 @@ fn explicit_pac_failure_warns_once_per_cause_and_traces_every_attempt() {
             .unwrap(),
             ["DIRECT"]
         );
-        assert!(RECORDS.lock().unwrap().is_empty());
-        assert!(trace_warnings.lock().unwrap().is_empty());
+        assert!(
+            trace
+                .records()
+                .iter()
+                .all(|record| !record.target.starts_with("yard_http"))
+        );
+        assert!(trace.lines().iter().all(|line| {
+            !(line.target.starts_with("yard_http") && line.level == tracing::Level::WARN)
+        }));
 
         for (index, &&(name, code, cause_words)) in cases.iter().enumerate() {
             let results: Vec<_> = (0..3)
                 .map(|_| decide(Some(config(true)), Some(Err(code)), None, URL))
                 .collect();
-            let records = RECORDS.lock().unwrap();
+            let records: Vec<_> = trace
+                .records()
+                .into_iter()
+                .filter(|record| record.target.starts_with("yard_http"))
+                .collect();
             let warnings: Vec<_> = records
                 .iter()
-                .filter(|(level, _)| *level == log::Level::Warn)
+                .filter(|record| record.level == log::Level::Warn)
                 .collect();
             assert_eq!(
                 warnings.len(),
                 index + 1,
                 "{name}: {records:?}; routes={results:?}"
             );
-            let message = warnings[index].1.to_ascii_lowercase();
+            let message = warnings[index].message.to_ascii_lowercase();
             assert!(message.contains("set network.proxy"), "{message}");
             assert!(
                 cause_words.iter().any(|word| message.contains(word)),
                 "{name}: missing cause: {message}"
             );
-            let trace = trace_warnings.lock().unwrap();
-            assert_eq!(trace.len(), (index + 1) * 3, "{name}: {trace:?}");
-            assert!(
-                trace[index * 3..]
-                    .iter()
-                    .all(|message| message == &warnings[index].1),
-                "{name}: every failure must appear in the lifecycle trace: {trace:?}"
+            let trace_warnings: Vec<_> = trace
+                .lines()
+                .into_iter()
+                .filter(|line| {
+                    line.target.starts_with("yard_http") && line.level == tracing::Level::WARN
+                })
+                .map(|line| line.message)
+                .collect();
+            assert_eq!(
+                trace_warnings.len(),
+                (index + 1) * 3,
+                "{name}: {trace_warnings:?}"
             );
             assert!(
-                !records.iter().any(|(level, _)| *level == log::Level::Error),
+                trace_warnings[index * 3..]
+                    .iter()
+                    .all(|message| message == &warnings[index].message),
+                "{name}: every failure must appear in the lifecycle trace: {trace_warnings:?}"
+            );
+            assert!(
+                !records
+                    .iter()
+                    .any(|record| record.level == log::Level::Error),
                 "{records:?}"
             );
             assert!(results.iter().all(Result::is_err), "{name}: {results:?}");

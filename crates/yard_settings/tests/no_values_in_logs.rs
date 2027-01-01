@@ -3,16 +3,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_settings::{Settings, describe, get, init, load, register, watch, write, write_value};
+
+yard_log_capture::install_before_main!();
 
 const SENTINEL_LOAD_NUM: &str = "sentinel-load-num-84d2a1";
 const SENTINEL_WRITE_NUM: &str = "sentinel-write-num-19f3c7";
@@ -60,160 +58,6 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct SpanRecord {
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct EventRecord {
-    message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct DiagnosticRecord {
-    message: String,
-}
-
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, SpanRecord>,
-    events: Vec<EventRecord>,
-    diagnostics: Vec<DiagnosticRecord>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            spans: BTreeMap::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            CAPTURED.lock().unwrap().diagnostics.push(DiagnosticRecord {
-                message: record.args().to_string(),
-            });
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
-}
-
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_error(
-        &mut self,
-        field: &tracing::field::Field,
-        value: &(dyn std::error::Error + 'static),
-    ) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        if attributes.metadata().target().starts_with("yard") {
-            captured.spans.insert(
-                id,
-                SpanRecord {
-                    name: attributes.metadata().name(),
-                    fields: fields.values,
-                },
-            );
-        }
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        if let Some(record) = CAPTURED.lock().unwrap().spans.get_mut(&span.into_u64()) {
-            record.fields.extend(fields.values);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        CAPTURED.lock().unwrap().events.push(EventRecord {
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Order {
@@ -242,11 +86,8 @@ impl Settings for Sample {
     const KEY: &'static str = "sample";
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn decode_failures_in_write_write_value_and_reload_never_log_values(cx: &mut TestAppContext) {
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-
     let temp = TempDir::new();
     let path = temp.path().join("settings.json");
     fs::write(
@@ -260,7 +101,7 @@ fn decode_failures_in_write_write_value_and_reload_never_log_values(cx: &mut Tes
     )
     .unwrap();
 
-    tracing::subscriber::with_default(Trace, || {
+    yard_log_capture::capture_logs(|trace| {
         // 1. Initial `load` + `register` on a file holding an undecodable sentinel value.
         cx.update(|cx| {
             init(cx);
@@ -322,48 +163,19 @@ fn decode_failures_in_write_write_value_and_reload_never_log_values(cx: &mut Tes
         .unwrap();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
+
+        let has_events = trace
+            .lines()
+            .into_iter()
+            .any(|e| e.target.starts_with("yard"));
+        let has_diags = trace
+            .records()
+            .into_iter()
+            .any(|d| d.target.starts_with("yard"));
+        assert!(
+            has_events && has_diags,
+            "expected both tracing events and diagnostic logs to be captured"
+        );
+        trace.assert_absent(&SENTINELS, "setting values leaked into logs");
     });
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        !captured.events.is_empty() && !captured.diagnostics.is_empty(),
-        "expected both tracing events and diagnostic logs to be captured"
-    );
-
-    let mut leaks = Vec::new();
-    for sentinel in SENTINELS {
-        for span in captured.spans.values() {
-            if span.name.contains(sentinel) {
-                leaks.push(format!("span name leaked {sentinel}: {span:?}"));
-            }
-            for (name, value) in &span.fields {
-                if name.contains(sentinel) || value.contains(sentinel) {
-                    leaks.push(format!("span field leaked {sentinel}: {span:?}"));
-                }
-            }
-        }
-        for event in &captured.events {
-            if let Some(message) = &event.message
-                && message.contains(sentinel)
-            {
-                leaks.push(format!("event message leaked {sentinel}: {event:?}"));
-            }
-            for (name, value) in &event.fields {
-                if name.contains(sentinel) || value.contains(sentinel) {
-                    leaks.push(format!("event field leaked {sentinel}: {event:?}"));
-                }
-            }
-        }
-        for diagnostic in &captured.diagnostics {
-            if diagnostic.message.contains(sentinel) {
-                leaks.push(format!("diagnostic leaked {sentinel}: {diagnostic:?}"));
-            }
-        }
-    }
-
-    assert!(
-        leaks.is_empty(),
-        "setting values leaked into logs:\n{}",
-        leaks.join("\n")
-    );
 }

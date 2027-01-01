@@ -1,10 +1,6 @@
-//! Logging acceptance tests for step 2 of `data-migrations`:
+//! Logging acceptance tests for saved-file migrations:
 //! a `save skipped {file}` `INFO` appears once per non-writable file, inside
 //! the saver's group, not at every save.
-//!
-//! Alone in this binary: installs a process-wide `log` logger once and
-//! serializes every test behind one lock under `tracing::subscriber::with_default`
-//! so no parallel test can race on tracing's callsite interest cache.
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Global, IntoElement, Menu, Styled, TestAppContext, px, size,
@@ -15,16 +11,16 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_app::{Application, Backends, OpenUrls};
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, Extension, NodeState, SecretStore, TrayBackend};
+
+yard_log_capture::install_before_main!();
 
 const HOME_SENTINEL: &str = "yard-migrate-step2-home-sentinel";
 
@@ -56,261 +52,77 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    name: String,
-    fields: BTreeMap<String, String>,
+fn ancestor_group_names(groups: &[TraceGroup], mut group_id: Option<u64>) -> Vec<String> {
+    let mut names = Vec::new();
+    while let Some(id) = group_id {
+        let Some(group) = groups.iter().find(|group| group.id == id) else {
+            break;
+        };
+        names.push(group.name.clone());
+        group_id = group.parent;
+    }
+    names.reverse();
+    names
 }
 
-#[derive(Clone, Debug)]
-struct EventRecord {
-    level: tracing::Level,
-    span_stack: Vec<u64>,
-    message: String,
-    fields: BTreeMap<String, String>,
+fn skipped_save_events(trace: &Trace) -> Vec<(TraceLine, String, Vec<String>)> {
+    let groups = trace.groups();
+    trace
+        .lines()
+        .into_iter()
+        .filter_map(|event| {
+            let file = if event.message == "save skipped" {
+                event.fields.get("file").cloned()
+            } else {
+                event
+                    .message
+                    .strip_prefix("save skipped ")
+                    .map(str::to_owned)
+            }?;
+            let stack_names = ancestor_group_names(&groups, event.group);
+            Some((event, file, stack_names))
+        })
+        .collect()
 }
 
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    #[allow(dead_code)]
-    target: String,
-    #[allow(dead_code)]
-    message: String,
-}
-
-#[derive(Default)]
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        captured.spans.insert(
-            id,
-            SpanRecord {
-                name: attributes.metadata().name().to_owned(),
-                fields: fields.0,
-            },
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(record) = captured.spans.get_mut(&span.into_u64()) {
-            record.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let span_stack = captured.entered.clone();
-        captured.events.push(EventRecord {
-            level: *event.metadata().level(),
-            span_stack,
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, span: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(span.into_u64());
-    }
-
-    fn exit(&self, span: &tracing::span::Id) {
-        let id = span.into_u64();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = captured.entered.iter().rposition(|&open| open == id) {
-            captured.entered.remove(pos);
-        }
-    }
-}
-
-impl Trace {
-    fn skipped_save_events(&self) -> Vec<(EventRecord, String, Vec<String>)> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured
-            .events
-            .iter()
-            .filter_map(|event| {
-                let file = if event.message == "save skipped" {
-                    event.fields.get("file").cloned()
-                } else {
-                    event
-                        .message
-                        .strip_prefix("save skipped ")
-                        .map(str::to_owned)
-                }?;
-                let stack_names = event
-                    .span_stack
-                    .iter()
-                    .filter_map(|id| captured.spans.get(id).map(|span| span.name.clone()))
-                    .collect();
-                Some((event.clone(), file, stack_names))
-            })
-            .collect()
-    }
-
-    fn file_writes_ending_with(&self, suffix: &str) -> Vec<SpanRecord> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured
-            .spans
-            .values()
-            .filter(|span| {
-                span.name == "file-write"
-                    && span.fields.get("path").is_some_and(|path| {
-                        path.ends_with(suffix)
-                            || path
-                                .replace('\\', "/")
-                                .ends_with(&suffix.replace('\\', "/"))
-                    })
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn error_events(&self) -> Vec<EventRecord> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured
-            .events
-            .iter()
-            .filter(|event| event.level == tracing::Level::ERROR)
-            .cloned()
-            .collect()
-    }
-
-    fn entered_is_empty(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .is_empty()
-    }
-}
-
-static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<DiagnosticRecord>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(DiagnosticRecord {
-                    level: record.level(),
-                    target: record.target().to_owned(),
-                    message: record.args().to_string(),
-                });
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn lock() -> MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    guard
-}
-
-fn diagnostic_errors() -> Vec<DiagnosticRecord> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|record| record.level == log::Level::Error)
-        .cloned()
+fn file_writes_ending_with(trace: &Trace, suffix: &str) -> Vec<TraceGroup> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|span| {
+            span.name == "file-write"
+                && span.fields.get("path").is_some_and(|path| {
+                    path.ends_with(suffix)
+                        || path
+                            .replace('\\', "/")
+                            .ends_with(&suffix.replace('\\', "/"))
+                })
+        })
         .collect()
 }
 
 fn captured(cx: &mut TestAppContext, run: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-        run(cx, &trace);
+    yard_log_capture::capture_logs(|trace| {
+        run(cx, trace);
+        let trace_errors: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|event| event.level == tracing::Level::ERROR)
+            .collect();
+        assert!(
+            trace_errors.is_empty(),
+            "unexpected ERROR trace events: {trace_errors:#?}",
+        );
+        let log_errors: Vec<DiagnosticRecord> = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.target.starts_with("yard") && record.level == log::Level::Error)
+            .collect();
+        assert!(
+            log_errors.is_empty(),
+            "unexpected ERROR diagnostic logs: {log_errors:#?}",
+        );
     });
-    assert!(
-        trace.entered_is_empty(),
-        "every entered tracing span must exit cleanly",
-    );
-    let trace_errors = trace.error_events();
-    assert!(
-        trace_errors.is_empty(),
-        "unexpected ERROR trace events: {trace_errors:#?}",
-    );
-    let log_errors = diagnostic_errors();
-    assert!(
-        log_errors.is_empty(),
-        "unexpected ERROR diagnostic logs: {log_errors:#?}",
-    );
 }
 
 fn test_app() -> Application {
@@ -455,7 +267,7 @@ fn set_card_count(app: &mut TestAppContext, node: &str, count: u64) {
 }
 
 fn assert_one_skipped_save(trace: &Trace, expected_group: &str, expected_basename: &str) {
-    let skipped = trace.skipped_save_events();
+    let skipped = skipped_save_events(trace);
     assert_eq!(
         skipped.len(),
         1,
@@ -479,7 +291,7 @@ fn assert_one_skipped_save(trace: &Trace, expected_group: &str, expected_basenam
         !file.contains(HOME_SENTINEL),
         "skipped save `file` must not leak the home directory path: {file:?}",
     );
-    let writes = trace.file_writes_ending_with(expected_basename);
+    let writes = file_writes_ending_with(trace, expected_basename);
     assert!(
         writes.is_empty(),
         "protected file `{expected_basename}` must never open a `file-write` group: {writes:#?}",
@@ -583,7 +395,7 @@ fn two_newer_layout_files_each_log_save_skipped_once(cx: &mut TestAppContext) {
         app.quit();
         app.run_until_parked();
 
-        let skipped = trace.skipped_save_events();
+        let skipped = skipped_save_events(trace);
         assert_eq!(
             skipped.len(),
             2,
@@ -746,7 +558,7 @@ fn two_newer_store_files_each_log_save_skipped_once(cx: &mut TestAppContext) {
         app.quit();
         app.run_until_parked();
 
-        let skipped = trace.skipped_save_events();
+        let skipped = skipped_save_events(trace);
         assert_eq!(
             skipped.len(),
             2,

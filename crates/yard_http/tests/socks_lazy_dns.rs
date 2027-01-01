@@ -3,15 +3,13 @@
 //!   without a DNS failure;
 //! - a request then fails with a proxy error;
 //! - a later `reconfigure` to a working setting succeeds (the failure is not kept).
-//!
-//! Installs a process-wide logger and tracing subscriber; alone in its binary.
 
 use std::{
     future::Future,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -23,114 +21,35 @@ use yard_http::{
     http_client::{AsyncBody, HttpClient as _, StatusCode},
     read_limited,
 };
+use yard_log_capture::{Trace, capture_logs_on_all_threads};
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static SPANS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-static TRACE_EVENTS: Mutex<Vec<(tracing::Level, String)>> = Mutex::new(Vec::new());
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
+fn diagnostics(trace: &Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_http"))
+        .map(|d| (d.level, d.message))
+        .collect()
 }
 
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}").replace('"', "");
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
+fn spans(trace: &Trace) -> Vec<(String, std::collections::BTreeMap<String, String>)> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|s| s.target.starts_with("yard_http"))
+        .map(|s| (s.name, s.fields))
+        .collect()
 }
 
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        if attributes.metadata().target().starts_with("yard_http") {
-            let mut fields = Fields::default();
-            attributes.record(&mut fields);
-            SPANS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((attributes.metadata().name().to_owned(), fields.0));
-        }
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_http") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((*event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-fn clear() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    SPANS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-fn diagnostics() -> Vec<(log::Level, String)> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
-
-fn spans() -> Vec<(String, String)> {
-    SPANS.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn trace_events() -> Vec<(tracing::Level, String)> {
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+fn trace_events(
+    trace: &Trace,
+) -> Vec<(tracing::Level, std::collections::BTreeMap<String, String>)> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_http"))
+        .map(|e| (e.level, e.fields))
+        .collect()
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -232,10 +151,6 @@ impl Drop for OriginServer {
 
 #[test]
 fn socks_host_name_is_resolved_at_request_not_at_configuration() {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    tracing::subscriber::set_global_default(Trace).unwrap();
-
     let origin = OriginServer::start();
     let bad_socks = NetworkSettings {
         proxy: Some("socks5://no-such-host.invalid:1080".to_owned()),
@@ -243,51 +158,53 @@ fn socks_host_name_is_resolved_at_request_not_at_configuration() {
     };
 
     // 1. `HttpClient::new` returns at once without a DNS failure or warning.
-    clear();
-    let client = HttpClient::new("SocksDnsTest/1.0", &bad_socks).unwrap();
-    let cfg_spans: Vec<_> = spans()
-        .into_iter()
-        .filter(|(name, _)| name == "http-configure")
-        .collect();
-    assert_eq!(cfg_spans.len(), 1);
-    assert!(
-        cfg_spans[0]
-            .1
-            .contains("proxy=socks5://no-such-host.invalid:1080"),
-        "expected configured socks5 proxy in http-configure, got: {:?}",
-        cfg_spans[0]
-    );
-    assert!(
-        diagnostics().is_empty(),
-        "HttpClient::new with SOCKS hostname must not resolve DNS or log WARN at configure: {:?}",
-        diagnostics()
-    );
-    assert!(
-        trace_events()
+    let client = capture_logs_on_all_threads(|trace| {
+        let client = HttpClient::new("SocksDnsTest/1.0", &bad_socks).unwrap();
+        let all_spans = spans(trace);
+        let cfg_spans: Vec<_> = all_spans
             .iter()
-            .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
-        "HttpClient::new with SOCKS hostname must not emit WARN/ERROR at configure: {:?}",
-        trace_events()
-    );
+            .filter(|(name, _)| name == "http-configure")
+            .collect();
+        assert_eq!(cfg_spans.len(), 1);
+        assert_eq!(
+            cfg_spans[0].1.get("proxy").map(|v| v.trim_matches('"')),
+            Some("socks5://no-such-host.invalid:1080"),
+            "expected configured socks5 proxy in http-configure, got: {:?}",
+            cfg_spans[0]
+        );
+        assert!(
+            diagnostics(trace).is_empty(),
+            "HttpClient::new with SOCKS hostname must not resolve DNS or log WARN at configure: {:?}",
+            diagnostics(trace)
+        );
+        assert!(
+            trace_events(trace)
+                .iter()
+                .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
+            "HttpClient::new with SOCKS hostname must not emit WARN/ERROR at configure: {:?}",
+            trace_events(trace)
+        );
+        client
+    });
 
     // 2. `reconfigure` with the same unresolvable SOCKS hostname also returns without a DNS failure.
-    clear();
-    client.reconfigure(&bad_socks);
-    assert!(
-        diagnostics().is_empty(),
-        "reconfigure with SOCKS hostname must not resolve DNS or log WARN at configure: {:?}",
-        diagnostics()
-    );
-    assert!(
-        trace_events()
-            .iter()
-            .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
-        "reconfigure with SOCKS hostname must not emit WARN/ERROR at configure: {:?}",
-        trace_events()
-    );
+    capture_logs_on_all_threads(|trace| {
+        client.reconfigure(&bad_socks);
+        assert!(
+            diagnostics(trace).is_empty(),
+            "reconfigure with SOCKS hostname must not resolve DNS or log WARN at configure: {:?}",
+            diagnostics(trace)
+        );
+        assert!(
+            trace_events(trace)
+                .iter()
+                .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
+            "reconfigure with SOCKS hostname must not emit WARN/ERROR at configure: {:?}",
+            trace_events(trace)
+        );
+    });
 
     // 3. A request then fails with a proxy error and does not reach origin.
-    clear();
     let result = block_on(client.get(
         &origin.url("/secret-path?token=abc"),
         AsyncBody::empty(),
@@ -312,7 +229,6 @@ fn socks_host_name_is_resolved_at_request_not_at_configuration() {
     );
 
     // 4. A later `reconfigure` to a working setting succeeds: the failure is not kept.
-    clear();
     client.reconfigure(&NetworkSettings {
         proxy: None,
         ..Default::default()

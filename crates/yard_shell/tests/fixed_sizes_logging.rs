@@ -1,118 +1,31 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The target of the bridged diagnostic log records.
-const PROBE: &str = "fixed_sizes_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && !target.starts_with("yard_paths")
-            && !target.starts_with("yard_ui")
-            && target != PROBE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            _ => tracing::info!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+    s.replace('"', "")
 }
 
 // A card fills the zone its split gives it and is found as `CARD-<node>`.
@@ -128,24 +41,20 @@ impl gpui::Render for Card {
     }
 }
 
-fn ops_so_far(captured: &Captured) -> usize {
-    captured
-        .span_stacks
+fn ops_so_far(trace: &yard_log_capture::Trace) -> usize {
+    trace
+        .groups()
         .iter()
-        .filter(|stack| {
-            stack
-                .last()
-                .is_some_and(|span| span.starts_with("layout-op"))
+        .filter(|g| {
+            (g.target.starts_with("yard_shell") || g.target.starts_with("yard_paths"))
+                && g.name == "layout-op"
         })
         .count()
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and
-// captures every callsite that reaches the traced lines.
 #[gpui::test]
 fn a_drag_that_changes_sizes_logs_one_props_operation(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(|cx| {
             yard_ui::init(cx);
@@ -200,23 +109,21 @@ fn a_drag_that_changes_sizes_logs_one_props_operation(cx: &mut TestAppContext) {
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
         {
-            let captured = trace.0.lock().unwrap();
-            assert_eq!(ops_so_far(&captured), 0, "{:#?}", captured.span_stacks);
+            assert_eq!(ops_so_far(trace), 0, "{:#?}", trace.groups());
+            let cur_lines = trace.lines();
             assert!(
-                captured
-                    .lines
+                cur_lines
                     .iter()
-                    .any(|line| line.contains("DEBUG") && line.contains("resize ended")),
-                "no `resize ended` line in {:#?}",
-                captured.lines
+                    .any(|line| line.level == tracing::Level::DEBUG
+                        && line.message.contains("resize ended")),
+                "no `resize ended` line in {cur_lines:#?}"
             );
             // With room enough for the fixed size, the shrink trace does not
             // fire.
             assert!(
-                !captured
-                    .lines
+                !cur_lines
                     .iter()
-                    .any(|line| line.contains("fixed children shrunk")),
+                    .any(|line| line.message.contains("fixed children shrunk")),
                 "the trace fires only when the fixed children do not fit"
             );
         }
@@ -231,33 +138,33 @@ fn a_drag_that_changes_sizes_logs_one_props_operation(cx: &mut TestAppContext) {
         );
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert_eq!(ops_so_far(&trace.0.lock().unwrap()), 1);
+        assert_eq!(ops_so_far(trace), 1);
         // Too narrow for the fixed size and the minimum: the split lays out
         // with too little room for its fixed children and logs the trace.
         visual.simulate_resize(gpui::size(px(300.), px(600.)));
         visual.update(|window, cx| {
             let _ = window.draw(cx);
         });
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .filter(|l| {
+                let t = l.target.as_str();
+                t.starts_with("yard_shell")
+                    || t.starts_with("yard_layout")
+                    || t.starts_with("yard_paths")
+                    || t.starts_with("yard_ui")
+            })
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        (groups, lines)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let stacks: Vec<Vec<String>> = captured
-        .span_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|span| span.replace('"', "")).collect())
-        .collect();
-    let op = "layout-op op=props node=root extension=yard";
-    // The drag ran the one props group of feature 19, once.
-    let ops: Vec<&Vec<String>> = stacks
-        .iter()
-        .filter(|stack| stack.last().is_some_and(|span| span.as_str() == op))
-        .collect();
-    assert_eq!(ops.len(), 1, "{stacks:#?}");
+    let op = "layout-op extension=yard node=root op=props";
+    // The drag ran the one props group, once.
+    let ops: Vec<&TraceGroup> = groups.iter().filter(|g| group_label(g) == op).collect();
+    assert_eq!(ops.len(), 1, "{groups:#?}");
+    assert!(ops[0].entered, "`layout-op` must be entered");
     // Inside the group: the model's `props set` names `sizes`, and the split
     // reads its props in its `props-read` group.
     let sets: Vec<&String> = lines
@@ -276,15 +183,15 @@ fn a_drag_that_changes_sizes_logs_one_props_operation(cx: &mut TestAppContext) {
         "the props set names sizes: {}",
         sets[0]
     );
-    let reads: Vec<&Vec<String>> = stacks
+    let reads: Vec<&TraceGroup> = groups
         .iter()
-        .filter(|stack| {
-            stack
-                .windows(2)
-                .any(|pair| pair[0] == op && pair[1] == "props-read node=root component=yard.row")
+        .filter(|g| {
+            group_label(g) == "props-read component=yard.row node=root"
+                && g.parent == Some(ops[0].id)
         })
         .collect();
-    assert_eq!(reads.len(), 1, "{stacks:#?}");
+    assert_eq!(reads.len(), 1, "{groups:#?}");
+    assert!(reads[0].entered, "`props-read` must be entered");
     // The operation is recorded in the user layer like the others.
     let recorded: Vec<&String> = lines
         .iter()

@@ -1,7 +1,5 @@
 //! After a streamed response body returns an error, polling it again continues to
 //! return a sanitized error (never EOF) and logs no second `WARN`.
-//!
-//! Installs a process-wide logger bridge and tracing subscriber; alone in its binary.
 
 use std::{
     error::Error as _,
@@ -21,127 +19,44 @@ use yard_http::{
     HttpClient, NetworkSettings,
     http_client::{AsyncBody, HttpClient as _, Inner, StatusCode},
 };
+use yard_log_capture::{Trace, capture_logs_on_all_threads};
 
-const PROBE: &str = "yard_http_sticky_body_error_probe";
 const SECRET_PATH: &str = "secret-sticky-path";
 const SECRET_QUERY: &str = "token=sticky-secret-777";
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static TRACE_EVENTS: Mutex<Vec<(tracing::Level, String)>> = Mutex::new(Vec::new());
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}").replace('"', "");
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_http") && target != PROBE {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((*event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-fn diag_warnings() -> Vec<String> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, msg)| msg.clone())
+fn diag_warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_http") && d.level == log::Level::Warn)
+        .map(|d| d.message)
         .collect()
 }
 
-fn diag_errors() -> Vec<String> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, msg)| msg.clone())
+fn diag_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_http") && d.level == log::Level::Error)
+        .map(|d| d.message)
         .collect()
 }
 
-fn trace_warnings() -> Vec<String> {
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == tracing::Level::WARN)
-        .map(|(_, fields)| fields.clone())
+fn trace_warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_http") && e.level == tracing::Level::WARN)
+        .map(|e| e.message)
         .collect()
 }
 
-fn trace_errors() -> Vec<String> {
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == tracing::Level::ERROR)
-        .map(|(_, fields)| fields.clone())
+fn trace_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_http") && e.level == tracing::Level::ERROR)
+        .map(|e| e.message)
         .collect()
 }
 
@@ -272,84 +187,81 @@ fn assert_sanitized(context: &str, err: &std::io::Error, addr: SocketAddr) {
 
 #[test]
 fn failed_streamed_body_keeps_returning_error_without_second_warn() {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    tracing::subscriber::set_global_default(Trace).unwrap();
-
     let (server, release) = TruncatedBodyServer::start();
     let client = HttpClient::new("StickyBodyError/1.0", &NetworkSettings::default()).unwrap();
     let url = format!("http://{}/{SECRET_PATH}?{SECRET_QUERY}", server.addr);
 
-    let response = block_on(client.get(&url, AsyncBody::empty(), true)).unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    release.send(()).unwrap();
+    capture_logs_on_all_threads(|trace| {
+        let response = block_on(client.get(&url, AsyncBody::empty(), true)).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        release.send(()).unwrap();
 
-    let Inner::AsyncReader(mut reader) = response.into_body().0 else {
-        panic!("expected streamed AsyncReader body from HTTP response");
-    };
+        let Inner::AsyncReader(mut reader) = response.into_body().0 else {
+            panic!("expected streamed AsyncReader body from HTTP response");
+        };
 
-    // Read until the mid-body close triggers the first error.
-    let mut buf = [0u8; 256];
-    let first_err = block_on(async {
-        loop {
+        // Read until the mid-body close triggers the first error.
+        let mut buf = [0u8; 256];
+        let first_err = block_on(async {
+            loop {
+                let slice = &mut buf[..];
+                let mut pinned = reader.as_mut();
+                match poll_fn(move |cx| pinned.as_mut().poll_read(cx, slice)).await {
+                    Ok(0) => panic!("truncated body ended with EOF instead of an error"),
+                    Ok(_) => continue,
+                    Err(err) => return err,
+                }
+            }
+        });
+        assert_sanitized("first body read error", &first_err, server.addr);
+        assert_eq!(
+            diag_warnings(trace).len(),
+            1,
+            "first body failure must log one diagnostic WARN: {:?}",
+            diag_warnings(trace)
+        );
+        assert!(
+            trace_warnings(trace).is_empty(),
+            "first body failure must not emit a duplicate trace WARN: {:?}",
+            trace_warnings(trace)
+        );
+
+        // Polling the same failed body again must return an error (not EOF) and log no second WARN.
+        let second = block_on(async {
             let slice = &mut buf[..];
             let mut pinned = reader.as_mut();
-            match poll_fn(move |cx| pinned.as_mut().poll_read(cx, slice)).await {
-                Ok(0) => panic!("truncated body ended with EOF instead of an error"),
-                Ok(_) => continue,
-                Err(err) => return err,
-            }
-        }
-    });
-    assert_sanitized("first body read error", &first_err, server.addr);
-    assert_eq!(
-        diag_warnings().len(),
-        1,
-        "first body failure must log one diagnostic WARN: {:?}",
-        diag_warnings()
-    );
-    assert_eq!(
-        trace_warnings().len(),
-        1,
-        "first body failure must emit one trace WARN: {:?}",
-        trace_warnings()
-    );
+            poll_fn(move |cx| pinned.as_mut().poll_read(cx, slice)).await
+        });
+        let second_err =
+            second.expect_err("polling a failed body again must return Err, not Ok(0) EOF");
+        assert_sanitized("second body read error", &second_err, server.addr);
 
-    // Polling the same failed body again must return an error (not EOF) and log no second WARN.
-    let second = block_on(async {
-        let slice = &mut buf[..];
-        let mut pinned = reader.as_mut();
-        poll_fn(move |cx| pinned.as_mut().poll_read(cx, slice)).await
-    });
-    let second_err =
-        second.expect_err("polling a failed body again must return Err, not Ok(0) EOF");
-    assert_sanitized("second body read error", &second_err, server.addr);
+        // A third poll also stays failed.
+        let third = block_on(async {
+            let slice = &mut buf[..];
+            let mut pinned = reader.as_mut();
+            poll_fn(move |cx| pinned.as_mut().poll_read(cx, slice)).await
+        });
+        let third_err =
+            third.expect_err("third poll on a failed body must still return Err, not EOF");
+        assert_sanitized("third body read error", &third_err, server.addr);
 
-    // A third poll also stays failed.
-    let third = block_on(async {
-        let slice = &mut buf[..];
-        let mut pinned = reader.as_mut();
-        poll_fn(move |cx| pinned.as_mut().poll_read(cx, slice)).await
+        assert_eq!(
+            diag_warnings(trace).len(),
+            1,
+            "re-polling a failed body must not log a second diagnostic WARN: {:?}",
+            diag_warnings(trace)
+        );
+        assert!(
+            trace_warnings(trace).is_empty(),
+            "re-polling a failed body must not emit a duplicate trace WARN: {:?}",
+            trace_warnings(trace)
+        );
+        assert!(
+            diag_errors(trace).is_empty() && trace_errors(trace).is_empty(),
+            "body read failure must not log ERROR: diag={:?} trace={:?}",
+            diag_errors(trace),
+            trace_errors(trace)
+        );
     });
-    let third_err = third.expect_err("third poll on a failed body must still return Err, not EOF");
-    assert_sanitized("third body read error", &third_err, server.addr);
-
-    assert_eq!(
-        diag_warnings().len(),
-        1,
-        "re-polling a failed body must not log a second diagnostic WARN: {:?}",
-        diag_warnings()
-    );
-    assert_eq!(
-        trace_warnings().len(),
-        1,
-        "re-polling a failed body must not emit a second trace WARN: {:?}",
-        trace_warnings()
-    );
-    assert!(
-        diag_errors().is_empty() && trace_errors().is_empty(),
-        "body read failure must not log ERROR: diag={:?} trace={:?}",
-        diag_errors(),
-        trace_errors()
-    );
 }

@@ -1,3 +1,5 @@
+yard_log_capture::install_before_main!();
+
 use super::{TextInput, TextInputEvent, bind_text_input_keys};
 use crate::{text_input::blink::BLINK, v_flex};
 use gpui::{
@@ -6,133 +8,9 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     ops::Range,
     rc::Rc,
-    sync::{Arc, Mutex},
 };
-
-// Every call to `set_value_from_assistive_technology` in this module runs under
-// one lock and a scoped subscriber so no thread ever reaches its tracing
-// callsites without a subscriber (no other unit test in `yard_ui` calls it).
-static SET_VALUE_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    level: String,
-    name: String,
-    fields: String,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    span_id: Option<u64>,
-    level: String,
-    target: String,
-    fields: String,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            SpanRecord {
-                level: attributes.metadata().level().to_string(),
-                name: attributes.metadata().name().to_string(),
-                fields: fields.0,
-            },
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        if let Some(record) = self
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .get_mut(&span.into_u64())
-        {
-            record.fields.push_str(&fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let span_id = captured.entered.last().copied();
-        captured.events.push(EventRecord {
-            span_id,
-            level: event.metadata().level().to_string(),
-            target: event.metadata().target().to_string(),
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
 
 struct Host {
     input: Entity<TextInput>,
@@ -171,29 +49,23 @@ impl InputHarness {
         })
     }
 
-    fn set_value_from_at(&self, value: &str, cx: &mut VisualTestContext) -> Trace {
-        let _guard = SET_VALUE_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let trace = Trace::default();
+    fn set_value_from_at(
+        &self,
+        value: &str,
+        cx: &mut VisualTestContext,
+    ) -> (
+        Vec<yard_log_capture::TraceGroup>,
+        Vec<yard_log_capture::TraceLine>,
+    ) {
         let value = value.to_owned();
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_trace(|trace| {
             cx.update(|window, cx| {
                 self.input.update(cx, |input, cx| {
                     input.set_value_from_assistive_technology(value, window, cx);
                 });
             });
-        });
-        assert!(
-            trace
-                .0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .is_empty(),
-            "every entered span exited cleanly"
-        );
-        trace
+            (trace.groups(), trace.lines())
+        })
     }
 
     fn changed(&self) -> usize {
@@ -378,54 +250,51 @@ fn set_value_from_assistive_technology_logs_in_its_group_without_the_text(cx: &m
     const SECRET: &str = "sentinel-a11y-secret-9f3c7e";
 
     let (input, mut cx) = open_input(cx);
-    let trace = input.set_value_from_at(SECRET, &mut cx);
+    let (groups, lines) = input.set_value_from_at(SECRET, &mut cx);
 
-    let captured = trace.0.lock().unwrap_or_else(|error| error.into_inner());
-    let (&group_id, group) = captured
-        .spans
+    let group = groups
         .iter()
-        .find(|(_, span)| span.name == "text-input-set-value")
+        .find(|span| span.name == "text-input-set-value")
         .unwrap_or_else(|| {
-            panic!(
-                "set_value_from_assistive_technology opens text-input-set-value: {:?}",
-                captured.spans
-            )
+            panic!("set_value_from_assistive_technology opens text-input-set-value: {groups:?}")
         });
     assert_eq!(
-        group.level, "INFO",
+        group.level,
+        tracing::Level::INFO,
         "text-input-set-value is an info span: {group:?}"
     );
-    let expected_length = format!("length={}", SECRET.len());
-    assert!(
-        group.fields.contains(&expected_length),
-        "text-input-set-value carries {expected_length}: {group:?}"
+    let expected_length = SECRET.len().to_string();
+    assert_eq!(
+        group.fields.get("length").map(String::as_str),
+        Some(expected_length.as_str()),
+        "text-input-set-value carries length={expected_length}: {group:?}"
     );
 
-    let set_events: Vec<_> = captured
-        .events
+    let set_events: Vec<_> = lines
         .iter()
         .filter(|event| {
-            event.span_id == Some(group_id)
-                && event.level == "DEBUG"
-                && event.fields.contains("message=set")
+            event.group == Some(group.id)
+                && event.level == tracing::Level::DEBUG
+                && event.message == "set"
         })
         .collect();
     assert_eq!(
         set_events.len(),
         1,
-        "one debug!(\"set\") inside text-input-set-value: {:?}",
-        captured.events
+        "one debug!(\"set\") inside text-input-set-value: {lines:?}"
     );
 
-    for span in captured.spans.values() {
+    for span in &groups {
+        let dumped = format!("{} {} {:?}", span.target, span.name, span.fields);
         assert!(
-            !span.name.contains(SECRET) && !span.fields.contains(SECRET),
+            !dumped.contains(SECRET),
             "span must not carry the input text: {span:?}"
         );
     }
-    for event in &captured.events {
+    for event in &lines {
+        let dumped = format!("{} {} {:?}", event.target, event.message, event.fields);
         assert!(
-            !event.target.contains(SECRET) && !event.fields.contains(SECRET),
+            !dumped.contains(SECRET),
             "event must not carry the input text: {event:?}"
         );
     }

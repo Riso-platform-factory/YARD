@@ -32,6 +32,7 @@ yard_migrate = { path = "crates/yard_migrate", default-features = false }
 yard_state = { path = "crates/yard_state", default-features = false }
 yard_shell = { path = "crates/yard_shell", default-features = false }
 yard_log = { path = "crates/yard_log", default-features = false }
+yard_log_capture = { path = "crates/yard_log_capture", default-features = false }
 yard_product = { path = "crates/yard_product", default-features = false }
 yard_paths = { path = "crates/yard_paths", default-features = false }
 yard_ui = { path = "crates/yard_ui", default-features = false }

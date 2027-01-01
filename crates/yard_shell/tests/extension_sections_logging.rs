@@ -3,16 +3,13 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_settings::Settings;
 
-// The target of the bridged diagnostic log records.
-const PROBE: &str = "extension_sections_probe";
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -50,128 +47,76 @@ fn settings_file(home: &TempDir, content: &str) -> PathBuf {
     path
 }
 
-struct SpanInfo {
-    label: String,
-    parent: Option<u64>,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, SpanInfo>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = format!("{} {}", group.level, group.name);
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let parent = captured.entered.last().copied();
-        captured.spans.insert(
-            id,
-            SpanInfo {
-                label: format!("{} {}{}", metadata.level(), metadata.name(), fields.0),
-                parent,
-            },
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        if !metadata.target().starts_with("yard_settings")
-            && !metadata.target().starts_with("yard_shell")
-            && metadata.target() != PROBE
-            || *metadata.level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        // Every enclosing group, outermost first.
-        let group = if captured.entered.is_empty() {
-            String::from("none")
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].label.as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
+fn stack_label(groups: &[TraceGroup], group_id: Option<u64>) -> String {
+    let mut parts = Vec::new();
+    let mut cur = group_id;
+    while let Some(id) = cur {
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
         };
-        captured
-            .lines
-            .push(format!("{group}: {}{}", metadata.level(), fields.0));
+        parts.push(group_label(g));
+        cur = g.parent;
     }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+    if parts.is_empty() {
+        return String::from("none");
     }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    parts.reverse();
+    parts.join(" > ")
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let mut s = format!(
+        "{}: {} message={}",
+        stack_label(groups, line.group),
+        line.level,
+        line.message
+    );
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_settings")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            _ => tracing::info!(target: PROBE, "{}", record.args()),
+fn combined_lines(trace: &yard_log_capture::Trace) -> (Vec<TraceGroup>, Vec<String>) {
+    let groups = trace.groups();
+    let mut items = Vec::new();
+    for l in trace.lines() {
+        if (l.target.starts_with("yard_settings") || l.target.starts_with("yard_shell"))
+            && l.level != tracing::Level::TRACE
+        {
+            items.push((l.order, line_label(&groups, &l)));
         }
     }
-
-    fn flush(&self) {}
+    for r in trace.records() {
+        if r.target.starts_with("yard_shell") || r.target.starts_with("yard_settings") {
+            let level = match r.level {
+                log::Level::Error => "ERROR",
+                log::Level::Warn => "WARN",
+                _ => "INFO",
+            };
+            items.push((
+                r.order,
+                format!(
+                    "{}: {level} message={}",
+                    stack_label(&groups, r.group),
+                    r.message
+                )
+                .replace('"', ""),
+            ));
+        }
+    }
+    items.sort_by_key(|(order, _)| *order);
+    (groups, items.into_iter().map(|(_, s)| s).collect())
 }
 
 #[derive(serde::Deserialize)]
@@ -233,7 +178,6 @@ fn event_of(line: &str) -> &str {
         .unwrap_or(line)
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppContext) {
     let home = TempDir::new();
@@ -241,8 +185,7 @@ fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppCont
         &home,
         r#"{"tour": {"greeting": "hi", "size": 20, "enabled": false}, "theme": {"scheme": "dark"}}"#,
     );
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines) = yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             yard_settings::init(cx);
             yard_settings::load(cx, path);
@@ -273,23 +216,15 @@ fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppCont
             assert!(!yard_settings::get::<Tour>(cx).enabled);
             assert_eq!(yard_settings::get::<Theme>(cx).scheme, "dark");
         });
+        combined_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(
-        captured.entered.is_empty(),
-        "spans still entered: {:?}",
-        captured.entered
-    );
-    let labels: BTreeMap<u64, String> = captured
-        .spans
+    for g in groups
         .iter()
-        .map(|(id, span)| (*id, span.label.replace('"', "")))
-        .collect();
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
+        .filter(|g| matches!(g.name.as_str(), "settings-register" | "extension-init"))
+    {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
+    let labels: BTreeMap<u64, String> = groups.iter().map(|g| (g.id, group_label(g))).collect();
     let init_group = |extension: &str| -> u64 {
         let label = format!("INFO extension-init extension={extension}");
         labels
@@ -302,11 +237,10 @@ fn section_declarations_log_their_groups_lines_and_refusals(cx: &mut TestAppCont
     // Only accepted declarations open a `settings-register` group: the engine's
     // own, the system extensions toggle, then `tour`'s two tries. Each refusal by the
     // handle opens none.
-    let registers: Vec<(Option<u64>, String)> = captured
-        .spans
+    let registers: Vec<(Option<u64>, String)> = groups
         .iter()
-        .filter(|(_, span)| span.label.starts_with("INFO settings-register "))
-        .map(|(_, span)| (span.parent, span.label.replace('"', "")))
+        .filter(|g| g.level == tracing::Level::INFO && g.name == "settings-register")
+        .map(|g| (g.parent, group_label(g)))
         .collect();
     assert_eq!(
         registers,

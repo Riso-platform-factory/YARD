@@ -1174,11 +1174,11 @@ dependencies = [
 name = "command_palette"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "tracing",
  "yard_i18n",
+ "yard_log_capture",
  "yard_shell",
  "yard_test",
  "yard_ui",
@@ -6854,7 +6854,6 @@ dependencies = [
 name = "settings_editor"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "schemars",
@@ -6864,6 +6863,7 @@ dependencies = [
  "tracing",
  "yard_i18n",
  "yard_keymap",
+ "yard_log_capture",
  "yard_settings",
  "yard_shell",
  "yard_test",
@@ -9474,6 +9474,7 @@ dependencies = [
  "yard_i18n",
  "yard_keymap",
  "yard_log",
+ "yard_log_capture",
  "yard_paths",
  "yard_product",
  "yard_settings",
@@ -9491,6 +9492,7 @@ dependencies = [
  "semver",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
+ "yard_log_capture",
  "yard_product",
 ]
 
@@ -9503,6 +9505,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "tracing",
+ "yard_log_capture",
 ]
 
 [[package]]
@@ -9510,7 +9513,6 @@ name = "yard_http"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ctor",
  "futures",
  "gpui",
  "gpui_http_client",
@@ -9526,6 +9528,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "yard_http",
+ "yard_log_capture",
  "yard_settings",
  "zed-reqwest",
 ]
@@ -9554,6 +9557,7 @@ dependencies = [
  "sys-locale",
  "tracing",
  "yard_i18n",
+ "yard_log_capture",
  "yard_settings",
 ]
 
@@ -9561,13 +9565,13 @@ dependencies = [
 name = "yard_keymap"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "schemars",
  "serde",
  "serde_json",
  "tracing",
+ "yard_log_capture",
  "yard_paths",
 ]
 
@@ -9599,6 +9603,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yard_log_capture"
+version = "0.1.0"
+dependencies = [
+ "ctor",
+ "log",
+ "tracing",
+ "tracing-core",
+]
+
+[[package]]
 name = "yard_migrate"
 version = "0.1.0"
 dependencies = [
@@ -9606,6 +9620,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "yard_log_capture",
  "yard_paths",
 ]
 
@@ -9618,6 +9633,7 @@ dependencies = [
  "log",
  "tempfile",
  "tracing",
+ "yard_log_capture",
  "yard_product",
 ]
 
@@ -9626,6 +9642,7 @@ name = "yard_product"
 version = "0.1.0"
 dependencies = [
  "tracing",
+ "yard_log_capture",
 ]
 
 [[package]]
@@ -9645,6 +9662,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "windows",
+ "yard_log_capture",
  "yard_paths",
  "yard_product",
  "yard_settings",
@@ -9695,6 +9713,7 @@ dependencies = [
  "yard_i18n",
  "yard_keymap",
  "yard_layout",
+ "yard_log_capture",
  "yard_migrate",
  "yard_paths",
  "yard_product",
@@ -9722,15 +9741,14 @@ dependencies = [
 name = "yard_test"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "gpui",
  "log",
  "serde",
  "serde_json",
  "tempfile",
  "tracing",
- "tracing-core",
  "yard_app",
+ "yard_log_capture",
  "yard_paths",
  "yard_product",
  "yard_settings",
@@ -9783,6 +9801,7 @@ dependencies = [
  "yard_http",
  "yard_i18n",
  "yard_keymap",
+ "yard_log_capture",
  "yard_settings",
  "yard_ui",
 ]
@@ -9805,6 +9824,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "yard_i18n",
+ "yard_log_capture",
  "yard_product",
  "yard_settings",
  "yard_shell",

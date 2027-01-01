@@ -17,101 +17,33 @@ use yard_settings::{
     write_value,
 };
 
-type CapturedLines = Vec<String>;
-type SharedLines = Mutex<CapturedLines>;
+yard_log_capture::install_before_main!();
 
-// yard_settings does not depend on yard_test, and Cargo.toml cannot be edited in this task,
-// so install the static log logger before main via ctor (matching round_four_duplicates.rs).
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: SharedLines = Mutex::new(Vec::new());
-static TRACE_LINES: SharedLines = Mutex::new(Vec::new());
-static SPAN_NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
 
 fn test_lock() -> MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS.lock().unwrap().push(record.args().to_string());
-    }
-
-    fn flush(&self) {}
-}
-
-struct Trace;
-
-struct FieldRecorder<'a>(&'a mut Vec<String>);
-
-impl tracing::field::Visit for FieldRecorder<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.push(format!("{field}={value:?}"));
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let meta = attrs.metadata();
-        let target = meta.target();
-        if target.starts_with("yard_settings") || target.starts_with("yard_paths") {
-            SPAN_NAMES.lock().unwrap().insert(meta.name());
-        }
-        let mut fields = Vec::new();
-        attrs.record(&mut FieldRecorder(&mut fields));
-        TRACE_LINES
-            .lock()
-            .unwrap()
-            .push(format!("{} {}", meta.name(), fields.join(" ")));
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Vec::new();
-        values.record(&mut FieldRecorder(&mut fields));
-        TRACE_LINES.lock().unwrap().push(fields.join(" "));
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Vec::new();
-        event.record(&mut FieldRecorder(&mut fields));
-        TRACE_LINES.lock().unwrap().push(fields.join(" "));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, String, BTreeSet<&'static str>) {
-    DIAGNOSTICS.lock().unwrap().clear();
-    TRACE_LINES.lock().unwrap().clear();
-    SPAN_NAMES.lock().unwrap().clear();
-    let out = tracing::subscriber::with_default(Trace, f);
-    let combined = format!(
-        "{}\n{}",
-        DIAGNOSTICS.lock().unwrap().join("\n"),
-        TRACE_LINES.lock().unwrap().join("\n")
-    );
-    let spans = SPAN_NAMES.lock().unwrap().clone();
-    (out, combined, spans)
+    yard_log_capture::capture_logs(|trace| {
+        let out = f();
+        let mut lines = Vec::new();
+        let mut spans = BTreeSet::new();
+        for g in trace.groups() {
+            if g.target.starts_with("yard_settings") || g.target.starts_with("yard_paths") {
+                spans.insert(Box::leak(g.name.clone().into_boxed_str()) as &'static str);
+            }
+            lines.push(format!("{} {:?}", g.name, g.fields));
+        }
+        for l in trace.lines() {
+            lines.push(format!("{} {:?}", l.message, l.fields));
+        }
+        for r in trace.records() {
+            lines.push(r.message);
+        }
+        (out, lines.join("\n"), spans)
+    })
 }
 
 struct TempDir(PathBuf);

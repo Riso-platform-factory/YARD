@@ -290,7 +290,7 @@ fn loads_completed_together_rebuild_visible_rows_once(cx: &mut TestAppContext) {
             );
         }
     });
-    // As in Part A, one flatten clones this unrelated, off-screen ID into a row and its index.
+    // One flatten clones this unrelated, off-screen ID into a row and its index.
     assert_eq!(
         rebuild_clones, 2,
         "two completions in one frame must share one visible rebuild"

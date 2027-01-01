@@ -3,212 +3,39 @@
 
 use gpui::TestAppContext;
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
+use yard_log_capture::{TraceGroup, group_and_descendants};
 use yard_product::Product;
 use yard_shell::Extension;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "update_check_probe";
+yard_log_capture::install_before_main!();
 
 const URL: &str = "http://127.0.0.1:8765/latest.json";
 const FIRST_CHECK: Duration = Duration::from_secs(5);
 const NEXT_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 const SHA256: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-// The one process-wide diagnostic logger this file installs once; alone in
-// its binary, it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn in_check_group(groups: &[TraceGroup], group_id: Option<u64>) -> bool {
+    let Some(group_id) = group_id else {
+        return false;
+    };
+    groups.iter().any(|group| {
+        group.name == "update-check"
+            && group.fields.get("current").map(String::as_str) == Some("0.1.0")
+            && group_and_descendants(groups, group.id).contains(&group_id)
+    })
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_update")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
-        .collect()
-}
-
-// The groups the code opens and the lines it logs inside them.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_update") || target == PROBE) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let stack = if captured.entered.is_empty() {
-            "none".to_string()
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
-        };
-        captured
-            .lines
-            .push(format!("{stack}: {}{}", event.metadata().level(), fields.0));
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-// The spans ever created whose name starts with `prefix`, quotes stripped for
-// field-value checks.
-fn spans_named(trace: &Trace, prefix: &str) -> Vec<String> {
-    trace
-        .0
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .filter(|span| span.starts_with(prefix))
-        .collect()
-}
-
-// The logged lines so far, quotes stripped.
-fn lines(trace: &Trace) -> Vec<String> {
-    trace
-        .0
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect()
-}
-
-// The groups enclosing `line`, innermost last, or "none".
-fn stack_of(line: &str) -> &str {
-    line.split_once(": ").map(|(stack, _)| stack).unwrap_or("")
-}
-
-// The line after its enclosing groups.
-fn body_of(line: &str) -> &str {
-    line.split_once(": ").map(|(_, body)| body).unwrap_or(line)
-}
-
-// Whether one of the groups enclosing `line` is `update-check` for the
-// product's current version.
-fn in_check_group(line: &str) -> bool {
-    stack_of(line)
-        .split(" > ")
-        .any(|group| group.starts_with("update-check") && group.contains("current=0.1.0"))
-}
-
-// The product the check compares against: version 0.1.0.
 fn product() -> Product {
     Product::new("yard-check", "0.1.0", "vn.risotech.yard")
 }
 
-// A release file for `version`, with the `url` and `sha256` fields that must
-// be present even though this feature reads `version` only.
 fn release(version: &str) -> String {
     format!(
         "{{\"version\":\"{version}\",\"url\":\"https://releases.example.com/yard-check-{version}.tar.gz\",\"sha256\":\"{SHA256}\"}}"
     )
 }
 
-// A fake client that answers every request with `status` and `body`, kept in
-// its concrete type so the test can swap the answer with `replace_handler`.
 fn client(status: u16, body: impl Into<String>) -> Arc<http_client::HttpClientWithUrl> {
     let body = body.into();
     FakeHttpClient::create(move |_request| {
@@ -222,92 +49,84 @@ fn client(status: u16, body: impl Into<String>) -> Arc<http_client::HttpClientWi
     })
 }
 
-// Advances the test clock by `duration` and runs everything it unblocks. The
-// first park lets a just-spawned timer register its deadline before the clock
-// moves.
 fn advance(app: &mut TestAppContext, duration: Duration) {
     app.run_until_parked();
     app.executor().advance_clock(duration);
     app.run_until_parked();
 }
 
-// Alone in this binary: every captured callsite runs under one scoped
-// subscriber, and no other test reaches the check's lines beside it.
 #[gpui::test]
 fn update_check_logging(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        let mut app = cx.new_app();
-        app.update(yard_ui::init);
-        let extension = app.update(|cx| {
-            // The startup binds the default keys in `app-init`, before extensions run.
-            yard_shell::bind_default_keys(cx);
-            Extension::new(cx, "update").unwrap()
+    let mut app = cx.new_app();
+    app.update(yard_ui::init);
+    let extension = app.update(|cx| {
+        // The startup binds the default keys in `app-init`, before extensions run.
+        yard_shell::bind_default_keys(cx);
+        Extension::new(cx, "update").unwrap()
+    });
+    let window = {
+        let open =
+            app.update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = slot.clone();
+        app.update(|cx| {
+            cx.spawn(async move |_| {
+                *out.borrow_mut() = Some(open.await);
+            })
+            .detach();
         });
-        let window = {
-            let __yard_open = app
-                .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
-            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
-            let __yard_out = __yard_slot.clone();
-            app.update(|__yard_cx| {
-                __yard_cx
-                    .spawn(async move |_| {
-                        *__yard_out.borrow_mut() = Some(__yard_open.await);
-                    })
-                    .detach();
-            });
-            app.run_until_parked();
-            __yard_slot
-                .borrow_mut()
-                .take()
-                .expect("window open task completed")
-                .unwrap()
-        };
-        app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
+        app.run_until_parked();
+        slot.borrow_mut()
+            .take()
+            .expect("window open task completed")
+            .unwrap()
+    };
+    app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
+
+    yard_log_capture::capture_logs(|trace| {
         let client = client(200, release("0.2.0"));
         app.update(|cx| yard_update::start(cx, &extension, product(), URL, client.clone()));
 
-        // A newer version: `update-check{current}` holding
-        // `newer {version}`, and the toast's `toast shown {version}`.
+        // A newer version: `update-check{current}` holding `newer {version}`,
+        // and the toast's `toast shown {version}`.
         advance(&mut app, FIRST_CHECK);
+        let groups = trace.groups();
+        let lines = trace.lines();
         assert!(
-            spans_named(&trace, "update-check")
-                .iter()
-                .any(|span| span.contains("current=0.1.0")),
-            "the check opened `update-check{{current=0.1.0}}`: {:?}",
-            spans_named(&trace, "update-check")
+            groups.iter().any(|group| {
+                group.name == "update-check"
+                    && group.fields.get("current").map(String::as_str) == Some("0.1.0")
+            }),
+            "the check opened `update-check{{current=0.1.0}}`: {groups:#?}"
         );
         assert!(
-            lines(&trace).iter().any(|line| {
-                in_check_group(line)
-                    && line.contains(": DEBUG")
-                    && body_of(line).contains("newer")
-                    && body_of(line).contains("version=0.2.0")
+            lines.iter().any(|line| {
+                in_check_group(&groups, line.group)
+                    && line.level == tracing::Level::DEBUG
+                    && line.message.contains("newer")
+                    && line.fields.get("version").map(String::as_str) == Some("0.2.0")
             }),
-            "`newer {{version=0.2.0}}` inside `update-check{{current=0.1.0}}`: {:#?}",
-            lines(&trace)
+            "`newer {{version=0.2.0}}` inside `update-check{{current=0.1.0}}`: {lines:#?}"
         );
         assert!(
-            lines(&trace).iter().any(|line| {
-                line.contains(": DEBUG")
-                    && body_of(line).contains("toast shown")
-                    && body_of(line).contains("version=0.2.0")
+            lines.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message.contains("toast shown")
+                    && line.fields.get("version").map(String::as_str) == Some("0.2.0")
             }),
-            "`toast shown {{version=0.2.0}}`: {:#?}",
-            lines(&trace)
+            "`toast shown {{version=0.2.0}}`: {lines:#?}"
         );
 
-        // The same version at the next check is not shown again:
-        // `already shown {version}`.
+        // The same version at the next check is not shown again: `already shown {version}`.
         advance(&mut app, NEXT_CHECK);
+        let lines = trace.lines();
         assert!(
-            lines(&trace).iter().any(|line| {
-                line.contains(": DEBUG")
-                    && body_of(line).contains("already shown")
-                    && body_of(line).contains("version=0.2.0")
+            lines.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message.contains("already shown")
+                    && line.fields.get("version").map(String::as_str) == Some("0.2.0")
             }),
-            "`already shown {{version=0.2.0}}`: {:#?}",
-            lines(&trace)
+            "`already shown {{version=0.2.0}}`: {lines:#?}"
         );
 
         // An equal version: `up to date {version}` inside `update-check`.
@@ -318,19 +137,19 @@ fn update_check_logging(cx: &mut TestAppContext) {
                 .unwrap())
         });
         advance(&mut app, NEXT_CHECK);
+        let groups = trace.groups();
+        let lines = trace.lines();
         assert!(
-            lines(&trace).iter().any(|line| {
-                in_check_group(line)
-                    && line.contains(": DEBUG")
-                    && body_of(line).contains("up to date")
-                    && body_of(line).contains("version=0.1.0")
+            lines.iter().any(|line| {
+                in_check_group(&groups, line.group)
+                    && line.level == tracing::Level::DEBUG
+                    && line.message.contains("up to date")
+                    && line.fields.get("version").map(String::as_str) == Some("0.1.0")
             }),
-            "`up to date {{version=0.1.0}}` inside `update-check{{current=0.1.0}}`: {:#?}",
-            lines(&trace)
+            "`up to date {{version=0.1.0}}` inside `update-check{{current=0.1.0}}`: {lines:#?}"
         );
 
-        // A failure: the WARN with its reason inside `update-check`, and
-        // still never an ERROR.
+        // A failure: the WARN with its reason inside `update-check`, and never an ERROR.
         client.as_fake().replace_handler(|_, _| async move {
             Ok(Response::builder()
                 .status(500)
@@ -338,27 +157,19 @@ fn update_check_logging(cx: &mut TestAppContext) {
                 .unwrap())
         });
         advance(&mut app, NEXT_CHECK);
+        let groups = trace.groups();
+        let records = trace.records();
+        let lines = trace.lines();
         assert!(
-            lines(&trace)
+            records
                 .iter()
-                .any(|line| in_check_group(line) && line.contains(": WARN")),
-            "the WARN inside `update-check{{current=0.1.0}}`: {:#?}",
-            lines(&trace)
+                .any(|record| record.level == log::Level::Warn
+                    && in_check_group(&groups, record.group))
+                || lines.iter().any(|line| {
+                    line.level == tracing::Level::WARN && in_check_group(&groups, line.group)
+                }),
+            "the WARN inside `update-check{{current=0.1.0}}`: records={records:#?}, lines={lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
-        assert!(
-            lines(&trace).iter().all(|line| !line.contains(": ERROR")),
-            "never an ERROR: {:#?}",
-            lines(&trace)
-        );
+        trace.assert_no_errors();
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty(),
-        "every group closed"
-    );
 }

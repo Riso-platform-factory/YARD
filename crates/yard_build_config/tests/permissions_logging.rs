@@ -4,18 +4,12 @@
 //! - no planted description text, config file path, or line of the file appears
 //!   in any log line, including when the TOML itself is invalid (and the TOML
 //!   parser's error does not carry source text).
-//!
-//! This test captures `tracing` output and is alone in its file, so no other
-//! test in this binary reaches the same log lines.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 const ICON_BYTES: &[u8] = include_bytes!("configs/plain/icon.png");
 
-/// A folder of its own under the system's temporary folder, removed when it
-/// drops.
 struct TempDir(PathBuf);
 impl TempDir {
     fn path(&self) -> &Path {
@@ -39,89 +33,6 @@ fn tempdir() -> TempDir {
     std::fs::create_dir_all(&path).unwrap();
     let canonical = path.canonicalize().unwrap();
     TempDir(canonical)
-}
-
-/// A group that opened, or a line logged inside one.
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        name: &'static str,
-        fields: Vec<(String, String)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        level: tracing::Level,
-        fields: Vec<(String, String)>,
-    },
-}
-
-/// The fields of a span or an event as `name=value` pairs. A `?`-formatted
-/// string's quotes are stripped so `name`, `%name`, and `?name` all read as
-/// the bare value.
-#[derive(Default)]
-struct Fields(Vec<(String, String)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), value.to_string()));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), value.to_string()));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.push((field.name().into(), value.into()));
-    }
-}
-
-/// The groups that opened and the lines logged, in order; each line keeps the
-/// group it was logged in, `None` when no group is open.
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
 }
 
 fn write_config(dir: &Path, filename: &str, body: &str) -> PathBuf {
@@ -204,149 +115,120 @@ fn permissions_logging_reports_counts_and_never_leaks_text_paths_or_source_lines
         ),
     );
 
-    let trace = Trace::default();
-    let (valid_result, refused_err, bad_toml_err) =
-        tracing::subscriber::with_default(trace.clone(), || {
-            let valid = yard_build_config::read(&valid_path);
-            let refused = yard_build_config::read(&refused_path).unwrap_err();
-            let bad_toml = yard_build_config::read(&bad_toml_path).unwrap_err();
-            (valid, refused, bad_toml)
+    yard_log_capture::capture_trace(|trace| {
+        let valid_result = yard_build_config::read(&valid_path);
+        let refused_err = yard_build_config::read(&refused_path).unwrap_err();
+        let bad_toml_err = yard_build_config::read(&bad_toml_path).unwrap_err();
+
+        let parsed = valid_result.expect("valid permissions config should parse");
+        assert_eq!(parsed.permissions.usage_descriptions.len(), 3);
+        assert_eq!(parsed.permissions.localizations.len(), 2);
+        assert_eq!(parsed.permissions.resource_access.len(), 1);
+
+        assert!(
+            refused_err.contains("`permissions.macos.usage_descriptions.NSCameraUsageDescription`"),
+            "refused error should name the field: {refused_err}"
+        );
+        assert!(
+            !bad_toml_err.contains(PLANTED_TOML_LINE) && !bad_toml_err.contains(PLANTED_TOML_TOKEN),
+            "TOML parse error must not carry source text: {bad_toml_err}"
+        );
+
+        let groups = trace.groups();
+        let lines = trace.lines();
+        assert!(
+            lines.iter().all(|line| line.group.is_some()),
+            "every line is inside a group: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.level == tracing::Level::ERROR),
+            "neither accepted nor refused configs log at ERROR: {lines:?}"
+        );
+
+        let group_for = |path: &Path| {
+            let wanted = path.display().to_string();
+            groups
+                .iter()
+                .find(|group| {
+                    group.name == "build-config-read"
+                        && group.fields.get("file").map(String::as_str) == Some(wanted.as_str())
+                })
+                .unwrap_or_else(|| panic!("no `build-config-read` group for {path:?}: {groups:?}"))
+        };
+
+        let valid_lines = trace.lines_in(group_for(&valid_path));
+        let debug_fields: Vec<(&str, &str)> = valid_lines
+            .iter()
+            .filter(|line| line.level == tracing::Level::DEBUG)
+            .flat_map(|line| line.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .collect();
+        assert!(
+            debug_fields
+                .iter()
+                .any(|(k, v)| k.contains("description") && *v == "3")
+                && debug_fields
+                    .iter()
+                    .any(|(k, v)| k.contains("localization") && *v == "2")
+                && debug_fields.iter().any(|(k, v)| {
+                    (k.contains("resource") || k.contains("entitlement")) && *v == "1"
+                }),
+            "expected debug counts descriptions=3, localizations=2, resources=1 inside `build-config-read`: {valid_lines:?}"
+        );
+
+        let refused_lines = trace.lines_in(group_for(&refused_path));
+        let has_refusal_info = refused_lines.iter().any(|line| {
+            line.level == tracing::Level::INFO
+                && (line
+                    .message
+                    .contains("permissions.macos.usage_descriptions.NSCameraUsageDescription")
+                    || line.fields.values().any(|v| {
+                        v.contains("permissions.macos.usage_descriptions.NSCameraUsageDescription")
+                    }))
         });
+        assert!(
+            has_refusal_info,
+            "expected an info line naming the refused field: {refused_lines:?}"
+        );
 
-    let parsed = valid_result.expect("valid permissions config should parse");
-    assert_eq!(parsed.permissions.usage_descriptions.len(), 3);
-    assert_eq!(parsed.permissions.localizations.len(), 2);
-    assert_eq!(parsed.permissions.resource_access.len(), 1);
-
-    assert!(
-        refused_err.contains("`permissions.macos.usage_descriptions.NSCameraUsageDescription`"),
-        "refused error should name the field: {refused_err}"
-    );
-    assert!(
-        !bad_toml_err.contains(PLANTED_TOML_LINE) && !bad_toml_err.contains(PLANTED_TOML_TOKEN),
-        "TOML parse error must not carry source text: {bad_toml_err}"
-    );
-
-    let records = trace.records.lock().unwrap();
-    assert!(
-        records
-            .iter()
-            .all(|record| !matches!(record, Record::Line { group: None, .. })),
-        "every line is inside a group: {records:?}"
-    );
-    assert!(
-        !records.iter().any(|record| matches!(
-            record,
-            Record::Line {
-                level: tracing::Level::ERROR,
-                ..
-            }
-        )),
-        "neither accepted nor refused configs log at ERROR: {records:?}"
-    );
-
-    let group_for = |path: &Path| -> tracing::span::Id {
-        let wanted = path.display().to_string();
-        records
-            .iter()
-            .find_map(|record| match record {
-                Record::Group { id, name, fields }
-                    if *name == "build-config-read"
-                        && fields.iter().any(|(k, v)| k == "file" && *v == wanted) =>
-                {
-                    Some(id.clone())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no `build-config-read` group for {path:?}: {records:?}"))
-    };
-    let lines_in = |id: &tracing::span::Id| -> Vec<(tracing::Level, &Vec<(String, String)>)> {
-        records
-            .iter()
-            .filter_map(|record| match record {
-                Record::Line {
-                    group,
-                    level,
-                    fields,
-                } if group.as_ref() == Some(id) => Some((*level, fields)),
-                _ => None,
-            })
-            .collect()
-    };
-
-    // 1. Valid read logs counts (descriptions=3, localizations=2, resources=1) at debug.
-    let valid_lines = lines_in(&group_for(&valid_path));
-    let debug_fields: Vec<(&str, &str)> = valid_lines
-        .iter()
-        .filter(|(level, _)| *level == tracing::Level::DEBUG)
-        .flat_map(|(_, fields)| fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .collect();
-    assert!(
-        debug_fields
-            .iter()
-            .any(|(k, v)| k.contains("description") && *v == "3")
-            && debug_fields
+        let bad_toml_lines = trace.lines_in(group_for(&bad_toml_path));
+        assert!(
+            bad_toml_lines
                 .iter()
-                .any(|(k, v)| k.contains("localization") && *v == "2")
-            && debug_fields
-                .iter()
-                .any(|(k, v)| (k.contains("resource") || k.contains("entitlement")) && *v == "1"),
-        "expected debug counts descriptions=3, localizations=2, resources=1 inside `build-config-read`: {valid_lines:?}"
-    );
+                .any(|line| line.level == tracing::Level::INFO),
+            "expected an info line for invalid TOML refusal: {bad_toml_lines:?}"
+        );
 
-    // 2. Permission refusal logs an info line naming the field.
-    let refused_lines = lines_in(&group_for(&refused_path));
-    let has_refusal_info = refused_lines.iter().any(|(level, fields)| {
-        *level == tracing::Level::INFO
-            && fields.iter().any(|(_, v)| {
-                v.contains("permissions.macos.usage_descriptions.NSCameraUsageDescription")
-            })
-    });
-    assert!(
-        has_refusal_info,
-        "expected an info line naming the refused field: {refused_lines:?}"
-    );
+        let valid_path_str = valid_path.display().to_string();
+        let refused_path_str = refused_path.display().to_string();
+        let bad_toml_path_str = bad_toml_path.display().to_string();
+        let forbidden = [
+            PLANTED_CAM,
+            PLANTED_MIC,
+            PLANTED_CONTACTS,
+            PLANTED_VI,
+            PLANTED_EN_GB,
+            PLANTED_REFUSED_TEXT,
+            PLANTED_TOML_LINE,
+            PLANTED_TOML_TOKEN,
+            valid_name,
+            refused_name,
+            bad_toml_name,
+            valid_path_str.as_str(),
+            refused_path_str.as_str(),
+            bad_toml_path_str.as_str(),
+        ];
 
-    // 3. Invalid TOML logs an info refusal line.
-    let bad_toml_lines = lines_in(&group_for(&bad_toml_path));
-    assert!(
-        bad_toml_lines
-            .iter()
-            .any(|(level, _)| *level == tracing::Level::INFO),
-        "expected an info line for invalid TOML refusal: {bad_toml_lines:?}"
-    );
-
-    // 4. Planted description text, file paths, and file lines must never appear in ANY log line.
-    let valid_path_str = valid_path.display().to_string();
-    let refused_path_str = refused_path.display().to_string();
-    let bad_toml_path_str = bad_toml_path.display().to_string();
-    let forbidden = [
-        PLANTED_CAM,
-        PLANTED_MIC,
-        PLANTED_CONTACTS,
-        PLANTED_VI,
-        PLANTED_EN_GB,
-        PLANTED_REFUSED_TEXT,
-        PLANTED_TOML_LINE,
-        PLANTED_TOML_TOKEN,
-        valid_name,
-        refused_name,
-        bad_toml_name,
-        valid_path_str.as_str(),
-        refused_path_str.as_str(),
-        bad_toml_path_str.as_str(),
-    ];
-
-    for record in records.iter() {
-        if let Record::Line { fields, .. } = record {
-            for (key, value) in fields {
+        for line in &lines {
+            for (key, value) in std::iter::once(("message", line.message.as_str()))
+                .chain(line.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            {
                 for secret in forbidden {
                     assert!(
                         !key.contains(secret) && !value.contains(secret),
-                        "log line leaked forbidden text {secret:?} in field {key:?}={value:?}: {record:?}"
+                        "log line leaked forbidden text {secret:?} in field {key:?}={value:?}: {line:?}"
                     );
                 }
             }
         }
-    }
+    });
 }

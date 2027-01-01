@@ -1,6 +1,10 @@
 //! Acceptance tests for `yard_migrate::load`: every `LoadStatus`, `writable`,
 //! backups, corrupt files, failure recovery, and on-disk invariants.
 
+#[cfg(unix)]
+#[path = "support/lock_dir_after_backup.rs"]
+mod lock_dir_after_backup;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -731,7 +735,6 @@ fn unreadable_file_without_read_permission_is_untouched_and_not_writable() {
 fn failed_final_replacement_after_backup_keeps_original_and_backup_and_is_not_writable() {
     use std::{
         os::unix::fs::PermissionsExt,
-        path::PathBuf,
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicU64, Ordering},
@@ -764,67 +767,14 @@ fn failed_final_replacement_after_backup_keeps_original_and_backup_and_is_not_wr
     let backup = dir.path().join("sample.json.v1.bak");
     fs::write(&path, V1_BYTES).unwrap();
 
-    struct LockDirState {
-        dir: PathBuf,
-        backup: PathBuf,
-        next_id: AtomicU64,
-        backup_span_id: AtomicU64,
-        locked: AtomicBool,
-    }
-
-    #[derive(Clone)]
-    struct LockDirAfterBackup(Arc<LockDirState>);
-
-    impl tracing::Subscriber for LockDirAfterBackup {
-        fn register_callsite(
-            &self,
-            _: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            tracing::subscriber::Interest::always()
-        }
-
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            let id = self.0.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-            if attributes.metadata().name() == "file-backup" {
-                self.0.backup_span_id.store(id, Ordering::SeqCst);
-            }
-            tracing::span::Id::from_u64(id)
-        }
-
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, _: &tracing::Event<'_>) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-
-        fn exit(&self, span: &tracing::span::Id) {
-            let id = span.into_u64();
-            if self
-                .0
-                .backup_span_id
-                .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                assert!(
-                    self.0.backup.is_file(),
-                    "backup file must already exist when `file-backup` exits"
-                );
-                fs::set_permissions(&self.0.dir, fs::Permissions::from_mode(0o555)).unwrap();
-                self.0.locked.store(true, Ordering::SeqCst);
-            }
-        }
-    }
-
-    let hook = LockDirAfterBackup(Arc::new(LockDirState {
-        dir: dir.path().to_path_buf(),
-        backup: backup.clone(),
-        next_id: AtomicU64::new(0),
-        backup_span_id: AtomicU64::new(0),
-        locked: AtomicBool::new(false),
-    }));
+    let hook =
+        lock_dir_after_backup::LockDirAfterBackup(Arc::new(lock_dir_after_backup::LockDirState {
+            dir: dir.path().to_path_buf(),
+            backup: backup.clone(),
+            next_id: AtomicU64::new(0),
+            backup_span_id: AtomicU64::new(0),
+            locked: AtomicBool::new(false),
+        }));
 
     let loaded =
         tracing::subscriber::with_default(hook.clone(), || load(&path, &FORMAT_V3, decode_v3));

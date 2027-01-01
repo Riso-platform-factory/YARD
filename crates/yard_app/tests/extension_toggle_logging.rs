@@ -1,9 +1,4 @@
-//! Logging and lifecycle trace acceptance tests for roadmap #14
-//! `extension-toggle` (contract points 1, 2, 7, and 9).
-//!
-//! Every test in this binary shares one lock, one process-wide diagnostic
-//! logger, and its own `tracing::subscriber::with_default` subscriber, so no
-//! test runs without a subscriber or observes another test's log records.
+//! Logging and lifecycle trace acceptance tests for `extension-toggle`.
 
 use gpui::{
     App, AppContext, Global, IntoElement, Menu, MenuItem, ParentElement, Styled, TestAppContext,
@@ -11,19 +6,18 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_app::{Application, Init, OpenUrls};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{Extension, Quit, Shell, Slots};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -53,265 +47,41 @@ impl Drop for TempDir {
     }
 }
 
-static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push((
-                    record.level(),
-                    record.target().to_owned(),
-                    record.args().to_string(),
-                ));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn diagnostics() -> Vec<(log::Level, String, String)> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone()
-}
-
-fn diagnostic_errors() -> Vec<String> {
-    diagnostics()
+fn diagnostic_errors(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Error)
-        .map(|(_, target, message)| format!("[{target}] {message}"))
+        .filter(|record| record.target.starts_with("yard") && record.level == log::Level::Error)
+        .map(|record| format!("[{}] {}", record.target, record.message))
         .collect()
 }
 
-fn diagnostic_warnings() -> Vec<String> {
-    diagnostics()
+fn diagnostic_warnings(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Warn)
-        .map(|(_, target, message)| format!("[{target}] {message}"))
+        .filter(|record| record.target.starts_with("yard") && record.level == log::Level::Warn)
+        .map(|record| format!("[{}] {}", record.target, record.message))
         .collect()
 }
 
-#[derive(Clone, Debug)]
-struct Group {
-    id: u64,
-    parent: Option<u64>,
-    target: &'static str,
-    level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<String, String>,
+fn trace_errors_since(
+    trace: &yard_log_capture::Trace,
+    cursor: usize,
+) -> Vec<yard_log_capture::TraceLine> {
+    trace
+        .lines()
+        .into_iter()
+        .skip(cursor)
+        .filter(|line| line.target.starts_with("yard") && line.level == tracing::Level::ERROR)
+        .collect()
 }
 
-#[derive(Clone, Debug)]
-struct Event {
-    group: Option<u64>,
-    target: &'static str,
-    level: tracing::Level,
-    message: Option<String>,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct Captured {
-    next_id: u64,
-    open: Vec<u64>,
-    entered: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-}
-
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<String, String>,
-}
-
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name().to_owned(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.insert(field, value.to_owned());
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        let parent = captured.open.last().copied();
-        captured.groups.push(Group {
-            id,
-            parent,
-            target: attributes.metadata().target(),
-            level: *attributes.metadata().level(),
-            name: attributes.metadata().name(),
-            fields: fields.values,
-        });
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(group) = captured
-            .groups
-            .iter_mut()
-            .find(|group| group.id == id.into_u64())
-        {
-            group.fields.extend(fields.values);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        let group = captured.open.last().copied();
-        captured.events.push(Event {
-            group,
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        captured.open.push(id);
-        captured.entered.insert(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        let mut captured = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert_eq!(captured.open.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn cursor(&self) -> (usize, usize) {
-        let captured = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        (captured.groups.len(), captured.events.len())
-    }
-
-    fn groups_since(&self, cursor: usize) -> Vec<Group> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .groups[cursor..]
-            .to_vec()
-    }
-
-    fn events_since(&self, cursor: usize) -> Vec<Event> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .events[cursor..]
-            .to_vec()
-    }
-
-    fn was_entered(&self, id: u64) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .entered
-            .contains(&id)
-    }
-
-    fn trace_errors_since(&self, cursor: usize) -> Vec<Event> {
-        self.events_since(cursor)
-            .into_iter()
-            .filter(|event| {
-                event.target.starts_with("yard") && event.level == tracing::Level::ERROR
-            })
-            .collect()
-    }
-}
-
-fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .open
-            .is_empty(),
-        "every opened group was exited"
-    );
+fn captured<R>(
+    cx: &mut TestAppContext,
+    test: impl FnOnce(&mut TestAppContext, &yard_log_capture::Trace) -> R,
+) -> R {
+    yard_log_capture::capture_logs(|trace| test(cx, trace))
 }
 
 fn test_app() -> Application {
@@ -462,7 +232,6 @@ fn init_counts(app: &TestAppContext) -> (usize, usize) {
     })
 }
 
-// Contract point 1:
 // An extension turned off (`"extensions": {"e": false}`): its `init` does not
 // run, `e.card` is not registered, its `extension-init{extension = "e"}` group
 // logs `info` `turned off`, `extensions-load` has `off = 1`, and no `ERROR` is
@@ -502,15 +271,15 @@ fn turned_off_extension_skips_init_and_logs_turned_off_without_error(cx: &mut Te
             })
             .unwrap();
 
-        let groups = trace.groups_since(0);
-        let events = trace.events_since(0);
+        let groups = trace.groups();
+        let events = trace.lines();
 
         let load_group = groups
             .iter()
             .find(|group| group.name == "extensions-load" && group.target.starts_with("yard_app"))
             .unwrap_or_else(|| panic!("missing `extensions-load` group: {groups:#?}"));
         assert_eq!(load_group.level, tracing::Level::INFO);
-        assert!(trace.was_entered(load_group.id));
+        assert!(load_group.entered, "`extensions-load` must be entered");
         assert_eq!(
             load_group.fields.get("count").map(String::as_str),
             Some("2"),
@@ -531,24 +300,24 @@ fn turned_off_extension_skips_init_and_logs_turned_off_without_error(cx: &mut Te
             })
             .unwrap_or_else(|| panic!("missing `extension-init` group for `e`: {groups:#?}"));
         assert_eq!(e_group.level, tracing::Level::INFO);
+        assert!(e_group.entered, "`extension-init` for `e` must be entered");
         assert_eq!(e_group.parent, Some(load_group.id));
-        assert!(trace.was_entered(e_group.id));
 
         assert!(
             events.iter().any(|event| {
                 event.group == Some(e_group.id)
                     && event.level == tracing::Level::INFO
-                    && event.message.as_deref() == Some("turned off")
+                    && event.message == "turned off"
             }),
             "expected INFO `turned off` inside `extension-init{{extension = \"e\"}}`: {events:#?}"
         );
 
-        let trace_errors = trace.trace_errors_since(0);
+        let trace_errors = trace_errors_since(trace, 0);
         assert!(
             trace_errors.is_empty(),
             "unexpected tracing ERRORs: {trace_errors:#?}"
         );
-        let errors = diagnostic_errors();
+        let errors = diagnostic_errors(trace);
         assert!(
             errors.is_empty(),
             "unexpected diagnostic ERRORs: {errors:#?}"
@@ -558,7 +327,6 @@ fn turned_off_extension_skips_init_and_logs_turned_off_without_error(cx: &mut Te
     });
 }
 
-// Contract point 2:
 // `true`, and no entry, leave an extension on. An unknown name (`"nope": false`)
 // gives exactly one `WARN` in the diagnostic log and changes nothing else.
 #[gpui::test]
@@ -585,7 +353,7 @@ fn true_and_omitted_keep_extensions_on_and_unknown_name_warns_once(cx: &mut Test
             assert!(nodes.iter().any(|node| node.component.as_ref() == "e.card"));
         });
 
-        let warnings = diagnostic_warnings();
+        let warnings = diagnostic_warnings(trace);
         assert_eq!(
             warnings.len(),
             1,
@@ -597,7 +365,7 @@ fn true_and_omitted_keep_extensions_on_and_unknown_name_warns_once(cx: &mut Test
             warnings[0]
         );
 
-        let groups = trace.groups_since(0);
+        let groups = trace.groups();
         let load_group = groups
             .iter()
             .find(|group| group.name == "extensions-load" && group.target.starts_with("yard_app"))
@@ -608,12 +376,12 @@ fn true_and_omitted_keep_extensions_on_and_unknown_name_warns_once(cx: &mut Test
             "`extensions-load` must carry `off = 0`: {load_group:#?}"
         );
 
-        let errors = diagnostic_errors();
+        let errors = diagnostic_errors(trace);
         assert!(
             errors.is_empty(),
             "unexpected diagnostic ERRORs: {errors:#?}"
         );
-        let trace_errors = trace.trace_errors_since(0);
+        let trace_errors = trace_errors_since(trace, 0);
         assert!(
             trace_errors.is_empty(),
             "unexpected tracing ERRORs: {trace_errors:#?}"
@@ -623,7 +391,6 @@ fn true_and_omitted_keep_extensions_on_and_unknown_name_warns_once(cx: &mut Test
     });
 }
 
-// Contract point 7:
 // Changing the `extensions` section while the application runs logs `info`
 // `applies at the next start` in an `extensions-setting-changed` group (with
 // the names that would change), and changes nothing at runtime.
@@ -640,15 +407,16 @@ fn changing_extensions_setting_while_running_logs_next_start_and_changes_nothing
         let _window = start_run(&mut app, &paths);
         let counts_before = init_counts(&app);
 
-        let (group_cursor, event_cursor) = trace.cursor();
+        let group_cursor = trace.groups().len();
+        let event_cursor = trace.lines().len();
 
         // Flip both `e` (off -> on) and `f` (on -> off) while running.
         write_settings(&paths, &json!({ "extensions": { "e": true, "f": false } }));
         app.executor().advance_clock(Duration::from_secs(1));
         app.run_until_parked();
 
-        let groups = trace.groups_since(group_cursor);
-        let events = trace.events_since(event_cursor);
+        let groups = trace.groups()[group_cursor..].to_vec();
+        let events = trace.lines()[event_cursor..].to_vec();
 
         assert!(
             groups.iter().any(|group| group.name == "settings-reload"
@@ -665,14 +433,17 @@ fn changing_extensions_setting_while_running_logs_next_start_and_changes_nothing
                 panic!("missing `extensions-setting-changed` group after reload: {groups:#?}")
             });
         assert_eq!(changed_group.level, tracing::Level::INFO);
-        assert!(trace.was_entered(changed_group.id));
+        assert!(
+            changed_group.entered,
+            "`extensions-setting-changed` must be entered"
+        );
 
         let next_start_event = events
             .iter()
             .find(|event| {
                 event.group == Some(changed_group.id)
                     && event.level == tracing::Level::INFO
-                    && event.message.as_deref() == Some("applies at the next start")
+                    && event.message == "applies at the next start"
             })
             .unwrap_or_else(|| {
                 panic!(
@@ -711,12 +482,12 @@ fn changing_extensions_setting_while_running_logs_next_start_and_changes_nothing
             );
         });
 
-        let trace_errors = trace.trace_errors_since(event_cursor);
+        let trace_errors = trace_errors_since(trace, event_cursor);
         assert!(
             trace_errors.is_empty(),
             "unexpected tracing ERRORs: {trace_errors:#?}"
         );
-        let errors = diagnostic_errors();
+        let errors = diagnostic_errors(trace);
         assert!(
             errors.is_empty(),
             "unexpected diagnostic ERRORs: {errors:#?}"
@@ -726,7 +497,6 @@ fn changing_extensions_setting_while_running_logs_next_start_and_changes_nothing
     });
 }
 
-// Contract point 9:
 // The shell's restore line `restored` carries `kept` with the number of kept
 // operations.
 #[gpui::test]
@@ -750,13 +520,14 @@ fn restored_trace_line_records_kept_operations(cx: &mut TestAppContext) {
 
         // Run 2: `e` is off -> 1 applied (`hide extra`), 2 skipped, 2 kept.
         write_settings(&paths, &json!({ "extensions": { "e": false } }));
-        let (group_cursor, event_cursor) = trace.cursor();
+        let group_cursor = trace.groups().len();
+        let event_cursor = trace.lines().len();
         {
             let mut app = cx.new_app();
             let _window = start_run(&mut app, &paths);
 
-            let groups = trace.groups_since(group_cursor);
-            let events = trace.events_since(event_cursor);
+            let groups = trace.groups()[group_cursor..].to_vec();
+            let events = trace.lines()[event_cursor..].to_vec();
             let restore_group_ids: BTreeSet<u64> = groups
                 .iter()
                 .filter(|group| {
@@ -770,7 +541,7 @@ fn restored_trace_line_records_kept_operations(cx: &mut TestAppContext) {
                 .find(|event| {
                     event.target.starts_with("yard_shell")
                         && event.level == tracing::Level::DEBUG
-                        && event.message.as_deref() == Some("restored")
+                        && event.message == "restored"
                         && event
                             .group
                             .is_some_and(|group| restore_group_ids.contains(&group))
@@ -801,14 +572,15 @@ fn restored_trace_line_records_kept_operations(cx: &mut TestAppContext) {
 
         // Run 3: `e` is on again -> 3 applied, 0 skipped, 0 kept.
         write_settings(&paths, &json!({}));
-        let (group_cursor, event_cursor) = trace.cursor();
+        let group_cursor = trace.groups().len();
+        let event_cursor = trace.lines().len();
         {
             let mut app = cx.new_app();
             let _window = start_run(&mut app, &paths);
             assert_eq!(init_counts(&app), (1, 1));
 
-            let groups = trace.groups_since(group_cursor);
-            let events = trace.events_since(event_cursor);
+            let groups = trace.groups()[group_cursor..].to_vec();
+            let events = trace.lines()[event_cursor..].to_vec();
             let restore_group_ids: BTreeSet<u64> = groups
                 .iter()
                 .filter(|group| {
@@ -822,7 +594,7 @@ fn restored_trace_line_records_kept_operations(cx: &mut TestAppContext) {
                 .find(|event| {
                     event.target.starts_with("yard_shell")
                         && event.level == tracing::Level::DEBUG
-                        && event.message.as_deref() == Some("restored")
+                        && event.message == "restored"
                         && event
                             .group
                             .is_some_and(|group| restore_group_ids.contains(&group))

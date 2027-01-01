@@ -14,62 +14,29 @@ use gpui::{
 use serde_json::json;
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::Trace;
 use yard_settings::WriteOutcome;
 use yard_shell as shell;
 
+yard_log_capture::install_before_main!();
+
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static I18N_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct I18nWarnings;
-
-impl log::Log for I18nWarnings {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Warn && metadata.target().starts_with("yard_i18n")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            I18N_WARNINGS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    log::set_logger(&I18nWarnings).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
-}
-
-fn lock() -> MutexGuard<'static, ()> {
-    let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    I18N_WARNINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    guard
-}
-
-fn i18n_warnings() -> Vec<String> {
-    I18N_WARNINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+fn i18n_warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| record.target.starts_with("yard_i18n") && record.level <= log::Level::Warn)
+        .map(|record| record.message)
+        .collect()
 }
 
 struct TempDir(PathBuf);
@@ -176,82 +143,26 @@ enum TraceEvent {
     IconButtonRendered { id: String },
 }
 
-#[derive(Clone, Default)]
-struct RenderTrace(Arc<Mutex<Vec<TraceEvent>>>);
-
-impl RenderTrace {
-    fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
-    fn snapshot(&self) -> Vec<TraceEvent> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-}
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for RenderTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_i18n") && !target.starts_with("yard_ui") {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        if target.starts_with("yard_i18n")
-            && fields.0.get("message").map(String::as_str) == Some("translated")
-            && let Some(key) = fields.0.get("key")
+fn render_events_since(trace: &Trace, from: usize) -> Vec<TraceEvent> {
+    let mut events = Vec::new();
+    for line in &trace.lines()[from..] {
+        if line.target.starts_with("yard_i18n")
+            && line.message == "translated"
+            && let Some(key) = line.fields.get("key")
         {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(TraceEvent::Translated { key: key.clone() });
-        } else if target.starts_with("yard_ui")
-            && fields.0.get("message").map(String::as_str) == Some("rendering icon button")
-            && let Some(id) = fields.0.get("id")
+            events.push(TraceEvent::Translated {
+                key: key.trim_matches('"').to_owned(),
+            });
+        } else if line.target.starts_with("yard_ui")
+            && line.message == "rendering icon button"
+            && let Some(id) = line.fields.get("id")
         {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(TraceEvent::IconButtonRendered { id: id.clone() });
+            events.push(TraceEvent::IconButtonRendered {
+                id: id.trim_matches('"').to_owned(),
+            });
         }
     }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+    events
 }
 
 struct Names {
@@ -368,12 +279,7 @@ fn hover_new_button_and_snapshot(
 
 #[test]
 fn item_tabs_new_button_aria_label_and_tooltip_follow_language() {
-    let _guard = lock();
-    let trace = RenderTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let recorder = RecordingTextSystem::default();
         let mut cx = TestAppContext::build_with_text_system(
             TestDispatcher::new(0),
@@ -412,7 +318,7 @@ fn item_tabs_new_button_aria_label_and_tooltip_follow_language() {
             draw(window, &mut cx);
 
             set_locale(&mut cx, locale);
-            trace.clear();
+            let mark = trace.lines().len();
             recorder.clear(&cx);
             draw(window, &mut cx);
 
@@ -424,7 +330,7 @@ fn item_tabs_new_button_aria_label_and_tooltip_follow_language() {
                 "unhovered draw in {locale:?} must not render the '+' tooltip, got {unhovered_lines:?}"
             );
 
-            let events = trace.snapshot();
+            let events = render_events_since(trace, mark);
             let translated_index = events
                 .iter()
                 .position(|event| {
@@ -477,21 +383,16 @@ fn item_tabs_new_button_aria_label_and_tooltip_follow_language() {
         }
 
         assert!(
-            i18n_warnings().is_empty(),
+            i18n_warnings(trace).is_empty(),
             "no missing-translation warnings expected, got {:?}",
-            i18n_warnings()
+            i18n_warnings(trace)
         );
     });
 }
 
 #[test]
 fn non_item_tabs_do_not_render_new_item_button_or_lookup() {
-    let _guard = lock();
-    let trace = RenderTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
         let dir = TempDir::new();
         let settings_path = dir.path().join("settings.json");
@@ -519,9 +420,9 @@ fn non_item_tabs_do_not_render_new_item_button_or_lookup() {
             "ordinary non-item tabs have no '+' button"
         );
 
-        trace.clear();
+        let mark = trace.lines().len();
         draw(window, &mut cx);
-        let events = trace.snapshot();
+        let events = render_events_since(trace, mark);
         assert!(
             !events.iter().any(|event| {
                 matches!(
@@ -545,94 +446,94 @@ fn non_item_tabs_do_not_render_new_item_button_or_lookup() {
 
 #[test]
 fn shell_without_yard_app_registers_yard_shell_catalogs() {
-    let _guard = lock();
-
-    // 1. Direct shell setup with yard_settings + yard_i18n + yard_ui (no yard_app, no shell::init).
-    {
-        let recorder = RecordingTextSystem::default();
-        let mut cx = TestAppContext::build_with_text_system(
-            TestDispatcher::new(0),
-            None,
-            Arc::new(recorder.clone()),
-        );
-        let dir = TempDir::new();
-        let settings_path = dir.path().join("settings.json");
-        fs::write(&settings_path, "{}\n").unwrap();
-
-        cx.update(|cx| {
-            yard_settings::init(cx);
-            yard_settings::load(cx, settings_path);
-            yard_i18n::init(cx);
-            yard_i18n::set_system_locale_for_tests(cx, None);
-            yard_ui::init(cx);
-            setup_item_tabs(cx);
-        });
-
-        let window = open_shell(&mut cx);
-        let mut visual = VisualTestContext::from_window(window.into(), &cx);
-
-        for (locale, expected_new_item, expected_window) in
-            [("en", "New Item", "Window"), ("vi", "Mục mới", "Cửa sổ")]
+    yard_log_capture::capture_logs(|trace| {
+        // 1. Direct shell setup with yard_settings + yard_i18n + yard_ui (no yard_app, no shell::init).
         {
-            set_locale(&mut cx, locale);
-            draw(window, &mut cx);
+            let recorder = RecordingTextSystem::default();
+            let mut cx = TestAppContext::build_with_text_system(
+                TestDispatcher::new(0),
+                None,
+                Arc::new(recorder.clone()),
+            );
+            let dir = TempDir::new();
+            let settings_path = dir.path().join("settings.json");
+            fs::write(&settings_path, "{}\n").unwrap();
+
+            cx.update(|cx| {
+                yard_settings::init(cx);
+                yard_settings::load(cx, settings_path);
+                yard_i18n::init(cx);
+                yard_i18n::set_system_locale_for_tests(cx, None);
+                yard_ui::init(cx);
+                setup_item_tabs(cx);
+            });
+
+            let window = open_shell(&mut cx);
+            let mut visual = VisualTestContext::from_window(window.into(), &cx);
+
+            for (locale, expected_new_item, expected_window) in
+                [("en", "New Item", "Window"), ("vi", "Mục mới", "Cửa sổ")]
+            {
+                set_locale(&mut cx, locale);
+                draw(window, &mut cx);
+                cx.read(|cx| {
+                    assert_eq!(
+                        yard_i18n::t(cx, "yard_shell.new_item").as_str(),
+                        expected_new_item,
+                        "yard_shell.new_item must be available without yard_app in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t(cx, "yard_shell.window").as_str(),
+                        expected_window,
+                        "yard_shell.window must be available without yard_app in {locale:?}"
+                    );
+                });
+
+                let lines = hover_new_button_and_snapshot(window, &mut visual, &mut cx, &recorder);
+                assert!(
+                    lines.iter().any(|line| line == expected_new_item),
+                    "without yard_app, '+' button tooltip in {locale:?} must show {expected_new_item:?}, got {lines:?}"
+                );
+                assert!(
+                    !lines.iter().any(|line| line == "yard_shell.new_item"),
+                    "without yard_app, '+' button tooltip must not fall back to raw key, got {lines:?}"
+                );
+            }
+        }
+
+        // 2. Minimal shell setup (yard_ui::init + Extension + new_shell, matching item_tabs tests).
+        {
+            let recorder = RecordingTextSystem::default();
+            let mut cx = TestAppContext::build_with_text_system(
+                TestDispatcher::new(0),
+                None,
+                Arc::new(recorder.clone()),
+            );
+            cx.update(|cx| {
+                yard_ui::init(cx);
+                setup_item_tabs(cx);
+            });
+            let window = open_shell(&mut cx);
+            let mut visual = VisualTestContext::from_window(window.into(), &cx);
+
             cx.read(|cx| {
                 assert_eq!(
                     yard_i18n::t(cx, "yard_shell.new_item").as_str(),
-                    expected_new_item,
-                    "yard_shell.new_item must be available without yard_app in {locale:?}"
-                );
-                assert_eq!(
-                    yard_i18n::t(cx, "yard_shell.window").as_str(),
-                    expected_window,
-                    "yard_shell.window must be available without yard_app in {locale:?}"
+                    "New Item",
+                    "minimal shell setup must register yard_shell English catalog"
                 );
             });
-
             let lines = hover_new_button_and_snapshot(window, &mut visual, &mut cx, &recorder);
             assert!(
-                lines.iter().any(|line| line == expected_new_item),
-                "without yard_app, '+' button tooltip in {locale:?} must show {expected_new_item:?}, got {lines:?}"
-            );
-            assert!(
-                !lines.iter().any(|line| line == "yard_shell.new_item"),
-                "without yard_app, '+' button tooltip must not fall back to raw key, got {lines:?}"
+                lines.iter().any(|line| line == "New Item"),
+                "minimal shell setup '+' button tooltip must show \"New Item\", got {lines:?}"
             );
         }
-    }
 
-    // 2. Minimal shell setup (yard_ui::init + Extension + new_shell, matching item_tabs tests).
-    {
-        let recorder = RecordingTextSystem::default();
-        let mut cx = TestAppContext::build_with_text_system(
-            TestDispatcher::new(0),
-            None,
-            Arc::new(recorder.clone()),
-        );
-        cx.update(|cx| {
-            yard_ui::init(cx);
-            setup_item_tabs(cx);
-        });
-        let window = open_shell(&mut cx);
-        let mut visual = VisualTestContext::from_window(window.into(), &cx);
-
-        cx.read(|cx| {
-            assert_eq!(
-                yard_i18n::t(cx, "yard_shell.new_item").as_str(),
-                "New Item",
-                "minimal shell setup must register yard_shell English catalog"
-            );
-        });
-        let lines = hover_new_button_and_snapshot(window, &mut visual, &mut cx, &recorder);
         assert!(
-            lines.iter().any(|line| line == "New Item"),
-            "minimal shell setup '+' button tooltip must show \"New Item\", got {lines:?}"
+            i18n_warnings(trace).is_empty(),
+            "creating a shell without yard_app must not emit yard_i18n missing-key warnings, got {:?}",
+            i18n_warnings(trace)
         );
-    }
-
-    assert!(
-        i18n_warnings().is_empty(),
-        "creating a shell without yard_app must not emit yard_i18n missing-key warnings, got {:?}",
-        i18n_warnings()
-    );
+    });
 }

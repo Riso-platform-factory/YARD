@@ -11,7 +11,7 @@ path = "src/yard_build_config.rs"
 [features]
 default = ["dev"]
 # Compiles the parts that are not in production.
-dev = ["yard_product/dev"]
+dev = ["yard_product/dev", "yard_log_capture/dev"]
 
 [dependencies]
 # `ico` for the `.exe`'s icon.
@@ -20,6 +20,9 @@ semver.workspace = true
 toml.workspace = true
 tracing.workspace = true
 yard_product = { workspace = true, default-features = false }
+
+[dev-dependencies]
+yard_log_capture = { workspace = true, default-features = false }
 
 # The Windows resource, with the icon and the version, compiled on Windows.
 [target.'cfg(windows)'.dependencies]

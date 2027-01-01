@@ -1,5 +1,5 @@
 use std::{sync::mpsc, thread};
-use yard_test::{capture_logs, capture_logs_on_all_threads};
+use yard_log_capture::{capture_logs, capture_logs_on_all_threads};
 
 #[test]
 fn capture_logs_ignores_other_threads_and_restores_max_level() {

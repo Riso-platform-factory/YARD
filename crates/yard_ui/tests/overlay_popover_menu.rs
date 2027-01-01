@@ -1,6 +1,6 @@
-//! Popover + child menu lifecycle tests for `c5-overlay-close`.
+//! Popover + child menu lifecycle tests for overlay closing.
 //!
-//! Contract (`docs/src/development/context-menu.md` and `stack-6`):
+//! Contract (`docs/src/development/context-menu.md`):
 //! - Context menu and Dropdown opened inside a popover sit ABOVE the popover (`underlay`).
 //!   - Item runs and moves focus outside: menu closes with `run`, popover closes with `focus-out`
 //!     once, focus stays on the target control.
@@ -10,10 +10,11 @@
 //!     popover stays and has focus.
 //!   - Click outside both: both close (menu with `outside`, popover with `outside`), focus moves to
 //!     the clicked control (or away if unfocusable).
-//! - MenuButton inside a popover (`context-menu.md:106`, `stack-6:menu.rs:566`, existing test
-//!   `menu_button_inside_popover_restores_popover_origin_on_escape`): REPLACES the popover with its
-//!   menu (`replaced`) rather than layering above it; closing the menu afterwards restores focus to
-//!   the popover's trigger (or keeps focus where the action/click moved it).
+//! - MenuButton inside a popover replaces the popover with its menu (`replaced`) rather than
+//!   layering above it; closing the menu afterwards restores focus to the popover's trigger
+//!   (or keeps focus where the action/click moved it).
+
+yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
 #[path = "support/menu.rs"]
@@ -25,90 +26,26 @@ use gpui::{
     StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
     size,
 };
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, rc::Rc};
 use support::Fixture;
-use tracing::{
-    Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span,
-    subscriber::Interest,
-};
+use tracing::Level;
 use yard_ui::{Button, ContextMenuExt, Dropdown, Menu, MenuButton, Popover};
 
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
-}
-
-#[derive(Debug, Clone)]
-struct CloseRecord {
-    message: String,
-    reason: String,
-}
-
-#[derive(Clone, Default)]
-struct CloseTrace(Arc<Mutex<Vec<CloseRecord>>>);
-
-impl Subscriber for CloseTrace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-        span::Id::from_u64(1)
-    }
-    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-    fn enter(&self, _: &span::Id) {}
-    fn exit(&self, _: &span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() != Level::DEBUG {
-            return;
-        }
-        let target = event.metadata().target();
-        if !target.starts_with("yard_ui") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").cloned().unwrap_or_default();
-        let message = message.trim_matches('"').to_owned();
-        if matches!(message.as_str(), "closed menu" | "closed popover") {
-            let reason = fields
-                .0
+fn close_events(trace: &yard_log_capture::Trace) -> Vec<(String, String)> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|event| event.level == Level::DEBUG && event.target.starts_with("yard_ui"))
+        .filter(|event| matches!(event.message.as_str(), "closed menu" | "closed popover"))
+        .map(|event| {
+            let reason = event
+                .fields
                 .get("reason")
                 .map(|v| v.trim_matches('"').to_owned())
                 .unwrap_or_default();
-            self.0.lock().unwrap().push(CloseRecord { message, reason });
-        }
-    }
-}
-
-impl CloseTrace {
-    fn take(&self) -> Vec<(String, String)> {
-        self.0
-            .lock()
-            .unwrap()
-            .drain(..)
-            .map(|r| (r.message, r.reason))
-            .collect()
-    }
+            (event.message, reason)
+        })
+        .collect()
 }
 
 fn next_frame(visual: &mut VisualTestContext) {
@@ -333,13 +270,11 @@ fn assert_child_menu_move_focus_outside(cx: &mut TestAppContext, way: MenuWay) {
     open_child_menu(&mut case, way);
     case.fixture.bounds("popover-menu-card");
 
-    let trace = CloseTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let events = yard_log_capture::capture_trace(|trace| {
         case.fixture.key("enter");
         settle_frames(&mut case.fixture.visual, 2);
+        close_events(trace)
     });
-    let events = trace.take();
     assert_eq!(case.ran.get(), 1, "{way:?}: menu item should have run");
     assert!(
         case.fixture.visual.debug_bounds("menu-surface").is_none(),
@@ -376,8 +311,6 @@ fn assert_child_menu_move_focus_outside(cx: &mut TestAppContext, way: MenuWay) {
 fn popover_context_menu_item_moving_focus_outside_closes_popover_with_focus_out(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
     assert_child_menu_move_focus_outside(cx, MenuWay::ContextMenu);
 }
 
@@ -385,8 +318,6 @@ fn popover_context_menu_item_moving_focus_outside_closes_popover_with_focus_out(
 fn popover_dropdown_item_moving_focus_outside_closes_popover_with_focus_out(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
     assert_child_menu_move_focus_outside(cx, MenuWay::Dropdown);
 }
 
@@ -394,17 +325,11 @@ fn popover_dropdown_item_moving_focus_outside_closes_popover_with_focus_out(
 fn popover_menu_button_replaces_popover_and_item_moving_focus_outside_keeps_focus(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
-    // MenuButton per contract (context-menu.md:106, stack-6:menu.rs:566):
-    // opening it replaces the popover with `replaced` before the item runs.
     let mut case = open_case(cx, MenuWay::MenuButton, true);
-    let trace = CloseTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let open_events = yard_log_capture::capture_trace(|trace| {
         open_child_menu(&mut case, MenuWay::MenuButton);
+        close_events(trace)
     });
-    let open_events = trace.take();
     assert!(
         case.fixture
             .visual
@@ -432,7 +357,6 @@ fn popover_menu_button_replaces_popover_and_item_moving_focus_outside_keeps_focu
 
 #[gpui::test]
 fn popover_child_menu_item_leaving_focus_alone_keeps_popover_focused(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for way in [MenuWay::ContextMenu, MenuWay::Dropdown] {
         let mut case = open_case(cx, way, false);
         open_child_menu(&mut case, way);
@@ -480,7 +404,6 @@ fn popover_child_menu_item_leaving_focus_alone_keeps_popover_focused(cx: &mut Te
 
 #[gpui::test]
 fn popover_child_menu_closed_by_tab_stays_open_for_layered_menus(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for way in [MenuWay::ContextMenu, MenuWay::Dropdown] {
         let mut case = open_case(cx, way, false);
         open_child_menu(&mut case, way);
@@ -520,7 +443,6 @@ fn popover_child_menu_closed_by_tab_stays_open_for_layered_menus(cx: &mut TestAp
 
 #[gpui::test]
 fn popover_child_menu_closed_by_click_inside_popover_keeps_popover_open(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for way in [MenuWay::ContextMenu, MenuWay::Dropdown] {
         let mut case = open_case(cx, way, false);
         open_child_menu(&mut case, way);
@@ -555,20 +477,17 @@ fn popover_child_menu_closed_by_click_inside_popover_keeps_popover_open(cx: &mut
 
 #[gpui::test]
 fn popover_child_menu_closed_by_click_outside_both_closes_both(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for way in [MenuWay::ContextMenu, MenuWay::Dropdown, MenuWay::MenuButton] {
         let mut case = open_case(cx, way, false);
         open_child_menu(&mut case, way);
         let outside_pt = case.fixture.bounds("outside").center();
-        let trace = CloseTrace::default();
-        tracing::subscriber::with_default(trace.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
+        let events = yard_log_capture::capture_trace(|trace| {
             case.fixture
                 .visual
                 .simulate_click(outside_pt, Modifiers::default());
             settle_frames(&mut case.fixture.visual, 2);
+            close_events(trace)
         });
-        let events = trace.take();
         assert!(
             case.fixture.visual.debug_bounds("menu-surface").is_none(),
             "{way:?}: menu should close on click outside both"

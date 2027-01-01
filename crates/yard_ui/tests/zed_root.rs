@@ -1,7 +1,5 @@
-// Alone in this binary: installs a process-wide `log` logger before `main`,
-// serializes every test under `LOG_LOCK`, and installs a scoped `tracing`
-// subscriber via `tracing::subscriber::with_default` so `tracing`'s `log`
-// feature does not leak trace events into `log`.
+yard_log_capture::install_before_main!();
+
 #[path = "../src/button/zed_root.rs"]
 mod zed_root;
 
@@ -16,18 +14,12 @@ use gpui::{
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     fs,
     path::Path,
     rc::Rc,
-    sync::{Mutex, MutexGuard},
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{DiagnosticRecord, Trace, TraceLine};
 use yard_ui::{
     A11yPreferences, Button, ButtonStyle, Dropdown, IconButton, IconName, Label, List,
     ListBoxState, ListItem, Tab, TabBar, ToggleButtonGroup, debug_enable_production_a11y,
@@ -42,30 +34,10 @@ const SENTINEL: &str = "sentinel-user-payload-42";
 const FIXTURE_WIDTH: f32 = 120.0;
 const FIXTURE_HEIGHT: f32 = 32.0;
 
-type FieldMap = BTreeMap<String, String>;
 type ClickCounter = Rc<Cell<usize>>;
-type CapturedDiagnostics = Vec<DiagnosticEntry>;
-type CapturedTraces = Vec<TraceEntry>;
 type RootResultSlot = Rc<RefCell<Option<RootCheckResult>>>;
 type RenderFixture = Rc<RefCell<Option<Box<dyn FnMut(&mut Window, &mut App) -> AnyElement>>>>;
 type FocusSlot = Rc<RefCell<Option<FocusHandle>>>;
-
-static LOG_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<CapturedDiagnostics> = Mutex::new(Vec::new());
-static TRACES: Mutex<CapturedTraces> = Mutex::new(Vec::new());
-
-#[derive(Clone, Debug)]
-struct DiagnosticEntry {
-    level: log::Level,
-    message: String,
-}
-
-#[derive(Clone, Debug)]
-struct TraceEntry {
-    level: Level,
-    target: &'static str,
-    fields: FieldMap,
-}
 
 #[derive(Clone, Debug)]
 struct RootCheckResult {
@@ -75,115 +47,35 @@ struct RootCheckResult {
     adapter_matched: bool,
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+struct LogCursor<'a> {
+    trace: &'a Trace,
+    diagnostics: usize,
+    lines: usize,
 }
 
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
+impl<'a> LogCursor<'a> {
+    fn new(trace: &'a Trace) -> Self {
+        Self {
+            trace,
+            diagnostics: trace.records().len(),
+            lines: trace.lines().len(),
+        }
     }
 
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(DiagnosticEntry {
-                level: record.level(),
-                message: record.args().to_string(),
-            });
+    fn clear(&mut self) {
+        self.diagnostics = self.trace.records().len();
+        self.lines = self.trace.lines().len();
     }
 
-    fn flush(&self) {}
-}
-
-struct FieldVisitor(FieldMap);
-
-impl Visit for FieldVisitor {
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
+    fn take(&mut self) -> (Vec<DiagnosticRecord>, Vec<TraceLine>) {
+        let records = self.trace.records();
+        let lines = self.trace.lines();
+        let diag = records[self.diagnostics..].to_vec();
+        let tr = lines[self.lines..].to_vec();
+        self.diagnostics = records.len();
+        self.lines = lines.len();
+        (diag, tr)
     }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Default)]
-struct TraceCapture;
-
-impl Subscriber for TraceCapture {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::always()
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut visitor = FieldVisitor(BTreeMap::new());
-        event.record(&mut visitor);
-        TRACES
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(TraceEntry {
-                level: *event.metadata().level(),
-                target: event.metadata().target(),
-                fields: visitor.0,
-            });
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
-
-fn lock_and_clear_logs() -> MutexGuard<'static, ()> {
-    let guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_logs();
-    guard
-}
-
-fn clear_logs() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    TRACES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-}
-
-fn take_diagnostics() -> CapturedDiagnostics {
-    std::mem::take(&mut *DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-fn take_traces() -> CapturedTraces {
-    std::mem::take(&mut *TRACES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 fn is_root_diagnostic(message: &str) -> bool {
@@ -191,27 +83,14 @@ fn is_root_diagnostic(message: &str) -> bool {
     lower.contains("zed") && lower.contains("root")
 }
 
-fn is_root_trace(entry: &TraceEntry) -> bool {
+fn is_root_trace(entry: &TraceLine) -> bool {
     entry.target.contains("zed_root")
+        || entry.message.to_ascii_lowercase().contains("zed root")
+        || entry.message.to_ascii_lowercase().contains("zed_root")
         || entry.fields.values().any(|value| {
             let lower = value.to_ascii_lowercase();
             lower.contains("zed root") || lower.contains("zed_root")
         })
-}
-
-fn assert_no_sentinel(diagnostics: &[DiagnosticEntry], traces: &[TraceEntry]) {
-    for entry in diagnostics {
-        assert!(
-            !entry.message.contains(SENTINEL),
-            "diagnostic leaked sentinel text: {entry:?}"
-        );
-    }
-    for entry in traces {
-        assert!(
-            !entry.fields.values().any(|value| value.contains(SENTINEL)),
-            "trace leaked sentinel text: {entry:?}"
-        );
-    }
 }
 
 /// Distinct concrete `Element` wrapping an ID-bearing clickable div inside
@@ -463,11 +342,11 @@ fn check_erased_root(erased: &mut AnyElement, adapter_matched: bool) -> RootChec
 
 #[gpui::test]
 fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppContext) {
-    let _guard = lock_and_clear_logs();
-    tracing::subscriber::with_default(TraceCapture, || {
+    yard_log_capture::capture_logs(|trace| {
+        let mut logs = LogCursor::new(trace);
         // 1. Concrete adapter with MismatchedRoot wrapping production_a11y_element.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let result: RootResultSlot = Rc::default();
             let clicks_for_render = clicks.clone();
@@ -492,9 +371,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
             assert_eq!(check.returned_id, Some(ElementId::from("concrete-id")));
             assert_fixture_layout_and_click(&mut visual, "CONCRETE", &clicks, Role::Button);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, traces) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -521,7 +398,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
         // 2. Erased adapter with MismatchedRoot wrapping production_a11y_element.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let result: RootResultSlot = Rc::default();
             let clicks_for_render = clicks.clone();
@@ -546,9 +423,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
             assert_eq!(check.returned_id, Some(ElementId::from("erased-id")));
             assert_fixture_layout_and_click(&mut visual, "ERASED", &clicks, Role::Button);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, traces) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -575,7 +450,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
         // 3. Raw production_a11y_element directly against both adapters.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let clicks_a = clicks.clone();
             let mut visual = open_host(cx, move |_, cx| {
@@ -617,9 +492,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
             assert_fixture_layout_and_click(&mut visual, "RAW_CONCRETE", &clicks, Role::Button);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, _) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -639,7 +512,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
         // 4. Caller boundary: ListItem ordinary row returns original root unchanged.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let result: RootResultSlot = Rc::default();
             let clicks_for_render = clicks.clone();
@@ -673,9 +546,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
             assert_eq!(check.returned_id, Some(ElementId::from("list-ordinary-id")));
             assert_fixture_layout_and_click(&mut visual, "LIST_ORDINARY", &clicks, Role::Button);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, traces) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -702,7 +573,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
         // 5. Caller boundary: ListItem listbox row returns original root before any swap.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let result: RootResultSlot = Rc::default();
             let state = ListBoxState::default();
@@ -735,9 +606,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
             assert_eq!(check.returned_id, Some(ElementId::from("list-box-id")));
             assert_fixture_layout_and_click(&mut visual, "LIST_BOX", &clicks, Role::Button);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, traces) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -758,7 +627,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
         // 6. Caller boundary: ListItem forced focusable row keeps original child unchanged.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let focus_slot: FocusSlot = Rc::default();
             let clicks_for_render = clicks.clone();
@@ -788,9 +657,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
             assert_fixture_layout_and_click(&mut visual, "LIST_FOCUSABLE", &clicks, Role::Button);
             disable_forced_colors(cx);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, traces) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -811,7 +678,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
 
         // 7. Caller boundary: ToggleButtonGroup option returns original root unchanged.
         {
-            clear_logs();
+            logs.clear();
             let clicks = Rc::new(Cell::new(0));
             let result: RootResultSlot = Rc::default();
             let clicks_for_render = clicks.clone();
@@ -842,9 +709,7 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
             assert_eq!(check.returned_id, Some(ElementId::from("toggle-id")));
             assert_fixture_layout_and_click(&mut visual, "TOGGLE_OPT", &clicks, Role::Button);
 
-            let diagnostics = take_diagnostics();
-            let traces = take_traces();
-            assert_no_sentinel(&diagnostics, &traces);
+            let (diagnostics, traces) = logs.take();
             let errors: Vec<_> = diagnostics
                 .iter()
                 .filter(|entry| entry.level == log::Level::Error)
@@ -864,13 +729,14 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 "expected a TRACE on each toggle miss: {root_traces:?}"
             );
         }
+
+        trace.assert_absent(&[SENTINEL], "changed roots");
     });
 }
 
 #[gpui::test]
 fn stateful_roots_are_decorated_without_errors(cx: &mut TestAppContext) {
-    let _guard = lock_and_clear_logs();
-    tracing::subscriber::with_default(TraceCapture, || {
+    yard_log_capture::capture_logs(|trace| {
         let mut visual = open_host(cx, |_, cx| {
             let mut concrete = div()
                 .id("stateful-concrete")
@@ -920,8 +786,8 @@ fn stateful_roots_are_decorated_without_errors(cx: &mut TestAppContext) {
             px(210.)
         );
 
-        let diagnostics = take_diagnostics();
-        let traces = take_traces();
+        let diagnostics = trace.records();
+        let traces = trace.lines();
         assert!(
             diagnostics
                 .iter()
@@ -937,8 +803,8 @@ fn stateful_roots_are_decorated_without_errors(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn pinned_controls_still_accept_root_decoration(cx: &mut TestAppContext) {
-    let _guard = lock_and_clear_logs();
-    tracing::subscriber::with_default(TraceCapture, || {
+    yard_log_capture::capture_logs(|trace| {
+        let mut logs = LogCursor::new(trace);
         let focus_slot: FocusSlot = Rc::default();
         let listbox_state = ListBoxState::default();
         let focus_for_render = focus_slot.clone();
@@ -1009,7 +875,7 @@ fn pinned_controls_still_accept_root_decoration(cx: &mut TestAppContext) {
         enable_forced_colors(cx);
         draw_frame(&mut visual);
 
-        assert_no_root_mismatch("pinned controls");
+        assert_no_root_mismatch(&mut logs, "pinned controls");
 
         let mut check = |selector: &'static str, build: fn() -> AnyElement| {
             let mut visual = open_host(cx, move |_, cx| {
@@ -1021,7 +887,7 @@ fn pinned_controls_still_accept_root_decoration(cx: &mut TestAppContext) {
                 visual.debug_bounds(selector).is_some(),
                 "missing {selector}"
             );
-            assert_no_root_mismatch(selector);
+            assert_no_root_mismatch(&mut logs, selector);
         };
         check("ICON-Check", || {
             IconButton::new("pin-icon", IconName::Check)
@@ -1054,9 +920,8 @@ fn pinned_controls_still_accept_root_decoration(cx: &mut TestAppContext) {
     });
 }
 
-fn assert_no_root_mismatch(case: &str) {
-    let diagnostics = take_diagnostics();
-    let traces = take_traces();
+fn assert_no_root_mismatch(logs: &mut LogCursor<'_>, case: &str) {
+    let (diagnostics, traces) = logs.take();
     let root_errors: Vec<_> = diagnostics
         .iter()
         .filter(|entry| entry.level == log::Level::Error && is_root_diagnostic(&entry.message))
@@ -1199,7 +1064,6 @@ fn panicking_element_cast(source: &str) -> bool {
 
 #[test]
 fn element_cast_scan_follows_the_expression() {
-    let _guard = lock_and_clear_logs();
     assert!(panicking_element_cast(
         "downcast_mut::<\n gpui::Stateful<\n gpui::Div\n >\n >()\n.expect(\"changed\")"
     ));

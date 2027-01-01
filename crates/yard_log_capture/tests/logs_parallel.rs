@@ -1,5 +1,5 @@
 use std::sync::Once;
-use yard_test::capture_trace;
+use yard_log_capture::capture_trace;
 
 static UNCAPTURED_PRIMED: Once = Once::new();
 

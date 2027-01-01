@@ -1,119 +1,30 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The target of the bridged diagnostic log records.
-const PROBE: &str = "component_sizes_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && !target.starts_with("yard_paths")
-            && !target.starts_with("yard_ui")
-            && target != PROBE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-// A record in the diagnostic log is bridged into the trace, to see it inside
-// the lifecycle group it belongs to.
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            _ => tracing::info!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+    s.replace('"', "")
 }
 
 // A card fills the zone its split gives it and is found as `CARD-<node>`.
@@ -144,8 +55,7 @@ fn hints(width: f32, height: f32, preferred: Option<f32>) -> shell::SizeHints {
 // the children's minimums, in pixels, on every frame.
 #[gpui::test]
 fn size_hints_opens_its_group_logs_declared_and_each_refusal_an_error(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, records) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(|cx| {
             yard_ui::init(cx);
@@ -199,27 +109,43 @@ fn size_hints_opens_its_group_logs_declared_and_each_refusal_an_error(cx: &mut T
                 let _ = window.draw(cx);
             })
             .unwrap();
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .filter(|l| {
+                let t = l.target.as_str();
+                t.starts_with("yard_shell")
+                    || t.starts_with("yard_layout")
+                    || t.starts_with("yard_paths")
+                    || t.starts_with("yard_ui")
+            })
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        let records = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell"))
+            .collect::<Vec<_>>();
+        (groups, lines, records)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let stacks: Vec<Vec<String>> = captured
-        .span_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|span| span.replace('"', "")).collect())
-        .collect();
     // The group's name, and the component it names.
+    let size_hint_groups: Vec<&TraceGroup> = groups
+        .iter()
+        .filter(|g| {
+            (g.target.starts_with("yard_shell") || g.target.starts_with("yard_paths"))
+                && g.name == "size-hints"
+        })
+        .collect();
+    for g in &size_hint_groups {
+        assert!(g.entered, "`size-hints` must be entered: {g:#?}");
+    }
     assert!(
-        stacks.iter().flatten().any(|span| {
-            span.starts_with("size-hints")
-                && span.contains("component")
-                && span.contains("tour.wide")
-        }),
-        "{stacks:#?}"
+        size_hint_groups.iter().any(|g| g
+            .fields
+            .get("component")
+            .is_some_and(|v| v.contains("tour.wide"))),
+        "{size_hint_groups:#?}"
     );
     // `declared` inside the group, with the min and the preferred.
     let declared: Vec<&String> = lines
@@ -235,11 +161,16 @@ fn size_hints_opens_its_group_logs_declared_and_each_refusal_an_error(cx: &mut T
         declared[0]
     );
     // The two refusals: an ERROR each, inside a size-hints group.
-    let refused: Vec<&String> = lines
+    let refused: Vec<_> = records
         .iter()
-        .filter(|line| line.starts_with("size-hints") && line.contains("ERROR"))
+        .filter(|r| {
+            r.level == log::Level::Error
+                && r.group
+                    .and_then(|id| groups.iter().find(|g| g.id == id))
+                    .is_some_and(|g| g.name == "size-hints")
+        })
         .collect();
-    assert_eq!(refused.len(), 2, "{lines:#?}");
+    assert_eq!(refused.len(), 2, "{records:#?}");
     // A split's layout traces the children's minimums, in pixels.
     let minimums: Vec<&String> = lines
         .iter()

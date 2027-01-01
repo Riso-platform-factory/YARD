@@ -1,130 +1,96 @@
 use gpui::{AppContext, IntoElement, ParentElement, SharedString, Styled, TestAppContext, px};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "item_slots_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
+        let rendered = v.replace('"', "");
+        let rendered = match k.as_str() {
             "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
             _ => rendered,
         };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
+        write!(s, " {k}={rendered}").unwrap();
     }
+    s
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = if line.message.is_empty() {
+        format!("{group}: {}", line.level)
+    } else {
+        format!("{group}: {} message={}", line.level, line.message)
+    };
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        let rendered = v.replace('"', "");
+        let rendered = match k.as_str() {
+            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
+            _ => rendered,
+        };
+        write!(s, " {k}={rendered}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell") && target != PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    s
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-}
-
-// The one process-wide diagnostic logger this file installs once; alone here,
-// it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
+fn combined_lines(trace: &yard_log_capture::Trace, lmark: usize, rmark: usize) -> Vec<String> {
+    let groups = trace.groups();
+    let mut items = Vec::new();
+    for l in &trace.lines()[lmark..] {
+        if l.target.starts_with("yard_shell") && l.level != tracing::Level::TRACE {
+            items.push((l.order, line_label(&groups, l)));
         }
     }
-    fn flush(&self) {}
+    for r in &trace.records()[rmark..] {
+        if r.target.starts_with("yard_shell") {
+            let group = r
+                .group
+                .and_then(|id| groups.iter().find(|g| g.id == id))
+                .map(group_label)
+                .unwrap_or_else(|| "none".to_string());
+            let level = match r.level {
+                log::Level::Error => "ERROR",
+                log::Level::Warn => "WARN",
+                log::Level::Info => "INFO",
+                log::Level::Debug => "DEBUG",
+                log::Level::Trace => "TRACE",
+            };
+            items.push((
+                r.order,
+                format!("{group}: {level} message={}", r.message).replace('"', ""),
+            ));
+        }
+    }
+    items.sort_by_key(|(order, _)| *order);
+    items.into_iter().map(|(_, s)| s).collect()
+}
+
+fn group_stacks(groups: &[TraceGroup]) -> Vec<Vec<String>> {
+    groups
+        .iter()
+        .filter(|g| g.target.starts_with("yard_shell"))
+        .map(|g| {
+            let mut stack = Vec::new();
+            let mut cur = Some(g.id);
+            while let Some(id) = cur {
+                let Some(found) = groups.iter().find(|cand| cand.id == id) else {
+                    break;
+                };
+                stack.push(group_label(found));
+                cur = found.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 // The model the item slot is over: a list of names.
@@ -209,13 +175,10 @@ fn inside(stack: &[String], chain: &[&str]) -> bool {
     true
 }
 
-// Alone in this binary: every call reaching these log lines shares this one
-// subscriber and logger.
 #[gpui::test]
 fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    let (mark_change, mark_refusal, mark_bare) =
-        tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, stacks, mark_change, mark_refusal, mark_bare) =
+        yard_log_capture::capture_logs(|trace| {
             let mut app = cx.new_app();
             let host = app.update(|cx| {
                 yard_ui::init(cx);
@@ -244,7 +207,7 @@ fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
             let window = open_and_draw(&mut app);
             let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
             // `cy` stays, `dee` and `eve` arrive, `ada` and `bob` leave.
-            let mark_change = trace.mark();
+            let mark_change = (trace.lines().len(), trace.records().len());
             app.update(|cx| {
                 names.update(cx, |model, cx| {
                     model.0 = vec!["cy".into(), "dee".into(), "eve".into()];
@@ -258,7 +221,7 @@ fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
             );
             assert!(app.update(|cx| shell::item(cx, "name@ada")).is_none());
             // An operation that names a copy is refused with an INFO.
-            let mark_refusal = trace.mark();
+            let mark_refusal = (trace.lines().len(), trace.records().len());
             app.update(|cx| host.set_hidden(cx, "name@dee", true));
             // A slot whose model is found nowhere warns once, however many
             // frames it sits through.
@@ -271,38 +234,52 @@ fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
                 host.item_slot::<Names>(cx, "root", "children");
                 host.place(cx, "name", "tour.card", "root", "children");
             });
-            let mark_bare = trace.mark();
+            let mark_bare = (trace.lines().len(), trace.records().len());
             let bare_window = open_and_draw(&mut bare);
             draw(bare_window, &mut bare);
-            (mark_change, mark_refusal, mark_bare)
+            let groups = trace.groups();
+            let lines = combined_lines(trace, 0, 0);
+            let stacks = group_stacks(&groups);
+            let change_lines = combined_lines(trace, mark_change.0, mark_change.1);
+            let refusal_lines = combined_lines(trace, mark_refusal.0, mark_refusal.1);
+            let bare_lines = combined_lines(trace, mark_bare.0, mark_bare.1);
+            (
+                groups,
+                lines,
+                stacks,
+                change_lines,
+                refusal_lines,
+                bare_lines,
+            )
         });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let stacks: Vec<Vec<String>> = captured
-        .span_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|label| label.replace('"', "")).collect())
-        .collect();
+    for g in groups.iter().filter(|g| {
+        matches!(
+            g.name.as_str(),
+            "item-slot-declare" | "items-changed" | "item-copy" | "layout-op"
+        )
+    }) {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
     // Each declaration opens `item-slot-declare{node, slot, model}` and logs
     // `declared`; a refused one logs its ERROR inside its own group.
     assert!(
-        lines.iter().any(|line| line
-            .starts_with("item-slot-declare node=row slot=children model=")
-            && line.contains("Names")
-            && line.contains("DEBUG")
-            && line.contains("declared")),
+        lines
+            .iter()
+            .any(|line| line.starts_with("item-slot-declare model=")
+                && line.contains("node=row")
+                && line.contains("slot=children")
+                && line.contains("Names")
+                && line.contains("DEBUG")
+                && line.contains("declared")),
         "missing `declared` inside row's item-slot-declare: {lines:#?}"
     );
     assert!(
-        lines.iter().any(
-            |line| line.starts_with("item-slot-declare node=theirs slot=body model=")
-                && line.contains("ERROR")
-        ),
+        lines
+            .iter()
+            .any(|line| line.starts_with("item-slot-declare ")
+                && line.contains("node=theirs")
+                && line.contains("slot=body")
+                && line.contains("ERROR")),
         "missing the refused declaration's ERROR inside its group: {lines:#?}"
     );
     // `items-changed{slot, added, removed}` names the slot and the keys that
@@ -347,31 +324,30 @@ fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
     // And a `view dropped` for each key that left.
     for copy in ["name@ada", "name@bob"] {
         assert!(
-            lines.iter().skip(mark_change).any(|line| {
+            mark_change.iter().any(|line| {
                 line.starts_with("items-changed")
                     && line.contains("DEBUG")
                     && line.contains("view dropped")
                     && line.contains(copy)
             }),
-            "missing `view dropped` for {copy} inside items-changed: {lines:#?}"
+            "missing `view dropped` for {copy} inside items-changed: {mark_change:#?}"
         );
     }
     // A copy is not a node of the tree: naming it is refused with an INFO
     // inside layout-op.
     assert!(
-        lines.iter().skip(mark_refusal).any(|line| {
-            line.starts_with("layout-op op=hide node=name@dee extension=tour: INFO")
+        mark_refusal.iter().any(|line| {
+            line.starts_with("layout-op extension=tour node=name@dee op=hide: INFO")
                 && line.contains("name@dee is a copy of an item slot")
         }),
-        "missing the refused op's INFO: {lines:#?}"
+        "missing the refused op's INFO: {mark_refusal:#?}"
     );
     // The item slot that finds no model warns once.
-    let warns: Vec<&String> = lines
+    let warns: Vec<&String> = mark_bare
         .iter()
-        .skip(mark_bare)
         .filter(|line| line.contains(": WARN"))
         .collect();
-    assert_eq!(warns.len(), 1, "{lines:#?}");
+    assert_eq!(warns.len(), 1, "{mark_bare:#?}");
     assert!(
         warns[0].contains("model"),
         "the one WARN is the missing-model one: {warns:?}"

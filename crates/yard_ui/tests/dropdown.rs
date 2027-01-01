@@ -1,118 +1,16 @@
+yard_log_capture::install_before_main!();
+
 use gpui::{
     AppContext, FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, ParentElement, PlatformInput, StatefulInteractiveElement, Styled,
     TestAppContext, VisualTestContext, div, point, px, size,
 };
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use yard_ui::{Assets, Dropdown};
 
 const PRODUCT_CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 8L8 2L14 8L8 14Z"/></svg>"#;
 
 gpui::actions!(dropdown_test, [DismissHost]);
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_ui")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn init_logger() {
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-}
-
-#[derive(Clone, Default)]
-struct AssetTrace {
-    paths: Arc<Mutex<Vec<String>>>,
-    painted_icons: Arc<Mutex<Vec<String>>>,
-}
-
-#[derive(Default)]
-struct AssetVisitor {
-    path: Option<String>,
-    id: Option<String>,
-}
-
-impl tracing::field::Visit for AssetVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        match field.name() {
-            "path" => self.path = Some(value.to_owned()),
-            "id" => self.id = Some(value.to_owned()),
-            _ => {}
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if matches!(field.name(), "path" | "id") {
-            self.record_str(field, format!("{value:?}").trim_matches('"'));
-        }
-    }
-}
-
-impl tracing::Subscriber for AssetTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_ui") {
-            return;
-        }
-        let mut visitor = AssetVisitor::default();
-        event.record(&mut visitor);
-        if let Some(path) = visitor.path {
-            self.paths.lock().unwrap().push(path);
-        }
-        if event.metadata().target() == "yard_ui::icon::paint"
-            && let Some(id) = visitor.id
-        {
-            self.painted_icons.lock().unwrap().push(id);
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
 
 struct DropdownAssetView {
     selected: Option<usize>,
@@ -212,12 +110,7 @@ fn press_enter(visual: &mut VisualTestContext) {
 
 #[gpui::test]
 fn dropdown_exposes_named_checked_options_and_selects_on_click(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_logger();
-    let trace = AssetTrace::default();
-
-    tracing::subscriber::with_default(trace, || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|_| {
         cx.update(yard_ui::init);
         let chosen = Rc::new(Cell::new(None));
         let chosen_for_view = chosen.clone();
@@ -293,12 +186,7 @@ fn dropdown_exposes_named_checked_options_and_selects_on_click(cx: &mut TestAppC
 
 #[gpui::test]
 fn open_by_enter_then_dismiss_after_frame_returns_focus_to_trigger(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_logger();
-    let trace = AssetTrace::default();
-
-    tracing::subscriber::with_default(trace, || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|_| {
         cx.update(yard_ui::init);
         let chosen = Rc::new(Cell::new(None));
         let window = cx.open_window(size(px(600.), px(400.)), move |_, cx| {
@@ -343,12 +231,7 @@ fn open_by_enter_then_dismiss_after_frame_returns_focus_to_trigger(cx: &mut Test
 
 #[gpui::test]
 fn open_and_close_three_times_from_two_focus_origins_restores_each_origin(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_logger();
-    let trace = AssetTrace::default();
-
-    tracing::subscriber::with_default(trace, || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|_| {
         cx.update(yard_ui::init);
         let chosen = Rc::new(Cell::new(None));
         let origin_cell: Rc<std::cell::RefCell<Option<FocusHandle>>> = Rc::default();
@@ -417,12 +300,7 @@ fn open_and_close_three_times_from_two_focus_origins_restores_each_origin(cx: &m
 
 #[gpui::test]
 fn escape_closes_only_the_open_menu_and_not_enclosing_context(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_logger();
-    let trace = AssetTrace::default();
-
-    tracing::subscriber::with_default(trace, || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|_| {
         cx.update(|cx| {
             cx.bind_keys([KeyBinding::new("escape", DismissHost, Some("Host"))]);
             yard_ui::init(cx);
@@ -485,12 +363,7 @@ fn escape_closes_only_the_open_menu_and_not_enclosing_context(cx: &mut TestAppCo
 
 #[gpui::test]
 fn clicking_option_over_clickable_element_fires_only_the_option(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_logger();
-    let trace = AssetTrace::default();
-
-    tracing::subscriber::with_default(trace, || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|_| {
         cx.update(yard_ui::init);
         let chosen = Rc::new(Cell::new(None));
         let chosen_for_view = chosen.clone();
@@ -542,8 +415,6 @@ fn clicking_option_over_clickable_element_fires_only_the_option(cx: &mut TestApp
 }
 
 fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<String>) {
-    DIAGNOSTICS.lock().unwrap().clear();
-    let trace = AssetTrace::default();
     let settings =
         std::env::temp_dir().join(format!("yard-dropdown-icons-{}.json", std::process::id()));
     std::fs::write(
@@ -552,8 +423,7 @@ fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<
     )
     .unwrap();
 
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let mut headless = gpui::HeadlessAppContext::with_asset_source(
             Arc::new(gpui::NoopTextSystem),
             Arc::new(Assets),
@@ -648,29 +518,48 @@ fn draw_open_dropdown_with_assets(selected: Option<usize>) -> (Vec<String>, Vec<
                 }
             })
             .unwrap();
-    });
-    let loaded = trace.paths.lock().unwrap().clone();
-    let painted = trace.painted_icons.lock().unwrap();
-    assert!(
-        painted.iter().any(|id| id == "yard.chevron_down"),
-        "the trigger must paint its chevron: {painted:?}"
-    );
-    assert_eq!(
-        painted.iter().any(|id| id == "yard.check"),
-        selected.is_some(),
-        "only a selected option paints a YARD check: {painted:?}"
-    );
-    let diagnostics = DIAGNOSTICS.lock().unwrap().clone();
-    (loaded, diagnostics)
+        let lines = trace.lines();
+        let loaded = lines
+            .iter()
+            .filter(|line| line.target.starts_with("yard_ui"))
+            .filter_map(|line| {
+                line.fields
+                    .get("path")
+                    .map(|path| path.trim_matches('"').to_owned())
+            })
+            .collect::<Vec<_>>();
+        let painted = lines
+            .iter()
+            .filter(|line| line.target == "yard_ui::icon::paint")
+            .filter_map(|line| {
+                line.fields
+                    .get("id")
+                    .map(|id| id.trim_matches('"').to_owned())
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            painted.iter().any(|id| id == "yard.chevron_down"),
+            "the trigger must paint its chevron: {painted:?}"
+        );
+        assert_eq!(
+            painted.iter().any(|id| id == "yard.check"),
+            selected.is_some(),
+            "only a selected option paints a YARD check: {painted:?}"
+        );
+        let diagnostics = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.target.starts_with("yard_ui"))
+            .map(|record| format!("{} {}", record.level, record.message))
+            .collect::<Vec<_>>();
+        (loaded, diagnostics)
+    })
 }
 
 #[gpui::test]
 fn open_menu_paints_the_product_check_only_for_a_selected_option_without_warning(
     _cx: &mut TestAppContext,
 ) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_logger();
-
     let (unchecked_loaded, unchecked_diagnostics) = draw_open_dropdown_with_assets(None);
     assert!(
         !unchecked_loaded
@@ -706,7 +595,7 @@ fn open_menu_paints_the_product_check_only_for_a_selected_option_without_warning
     );
 }
 
-// --- YARD#165 Item 3: disabled dropdown accessibility ---
+// Disabled dropdown accessibility
 
 struct DropdownA11yHost {
     label: gpui::SharedString,
@@ -763,7 +652,6 @@ fn a_dropdown_without_options_is_marked_disabled_and_has_no_expand_or_collapse(
 ) {
     use gpui::accesskit::Action;
 
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let node = dropdown_a11y_node(cx, "Empty sort", Vec::new(), true);
     assert!(
         node.is_disabled(),
@@ -785,7 +673,6 @@ fn a_dropdown_without_on_select_is_marked_disabled_and_has_no_expand_or_collapse
 ) {
     use gpui::accesskit::Action;
 
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let node = dropdown_a11y_node(cx, "No handler sort", vec!["Name".into()], false);
     assert!(
         node.is_disabled(),
@@ -805,7 +692,6 @@ fn a_dropdown_without_on_select_is_marked_disabled_and_has_no_expand_or_collapse
 fn an_enabled_dropdown_still_offers_expand(cx: &mut TestAppContext) {
     use gpui::accesskit::Action;
 
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let node = dropdown_a11y_node(cx, "Enabled sort", vec!["Name".into(), "Date".into()], true);
     assert!(
         !node.is_disabled(),

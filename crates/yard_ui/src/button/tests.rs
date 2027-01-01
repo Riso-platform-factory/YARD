@@ -1,10 +1,12 @@
+yard_log_capture::install_before_main!();
+
 use super::*;
 use crate::{Assets, IconName, IconSize, TextColor, v_flex};
 use gpui::{AppContext, InteractiveElement, IntoElement, ParentElement, Styled, div};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
 };
 
 type ClickLog = Rc<RefCell<Vec<&'static str>>>;
@@ -333,66 +335,10 @@ impl gpui::Render for Blank {
     }
 }
 
-#[derive(Default)]
-struct TraceFields(String);
-
-impl tracing::field::Visit for TraceFields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-// The callback-order test also clicks a loading button without a subscriber.
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Clone, Default)]
-struct TraceCapture(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for TraceCapture {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = TraceFields::default();
-        event.record(&mut fields);
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("{}{}", event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-// YARD#165 item 5a: accessibility Click part of test 3 (kept in-crate so Button needs no
-// public test API; expects `#[cfg(test)] pub(crate) fn a11y_click_for_test(&self, &mut Window, &mut App)`).
 #[gpui::test]
 fn a_loading_buttons_accessibility_click_does_nothing_and_logs_refusal(
     cx: &mut gpui::TestAppContext,
 ) {
-    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(crate::init);
     let clicks = Rc::new(Cell::new(0usize));
     let counted = clicks.clone();
@@ -401,24 +347,26 @@ fn a_loading_buttons_accessibility_click_does_nothing_and_logs_refusal(
         .on_click(move |_, _| {
             counted.set(counted.get() + 1);
         });
-    let trace = TraceCapture::default();
     let (_view, cx) = cx.add_window_view(|_, _| Blank);
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_trace(|trace| {
         cx.update(|window, cx| {
             button.a11y_click_for_test(window, cx);
         });
+        trace.lines()
     });
     assert_eq!(
         clicks.get(),
         0,
         "accessibility Click on a loading button must not call on_click"
     );
-    let lines = trace.0.lock().unwrap();
     assert!(
         lines.iter().any(|line| {
-            line.starts_with("TRACE ")
-                && line.contains("button action refused")
-                && (line.contains("reason=loading") || line.contains("reason=\"loading\""))
+            line.level == tracing::Level::TRACE
+                && line.message.contains("button action refused")
+                && line
+                    .fields
+                    .get("reason")
+                    .is_some_and(|reason| reason.trim_matches('"') == "loading")
         }),
         "expected TRACE 'button action refused' with reason=\"loading\", got: {lines:?}"
     );
@@ -651,7 +599,6 @@ impl gpui::Render for BothCallbacks {
 
 #[gpui::test]
 fn the_last_click_callback_set_is_the_one_called(cx: &mut gpui::TestAppContext) {
-    let _guard = TRACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     cx.update(crate::init);
     let log: ClickLog = Rc::new(RefCell::new(Vec::new()));
     let view_log = log.clone();

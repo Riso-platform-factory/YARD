@@ -3,19 +3,11 @@
 use std::{ffi::OsString, os::unix::ffi::OsStringExt as _};
 use yard_shell as shell;
 
-#[allow(dead_code)]
-#[path = "support/open_trace.rs"]
-mod open_trace;
-use open_trace::{Diagnostics, Trace, records};
-
 #[test]
 fn non_utf8_paths_are_dropped_and_counted_in_diagnostics() {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    let trace = Trace::including_trace_events();
     let cwd = std::env::current_dir().unwrap();
     let raw = OsString::from_vec(b"private-non-utf8-\xff.labnote".to_vec());
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         #[cfg(target_os = "linux")]
         let (urls, paths) = {
             use std::os::unix::{fs::PermissionsExt as _, net::UnixDatagram};
@@ -34,10 +26,14 @@ fn non_utf8_paths_are_dropped_and_counted_in_diagnostics() {
                 "yardlab",
             );
             assert!(matches!(instance, shell::Instance::Forwarded));
-            let lines = trace.since(0);
+            let lines = trace.lines();
             assert!(
-                lines.iter().any(|line| line.contains("urls=1")
-                    && (line.contains("paths=1") || line.contains("files=1"))),
+                lines.iter().any(|line| {
+                    line.target.starts_with("yard_shell")
+                        && line.fields.get("urls").is_some_and(|v| v == "1")
+                        && (line.fields.get("paths").is_some_and(|v| v == "1")
+                            || line.fields.get("files").is_some_and(|v| v == "1"))
+                }),
                 "{lines:#?}"
             );
             arguments
@@ -51,23 +47,27 @@ fn non_utf8_paths_are_dropped_and_counted_in_diagnostics() {
         #[cfg(not(target_os = "linux"))]
         assert!(urls.is_empty());
         assert_eq!(paths, [cwd.join("valid.labnote")]);
-        let warnings: Vec<_> = records()
+        let warnings: Vec<_> = trace
+            .records()
             .into_iter()
-            .filter(|(level, _)| *level == log::Level::Warn)
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Warn)
             .collect();
         assert_eq!(
             warnings.len(),
             1,
             "diagnostics: {warnings:#?}; trace: {:#?}",
-            trace.since(0)
+            trace.lines()
         );
         assert!(
             warnings[0]
-                .1
+                .message
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
                 .any(|word| word == "1"),
             "{warnings:#?}"
         );
+        trace.assert_absent(
+            &["private-non-utf8-", "valid.labnote"],
+            "non-utf8 path logging leaked a path",
+        );
     });
-    trace.assert_private(&["private-non-utf8-", "valid.labnote"]);
 }

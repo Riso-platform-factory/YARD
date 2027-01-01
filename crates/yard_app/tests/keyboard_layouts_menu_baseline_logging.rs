@@ -4,27 +4,23 @@
 #[path = "support/keyboard_layouts.rs"]
 mod support;
 
-#[allow(dead_code)]
-#[path = "support/keyboard_layout_trace.rs"]
-mod trace;
-
 use gpui::{KeyBinding, Menu, MenuItem, TestAppContext};
 use std::cell::RefCell;
 use support::{Late, TestPaths, bindings};
-use trace::Trace;
 use yard_app::{Application, Backends, OpenUrls};
 use yard_keymap::rebuild_bindings;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, SecretStore, TrayBackend};
+
+yard_log_capture::install_before_main!();
 
 #[gpui::test]
 fn rebuild_refreshes_menus_for_a_direct_binding_added_since_the_last_install(
     cx: &mut TestAppContext,
 ) {
     let test = TestPaths::with_keymap("[]");
-    let trace = Trace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             yard_app::init_with_backends(
                 cx,
@@ -63,21 +59,31 @@ fn rebuild_refreshes_menus_for_a_direct_binding_added_since_the_last_install(
         });
         cx.run_until_parked();
 
-        let mark = trace.0.lock().unwrap().groups.len();
+        let mark = trace.groups().len();
         let with_shortcut = cx.update(|cx| {
             cx.bind_keys([KeyBinding::new("ctrl-alt-q", Late, Some("Shell"))]);
             bindings(cx)
         });
-        assert_eq!(trace.0.lock().unwrap().menu_installs_since(mark), 0);
+        let installs = trace.groups()[mark..]
+            .iter()
+            .filter(|g| g.name == "menus-set")
+            .count();
+        assert_eq!(installs, 0);
 
         cx.update(|cx| {
             rebuild_bindings(cx);
             assert_eq!(bindings(cx), with_shortcut);
         });
-        let installs_after_rebuild = trace.0.lock().unwrap().menu_installs_since(mark);
+        let installs_after_rebuild = trace.groups()[mark..]
+            .iter()
+            .filter(|g| g.name == "menus-set")
+            .count();
 
         cx.update(rebuild_bindings);
-        let installs_after_second_rebuild = trace.0.lock().unwrap().menu_installs_since(mark);
+        let installs_after_second_rebuild = trace.groups()[mark..]
+            .iter()
+            .filter(|g| g.name == "menus-set")
+            .count();
 
         assert_eq!(
             (installs_after_rebuild, installs_after_second_rebuild),

@@ -1,28 +1,23 @@
-//! Logging acceptance tests for `app-lifecycle` (#30), part A:
+//! Logging acceptance tests for `app-lifecycle`:
 //! verifies the lifecycle groups, fields, levels, and outcome lines for
 //! `last-window-closed{policy, keep_alive}`, `app-reopen{windows}`,
 //! `keep-alive-set{extension, keep_alive}`, and `last-window-policy-set{policy}`.
-//!
-//! Alone in this binary: installs a process-wide `log` logger once and
-//! serializes every test behind one lock under `tracing::subscriber::with_default`
-//! so no parallel test can race on tracing's callsite interest cache.
 
 use gpui::{AnyWindowHandle, App, Global, Menu, TestAppContext, VisualTestContext};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_app::{Application, Backends, Init, OpenUrls};
+use yard_log_capture::{Trace, TraceGroup, TraceLine, group_and_descendants};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{AutostartBackend, Extension, LastWindowPolicy, SecretStore, TrayBackend};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -52,254 +47,68 @@ impl Drop for TempDir {
     }
 }
 
-static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
 fn is_test_platform_stale_deactivation_noise(target: &str, message: &str) -> bool {
     target == "gpui::window"
         && message.starts_with("handling active status change for window ")
         && message.ends_with(": window not found")
 }
 
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() == log::Level::Error
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if record.level() == log::Level::Error {
-            let message = record.args().to_string();
-            if is_test_platform_stale_deactivation_noise(record.target(), &message) {
-                return;
-            }
-            DIAGNOSTIC_ERRORS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!("[{}] {message}", record.target()));
-        }
-    }
-
-    fn flush(&self) {}
+fn mark(trace: &Trace) -> (usize, usize) {
+    (trace.groups().len(), trace.lines().len())
 }
 
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    target: String,
-    level: tracing::Level,
-    name: String,
-    fields: BTreeMap<String, String>,
+fn spans_since(trace: &Trace, span_mark: usize, name: &str) -> Vec<TraceGroup> {
+    trace
+        .groups()
+        .into_iter()
+        .skip(span_mark)
+        .filter(|span| {
+            span.name == name
+                && (span.target.starts_with("yard_app") || span.target.starts_with("yard_shell"))
+        })
+        .collect()
 }
 
-#[derive(Clone, Debug)]
-struct EventRecord {
-    level: tracing::Level,
-    span_stack: Vec<u64>,
-    message: String,
-}
-
-#[derive(Default)]
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, SpanRecord>,
-    entered_ids: BTreeSet<u64>,
-    entered_stack: Vec<u64>,
-    events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        captured.spans.insert(
-            id,
-            SpanRecord {
-                id,
-                target: attributes.metadata().target().to_owned(),
-                level: *attributes.metadata().level(),
-                name: attributes.metadata().name().to_owned(),
-                fields: fields.0,
-            },
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(record) = captured.spans.get_mut(&span.into_u64()) {
-            record.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        let level = *event.metadata().level();
-        if !target.starts_with("yard") && level != tracing::Level::ERROR {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let span_stack = captured.entered_stack.clone();
-        captured.events.push(EventRecord {
-            level,
-            span_stack,
-            message,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = id.into_u64();
-        captured.entered_ids.insert(raw);
-        captured.entered_stack.push(raw);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entered_stack
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> (u64, usize) {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        (captured.next_id, captured.events.len())
-    }
-
-    fn spans_since(&self, span_mark: u64, name: &str) -> Vec<SpanRecord> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured
-            .spans
-            .range((span_mark + 1)..)
-            .filter(|(_, span)| {
-                span.name == name
-                    && (span.target.starts_with("yard_app")
-                        || span.target.starts_with("yard_shell"))
-            })
-            .map(|(_, span)| span.clone())
-            .collect()
-    }
-
-    fn was_entered(&self, span_id: u64) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered_ids
-            .contains(&span_id)
-    }
-
-    fn events_in_span_since(&self, event_mark: usize, span_id: u64) -> Vec<EventRecord> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.events[event_mark..]
-            .iter()
-            .filter(|event| event.span_stack.contains(&span_id))
-            .cloned()
-            .collect()
-    }
-
-    fn tracing_errors(&self) -> Vec<EventRecord> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .events
-            .iter()
-            .filter(|event| event.level == tracing::Level::ERROR)
-            .cloned()
-            .collect()
-    }
+fn events_in_span_since(trace: &Trace, event_mark: usize, span_id: u64) -> Vec<TraceLine> {
+    let groups = trace.groups();
+    let subtree = group_and_descendants(&groups, span_id);
+    trace
+        .lines()
+        .into_iter()
+        .skip(event_mark)
+        .filter(|event| {
+            (event.target.starts_with("yard") || event.level == tracing::Level::ERROR)
+                && event.group.is_some_and(|id| subtree.contains(&id))
+        })
+        .collect()
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    // Keep tracing's `log` bridge out of the diagnostic logger before any
-    // scoped subscriber is installed.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-
-    let trace = Trace::default();
-    let run = trace.clone();
-    let check = trace.clone();
-    tracing::subscriber::with_default(run, move || test(cx, &trace));
-
-    assert!(
-        check
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered_stack
-            .is_empty(),
-        "every entered tracing span must be exited",
-    );
-    let trace_errors = check.tracing_errors();
-    assert!(
-        trace_errors.is_empty(),
-        "lifecycle operations must log no tracing ERRORs: {trace_errors:#?}",
-    );
-    let diagnostic_errors = DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    assert!(
-        diagnostic_errors.is_empty(),
-        "lifecycle operations must log no diagnostic ERRORs: {diagnostic_errors:#?}",
-    );
+    yard_log_capture::capture_logs(|trace| {
+        test(cx, trace);
+        let trace_errors: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|event| event.level == tracing::Level::ERROR)
+            .collect();
+        assert!(
+            trace_errors.is_empty(),
+            "lifecycle operations must log no tracing ERRORs: {trace_errors:#?}",
+        );
+        let diagnostic_errors: Vec<String> = trace
+            .records()
+            .into_iter()
+            .filter(|record| {
+                record.level == log::Level::Error
+                    && !is_test_platform_stale_deactivation_noise(&record.target, &record.message)
+            })
+            .map(|record| format!("[{}] {}", record.target, record.message))
+            .collect();
+        assert!(
+            diagnostic_errors.is_empty(),
+            "lifecycle operations must log no diagnostic ERRORs: {diagnostic_errors:#?}",
+        );
+    });
 }
 
 fn policy_matches(value: &str, expected: LastWindowPolicy) -> bool {
@@ -408,7 +217,7 @@ fn alpha(app: &TestAppContext) -> Extension {
     app.read(|cx| cx.global::<Harness>().alpha.clone().unwrap())
 }
 
-fn assert_single_span<'a>(spans: &'a [SpanRecord], name: &str) -> &'a SpanRecord {
+fn assert_single_span<'a>(spans: &'a [TraceGroup], name: &str) -> &'a TraceGroup {
     assert_eq!(
         spans.len(),
         1,
@@ -420,6 +229,7 @@ fn assert_single_span<'a>(spans: &'a [SpanRecord], name: &str) -> &'a SpanRecord
         tracing::Level::INFO,
         "`{name}` must be an INFO span: {span:#?}",
     );
+    assert!(span.entered, "`{name}` must be entered: {span:#?}");
     span
 }
 
@@ -441,15 +251,11 @@ fn last_window_policy_set_and_keep_alive_set_log_their_groups_and_fields(cx: &mu
             LastWindowPolicy::KeepAlive,
             LastWindowPolicy::PlatformDefault,
         ] {
-            let (span_mark, event_mark) = trace.mark();
+            let (span_mark, event_mark) = mark(trace);
             app.update(|cx| yard_shell::set_last_window_policy(cx, policy));
 
-            let spans = trace.spans_since(span_mark, "last-window-policy-set");
+            let spans = spans_since(trace, span_mark, "last-window-policy-set");
             let span = assert_single_span(&spans, "last-window-policy-set");
-            assert!(
-                trace.was_entered(span.id),
-                "`last-window-policy-set` must be entered",
-            );
             let recorded_policy = span
                 .fields
                 .get("policy")
@@ -458,7 +264,7 @@ fn last_window_policy_set_and_keep_alive_set_log_their_groups_and_fields(cx: &mu
                 policy_matches(recorded_policy, policy),
                 "expected policy {policy:?}, got {recorded_policy:?} in {span:#?}",
             );
-            let events = trace.events_in_span_since(event_mark, span.id);
+            let events = events_in_span_since(trace, event_mark, span.id);
             assert!(
                 events
                     .iter()
@@ -468,15 +274,11 @@ fn last_window_policy_set_and_keep_alive_set_log_their_groups_and_fields(cx: &mu
         }
 
         for keep_alive in [true, false] {
-            let (span_mark, event_mark) = trace.mark();
+            let (span_mark, event_mark) = mark(trace);
             app.update(|cx| ext.set_keep_alive(keep_alive, cx));
 
-            let spans = trace.spans_since(span_mark, "keep-alive-set");
+            let spans = spans_since(trace, span_mark, "keep-alive-set");
             let span = assert_single_span(&spans, "keep-alive-set");
-            assert!(
-                trace.was_entered(span.id),
-                "`keep-alive-set` must be entered",
-            );
             assert_eq!(
                 span.fields.get("extension").map(String::as_str),
                 Some("alpha"),
@@ -487,7 +289,7 @@ fn last_window_policy_set_and_keep_alive_set_log_their_groups_and_fields(cx: &mu
                 Some(if keep_alive { "true" } else { "false" }),
                 "missing or wrong `keep_alive` field in {span:#?}",
             );
-            let events = trace.events_in_span_since(event_mark, span.id);
+            let events = events_in_span_since(trace, event_mark, span.id);
             assert!(
                 events
                     .iter()
@@ -536,16 +338,12 @@ fn last_window_closed_logs_policy_keep_alive_and_decision(cx: &mut TestAppContex
                 }
             });
 
-            let (span_mark, event_mark) = trace.mark();
+            let (span_mark, event_mark) = mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
 
-            let spans = trace.spans_since(span_mark, "last-window-closed");
+            let spans = spans_since(trace, span_mark, "last-window-closed");
             let span = assert_single_span(&spans, "last-window-closed");
-            assert!(
-                trace.was_entered(span.id),
-                "`last-window-closed` must be entered",
-            );
             let recorded_policy = span
                 .fields
                 .get("policy")
@@ -560,7 +358,7 @@ fn last_window_closed_logs_policy_keep_alive_and_decision(cx: &mut TestAppContex
                 "expected keep_alive={keep_alive} in {span:#?}",
             );
 
-            let events = trace.events_in_span_since(event_mark, span.id);
+            let events = events_in_span_since(trace, event_mark, span.id);
             assert!(
                 events.iter().any(|event| {
                     event.level == tracing::Level::DEBUG && event.message == expected_message
@@ -587,19 +385,18 @@ fn app_reopen_logs_windows_count_and_all_three_outcomes(cx: &mut TestAppContext)
         app.update(|cx| yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive));
         assert!(app.read(|cx| cx.windows().is_empty()));
 
-        let (span_mark, event_mark) = trace.mark();
+        let (span_mark, event_mark) = mark(trace);
         app.update(yard_shell::reopen);
         app.run_until_parked();
 
-        let spans = trace.spans_since(span_mark, "app-reopen");
+        let spans = spans_since(trace, span_mark, "app-reopen");
         let span = assert_single_span(&spans, "app-reopen");
-        assert!(trace.was_entered(span.id), "`app-reopen` must be entered");
         assert_eq!(
             span.fields.get("windows").map(String::as_str),
             Some("0"),
             "expected windows=0 in {span:#?}",
         );
-        let events = trace.events_in_span_since(event_mark, span.id);
+        let events = events_in_span_since(trace, event_mark, span.id);
         assert!(
             events.iter().any(|event| {
                 event.level == tracing::Level::DEBUG && event.message == "opening default window"
@@ -615,19 +412,18 @@ fn app_reopen_logs_windows_count_and_all_three_outcomes(cx: &mut TestAppContext)
         draw(opened, &mut app);
 
         // Outcome 2: a window is already open -> `window already open`.
-        let (span_mark, event_mark) = trace.mark();
+        let (span_mark, event_mark) = mark(trace);
         app.update(yard_shell::reopen);
         app.run_until_parked();
 
-        let spans = trace.spans_since(span_mark, "app-reopen");
+        let spans = spans_since(trace, span_mark, "app-reopen");
         let span = assert_single_span(&spans, "app-reopen");
-        assert!(trace.was_entered(span.id), "`app-reopen` must be entered");
         assert_eq!(
             span.fields.get("windows").map(String::as_str),
             Some("1"),
             "expected windows=1 in {span:#?}",
         );
-        let events = trace.events_in_span_since(event_mark, span.id);
+        let events = events_in_span_since(trace, event_mark, span.id);
         assert!(
             events.iter().any(|event| {
                 event.level == tracing::Level::DEBUG && event.message == "window already open"
@@ -647,19 +443,18 @@ fn app_reopen_logs_windows_count_and_all_three_outcomes(cx: &mut TestAppContext)
         request_close(initial, &restore_app);
         assert!(restore_app.read(|cx| cx.windows().is_empty()));
 
-        let (span_mark, event_mark) = trace.mark();
+        let (span_mark, event_mark) = mark(trace);
         restore_app.update(yard_shell::reopen);
         restore_app.run_until_parked();
 
-        let spans = trace.spans_since(span_mark, "app-reopen");
+        let spans = spans_since(trace, span_mark, "app-reopen");
         let span = assert_single_span(&spans, "app-reopen");
-        assert!(trace.was_entered(span.id), "`app-reopen` must be entered");
         assert_eq!(
             span.fields.get("windows").map(String::as_str),
             Some("0"),
             "expected windows=0 in {span:#?}",
         );
-        let events = trace.events_in_span_since(event_mark, span.id);
+        let events = events_in_span_since(trace, event_mark, span.id);
         assert!(
             events.iter().any(|event| {
                 event.level == tracing::Level::DEBUG && event.message == "restoring last window"

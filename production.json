@@ -163,6 +163,12 @@
     },
     "promoted": "2026-12-30"
   },
+  "yard_log_capture/capture": {
+    "files": {
+      "crates/yard_log_capture/src/capture.rs": "7c3933e769e38a21"
+    },
+    "promoted": "2027-01-01"
+  },
   "yard_migrate/migrate": {
     "files": {
       "crates/yard_migrate/src/migrate.rs": "09040f5950c31af1"
@@ -623,12 +629,6 @@
       "crates/yard_test/src/harness/system_events.rs": "cf2375d56316696a"
     },
     "promoted": "2026-12-26"
-  },
-  "yard_test/logs": {
-    "files": {
-      "crates/yard_test/src/logs.rs": "4b5100a331d2a9e2"
-    },
-    "promoted": "2026-12-25"
   },
   "yard_ui/a11y_preferences": {
     "files": {

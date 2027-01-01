@@ -1,146 +1,10 @@
 use gpui::{App, TestAppContext, rgb};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use std::path::PathBuf;
 use theme::ActiveTheme;
+use yard_log_capture::{Trace, TraceGroup, group_and_descendants};
 
-#[derive(Debug)]
-struct Diagnostic {
-    level: log::Level,
-    message: String,
-    in_theme_apply: bool,
-}
-
-#[derive(Debug)]
-struct TraceEvent {
-    text: String,
-}
-
-struct Captured {
-    spans: BTreeMap<u64, &'static str>,
-    next_id: u64,
-    entered: Vec<u64>,
-    diagnostics: Vec<Diagnostic>,
-    events: Vec<TraceEvent>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            spans: BTreeMap::new(),
-            next_id: 1,
-            entered: Vec::new(),
-            diagnostics: Vec::new(),
-            events: Vec::new(),
-        }
-    }
-
-    fn in_theme_apply(&self) -> bool {
-        self.entered
-            .iter()
-            .any(|id| self.spans.get(id) == Some(&"theme-apply"))
-    }
-}
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-fn watched(target: &str) -> bool {
-    target.starts_with("yard_ui::colors")
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        watched(metadata.target())
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let in_theme_apply = captured.in_theme_apply();
-        captured.diagnostics.push(Diagnostic {
-            level: record.level(),
-            message,
-            in_theme_apply,
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let _ = write!(&mut self.0, " {}={value:?}", field.name());
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let id = captured.next_id;
-        captured.next_id += 1;
-        captured.spans.insert(id, attributes.metadata().name());
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !watched(event.metadata().target()) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        captured.events.push(TraceEvent { text: fields.0 });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        CAPTURED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, _id: &tracing::span::Id) {
-        CAPTURED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .pop();
-    }
-}
+yard_log_capture::install_before_main!();
 
 struct TempSettings {
     _dir: tempfile::TempDir,
@@ -183,45 +47,58 @@ fn write_setting(cx: &mut TestAppContext, key: &str, value: Value) {
     );
 }
 
-fn run_isolated(f: impl FnOnce()) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *CAPTURED.lock().unwrap_or_else(|e| e.into_inner()) = Captured::new();
-    tracing::subscriber::with_default(Trace, f);
-    let captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(
-        captured.entered.is_empty(),
-        "spans still entered: {:?}",
-        captured.entered
-    );
+fn in_theme_apply(groups: &[TraceGroup], group_id: Option<u64>) -> bool {
+    let Some(group_id) = group_id else {
+        return false;
+    };
+    groups.iter().any(|group| {
+        group.target.starts_with("yard_ui::")
+            && group.name == "theme-apply"
+            && group_and_descendants(groups, group.id).contains(&group_id)
+    })
 }
 
-fn warnings() -> Vec<(String, bool)> {
-    CAPTURED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .diagnostics
-        .iter()
-        .filter(|d| d.level == log::Level::Warn)
-        .map(|d| (d.message.clone(), d.in_theme_apply))
+fn warnings(trace: &Trace) -> Vec<(String, bool)> {
+    let groups = trace.groups();
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_ui::colors") && d.level == log::Level::Warn)
+        .map(|d| (d.message, in_theme_apply(&groups, d.group)))
         .collect()
 }
 
-fn assert_no_secret_values(secrets: &[&str]) {
-    let captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
+fn assert_no_secret_values(trace: &Trace, secrets: &[&str]) {
     for secret in secrets {
         let needle = secret.to_ascii_lowercase();
-        for diag in &captured.diagnostics {
+        for diag in trace.records() {
+            if !diag.target.starts_with("yard_ui::colors") {
+                continue;
+            }
             assert!(
                 !diag.message.to_ascii_lowercase().contains(&needle),
                 "diagnostic leaked color value {secret}: {}",
                 diag.message
             );
         }
-        for event in &captured.events {
+        for event in trace.lines() {
+            if !event.target.starts_with("yard_ui::colors") {
+                continue;
+            }
+            let text = format!("{} {:?}", event.message, event.fields);
             assert!(
-                !event.text.to_ascii_lowercase().contains(&needle),
-                "trace event leaked color value {secret}: {}",
-                event.text
+                !text.to_ascii_lowercase().contains(&needle),
+                "trace event leaked color value {secret}: {text}"
+            );
+        }
+        for group in trace.groups() {
+            if !group.target.starts_with("yard_ui::colors") {
+                continue;
+            }
+            let text = format!("{} {:?}", group.name, group.fields);
+            assert!(
+                !text.to_ascii_lowercase().contains(&needle),
+                "trace group leaked color value {secret}: {text}"
             );
         }
     }
@@ -229,7 +106,7 @@ fn assert_no_secret_values(secrets: &[&str]) {
 
 #[gpui::test]
 fn content_keys_log_no_warnings(cx: &mut TestAppContext) {
-    run_isolated(|| {
+    yard_log_capture::capture_logs(|trace| {
         let settings = TempSettings::new(&json!({
             "theme": {
                 "mode": "dark",
@@ -244,17 +121,17 @@ fn content_keys_log_no_warnings(cx: &mut TestAppContext) {
             assert_eq!(cx.theme().colors().editor_background, rgb(0x112233).into());
             assert_eq!(cx.theme().colors().editor_foreground, rgb(0x445566).into());
         });
+        let warns = warnings(trace);
         assert!(
-            warnings().is_empty(),
-            "new content_* keys must not log WARN, got {:?}",
-            warnings()
+            warns.is_empty(),
+            "new content_* keys must not log WARN, got {warns:?}"
         );
     });
 }
 
 #[gpui::test]
 fn legacy_keys_warn_once_per_run_without_color_values(cx: &mut TestAppContext) {
-    run_isolated(|| {
+    yard_log_capture::capture_logs(|trace| {
         let settings = TempSettings::new(&json!({
             "theme": {
                 "mode": "dark",
@@ -270,7 +147,6 @@ fn legacy_keys_warn_once_per_run_without_color_values(cx: &mut TestAppContext) {
             assert_eq!(cx.theme().colors().editor_foreground, rgb(0x445566).into());
         });
 
-        // Repeated theme switches and updated values must not repeat the WARN.
         write_setting(cx, "mode", json!("light"));
         write_setting(cx, "mode", json!("dark"));
         write_setting(
@@ -286,7 +162,7 @@ fn legacy_keys_warn_once_per_run_without_color_values(cx: &mut TestAppContext) {
             assert_eq!(cx.theme().colors().editor_foreground, rgb(0xaabbcc).into());
         });
 
-        let warns = warnings();
+        let warns = warnings(trace);
         let bg_warns: Vec<_> = warns
             .iter()
             .filter(|(msg, _)| msg.contains("editor_background"))
@@ -326,13 +202,13 @@ fn legacy_keys_warn_once_per_run_without_color_values(cx: &mut TestAppContext) {
         );
 
         assert_eq!(warns.len(), 2, "unexpected extra warnings: {warns:?}");
-        assert_no_secret_values(&["112233", "445566", "778899", "aabbcc"]);
+        assert_no_secret_values(trace, &["112233", "445566", "778899", "aabbcc"]);
     });
 }
 
 #[gpui::test]
 fn both_names_in_one_scope_warn_once_and_keep_content_value(cx: &mut TestAppContext) {
-    run_isolated(|| {
+    yard_log_capture::capture_logs(|trace| {
         let settings = TempSettings::new(&json!({
             "theme": {
                 "mode": "dark",
@@ -350,7 +226,7 @@ fn both_names_in_one_scope_warn_once_and_keep_content_value(cx: &mut TestAppCont
             assert_eq!(cx.theme().colors().editor_foreground, rgb(0x223344).into());
         });
 
-        let warns = warnings();
+        let warns = warnings(trace);
         let bg_warns: Vec<_> = warns
             .iter()
             .filter(|(msg, _)| msg.contains("editor_background"))
@@ -379,13 +255,13 @@ fn both_names_in_one_scope_warn_once_and_keep_content_value(cx: &mut TestAppCont
             "WARN must name content_foreground: {}",
             fg_warns[0].0
         );
-        assert_no_secret_values(&["112233", "445566", "223344", "556677"]);
+        assert_no_secret_values(trace, &["112233", "445566", "223344", "556677"]);
     });
 }
 
 #[gpui::test]
 fn unknown_key_keeps_existing_warning_alongside_alias(cx: &mut TestAppContext) {
-    run_isolated(|| {
+    yard_log_capture::capture_logs(|trace| {
         let settings = TempSettings::new(&json!({
             "theme": {
                 "mode": "dark",
@@ -396,7 +272,7 @@ fn unknown_key_keeps_existing_warning_alongside_alias(cx: &mut TestAppContext) {
             }
         }));
         cx.update(|cx| boot(cx, &settings));
-        let warns = warnings();
+        let warns = warnings(trace);
         let unknown: Vec<_> = warns
             .iter()
             .filter(|(msg, _)| msg.starts_with("unknown color customization key "))
@@ -410,13 +286,13 @@ fn unknown_key_keeps_existing_warning_alongside_alias(cx: &mut TestAppContext) {
             unknown[0].0,
             "unknown color customization key \"no_such.color\""
         );
-        assert_no_secret_values(&["112233", "998877"]);
+        assert_no_secret_values(trace, &["112233", "998877"]);
     });
 }
 
 #[gpui::test]
 fn status_keys_log_no_warnings(cx: &mut TestAppContext) {
-    run_isolated(|| {
+    yard_log_capture::capture_logs(|trace| {
         let settings = TempSettings::new(&json!({
             "theme": {
                 "mode": "dark",
@@ -437,21 +313,24 @@ fn status_keys_log_no_warnings(cx: &mut TestAppContext) {
             }
         }));
         cx.update(|cx| boot(cx, &settings));
-        let warns = warnings();
+        let warns = warnings(trace);
         assert!(
             warns.is_empty(),
             "status keys must not log WARN, got {warns:?}"
         );
-        assert_no_secret_values(&[
-            "111111", "111122", "111133", "222211", "222222", "222233", "333311", "333322",
-            "333333", "444411", "444422", "444433",
-        ]);
+        assert_no_secret_values(
+            trace,
+            &[
+                "111111", "111122", "111133", "222211", "222222", "222233", "333311", "333322",
+                "333333", "444411", "444422", "444433",
+            ],
+        );
     });
 }
 
 #[gpui::test]
 fn invalid_status_key_value_is_ignored_with_usual_warning(cx: &mut TestAppContext) {
-    run_isolated(|| {
+    yard_log_capture::capture_logs(|trace| {
         let settings = TempSettings::new(&json!({ "theme": { "mode": "dark" } }));
         cx.update(|cx| boot(cx, &settings));
         let baseline = cx.read(|cx| cx.theme().status().warning_background);
@@ -465,7 +344,7 @@ fn invalid_status_key_value_is_ignored_with_usual_warning(cx: &mut TestAppContex
             assert_eq!(cx.theme().status().warning_background, baseline);
         });
 
-        let warns = warnings();
+        let warns = warnings(trace);
         let invalid: Vec<_> = warns
             .iter()
             .filter(|(msg, _)| msg == "invalid color customization for \"warning_background\"")
@@ -481,6 +360,6 @@ fn invalid_status_key_value_is_ignored_with_usual_warning(cx: &mut TestAppContex
                 .any(|(msg, _)| msg.starts_with("unknown color customization key ")),
             "invalid status key value must not emit unknown-key WARN, got {warns:?}"
         );
-        assert_no_secret_values(&["private-invalid-value"]);
+        assert_no_secret_values(trace, &["private-invalid-value"]);
     });
 }

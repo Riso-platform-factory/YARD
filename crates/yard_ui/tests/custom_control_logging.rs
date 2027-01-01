@@ -1,141 +1,22 @@
 //! YARD#165 item 7: logging test for `yard_ui::CustomControl`.
 //!
-//! Alone in this binary: captures tracing output with
-//! `tracing::subscriber::with_default` and a shared mutex lock, matching
-//! `button_logging.rs` and `toggle_button_group_logging.rs`. (`yard_ui` sits
-//! below `yard_test` in the crate graph, so `yard_test::capture_trace` cannot
-//! be used here.)
-//!
 //! Contract (`docs/src/development/keyboard-navigation.md`):
 //! - A `CustomControl` click runs in a `custom-control-click` span at `DEBUG`
 //!   with its `id`.
 //! - A disabled control never runs `on_click` and opens no click span.
+
+yard_log_capture::install_before_main!();
 
 use gpui::{
     FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers,
     MouseButton, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px,
     size,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
-use tracing::{Level, Metadata, Subscriber, field::Visit, span, subscriber::Interest};
+use std::collections::BTreeSet;
+use tracing::Level;
 use yard_ui::{CustomControl, Label, v_flex};
 
 gpui::actions!(custom_control_logging_test, [FocusNext]);
-
-type Fields = BTreeMap<String, String>;
-
-static LOCK: Mutex<()> = Mutex::new(());
-
-fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-#[derive(Default)]
-struct Values(Fields);
-
-impl Visit for Values {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Debug)]
-struct Entry {
-    name: &'static str,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-    parents: Vec<u64>,
-}
-
-impl Entry {
-    fn new(metadata: &Metadata<'static>, fields: Values, parents: Vec<u64>) -> Self {
-        Self {
-            name: metadata.name(),
-            target: metadata.target(),
-            level: *metadata.level(),
-            fields: fields.0,
-            parents,
-        }
-    }
-
-    fn field(&self, name: &str) -> Option<&str> {
-        self.fields.get(name).map(|value| value.trim_matches('"'))
-    }
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, Entry>,
-    entered: Vec<u64>,
-    events: Vec<Entry>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
-        let mut values = Values::default();
-        attributes.record(&mut values);
-        let mut data = self.0.lock().unwrap();
-        let id = data.spans.len() as u64 + 1;
-        let parents = data.entered.clone();
-        data.spans
-            .insert(id, Entry::new(attributes.metadata(), values, parents));
-        span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &span::Id, values: &span::Record<'_>) {
-        let mut fields = Values::default();
-        values.record(&mut fields);
-        if let Some(span) = self.0.lock().unwrap().spans.get_mut(&id.into_u64()) {
-            span.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Values::default();
-        event.record(&mut fields);
-        let mut data = self.0.lock().unwrap();
-        let parents = data.entered.clone();
-        data.events
-            .push(Entry::new(event.metadata(), fields, parents));
-    }
-
-    fn enter(&self, id: &span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &span::Id) {
-        let mut data = self.0.lock().unwrap();
-        if let Some(position) = data
-            .entered
-            .iter()
-            .rposition(|entered| *entered == id.into_u64())
-        {
-            data.entered.remove(position);
-        }
-    }
-}
 
 const ENABLED_ID: &str = "pin-control";
 const DISABLED_ID: &str = "disabled-pin";
@@ -215,7 +96,6 @@ fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
 
 #[gpui::test]
 fn a_click_runs_in_a_custom_control_click_span(cx: &mut TestAppContext) {
-    let _lock = lock();
     cx.update(|cx| {
         yard_ui::init(cx);
         cx.bind_keys([KeyBinding::new("tab", FocusNext, Some("Host"))]);
@@ -232,8 +112,7 @@ fn a_click_runs_in_a_custom_control_click_span(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     step_frames(&mut visual, 2);
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         // Enabled: mouse click, enter, space, and accessibility Click.
         click_selector(&mut visual, "ENABLED");
         visual.update(|window, cx| window.focus(&enabled_focus, cx));
@@ -255,59 +134,69 @@ fn a_click_runs_in_a_custom_control_click_span(cx: &mut TestAppContext) {
                     tracing::debug!("handled disabled pin");
                 });
         visual.update(|window, cx| disabled_control.a11y_click(window, cx));
-    });
 
-    let captured = trace.0.lock().unwrap();
-    let clicks: Vec<_> = captured
-        .spans
-        .iter()
-        .filter(|(_, span)| span.name == "custom-control-click")
-        .collect();
-    assert_eq!(
-        clicks.len(),
-        4,
-        "each enabled click path opens one custom-control-click span: {clicks:#?}"
-    );
-    for (span_id, span) in clicks {
-        assert!(
-            span.target.starts_with("yard_ui"),
-            "span target must be in yard_ui: {span:?}"
-        );
-        assert_eq!(
-            span.level,
-            Level::DEBUG,
-            "custom-control-click must log at debug: {span:?}"
-        );
-        assert_eq!(
-            span.field("id"),
-            Some(ENABLED_ID),
-            "custom-control-click must carry the control's id: {span:?}"
-        );
-        let events_in_span: Vec<_> = captured
-            .events
+        let all_groups = trace.groups();
+        let all_lines = trace.lines();
+        let clicks: Vec<_> = all_groups
             .iter()
-            .filter(|event| event.parents.contains(span_id))
+            .filter(|group| group.name == "custom-control-click")
             .collect();
-        assert!(
-            events_in_span
-                .iter()
-                .any(|event| event.level == Level::DEBUG
-                    && event.field("message") == Some("handled pin")),
-            "the owner's line must run inside the custom-control-click span: {events_in_span:#?}"
+        assert_eq!(
+            clicks.len(),
+            4,
+            "each enabled click path opens one custom-control-click span: {clicks:#?}"
         );
-        assert!(
-            events_in_span
+        for group in clicks {
+            assert!(
+                group.target.starts_with("yard_ui"),
+                "span target must be in yard_ui: {group:?}"
+            );
+            assert_eq!(
+                group.level,
+                Level::DEBUG,
+                "custom-control-click must log at debug: {group:?}"
+            );
+            assert_eq!(
+                group.fields.get("id").map(|v| v.trim_matches('"')),
+                Some(ENABLED_ID),
+                "custom-control-click must carry the control's id: {group:?}"
+            );
+            let mut scope_ids = BTreeSet::from([group.id]);
+            loop {
+                let before = scope_ids.len();
+                for candidate in &all_groups {
+                    if let Some(parent) = candidate.parent
+                        && scope_ids.contains(&parent)
+                    {
+                        scope_ids.insert(candidate.id);
+                    }
+                }
+                if scope_ids.len() == before {
+                    break;
+                }
+            }
+            let events_in_span: Vec<_> = all_lines
                 .iter()
-                .all(|event| event.level != Level::WARN && event.level != Level::ERROR),
-            "an enabled click must not emit WARN or ERROR: {events_in_span:#?}"
+                .filter(|event| event.group.is_some_and(|id| scope_ids.contains(&id)))
+                .collect();
+            assert!(
+                events_in_span
+                    .iter()
+                    .any(|event| event.level == Level::DEBUG && event.message == "handled pin"),
+                "the owner's line must run inside the custom-control-click span: {events_in_span:#?}"
+            );
+            assert!(
+                events_in_span
+                    .iter()
+                    .all(|event| event.level != Level::WARN && event.level != Level::ERROR),
+                "an enabled click must not emit WARN or ERROR: {events_in_span:#?}"
+            );
+        }
+        assert!(
+            !all_lines
+                .iter()
+                .any(|event| event.message == "handled disabled pin"),
+            "a disabled control must never run on_click: {all_lines:?}"
         );
-    }
-    assert!(
-        !captured
-            .events
-            .iter()
-            .any(|event| event.field("message") == Some("handled disabled pin")),
-        "a disabled control must never run on_click: {:?}",
-        captured.events
-    );
+    });
 }

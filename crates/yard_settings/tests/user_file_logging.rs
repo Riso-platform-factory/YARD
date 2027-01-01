@@ -1,15 +1,15 @@
 use gpui::TestAppContext;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup, TraceLine};
 use yard_settings::{Settings, get, init, load, register};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -39,213 +39,28 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct Group {
-    id: u64,
-    level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
+fn settings_groups(trace: &Trace) -> Vec<TraceGroup> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|g| g.target.starts_with("yard_settings"))
+        .collect()
 }
 
-#[derive(Debug)]
-struct Event {
-    seq: u64,
-    group: Option<u64>,
-    level: tracing::Level,
-    message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
+fn settings_events(trace: &Trace) -> Vec<TraceLine> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_settings"))
+        .collect()
 }
 
-#[derive(Debug)]
-struct Diagnostic {
-    seq: u64,
-    level: log::Level,
-    group: Option<u64>,
-    message: String,
-}
-
-struct Captured {
-    next_id: u64,
-    next_seq: u64,
-    spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
-    entered_groups: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            next_seq: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            entered_groups: BTreeSet::new(),
-            groups: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn next_sequence(&mut self) -> u64 {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        seq
-    }
-
-    fn current_settings_group(&self) -> Option<u64> {
-        self.entered
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| self.spans[id].starts_with("yard_settings"))
-    }
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_settings")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let mut captured = CAPTURED.lock().unwrap();
-        let seq = captured.next_sequence();
-        let group = captured.current_settings_group();
-        captured.diagnostics.push(Diagnostic {
-            seq,
-            level: record.level(),
-            group,
-            message,
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
-}
-
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let target = metadata.target();
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        if target.starts_with("yard_settings") {
-            captured.groups.push(Group {
-                id,
-                level: *metadata.level(),
-                name: metadata.name(),
-                fields: fields.values,
-            });
-        }
-        captured.spans.insert(id, target);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        if !metadata.target().starts_with("yard_settings") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let seq = captured.next_sequence();
-        let group = captured.current_settings_group();
-        captured.events.push(Event {
-            seq,
-            group,
-            level: *metadata.level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = CAPTURED.lock().unwrap();
-        if captured.spans[&id].starts_with("yard_settings") {
-            captured.entered_groups.insert(id);
-        }
-        captured.entered.push(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(CAPTURED.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn settings_diagnostics(trace: &Trace) -> Vec<yard_log_capture::DiagnosticRecord> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_settings"))
+        .collect()
 }
 
 #[derive(serde::Deserialize, PartialEq, Debug)]
@@ -326,9 +141,9 @@ impl Settings for FirstDuplicate {
     const KEY: &'static str = First::KEY;
 }
 
-fn assert_init_group(group: &Group, entered: &BTreeSet<u64>) {
+fn assert_init_group(group: &TraceGroup) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
@@ -341,16 +156,16 @@ fn assert_init_group(group: &Group, entered: &BTreeSet<u64>) {
     );
 }
 
-fn assert_load_group(group: &Group, entered: &BTreeSet<u64>, expected_path: &Path) {
+fn assert_load_group(group: &TraceGroup, expected_path: &Path) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
     assert_eq!(group.level, tracing::Level::INFO);
     assert_eq!(group.name, "settings-load");
     assert_eq!(
-        group.fields.keys().copied().collect::<Vec<_>>(),
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["path"],
         "unexpected settings-load fields: {:#?}",
         group.fields
@@ -364,9 +179,9 @@ fn assert_load_group(group: &Group, entered: &BTreeSet<u64>, expected_path: &Pat
     );
 }
 
-fn assert_register_group(group: &Group, entered: &BTreeSet<u64>, expected_section: &str) {
+fn assert_register_group(group: &TraceGroup, expected_section: &str) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
@@ -374,33 +189,32 @@ fn assert_register_group(group: &Group, entered: &BTreeSet<u64>, expected_sectio
     assert_eq!(group.name, "settings-register");
     assert_eq!(
         group.fields,
-        BTreeMap::from([("section", expected_section.to_owned())])
+        BTreeMap::from([("section".to_owned(), expected_section.to_owned())])
     );
 }
 
 fn assert_debug_event(
-    event: &Event,
+    event: &TraceLine,
     expected_group: u64,
     expected_message: &str,
-    expected_fields: &[(&'static str, &str)],
+    expected_fields: &[(&str, &str)],
 ) {
     assert_eq!(event.group, Some(expected_group));
     assert_eq!(event.level, tracing::Level::DEBUG);
-    assert_eq!(event.message.as_deref(), Some(expected_message));
-    let expected: BTreeMap<&'static str, String> = expected_fields
+    assert_eq!(event.message, expected_message);
+    let expected: BTreeMap<String, String> = expected_fields
         .iter()
-        .map(|(k, v)| (*k, (*v).to_owned()))
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
     assert_eq!(event.fields, expected);
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppContext) {
     assert_eq!(FirstDuplicate::default().count, 0);
     let temp = TempDir::new();
 
-    tracing::subscriber::with_default(Trace, || {
+    yard_log_capture::capture_logs(|trace| {
         // 1. Missing file: `no settings file` at DEBUG in `settings-load{path}`.
         let missing_path = temp.path().join("missing/settings.json");
         cx.update(|cx| {
@@ -417,16 +231,18 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
         assert!(!missing_path.exists());
 
         let (mut groups_cursor, mut events_cursor, mut diagnostics_cursor) = {
-            let captured = CAPTURED.lock().unwrap();
-            let [init_group, load_group, reg_group] = &captured.groups[..] else {
-                panic!("expected 3 groups, got {:#?}", captured.groups);
+            let groups = settings_groups(trace);
+            let events = settings_events(trace);
+            let diagnostics = settings_diagnostics(trace);
+            let [init_group, load_group, reg_group] = &groups[..] else {
+                panic!("expected 3 groups, got {groups:#?}");
             };
-            assert_init_group(init_group, &captured.entered_groups);
-            assert_load_group(load_group, &captured.entered_groups, &missing_path);
-            assert_register_group(reg_group, &captured.entered_groups, "first");
+            assert_init_group(init_group);
+            assert_load_group(load_group, &missing_path);
+            assert_register_group(reg_group, "first");
 
-            let [store_created, no_file, registered] = &captured.events[..] else {
-                panic!("expected 3 events, got {:#?}", captured.events);
+            let [store_created, no_file, registered] = &events[..] else {
+                panic!("expected 3 events, got {events:#?}");
             };
             assert_debug_event(store_created, init_group.id, "store created", &[]);
             assert_debug_event(no_file, load_group.id, "no settings file", &[]);
@@ -437,15 +253,10 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
                 &[("from", "defaults")],
             );
             assert!(
-                captured.diagnostics.is_empty(),
-                "expected no diagnostics, got {:#?}",
-                captured.diagnostics
+                diagnostics.is_empty(),
+                "expected no diagnostics, got {diagnostics:#?}"
             );
-            (
-                captured.groups.len(),
-                captured.events.len(),
-                captured.diagnostics.len(),
-            )
+            (groups.len(), events.len(), diagnostics.len())
         };
 
         // 2. Unreadable directory, invalid JSON, and non-object JSON warn inside `settings-load`.
@@ -467,23 +278,25 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
                 assert_eq!(get::<First>(cx), &First::default());
             });
 
-            let captured = CAPTURED.lock().unwrap();
-            let [init_group, load_group, reg_group] = &captured.groups[groups_cursor..] else {
+            let groups = settings_groups(trace);
+            let events = settings_events(trace);
+            let diagnostics = settings_diagnostics(trace);
+            let [init_group, load_group, reg_group] = &groups[groups_cursor..] else {
                 panic!(
                     "expected 3 groups for {}, got {:#?}",
                     bad_path.display(),
-                    &captured.groups[groups_cursor..]
+                    &groups[groups_cursor..]
                 );
             };
-            assert_init_group(init_group, &captured.entered_groups);
-            assert_load_group(load_group, &captured.entered_groups, bad_path);
-            assert_register_group(reg_group, &captured.entered_groups, "first");
+            assert_init_group(init_group);
+            assert_load_group(load_group, bad_path);
+            assert_register_group(reg_group, "first");
 
-            let [store_created, registered] = &captured.events[events_cursor..] else {
+            let [store_created, registered] = &events[events_cursor..] else {
                 panic!(
                     "expected 2 events for {}, got {:#?}",
                     bad_path.display(),
-                    &captured.events[events_cursor..]
+                    &events[events_cursor..]
                 );
             };
             assert_debug_event(store_created, init_group.id, "store created", &[]);
@@ -494,11 +307,11 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
                 &[("from", "defaults")],
             );
 
-            let [diag] = &captured.diagnostics[diagnostics_cursor..] else {
+            let [diag] = &diagnostics[diagnostics_cursor..] else {
                 panic!(
                     "expected 1 diagnostic for {}, got {:#?}",
                     bad_path.display(),
-                    &captured.diagnostics[diagnostics_cursor..]
+                    &diagnostics[diagnostics_cursor..]
                 );
             };
             assert_eq!(diag.level, log::Level::Warn);
@@ -511,9 +324,9 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
             };
             assert!(!reason.trim().is_empty());
 
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
         assert!(dir_path.is_dir());
         assert_eq!(fs::read_to_string(&invalid_json_path).unwrap(), "not json");
@@ -559,7 +372,9 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
             assert_eq!(fourth.count, 5);
         });
 
-        let captured = CAPTURED.lock().unwrap();
+        let groups = settings_groups(trace);
+        let events = settings_events(trace);
+        let diagnostics = settings_diagnostics(trace);
         let [
             init_group,
             load_group,
@@ -569,21 +384,18 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
             fourth_group,
             dup_same_group,
             dup_other_group,
-        ] = &captured.groups[groups_cursor..]
+        ] = &groups[groups_cursor..]
         else {
-            panic!(
-                "expected 8 groups, got {:#?}",
-                &captured.groups[groups_cursor..]
-            );
+            panic!("expected 8 groups, got {:#?}", &groups[groups_cursor..]);
         };
-        assert_init_group(init_group, &captured.entered_groups);
-        assert_load_group(load_group, &captured.entered_groups, &valid_path);
-        assert_register_group(first_group, &captured.entered_groups, "first");
-        assert_register_group(second_group, &captured.entered_groups, "second");
-        assert_register_group(third_group, &captured.entered_groups, "third");
-        assert_register_group(fourth_group, &captured.entered_groups, "fourth");
-        assert_register_group(dup_same_group, &captured.entered_groups, "first");
-        assert_register_group(dup_other_group, &captured.entered_groups, "first");
+        assert_init_group(init_group);
+        assert_load_group(load_group, &valid_path);
+        assert_register_group(first_group, "first");
+        assert_register_group(second_group, "second");
+        assert_register_group(third_group, "third");
+        assert_register_group(fourth_group, "fourth");
+        assert_register_group(dup_same_group, "first");
+        assert_register_group(dup_other_group, "first");
 
         let [
             store_created_event,
@@ -592,12 +404,9 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
             second_registered,
             third_registered,
             fourth_registered,
-        ] = &captured.events[events_cursor..]
+        ] = &events[events_cursor..]
         else {
-            panic!(
-                "expected 6 events, got {:#?}",
-                &captured.events[events_cursor..]
-            );
+            panic!("expected 6 events, got {:#?}", &events[events_cursor..]);
         };
         assert_debug_event(store_created_event, init_group.id, "store created", &[]);
         assert_debug_event(loaded_event, load_group.id, "loaded", &[("sections", "4")]);
@@ -631,11 +440,11 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
             fourth_section_warning,
             duplicate_same_type_error,
             duplicate_other_type_error,
-        ] = &captured.diagnostics[diagnostics_cursor..]
+        ] = &diagnostics[diagnostics_cursor..]
         else {
             panic!(
                 "expected 4 diagnostics, got {:#?}",
-                &captured.diagnostics[diagnostics_cursor..]
+                &diagnostics[diagnostics_cursor..]
             );
         };
 
@@ -652,7 +461,7 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
         };
         assert!(!third_reason.trim().is_empty());
         assert!(
-            third_section_warning.seq < third_registered.seq,
+            third_section_warning.order < third_registered.order,
             "section warning must precede registered {{from=defaults}}"
         );
 
@@ -669,7 +478,7 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
         };
         assert!(!fourth_reason.trim().is_empty());
         assert!(
-            fourth_section_warning.seq < fourth_registered.seq,
+            fourth_section_warning.order < fourth_registered.order,
             "section warning must precede registered {{from=defaults}}"
         );
 
@@ -687,40 +496,6 @@ fn user_file_operations_open_groups_and_log_every_contract_line(cx: &mut TestApp
             "section first is already registered"
         );
 
-        for group in &captured.groups {
-            assert!(
-                !group
-                    .fields
-                    .values()
-                    .any(|v| v.contains("undeclared_section")),
-                "unknown key leaked into group: {group:#?}"
-            );
-        }
-        for event in &captured.events {
-            assert!(
-                event
-                    .message
-                    .as_deref()
-                    .is_none_or(|m| !m.contains("undeclared_section"))
-                    && !event
-                        .fields
-                        .values()
-                        .any(|v| v.contains("undeclared_section")),
-                "unknown key leaked into event: {event:#?}"
-            );
-        }
-        for diagnostic in &captured.diagnostics {
-            assert!(
-                !diagnostic.message.contains("undeclared_section"),
-                "unknown key leaked into diagnostic: {diagnostic:#?}"
-            );
-        }
+        trace.assert_absent(&["undeclared_section"], "unknown key leaked into logs");
     });
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        captured.entered.is_empty(),
-        "spans still entered: {:?}",
-        captured.entered
-    );
 }

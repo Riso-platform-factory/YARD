@@ -1,6 +1,8 @@
-//! Contract tests for `c6-theme-colours` (#152): VS Code control colours,
-//! hover/active tints, `button.*` being ignored, `panel_overlay_hover`, and
-//! painted-control contrast across all eight bundled themes.
+//! Contract tests for VS Code control colours, hover/active tints,
+//! `button.*` being ignored, `panel_overlay_hover`, and painted-control
+//! contrast across all eight bundled themes.
+
+yard_log_capture::install_before_main!();
 
 #[path = "support/forced_colors.rs"]
 mod scene_support;
@@ -11,33 +13,14 @@ mod support;
 use gpui::{App, Hsla, IntoElement, ParentElement, Rgba, Styled, TestAppContext, div, px, size};
 use scene_support::{SceneHarness, contrast_ratio, probe_box};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
-};
 use support::ThemeHome;
 use theme::{Theme, ThemeRegistry};
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-};
+use tracing::Level;
 use yard_ui::{
     Button, ButtonStyle, CheckState, Checkbox, RadioGroup,
     feedback::{Progress, ProgressBar},
     v_flex,
 };
-
-// Every test in this binary shares one lock so tracing interest caching never
-// races between tests capturing `theme-load` events and tests that do not.
-static LOCK: Mutex<()> = Mutex::new(());
-
-fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn boot(cx: &mut App, home: &ThemeHome, settings: Value) {
     home.write("settings.json", &json!({"theme": settings}).to_string());
@@ -120,81 +103,8 @@ fn assert_rgba_near(actual: Hsla, expected: [u8; 4], what: &str) {
     );
 }
 
-#[derive(Debug, Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
-}
-
-#[derive(Default)]
-struct Capture {
-    theme_load_spans: Vec<u64>,
-    entered: Vec<u64>,
-    events: Vec<(Level, Fields, bool)>,
-}
-
-#[derive(Clone)]
-struct Trace {
-    next_id: Arc<AtomicU64>,
-    capture: Arc<Mutex<Capture>>,
-}
-
-impl Trace {
-    fn new() -> Self {
-        Self {
-            next_id: Arc::new(AtomicU64::new(1)),
-            capture: Arc::new(Mutex::new(Capture::default())),
-        }
-    }
-}
-
-impl Subscriber for Trace {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_ui::")
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if attributes.metadata().name() == "theme-load" {
-            self.capture.lock().unwrap().theme_load_spans.push(id);
-        }
-        Id::from_u64(id)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = self.capture.lock().unwrap();
-        let in_load = !capture.entered.is_empty();
-        capture
-            .events
-            .push((*event.metadata().level(), fields, in_load));
-    }
-
-    fn enter(&self, id: &Id) {
-        let mut capture = self.capture.lock().unwrap();
-        if capture.theme_load_spans.contains(&id.into_u64()) {
-            capture.entered.push(id.into_u64());
-        }
-    }
-
-    fn exit(&self, id: &Id) {
-        let mut capture = self.capture.lock().unwrap();
-        if capture.theme_load_spans.contains(&id.into_u64()) {
-            capture.entered.pop();
-        }
-    }
-}
-
 #[gpui::test]
 fn checkbox_background_wins_over_input_and_button(cx: &mut TestAppContext) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add(
         "precedence.json",
@@ -238,7 +148,6 @@ fn checkbox_background_wins_over_input_and_button(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn input_background_is_used_when_checkbox_is_absent(cx: &mut TestAppContext) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add(
         "input-only.json",
@@ -280,7 +189,6 @@ fn input_background_is_used_when_checkbox_is_absent(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn translucent_control_colors_composite_over_opaque_surface_background(cx: &mut TestAppContext) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add(
         "alpha-checkbox.json",
@@ -345,7 +253,6 @@ fn translucent_control_colors_composite_over_opaque_surface_background(cx: &mut 
 fn neither_checkbox_nor_input_keeps_one_theme_defaults_and_ignores_button_ids(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add(
         "button-only-dark.json",
@@ -377,13 +284,53 @@ fn neither_checkbox_nor_input_keeps_one_theme_defaults_and_ignores_button_ids(
         })
         .to_string(),
     );
-    let trace = Trace::new();
     cx.update(|cx| {
         boot(cx, &home, json!({"mode": "dark"}));
         let one_dark = registered(cx, "One Dark").styles.colors.clone();
         let one_light = registered(cx, "One Light").styles.colors.clone();
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_trace(|trace| {
             yard_ui::load_user_themes(cx, &home.themes());
+
+            let groups = trace.groups();
+            let load_ids: std::collections::BTreeSet<u64> = groups
+                .iter()
+                .filter(|g| g.target.starts_with("yard_ui::") && g.name == "theme-load")
+                .map(|g| g.id)
+                .collect();
+            let lines = trace.lines();
+            let ignored: Vec<_> = lines
+                .iter()
+                .filter(|line| {
+                    line.target.starts_with("yard_ui::")
+                        && (line.fields.keys().any(|key| key.contains("ignored"))
+                            || line.message.contains("ignor"))
+                })
+                .collect();
+            assert_eq!(
+                ignored.len(),
+                1,
+                "expected one ignored-ids DEBUG event: {lines:?}"
+            );
+            let event = ignored[0];
+            assert_eq!(event.level, Level::DEBUG);
+            assert!(
+                event.group.is_some_and(|id| load_ids.contains(&id)),
+                "ignored-ids event must occur inside theme-load: {event:?}, groups={groups:?}"
+            );
+            assert_eq!(
+                event.fields.get("ignored").map(String::as_str),
+                Some("6"),
+                "expected 3 button.* ids counted per theme (6 total): {:?}",
+                event.fields
+            );
+            trace.assert_absent(
+                &[
+                    "button.background",
+                    "button.hoverBackground",
+                    "button.secondaryBackground",
+                ],
+                "ignored button ids",
+            );
         });
 
         for (name, base) in [
@@ -409,49 +356,10 @@ fn neither_checkbox_nor_input_keeps_one_theme_defaults_and_ignores_button_ids(
             );
         }
     });
-
-    let capture = trace.capture.lock().unwrap();
-    let ignored: Vec<_> = capture
-        .events
-        .iter()
-        .filter(|(_, fields, _)| {
-            fields.0.keys().any(|key| key.contains("ignored"))
-                || fields
-                    .0
-                    .get("message")
-                    .is_some_and(|message| message.contains("ignor"))
-        })
-        .collect();
-    assert_eq!(
-        ignored.len(),
-        1,
-        "expected one ignored-ids DEBUG event: {:?}",
-        capture.events
-    );
-    let (level, fields, in_load) = ignored[0];
-    assert_eq!(*level, Level::DEBUG);
-    assert!(*in_load, "ignored-ids event must occur inside theme-load");
-    assert_eq!(
-        fields.0.get("ignored").map(String::as_str),
-        Some("6"),
-        "expected 3 button.* ids counted per theme (6 total): {fields:?}"
-    );
-    let all_output = format!("{:?}", capture.events);
-    for forbidden in [
-        "button.background",
-        "button.hoverBackground",
-        "button.secondaryBackground",
-    ] {
-        assert!(
-            !all_output.contains(forbidden),
-            "ignored id {forbidden} must only be counted: {all_output}"
-        );
-    }
 }
 
 #[gpui::test]
 fn default_in_including_file_removes_included_control_colors(cx: &mut TestAppContext) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add(
         "control-base.json",
@@ -533,7 +441,6 @@ fn default_in_including_file_removes_included_control_colors(cx: &mut TestAppCon
 fn list_hover_alone_is_kept_for_element_hover_and_panel_overlay_hover_never_uses_button(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add(
         "list-hover-only.json",
@@ -649,7 +556,6 @@ const BUNDLED_THEMES: [&str; 8] = [
 
 #[test]
 fn painted_controls_meet_contrast_across_all_eight_bundled_themes() {
-    let _guard = lock();
     let mut failures = Vec::new();
     for theme_name in BUNDLED_THEMES {
         let mut harness = SceneHarness::open("dark", size(px(600.), px(420.)), |bounds, _, _| {

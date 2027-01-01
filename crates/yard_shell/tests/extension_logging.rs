@@ -1,121 +1,95 @@
 use gpui::{AppContext, TestAppContext};
 use std::cell::RefCell;
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 
-#[derive(Default)]
-struct Captured {
-    lines: Vec<String>,
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    creation_fields: BTreeMap<u64, String>,
-    parents: Vec<(String, Option<String>)>,
+yard_log_capture::install_before_main!();
+
+fn format_fields(fields: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    for (key, value) in fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        captured
-            .spans
-            .insert(id, attributes.metadata().name().into());
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut fields = Fields::default();
-            attributes.record(&mut fields);
-            if attributes.metadata().name() == "component-create" {
-                let parent = captured
-                    .entered
-                    .iter()
-                    .rev()
-                    .find_map(|id| captured.creation_fields.get(id).cloned());
-                captured.parents.push((fields.0.clone(), parent));
-                captured.creation_fields.insert(id, fields.0.clone());
-            }
-            captured.lines.push(format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
+
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    let mut items: Vec<(u64, String)> = Vec::new();
+    for group in &groups {
+        if group.target.starts_with("yard_shell") {
+            items.push((
+                group.order,
+                format!(
+                    "{} {}{}",
+                    group.level,
+                    group.name,
+                    format_fields(&group.fields)
+                ),
             ));
         }
-        tracing::span::Id::from_u64(id)
     }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::TRACE {
-            return;
+    for line in trace.lines() {
+        if line.level == tracing::Level::TRACE {
+            continue;
         }
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && target != "component_diagnostic"
-        {
-            return;
+        if !line.target.starts_with("yard_shell") && !line.target.starts_with("yard_layout") {
+            continue;
         }
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].clone())
+        let group = line
+            .group
+            .and_then(|id| by_id.get(&id))
+            .map(|group| group.name.as_str())
             .expect("operation event inside a group");
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        captured.lines.push(format!(
-            "  {group}: {}{}",
-            event.metadata().level(),
-            fields.0
+        let mut text = format!("  {group}: {}", line.level);
+        if !line.message.is_empty() {
+            write!(text, " message={}", line.message).unwrap();
+        }
+        text.push_str(&format_fields(&line.fields));
+        items.push((line.order, text));
+    }
+    for record in trace.records() {
+        if !record.target.starts_with("yard_shell") {
+            continue;
+        }
+        assert_eq!(record.level, log::Level::Error);
+        let group = record
+            .group
+            .and_then(|id| by_id.get(&id))
+            .map(|group| group.name.as_str())
+            .expect("diagnostic record inside a group");
+        items.push((
+            record.order,
+            format!("  {group}: ERROR message={}", record.message),
         ));
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    items.sort_by_key(|(order, _)| *order);
+    items.into_iter().map(|(_, text)| text).collect()
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "component_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_creation_parents(trace: &Trace) -> Vec<(String, Option<String>)> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell") && group.name == "component-create")
+        .map(|group| {
+            let mut parent = None;
+            let mut cur = group.parent;
+            while let Some(id) = cur {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                if ancestor.name == "component-create" {
+                    parent = Some(format_fields(&ancestor.fields));
+                    break;
+                }
+                cur = ancestor.parent;
+            }
+            (format_fields(&group.fields), parent)
+        })
+        .collect()
 }
 
 struct Probe {
@@ -163,11 +137,10 @@ fn open(cx: &TestAppContext) -> gpui::WindowHandle<yard_shell::Shell> {
 #[gpui::test]
 fn component_operations_log_in_order_and_create_once(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let creates = Rc::new(Cell::new(0));
     let bounds = Rc::new(Cell::new(None));
     let renders = Rc::new(Cell::new(0));
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "tour").unwrap();
             let factory_ext = ext.clone();
@@ -231,70 +204,56 @@ fn component_operations_log_in_order_and_create_once(cx: &mut TestAppContext) {
                 })
                 .unwrap();
         }
+        collect_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines = &captured.lines;
     assert_eq!(
         lines,
-        &[
+        [
             "INFO window-frame",
-            r#"INFO root-place node="window" component="yard.window""#,
-            "  root-place: DEBUG message=root placed node=window component=yard.window extension=yard",
-            r#"INFO node-place node="title_bar" component="yard.title_bar" parent="window" slot="title_bar""#,
-            "  node-place: DEBUG message=node placed node=title_bar component=yard.title_bar extension=yard parent=window slot=title_bar",
-            r#"INFO node-place node="body" component="yard.body" parent="window" slot="body""#,
-            "  node-place: DEBUG message=node placed node=body component=yard.body extension=yard parent=window slot=body",
-            r#"INFO node-place node="status_bar" component="yard.status_bar" parent="window" slot="status_bar""#,
-            "  node-place: DEBUG message=node placed node=status_bar component=yard.status_bar extension=yard parent=window slot=status_bar",
-            r#"INFO component-register component="tour.card" slots="""#,
+            "INFO root-place component=yard.window node=window",
+            "  root-place: DEBUG message=root placed component=yard.window extension=yard node=window",
+            "INFO node-place component=yard.title_bar node=title_bar parent=window slot=title_bar",
+            "  node-place: DEBUG message=node placed component=yard.title_bar extension=yard node=title_bar parent=window slot=title_bar",
+            "INFO node-place component=yard.body node=body parent=window slot=body",
+            "  node-place: DEBUG message=node placed component=yard.body extension=yard node=body parent=window slot=body",
+            "INFO node-place component=yard.status_bar node=status_bar parent=window slot=status_bar",
+            "  node-place: DEBUG message=node placed component=yard.status_bar extension=yard node=status_bar parent=window slot=status_bar",
+            "INFO component-register component=tour.card slots=",
             "  component-register: DEBUG message=registered",
-            r#"INFO component-register component="tour.card" slots="""#,
+            "INFO component-register component=tour.card slots=",
             "  component-register: ERROR message=component tour.card is already registered",
-            r#"INFO component-register component="Bad.Card" slots="""#,
-            concat!(
-                "  component-register: ERROR message=invalid component ID ",
-                "\"Bad.Card\": a slug must start with a lowercase ASCII letter",
-            ),
-            r#"INFO root-place node="0root" component="tour.card""#,
-            concat!(
-                "  root-place: ERROR message=invalid node ID \"0root\": a slug must ",
-                "start with a lowercase ASCII letter",
-            ),
-            r#"INFO root-place node="root" component="Bad.Card""#,
-            concat!(
-                "  root-place: ERROR message=invalid component ID \"Bad.Card\": a ",
-                "slug must start with a lowercase ASCII letter",
-            ),
-            r#"INFO root-place node="root" component="tour.card""#,
-            "  root-place: DEBUG message=node placed node=root component=tour.card extension=tour parent=body slot=children",
-            r#"INFO root-place node="second" component="tour.card""#,
-            concat!(
-                "  root-place: INFO message=a root is already placed node=second ",
-                "component=tour.card extension=tour root=root",
-            ),
+            "INFO component-register component=Bad.Card slots=",
+            "  component-register: ERROR message=invalid component ID \"Bad.Card\": a slug must start with a lowercase ASCII letter",
+            "INFO root-place component=tour.card node=0root",
+            "  root-place: ERROR message=invalid node ID \"0root\": a slug must start with a lowercase ASCII letter",
+            "INFO root-place component=Bad.Card node=root",
+            "  root-place: ERROR message=invalid component ID \"Bad.Card\": a slug must start with a lowercase ASCII letter",
+            "INFO root-place component=tour.card node=root",
+            "  root-place: DEBUG message=node placed component=tour.card extension=tour node=root parent=body slot=children",
+            "INFO root-place component=tour.card node=second",
+            "  root-place: INFO message=a root is already placed component=tour.card extension=tour node=second root=root",
             "INFO state-register component=yard.tabs",
             "  state-register: DEBUG message=registered",
             "INFO state-register component=yard.window",
             "  state-register: DEBUG message=registered",
             "INFO window id=4294967297",
             "INFO shell-create root=root window=4294967297",
-            "INFO component-create node=window component=yard.window extension=yard",
-            "INFO component-create node=title_bar component=yard.title_bar extension=yard",
-            "INFO component-create node=body component=yard.body extension=yard",
-            "INFO component-create node=root component=tour.card extension=tour",
-            r#"INFO component-register component="tour.extra" slots="""#,
+            "INFO component-create component=yard.window extension=yard node=window",
+            "INFO component-create component=yard.title_bar extension=yard node=title_bar",
+            "INFO component-create component=yard.body extension=yard node=body",
+            "INFO component-create component=tour.card extension=tour node=root",
+            "INFO component-register component=tour.extra slots=",
             "  component-register: DEBUG message=registered",
-            "INFO component-create node=status_bar component=yard.status_bar extension=yard",
+            "INFO component-create component=yard.status_bar extension=yard node=status_bar",
             "INFO window-frame",
-            r#"INFO root-place node="window" component="yard.window""#,
-            "  root-place: DEBUG message=root placed node=window component=yard.window extension=yard",
-            r#"INFO node-place node="title_bar" component="yard.title_bar" parent="window" slot="title_bar""#,
-            "  node-place: DEBUG message=node placed node=title_bar component=yard.title_bar extension=yard parent=window slot=title_bar",
-            r#"INFO node-place node="body" component="yard.body" parent="window" slot="body""#,
-            "  node-place: DEBUG message=node placed node=body component=yard.body extension=yard parent=window slot=body",
-            r#"INFO node-place node="status_bar" component="yard.status_bar" parent="window" slot="status_bar""#,
-            "  node-place: DEBUG message=node placed node=status_bar component=yard.status_bar extension=yard parent=window slot=status_bar",
+            "INFO root-place component=yard.window node=window",
+            "  root-place: DEBUG message=root placed component=yard.window extension=yard node=window",
+            "INFO node-place component=yard.title_bar node=title_bar parent=window slot=title_bar",
+            "  node-place: DEBUG message=node placed component=yard.title_bar extension=yard node=title_bar parent=window slot=title_bar",
+            "INFO node-place component=yard.body node=body parent=window slot=body",
+            "  node-place: DEBUG message=node placed component=yard.body extension=yard node=body parent=window slot=body",
+            "INFO node-place component=yard.status_bar node=status_bar parent=window slot=status_bar",
+            "  node-place: DEBUG message=node placed component=yard.status_bar extension=yard node=status_bar parent=window slot=status_bar",
             "INFO state-register component=yard.tabs",
             "  state-register: DEBUG message=registered",
             "INFO state-register component=yard.window",
@@ -302,49 +261,44 @@ fn component_operations_log_in_order_and_create_once(cx: &mut TestAppContext) {
             "INFO window id=4294967297",
             "INFO shell-create root=none window=4294967297",
             "  shell-create: INFO message=no root placed; the window shows the background",
-            "INFO component-create node=window component=yard.window extension=yard",
-            "INFO component-create node=title_bar component=yard.title_bar extension=yard",
-            "INFO component-create node=body component=yard.body extension=yard",
-            "INFO component-create node=status_bar component=yard.status_bar extension=yard",
+            "INFO component-create component=yard.window extension=yard node=window",
+            "INFO component-create component=yard.title_bar extension=yard node=title_bar",
+            "INFO component-create component=yard.body extension=yard node=body",
+            "INFO component-create component=yard.status_bar extension=yard node=status_bar",
             "INFO window-frame",
-            r#"INFO root-place node="window" component="yard.window""#,
-            "  root-place: DEBUG message=root placed node=window component=yard.window extension=yard",
-            r#"INFO node-place node="title_bar" component="yard.title_bar" parent="window" slot="title_bar""#,
-            "  node-place: DEBUG message=node placed node=title_bar component=yard.title_bar extension=yard parent=window slot=title_bar",
-            r#"INFO node-place node="body" component="yard.body" parent="window" slot="body""#,
-            "  node-place: DEBUG message=node placed node=body component=yard.body extension=yard parent=window slot=body",
-            r#"INFO node-place node="status_bar" component="yard.status_bar" parent="window" slot="status_bar""#,
-            "  node-place: DEBUG message=node placed node=status_bar component=yard.status_bar extension=yard parent=window slot=status_bar",
-            r#"INFO root-place node="missing" component="tour.missing""#,
-            "  root-place: DEBUG message=node placed node=missing component=tour.missing extension=tour parent=body slot=children",
+            "INFO root-place component=yard.window node=window",
+            "  root-place: DEBUG message=root placed component=yard.window extension=yard node=window",
+            "INFO node-place component=yard.title_bar node=title_bar parent=window slot=title_bar",
+            "  node-place: DEBUG message=node placed component=yard.title_bar extension=yard node=title_bar parent=window slot=title_bar",
+            "INFO node-place component=yard.body node=body parent=window slot=body",
+            "  node-place: DEBUG message=node placed component=yard.body extension=yard node=body parent=window slot=body",
+            "INFO node-place component=yard.status_bar node=status_bar parent=window slot=status_bar",
+            "  node-place: DEBUG message=node placed component=yard.status_bar extension=yard node=status_bar parent=window slot=status_bar",
+            "INFO root-place component=tour.missing node=missing",
+            "  root-place: DEBUG message=node placed component=tour.missing extension=tour node=missing parent=body slot=children",
             "INFO state-register component=yard.tabs",
             "  state-register: DEBUG message=registered",
             "INFO state-register component=yard.window",
             "  state-register: DEBUG message=registered",
             "INFO window id=4294967297",
             "INFO shell-create root=missing window=4294967297",
-            "INFO component-create node=window component=yard.window extension=yard",
-            "INFO component-create node=title_bar component=yard.title_bar extension=yard",
-            "INFO component-create node=body component=yard.body extension=yard",
-            "INFO component-create node=missing component=tour.missing extension=tour",
-            concat!(
-                "  component-create: ERROR message=node missing names ",
-                "unregistered component tour.missing",
-            ),
-            "INFO component-create node=status_bar component=yard.status_bar extension=yard",
+            "INFO component-create component=yard.window extension=yard node=window",
+            "INFO component-create component=yard.title_bar extension=yard node=title_bar",
+            "INFO component-create component=yard.body extension=yard node=body",
+            "INFO component-create component=tour.missing extension=tour node=missing",
+            "  component-create: ERROR message=node missing names unregistered component tour.missing",
+            "INFO component-create component=yard.status_bar extension=yard node=status_bar",
         ]
     );
-    drop(captured);
     slots_contract(cx);
     extensions_contract(cx);
 }
 
 fn slots_contract(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let handles = Rc::new(RefCell::new(BTreeMap::new()));
     let created = Rc::new(RefCell::new(Vec::new()));
     let weak_views = Rc::new(RefCell::new(Vec::new()));
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, parents) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
         app.update(|cx| {
@@ -464,22 +418,20 @@ fn slots_contract(cx: &mut TestAppContext) {
         }
         assert!(weak.iter().all(|view| view.upgrade().is_some()));
         assert_eq!(created.borrow().len(), 5);
+        (collect_lines(trace), collect_creation_parents(trace))
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines = &captured.lines;
     for fragment in [
-        "component-register component=\"tour.card\" slots=\"body,other\"",
+        "component-register component=tour.card slots=body,other",
         "component-register: ERROR message=invalid slot name \"Bad\"",
         "component-register: ERROR message=component tour.double declares slot body twice",
         "node-place: ERROR message=invalid node ID \"Bad\"",
         "node-place: ERROR message=invalid component ID \"Bad.Card\"",
         "node-place: ERROR message=invalid parent ID \"Bad\"",
         "node-place: ERROR message=invalid slot name \"Bad\"",
-        "node-place: INFO message=the parent is not in the tree node=lost",
-        "node-place: INFO message=the node ID is already in the tree node=root",
-        "node-place: INFO message=the node ID is already in the tree node=left",
-        "node-place: DEBUG message=node placed node=left component=tour.card extension=tour parent=root slot=body",
+        "node-place: INFO message=the parent is not in the tree component=tour.card extension=tour node=lost",
+        "node-place: INFO message=the node ID is already in the tree component=tour.card extension=tour node=root",
+        "node-place: INFO message=the node ID is already in the tree component=tour.card extension=tour node=left",
+        "node-place: DEBUG message=node placed component=tour.card extension=tour node=left parent=root slot=body",
         "component-create: ERROR message=node missing names unregistered component tour.missing",
         concat!(
             "component-create: ERROR message=node aside is placed in slot ",
@@ -495,61 +447,60 @@ fn slots_contract(cx: &mut TestAppContext) {
         lines.iter().filter(|line| line.contains(": ERROR")).count(),
         8
     );
-    let root = " node=root component=tour.card extension=tour";
-    let left = " node=left component=tour.card extension=tour";
+    let root = " component=tour.card extension=tour node=root";
+    let left = " component=tour.card extension=tour node=left";
     assert_eq!(
-        captured.parents,
+        parents,
         [
             (
-                " node=window component=yard.window extension=yard".into(),
+                " component=yard.window extension=yard node=window".into(),
                 None
             ),
             (
-                " node=title_bar component=yard.title_bar extension=yard".into(),
-                Some(" node=window component=yard.window extension=yard".into())
+                " component=yard.title_bar extension=yard node=title_bar".into(),
+                Some(" component=yard.window extension=yard node=window".into())
             ),
             (
-                " node=body component=yard.body extension=yard".into(),
-                Some(" node=window component=yard.window extension=yard".into())
+                " component=yard.body extension=yard node=body".into(),
+                Some(" component=yard.window extension=yard node=window".into())
             ),
             (
                 root.into(),
-                Some(" node=body component=yard.body extension=yard".into())
+                Some(" component=yard.body extension=yard node=body".into())
             ),
             (left.into(), Some(root.into())),
             (
-                " node=inner component=tour.card extension=tour".into(),
+                " component=tour.card extension=tour node=inner".into(),
                 Some(left.into())
             ),
             (
-                " node=missing component=tour.missing extension=tour".into(),
+                " component=tour.missing extension=tour node=missing".into(),
                 Some(root.into())
             ),
             (
-                " node=right component=tour.card extension=tour".into(),
+                " component=tour.card extension=tour node=right".into(),
                 Some(root.into())
             ),
             (
-                " node=aside component=tour.card extension=tour".into(),
+                " component=tour.card extension=tour node=aside".into(),
                 Some(root.into())
             ),
             (
-                " node=last component=tour.card extension=tour".into(),
+                " component=tour.card extension=tour node=last".into(),
                 Some(root.into())
             ),
             (
-                " node=status_bar component=yard.status_bar extension=yard".into(),
-                Some(" node=window component=yard.window extension=yard".into())
+                " component=yard.status_bar extension=yard node=status_bar".into(),
+                Some(" component=yard.window extension=yard node=window".into())
             ),
         ]
     );
 }
 
 fn extensions_contract(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let created = Rc::new(RefCell::new(Vec::new()));
     let handles = Rc::new(RefCell::new(BTreeMap::new()));
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, parents) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
         app.update(|cx| {
@@ -624,9 +575,8 @@ fn extensions_contract(cx: &mut TestAppContext) {
             guest.place(cx, "early", "tour_extra.card", "root", "body");
         });
         let _window = open(&early);
+        (collect_lines(trace), collect_creation_parents(trace))
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
     for fragment in [
         "extension-init: ERROR message=invalid extension name",
         "extension-init: ERROR message=extension tour is already initialized",
@@ -641,28 +591,23 @@ fn extensions_contract(cx: &mut TestAppContext) {
         "root-place: ERROR message=extension tour_extra cannot place component tour.card",
         "node-place: ERROR message=extension tour_extra cannot place component tour.card",
         "node-place: ERROR message=extension tour cannot place component tour_extra.card",
-        "node-place: INFO message=the node ID is already in the tree node=own",
-        "node-place: INFO message=the node ID is already in the tree node=guest",
-        "node-place: INFO message=the parent is not in the tree node=early",
-        "INFO component-create node=guest component=tour_extra.card extension=tour_extra",
-        "INFO component-create node=own component=tour.card extension=tour",
+        "node-place: INFO message=the node ID is already in the tree component=tour_extra.card extension=tour_extra node=own",
+        "node-place: INFO message=the node ID is already in the tree component=tour.card extension=tour node=guest",
+        "node-place: INFO message=the parent is not in the tree component=tour_extra.card extension=tour_extra node=early",
+        "INFO component-create component=tour_extra.card extension=tour_extra node=guest",
+        "INFO component-create component=tour.card extension=tour node=own",
         "INFO shell-create root=none",
     ] {
         assert!(
-            captured.lines.iter().any(|line| line.contains(fragment)),
-            "missing {fragment:?} in {:#?}",
-            captured.lines
+            lines.iter().any(|line| line.contains(fragment)),
+            "missing {fragment:?} in {lines:#?}"
         );
     }
-    let root = " node=root component=tour.card extension=tour";
-    let guest = " node=guest component=tour_extra.card extension=tour_extra";
-    assert!(
-        captured
-            .parents
-            .contains(&(guest.into(), Some(root.into())))
-    );
-    assert!(captured.parents.contains(&(
-        " node=own component=tour.card extension=tour".into(),
+    let root = " component=tour.card extension=tour node=root";
+    let guest = " component=tour_extra.card extension=tour_extra node=guest";
+    assert!(parents.contains(&(guest.into(), Some(root.into()))));
+    assert!(parents.contains(&(
+        " component=tour.card extension=tour node=own".into(),
         Some(guest.into())
     )));
 }

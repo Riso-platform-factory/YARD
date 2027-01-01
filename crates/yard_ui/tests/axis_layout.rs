@@ -1,5 +1,7 @@
+yard_log_capture::install_before_main!();
+
 use gpui::{Along, AppContext, IntoElement, ParentElement, Styled};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, fmt::Write, rc::Rc};
 use yard_ui::{AxisChild, AxisSize};
 
 // The minimums these tests rely on: 80 px across and 100 px down.
@@ -16,41 +18,6 @@ fn with_minimums(axis: gpui::Axis, sizes: Vec<AxisSize>) -> Vec<AxisChild> {
             collapsed: false,
         })
         .collect()
-}
-
-#[derive(Clone, Default)]
-struct Trace(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(&mut self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if event.metadata().target() == "yard_ui::axis" {
-            let mut fields = Fields(event.metadata().level().to_string());
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 struct Probe {
@@ -126,8 +93,7 @@ fn equal_shares_and_dividers(cx: &mut gpui::TestAppContext) {
         };
         let size = gpui::size(gpui::px(width), gpui::px(height));
         cx.simulate_window_resize(window.into(), size);
-        let trace = Trace::default();
-        tracing::subscriber::with_default(trace.clone(), || {
+        let lines = yard_log_capture::capture_trace(|trace| {
             gpui::AnyWindowHandle::from(window)
                 .update(cx, |_, window, cx| {
                     window.refresh();
@@ -156,6 +122,19 @@ fn equal_shares_and_dividers(cx: &mut gpui::TestAppContext) {
                     }
                 })
                 .unwrap();
+
+            trace
+                .lines()
+                .into_iter()
+                .filter(|line| line.target == "yard_ui::axis")
+                .map(|line| {
+                    let mut out = format!("{} message={}", line.level, line.message);
+                    for (name, value) in &line.fields {
+                        write!(&mut out, " {name}={value}").unwrap();
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
         });
         let share = if count == 0 {
             gpui::px(0.)
@@ -170,18 +149,18 @@ fn equal_shares_and_dividers(cx: &mut gpui::TestAppContext) {
         let expected: Vec<_> = (count > 0)
             .then(|| {
                 format!(
-                    "TRACE message=child minimums split=probe mins={:?}",
+                    "TRACE message=child minimums mins={:?} split=probe",
                     vec![minimum as f32; count]
                 )
             })
             .into_iter()
             .chain((0..count).map(|index| {
                 format!(
-                    "TRACE message=axis child size id=probe index={index} width={} height={}",
-                    child_size.width, child_size.height
+                    "TRACE message=axis child size height={} id=probe index={index} width={}",
+                    child_size.height, child_size.width
                 )
             }))
             .collect();
-        assert_eq!(*trace.0.lock().unwrap(), expected);
+        assert_eq!(lines, expected);
     }
 }

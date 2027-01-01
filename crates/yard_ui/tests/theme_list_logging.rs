@@ -3,13 +3,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_ui::{choose_theme, theme_list};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -39,64 +39,6 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct Group {
-    id: u64,
-    parent: Option<u64>,
-    level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Event {
-    group: Option<u64>,
-    level: tracing::Level,
-    message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Diagnostic {
-    level: log::Level,
-    group: Option<u64>,
-    message: String,
-}
-
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
-    entered_groups: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            entered_groups: BTreeSet::new(),
-            groups: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    // The innermost entered span of the same crate: the group open at that moment.
-    fn current_group(&self, target: &str) -> Option<u64> {
-        let krate = crate_of(target);
-        self.entered
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| crate_of(self.spans[id]) == krate)
-    }
-}
-
 fn crate_of(target: &str) -> &str {
     target.split("::").next().unwrap_or(target)
 }
@@ -106,169 +48,30 @@ fn watched(target: &str) -> bool {
         && matches!(crate_of(target), "yard_ui" | "yard_settings")
 }
 
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn watched_groups(trace: &Trace) -> Vec<TraceGroup> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|g| watched(&g.target))
+        .collect()
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        watched(metadata.target())
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let mut captured = CAPTURED.lock().unwrap();
-        let group = captured.current_group(record.metadata().target());
-        captured.diagnostics.push(Diagnostic {
-            level: record.level(),
-            group,
-            message,
-        });
-    }
-
-    fn flush(&self) {}
+fn watched_events(trace: &Trace) -> Vec<TraceLine> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| watched(&e.target))
+        .collect()
 }
 
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
+fn watched_diagnostics(trace: &Trace) -> Vec<DiagnosticRecord> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| watched(&d.target))
+        .collect()
 }
 
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        let parent = if attributes.is_contextual() {
-            captured.entered.last().copied()
-        } else {
-            attributes.parent().map(|id| id.into_u64())
-        };
-        if watched(metadata.target()) {
-            captured.groups.push(Group {
-                id,
-                parent,
-                level: *metadata.level(),
-                name: metadata.name(),
-                fields: fields.values,
-            });
-        }
-        captured.spans.insert(id, metadata.target());
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = id.into_u64();
-        if let Some(group) = captured.groups.iter_mut().find(|group| group.id == id) {
-            group.fields.extend(fields.values);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        if !watched(metadata.target()) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let group = captured.current_group(metadata.target());
-        captured.events.push(Event {
-            group,
-            level: *metadata.level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = CAPTURED.lock().unwrap();
-        if watched(captured.spans[&id]) {
-            captured.entered_groups.insert(id);
-        }
-        captured.entered.push(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(CAPTURED.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-// A field's text, however it was recorded (`str`, `%`, or `?`).
-fn text(value: &str) -> &str {
-    value
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(value)
-}
-
-// The store, the file, the UI, then the theme setting, inside the group that
-// surrounds them, as `app-init` does in the application.
 fn startup(cx: &mut gpui::App, settings: &Path, content: &str, appearance: theme::Appearance) {
     fs::write(settings, content).unwrap();
     let app_init = tracing::info_span!("app-init");
@@ -280,26 +83,8 @@ fn startup(cx: &mut gpui::App, settings: &Path, content: &str, appearance: theme
     yard_ui::apply_theme_setting(cx);
 }
 
-fn cursors(captured: &Captured) -> (usize, usize, usize) {
-    (
-        captured.groups.len(),
-        captured.events.len(),
-        captured.diagnostics.len(),
-    )
-}
-
-fn assert_entered(group: &Group, entered: &BTreeSet<u64>) {
-    assert!(
-        entered.contains(&group.id),
-        "group {} was opened but never entered",
-        group.id
-    );
-    assert_eq!(group.level, tracing::Level::INFO);
-}
-
-// The only `theme-choose` group since `cursor`, entered and named `name`.
-fn choose_group<'a>(captured: &'a Captured, cursor: usize, name: &str) -> &'a Group {
-    let choose: Vec<&Group> = captured.groups[cursor..]
+fn choose_group<'a>(groups: &'a [TraceGroup], cursor: usize, name: &str) -> &'a TraceGroup {
+    let choose: Vec<&TraceGroup> = groups[cursor..]
         .iter()
         .filter(|group| group.name == "theme-choose")
         .collect();
@@ -309,57 +94,62 @@ fn choose_group<'a>(captured: &'a Captured, cursor: usize, name: &str) -> &'a Gr
         "expected one theme-choose group, got {choose:#?}"
     );
     let choose = choose[0];
-    assert_entered(choose, &captured.entered_groups);
-    let fields: BTreeMap<&'static str, String> = choose
-        .fields
-        .iter()
-        .map(|(key, value)| (*key, text(value).to_owned()))
-        .collect();
+    assert_eq!(choose.level, tracing::Level::INFO);
+    assert!(
+        choose.entered,
+        "group {} was opened but never entered",
+        choose.name
+    );
     assert_eq!(
-        fields,
-        BTreeMap::from([("name", name.to_owned())]),
+        choose.fields,
+        BTreeMap::from([("name".to_owned(), name.to_owned())]),
         "theme-choose must hold only `name`"
     );
     choose
 }
 
-// Every settings-write group since `cursor` must sit inside `choose_id` and
-// name the `theme` section; returns them with the field each one writes.
-fn writes_inside(captured: &Captured, cursor: usize, choose_id: u64) -> Vec<(&Group, String)> {
+fn writes_inside(
+    groups: &[TraceGroup],
+    cursor: usize,
+    choose_id: u64,
+) -> Vec<(&TraceGroup, String)> {
     let mut writes = Vec::new();
-    for group in &captured.groups[cursor..] {
+    for group in &groups[cursor..] {
         if group.name != "settings-write" {
             continue;
         }
-        assert_entered(group, &captured.entered_groups);
+        assert_eq!(group.level, tracing::Level::INFO);
+        assert!(
+            group.entered,
+            "group {} was opened but never entered",
+            group.name
+        );
         assert_eq!(
             group.parent,
             Some(choose_id),
             "settings-write must sit inside theme-choose"
         );
         assert_eq!(
-            group.fields.keys().copied().collect::<Vec<_>>(),
+            group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
             ["field", "section"],
             "unexpected settings-write fields: {:#?}",
             group.fields
         );
-        assert_eq!(text(&group.fields["section"]), "theme");
-        writes.push((group, text(&group.fields["field"]).to_owned()));
+        assert_eq!(group.fields["section"], "theme");
+        writes.push((group, group.fields["field"].clone()));
     }
     writes
 }
 
-// The settings-reload groups since `cursor`: each one inside a settings-write
-// of the choice, naming the settings file.
 fn assert_reloads(
-    captured: &Captured,
+    groups: &[TraceGroup],
     cursor: usize,
-    writes: &[&Group],
+    writes: &[&TraceGroup],
     expected: usize,
     path: &Path,
 ) {
     let write_ids: BTreeSet<u64> = writes.iter().map(|group| group.id).collect();
-    let reloads: Vec<&Group> = captured.groups[cursor..]
+    let reloads: Vec<&TraceGroup> = groups[cursor..]
         .iter()
         .filter(|group| group.name == "settings-reload")
         .collect();
@@ -369,7 +159,12 @@ fn assert_reloads(
         "expected {expected} settings-reload groups, got {reloads:#?}"
     );
     for reload in reloads {
-        assert_entered(reload, &captured.entered_groups);
+        assert_eq!(reload.level, tracing::Level::INFO);
+        assert!(
+            reload.entered,
+            "group {} was opened but never entered",
+            reload.name
+        );
         assert!(
             reload
                 .parent
@@ -377,7 +172,7 @@ fn assert_reloads(
             "settings-reload must sit inside a settings-write of the choice"
         );
         assert_eq!(
-            reload.fields.keys().copied().collect::<Vec<_>>(),
+            reload.fields.keys().map(String::as_str).collect::<Vec<_>>(),
             ["path"],
             "unexpected settings-reload fields: {:#?}",
             reload.fields
@@ -392,38 +187,33 @@ fn assert_reloads(
     }
 }
 
-// `theme chosen` alone inside theme-choose, at DEBUG, with `field` and `mode`.
-fn assert_chosen(captured: &Captured, cursor: usize, choose_id: u64, field: &str, mode: &str) {
-    let events: Vec<&Event> = captured.events[cursor..]
+fn assert_chosen(events: &[TraceLine], cursor: usize, choose_id: u64, field: &str, mode: &str) {
+    let matched: Vec<&TraceLine> = events[cursor..]
         .iter()
         .filter(|event| event.group == Some(choose_id))
         .collect();
     assert_eq!(
-        events.len(),
+        matched.len(),
         1,
-        "expected `theme chosen` alone inside theme-choose, got {events:#?}"
+        "expected `theme chosen` alone inside theme-choose, got {matched:#?}"
     );
-    let event = events[0];
+    let event = matched[0];
     assert_eq!(event.level, tracing::Level::DEBUG);
-    assert_eq!(event.message.as_deref(), Some("theme chosen"));
-    let fields: BTreeMap<&'static str, String> = event
-        .fields
-        .iter()
-        .map(|(key, value)| (*key, text(value).to_owned()))
-        .collect();
+    assert_eq!(event.message, "theme chosen");
     assert_eq!(
-        fields,
-        BTreeMap::from([("field", field.to_owned()), ("mode", mode.to_owned()),])
+        event.fields,
+        BTreeMap::from([
+            ("field".to_owned(), field.to_owned()),
+            ("mode".to_owned(), mode.to_owned()),
+        ])
     );
 }
 
-// No group since `cursor` is one the contract does not name: the choice, its
-// writes and their reloads, or the apply the write reaches at once.
-fn assert_only_choice_groups(captured: &Captured, cursor: usize) {
-    for group in &captured.groups[cursor..] {
+fn assert_only_choice_groups(groups: &[TraceGroup], cursor: usize) {
+    for group in &groups[cursor..] {
         assert!(
             matches!(
-                group.name,
+                group.name.as_str(),
                 "theme-choose"
                     | "settings-write"
                     | "settings-reload"
@@ -436,35 +226,37 @@ fn assert_only_choice_groups(captured: &Captured, cursor: usize) {
     }
 }
 
-fn events_since(captured: &Captured, cursor: usize, expected: usize) {
-    // The contract's `trace` lines are not asserted.
-    let events: Vec<&Event> = captured.events[cursor..]
+fn events_since(events: &[TraceLine], cursor: usize, expected: usize) {
+    let matched: Vec<&TraceLine> = events[cursor..]
         .iter()
         .filter(|event| event.level != tracing::Level::TRACE)
         .collect();
     assert_eq!(
-        events.len(),
+        matched.len(),
         expected,
-        "expected {expected} events, got {events:#?}"
+        "expected {expected} events, got {matched:#?}"
     );
 }
 
-fn diagnostics_since(captured: &Captured, cursor: usize, expected: usize) -> &[Diagnostic] {
-    let diagnostics = &captured.diagnostics[cursor..];
+fn diagnostics_since(
+    diagnostics: &[DiagnosticRecord],
+    cursor: usize,
+    expected: usize,
+) -> &[DiagnosticRecord] {
+    let slice = &diagnostics[cursor..];
     assert_eq!(
-        diagnostics.len(),
+        slice.len(),
         expected,
-        "expected {expected} diagnostics, got {diagnostics:#?}"
+        "expected {expected} diagnostics, got {slice:#?}"
     );
-    diagnostics
+    slice
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestAppContext) {
     let temp = TempDir::new();
 
-    tracing::subscriber::with_default(Trace, || {
+    yard_log_capture::capture_logs(|trace| {
         let dark = temp.path().join("dark.json");
         cx.update(|cx| {
             startup(
@@ -474,31 +266,27 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
                 theme::Appearance::Light,
             )
         });
-        let (mut groups_cursor, mut events_cursor, mut diagnostics_cursor) =
-            cursors(&CAPTURED.lock().unwrap());
+        let mut groups_cursor = watched_groups(trace).len();
+        let mut events_cursor = watched_events(trace).len();
+        let mut diagnostics_cursor = watched_diagnostics(trace).len();
 
-        // 1. Reading the list logs nothing, however often it is read: a
-        //    component may read it on every frame.
+        // 1. Reading the list logs nothing.
         cx.read(|cx| assert_eq!(theme_list(cx).len(), 2));
         cx.read(|cx| assert_eq!(theme_list(cx).len(), 2));
-        {
-            let captured = CAPTURED.lock().unwrap();
-            assert_eq!(captured.groups.len(), groups_cursor);
-            assert_eq!(captured.events.len(), events_cursor);
-            assert_eq!(captured.diagnostics.len(), diagnostics_cursor);
-        }
+        assert_eq!(watched_groups(trace).len(), groups_cursor);
+        assert_eq!(watched_events(trace).len(), events_cursor);
+        assert_eq!(watched_diagnostics(trace).len(), diagnostics_cursor);
 
-        // 2. Choosing One Light opens theme-choose{name=One Light} around the
-        //    writes of `light` and `mode`, each with its settings-reload
-        //    inside it, and `theme chosen` inside the choice with
-        //    field=light and mode=light.
+        // 2. Choosing One Light opens theme-choose{name=One Light}.
         cx.update(|cx| choose_theme(cx, "One Light"));
         cx.run_until_parked();
         {
-            let captured = CAPTURED.lock().unwrap();
-            assert_only_choice_groups(&captured, groups_cursor);
-            let choose = choose_group(&captured, groups_cursor, "One Light");
-            let writes = writes_inside(&captured, groups_cursor, choose.id);
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            assert_only_choice_groups(&groups, groups_cursor);
+            let choose = choose_group(&groups, groups_cursor, "One Light");
+            let writes = writes_inside(&groups, groups_cursor, choose.id);
             let fields: BTreeSet<String> = writes.iter().map(|(_, field)| field.clone()).collect();
             assert_eq!(
                 fields,
@@ -506,45 +294,46 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
                 "the choice must write `light` and `mode`: {writes:#?}"
             );
             assert_reloads(
-                &captured,
+                &groups,
                 groups_cursor,
                 &writes.iter().map(|(group, _)| *group).collect::<Vec<_>>(),
                 2,
                 &dark,
             );
-            assert_chosen(&captured, events_cursor, choose.id, "light", "light");
+            assert_chosen(&events, events_cursor, choose.id, "light", "light");
             assert!(
-                captured.groups[groups_cursor..]
+                groups[groups_cursor..]
                     .iter()
                     .any(|group| group.name == "theme-apply"),
                 "the write must reach the theme setting at once"
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            (groups_cursor, events_cursor, diagnostics_cursor) = cursors(&captured);
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 3. A name the list never offered: theme-choose{name=Solarized} alone,
-        //    the ERROR inside it, and nothing written.
+        // 3. A name the list never offered logs ERROR inside theme-choose.
         cx.update(|cx| choose_theme(cx, "Solarized"));
         cx.run_until_parked();
         {
-            let captured = CAPTURED.lock().unwrap();
-            let choose = choose_group(&captured, groups_cursor, "Solarized");
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            let choose = choose_group(&groups, groups_cursor, "Solarized");
             assert_eq!(
-                captured.groups.len() - groups_cursor,
+                groups.len() - groups_cursor,
                 1,
                 "nothing but theme-choose may open"
             );
-            events_since(&captured, events_cursor, 0);
-            let errors = diagnostics_since(&captured, diagnostics_cursor, 1);
+            events_since(&events, events_cursor, 0);
+            let errors = diagnostics_since(&diagnostics, diagnostics_cursor, 1);
             assert_eq!(errors[0].level, log::Level::Error);
             assert_eq!(errors[0].group, Some(choose.id));
             assert_eq!(errors[0].message, "theme Solarized is not registered");
         }
 
-        // 4. `mode` is system and the system is dark: choosing the dark theme
-        //    writes `dark` and keeps `mode` system, so `theme chosen` logs
-        //    field=dark and mode=system.
+        // 4. `mode` is system and system is dark: choosing One Dark writes `dark` only.
         let system = temp.path().join("system.json");
         let app = cx.new_app();
         app.update(|cx| {
@@ -555,14 +344,18 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
                 theme::Appearance::Dark,
             )
         });
-        (groups_cursor, events_cursor, diagnostics_cursor) = cursors(&CAPTURED.lock().unwrap());
+        groups_cursor = watched_groups(trace).len();
+        events_cursor = watched_events(trace).len();
+        diagnostics_cursor = watched_diagnostics(trace).len();
         app.update(|cx| choose_theme(cx, "One Dark"));
         app.run_until_parked();
         {
-            let captured = CAPTURED.lock().unwrap();
-            assert_only_choice_groups(&captured, groups_cursor);
-            let choose = choose_group(&captured, groups_cursor, "One Dark");
-            let writes = writes_inside(&captured, groups_cursor, choose.id);
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            assert_only_choice_groups(&groups, groups_cursor);
+            let choose = choose_group(&groups, groups_cursor, "One Dark");
+            let writes = writes_inside(&groups, groups_cursor, choose.id);
             assert!(
                 writes.iter().any(|(_, field)| field.as_str() == "dark"),
                 "the dark theme must be written to `dark`: {writes:#?}"
@@ -574,27 +367,20 @@ fn choose_theme_opens_theme_choose_and_logs_every_contract_line(cx: &mut TestApp
                 "only `dark` and `mode` may be written: {writes:#?}"
             );
             assert_reloads(
-                &captured,
+                &groups,
                 groups_cursor,
                 &writes.iter().map(|(group, _)| *group).collect::<Vec<_>>(),
                 1,
                 &system,
             );
-            assert_chosen(&captured, events_cursor, choose.id, "dark", "system");
+            assert_chosen(&events, events_cursor, choose.id, "dark", "system");
             assert!(
-                captured.groups[groups_cursor..]
+                groups[groups_cursor..]
                     .iter()
                     .any(|group| group.name == "theme-apply"),
                 "the write must reach the theme setting at once"
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
         }
     });
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        captured.entered.is_empty(),
-        "spans still entered: {:?}",
-        captured.entered
-    );
 }

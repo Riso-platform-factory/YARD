@@ -1,7 +1,5 @@
 //! Calling `set_http_client` a second time is refused with one `ERROR`, and the
 //! first client stays active.
-//!
-//! Installs a process-wide diagnostic logger; alone in its binary.
 
 use gpui::TestAppContext;
 use std::{
@@ -23,33 +21,7 @@ use yard_shell::{
     },
 };
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_http")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
+yard_log_capture::install_before_main!();
 
 struct UserAgentServer {
     addr: SocketAddr,
@@ -128,29 +100,29 @@ impl Drop for UserAgentServer {
 }
 
 #[gpui::test]
-async fn set_http_client_twice_is_refused_with_one_error_and_keeps_first_client(
-    cx: &mut TestAppContext,
-) {
+fn set_http_client_twice_is_refused_with_one_error_and_keeps_first_client(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
-
     let server = UserAgentServer::start();
     let app = cx.new_app();
-    let notes = app.update(|cx| {
-        let first = HttpClient::new("FirstClient/1.0", &NetworkSettings::default()).unwrap();
-        let second = HttpClient::new("SecondClient/2.0", &NetworkSettings::default()).unwrap();
-        shell::set_http_client(cx, first);
-        shell::set_http_client(cx, second);
-        shell::Extension::new(cx, "notes").unwrap()
+    let (notes, records) = yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let notes = app.update(|cx| {
+            let first = HttpClient::new("FirstClient/1.0", &NetworkSettings::default()).unwrap();
+            let second = HttpClient::new("SecondClient/2.0", &NetworkSettings::default()).unwrap();
+            shell::set_http_client(cx, first);
+            shell::set_http_client(cx, second);
+            shell::Extension::new(cx, "notes").unwrap()
+        });
+        let records: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell") || r.target.starts_with("yard_http"))
+            .collect();
+        (notes, records)
     });
 
-    let records = DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
     let errors: Vec<_> = records
         .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
+        .filter(|r| r.level == log::Level::Error)
         .collect();
     assert_eq!(
         errors.len(),
@@ -160,9 +132,9 @@ async fn set_http_client_twice_is_refused_with_one_error_and_keeps_first_client(
 
     let http = app.read(move |cx| notes.http_client(cx));
     let url = format!("http://{}/check", server.addr);
-    let resp = http.get(&url, AsyncBody::empty(), true).await.unwrap();
+    let resp = futures::executor::block_on(http.get(&url, AsyncBody::empty(), true)).unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = read_limited(resp, 1024).await.unwrap();
+    let body = futures::executor::block_on(read_limited(resp, 1024)).unwrap();
     assert_eq!(body, b"ok");
     assert_eq!(
         server.seen_ua.lock().unwrap().as_deref(),

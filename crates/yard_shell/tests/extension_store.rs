@@ -2,79 +2,40 @@ use gpui::TestAppContext;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
     time::Duration,
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_diagnostic_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((
-                    record.level(),
-                    record.target().to_owned(),
-                    record.args().to_string(),
-                ));
-        }
-    }
-    fn flush(&self) {}
+fn is_trace_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
 }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn warnings() -> Vec<(String, String)> {
-    records()
+fn warnings(trace: &Trace) -> Vec<(String, String)> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Warn)
-        .map(|(_, target, message)| (target, message))
+        .filter(|record| is_diagnostic_target(&record.target) && record.level == log::Level::Warn)
+        .map(|record| (record.target, record.message))
         .collect()
 }
 
-fn assert_one_migration_warning(before: usize) {
-    let warns = warnings();
+fn assert_one_migration_warning(trace: &Trace, before: usize) {
+    let warns = warnings(trace);
     let new = &warns[before..];
     assert_eq!(
         new.len(),
@@ -92,159 +53,90 @@ fn assert_one_migration_warning(before: usize) {
     );
 }
 
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Error)
-        .map(|(_, _, message)| message)
+        .filter(|record| is_diagnostic_target(&record.target) && record.level == log::Level::Error)
+        .map(|record| record.message)
         .collect()
 }
 
-// The groups the code opens and the events it writes, so a test can count
-// the `store-save` groups — one is one write of the file — and read the
-// `debug` and `INFO` lines a run logs.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        let rendered = match key.as_str() {
+            "path" | "file" => value
+                .trim_matches('"')
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap()
+                .to_owned(),
+            _ => value.trim_matches('"').to_owned(),
         };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
+        write!(text, " {key}={rendered}").unwrap();
     }
+    text
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
+fn mark(trace: &Trace) -> usize {
+    trace.lines().len()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    // The lines since `mark`, without the quoting Debug fields add.
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-    // The `store-save` groups opened so far: one group is one write of the
-    // extension's file.
-    fn store_saves(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .values()
-            .filter(|label| label.starts_with("store-save"))
-            .count()
-    }
-    // The `file-write` groups opened so far: a run with no store folder
-    // opens none.
-    fn file_writes(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .values()
-            .filter(|label| label.starts_with("file-write"))
-            .count()
-    }
+fn since(trace: &Trace, from: usize) -> Vec<String> {
+    let groups: BTreeMap<u64, String> = trace
+        .groups()
+        .into_iter()
+        .map(|group| (group.id, format_group(&group)))
+        .collect();
+    trace.lines()[from..]
+        .iter()
+        .filter(|line| is_trace_target(&line.target) && line.level != tracing::Level::TRACE)
+        .map(|line| {
+            let group = line
+                .group
+                .and_then(|id| groups.get(&id))
+                .map(String::as_str)
+                .unwrap_or("none");
+            let mut text = format!("{group}: {}", line.level);
+            if !line.message.is_empty() {
+                write!(text, " message={}", line.message).unwrap();
+            }
+            for (key, value) in &line.fields {
+                let rendered = match key.as_str() {
+                    "path" | "file" => value
+                        .trim_matches('"')
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                    _ => value.trim_matches('"').to_owned(),
+                };
+                write!(text, " {key}={rendered}").unwrap();
+            }
+            text
+        })
+        .collect()
 }
 
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
+fn store_saves(trace: &Trace) -> usize {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name == "store-save")
+        .count()
+}
+
+fn file_writes(trace: &Trace) -> usize {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name == "file-write")
+        .count()
+}
+
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // `host` is the `tour` extension's handle on a shell whose store folder is
@@ -278,7 +170,7 @@ fn settle(app: &TestAppContext) {
 // it back through `stored`.
 #[gpui::test]
 fn a_stored_value_is_saved_at_quit_and_read_back_in_the_next_run(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let dir = tempfile::tempdir().unwrap();
         let file = store_file(dir.path(), "tour");
         let app = cx.new_app();
@@ -307,7 +199,7 @@ fn a_stored_value_is_saved_at_quit_and_read_back_in_the_next_run(cx: &mut TestAp
             restart.update(|cx| host.stored(cx, "missing")).is_none(),
             "a key that was never stored read back a value"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -315,7 +207,7 @@ fn a_stored_value_is_saved_at_quit_and_read_back_in_the_next_run(cx: &mut TestAp
 // file holds only its own extension's values.
 #[gpui::test]
 fn two_extensions_store_the_same_key_in_their_own_files(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let dir = tempfile::tempdir().unwrap();
         let app = cx.new_app();
         let (tour, guest) = app.update(|cx| {
@@ -358,7 +250,7 @@ fn two_extensions_store_the_same_key_in_their_own_files(cx: &mut TestAppContext)
             !store_file(dir.path(), "idle").exists(),
             "an extension that never wrote got a file"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -394,11 +286,11 @@ fn ten_writes_ten_ms_apart_save_the_file_once(cx: &mut TestAppContext) {
         app.run_until_parked();
         assert_eq!(store_json(&file)["values"]["count"], json!(10));
         assert_eq!(
-            trace.store_saves(),
+            store_saves(trace),
             1,
             "a burst of ten writes saved the file more than once"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -418,11 +310,11 @@ fn quitting_with_a_save_waiting_writes_the_file_once(cx: &mut TestAppContext) {
 
         assert_eq!(store_json(&file)["values"]["count"], json!(5));
         assert_eq!(
-            trace.store_saves(),
+            store_saves(trace),
             1,
             "quitting with a save waiting wrote the file more than once"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -430,7 +322,7 @@ fn quitting_with_a_save_waiting_writes_the_file_once(cx: &mut TestAppContext) {
 // after it keeps the stored value for the next run.
 #[gpui::test]
 fn the_wait_writes_the_file_before_the_process_ends(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let dir = tempfile::tempdir().unwrap();
         let file = store_file(dir.path(), "tour");
         let app = cx.new_app();
@@ -451,7 +343,7 @@ fn the_wait_writes_the_file_before_the_process_ends(cx: &mut TestAppContext) {
             restart.update(|cx| host.stored(cx, "count")),
             Some(json!(7))
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -464,9 +356,9 @@ fn a_missing_file_means_no_values_until_the_next_save(cx: &mut TestAppContext) {
         let file = store_file(dir.path(), "tour");
         let app = cx.new_app();
         let host = extension(&app, dir.path());
-        let mark = trace.mark();
+        let from = mark(trace);
         assert!(app.update(|cx| host.stored(cx, "count")).is_none());
-        let lines = trace.since(mark);
+        let lines = since(trace, from);
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("store-read")
@@ -484,11 +376,11 @@ fn a_missing_file_means_no_values_until_the_next_save(cx: &mut TestAppContext) {
         assert_eq!(json["version"], json!(1), "{json}");
         assert_eq!(json["values"]["count"], json!(5), "{json}");
         assert!(
-            warnings().is_empty(),
+            warnings(trace).is_empty(),
             "a missing store file warned: {:?}",
-            warnings()
+            warnings(trace)
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -496,15 +388,15 @@ fn a_missing_file_means_no_values_until_the_next_save(cx: &mut TestAppContext) {
 // `ERROR`, and the next save writes a good file over it.
 #[gpui::test]
 fn a_broken_file_warns_and_the_next_save_writes_a_good_file(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let dir = tempfile::tempdir().unwrap();
         let file = store_file(dir.path(), "tour");
         fs::write(&file, "this is not json").unwrap();
         let app = cx.new_app();
         let host = extension(&app, dir.path());
-        let warnings_before = warnings().len();
+        let warnings_before = warnings(trace).len();
         assert!(app.update(|cx| host.stored(cx, "count")).is_none());
-        assert_one_migration_warning(warnings_before);
+        assert_one_migration_warning(trace, warnings_before);
         assert!(!file.exists());
         assert_eq!(
             fs::read_to_string(file.with_file_name("tour.json.corrupt.bak")).unwrap(),
@@ -520,7 +412,7 @@ fn a_broken_file_warns_and_the_next_save_writes_a_good_file(cx: &mut TestAppCont
             json!({"count": 5}),
             "the next save did not write a good file over the broken one: {json}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -528,7 +420,7 @@ fn a_broken_file_warns_and_the_next_save_writes_a_good_file(cx: &mut TestAppCont
 // the next save writes the current version over it.
 #[gpui::test]
 fn a_file_of_another_version_warns_and_the_next_save_writes_a_good_file(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let dir = tempfile::tempdir().unwrap();
         let file = store_file(dir.path(), "tour");
         fs::write(
@@ -538,9 +430,9 @@ fn a_file_of_another_version_warns_and_the_next_save_writes_a_good_file(cx: &mut
         .unwrap();
         let app = cx.new_app();
         let host = extension(&app, dir.path());
-        let warnings_before = warnings().len();
+        let warnings_before = warnings(trace).len();
         assert!(app.update(|cx| host.stored(cx, "count")).is_none());
-        assert_one_migration_warning(warnings_before);
+        assert_one_migration_warning(trace, warnings_before);
 
         app.update(|cx| host.store(cx, "count", json!(5)));
         settle(&app);
@@ -551,7 +443,7 @@ fn a_file_of_another_version_warns_and_the_next_save_writes_a_good_file(cx: &mut
             json!({"count": 9}),
             "the newer version's values were overwritten: {json}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -560,7 +452,7 @@ fn a_file_of_another_version_warns_and_the_next_save_writes_a_good_file(cx: &mut
 #[gpui::test]
 fn without_a_folder_values_work_for_the_run_and_nothing_is_written(cx: &mut TestAppContext) {
     captured(cx, |cx, trace| {
-        let mark = trace.mark();
+        let from = mark(trace);
         let app = cx.new_app();
         let host = app.update(|cx| {
             yard_ui::init(cx);
@@ -577,7 +469,7 @@ fn without_a_folder_values_work_for_the_run_and_nothing_is_written(cx: &mut Test
         app.quit();
         app.run_until_parked();
 
-        let lines = trace.since(mark);
+        let lines = since(trace, from);
         assert_eq!(
             lines
                 .iter()
@@ -587,11 +479,11 @@ fn without_a_folder_values_work_for_the_run_and_nothing_is_written(cx: &mut Test
             "`no store folder` is not logged exactly once: {lines:#?}"
         );
         assert_eq!(
-            trace.file_writes(),
+            file_writes(trace),
             0,
             "a run with no store folder wrote a file"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -605,36 +497,33 @@ fn an_empty_key_is_refused(cx: &mut TestAppContext) {
         let app = cx.new_app();
         let host = extension(&app, dir.path());
 
-        let mark = trace.mark();
+        let from = mark(trace);
         assert!(app.update(|cx| host.stored(cx, "")).is_none());
         assert!(
-            trace
-                .since(mark)
+            since(trace, from)
                 .iter()
                 .any(|line| line.contains(": INFO") && line.contains("refused")),
             "an empty key to `stored` was not refused"
         );
 
-        let mark = trace.mark();
+        let from = mark(trace);
         app.update(|cx| host.store(cx, "", json!(1)));
         assert!(
-            trace
-                .since(mark)
+            since(trace, from)
                 .iter()
                 .any(|line| line.contains(": INFO") && line.contains("refused")),
             "an empty key to `store` was not refused"
         );
         settle(&app);
         assert!(
-            !file.exists() && trace.store_saves() == 0,
+            !file.exists() && store_saves(trace) == 0,
             "a refused write still changed the store"
         );
 
-        let mark = trace.mark();
+        let from = mark(trace);
         app.update(|cx| host.unstore(cx, ""));
         assert!(
-            trace
-                .since(mark)
+            since(trace, from)
                 .iter()
                 .any(|line| line.contains(": INFO") && line.contains("refused")),
             "an empty key to `unstore` was not refused"
@@ -645,7 +534,7 @@ fn an_empty_key_is_refused(cx: &mut TestAppContext) {
         // A good key still works after the refusals.
         app.update(|cx| host.store(cx, "count", json!(1)));
         assert_eq!(app.update(|cx| host.stored(cx, "count")), Some(json!(1)));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -667,11 +556,11 @@ fn removing_a_key_and_the_last_key(cx: &mut TestAppContext) {
 
         // Removing a key that is not there does nothing: no save, and the
         // file is as it was.
-        let saves = trace.store_saves();
+        let saves = store_saves(trace);
         app.update(|cx| host.unstore(cx, "absent"));
         settle(&app);
         assert_eq!(
-            trace.store_saves(),
+            store_saves(trace),
             saves,
             "removing a key that is not there saved anyway"
         );
@@ -692,6 +581,6 @@ fn removing_a_key_and_the_last_key(cx: &mut TestAppContext) {
             json["values"].as_object().is_some_and(|v| v.is_empty()),
             "removing the last key did not write a file with no values: {json}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

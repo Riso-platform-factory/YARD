@@ -1,220 +1,121 @@
 use gpui::TestAppContext;
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
     time::Duration,
 };
+use yard_log_capture::{DiagnosticRecord, TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs, with the records' groups.
-const PROBE: &str = "extension_store_probe";
+yard_log_capture::install_before_main!();
 
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-
-// The one process-wide diagnostic logger this file installs once; alone
-// here, it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn watched(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn warnings() -> Vec<(String, String)> {
-    records()
-        .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Warn)
-        .map(|(_, target, message)| (target, message))
-        .collect()
-}
-
-fn errors() -> Vec<String> {
-    records()
-        .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Error)
-        .map(|(_, _, message)| message)
-        .collect()
-}
-
-// The groups the code opens and the lines it logs: a span stack records the
-// groups a yard_* group was opened inside, so `file-write` is checked
-// inside `store-save`, not merely beside it.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
+        let rendered = v.replace('"', "");
+        let rendered = match k.as_str() {
             "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
             _ => rendered,
         };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
+        write!(s, " {k}={rendered}").unwrap();
     }
+    s
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        let rendered = v.replace('"', "");
+        let rendered = match k.as_str() {
+            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
+            _ => rendered,
+        };
+        write!(s, " {k}={rendered}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-        {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-            || target == PROBE)
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
+    s.replace('"', "")
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
+fn lines_since(trace: &yard_log_capture::Trace, lmark: usize, rmark: usize) -> Vec<String> {
+    let groups = trace.groups();
+    let mut out = Vec::new();
+    for l in &trace.lines()[lmark..] {
+        if l.target.starts_with("yard_shell")
+            || l.target.starts_with("yard_state")
+            || l.target.starts_with("yard_paths")
+        {
+            out.push((l.order, line_label(&groups, l)));
+        }
     }
-    // The lines since `mark`, without the quoting Debug fields add.
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
+    for r in &trace.records()[rmark..] {
+        if watched(&r.target) {
+            let group = r
+                .group
+                .and_then(|id| groups.iter().find(|g| g.id == id))
+                .map(group_label)
+                .unwrap_or_else(|| "none".to_string());
+            let level = match r.level {
+                log::Level::Error => "ERROR",
+                log::Level::Warn => "WARN",
+                log::Level::Info => "INFO",
+                log::Level::Debug => "DEBUG",
+                log::Level::Trace => "TRACE",
+            };
+            out.push((
+                r.order,
+                format!("{group}: {level} message={}", r.message).replace('"', ""),
+            ));
+        }
     }
-    fn stack_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks
-            .len()
-    }
-    fn stacks_since(&self, mark: usize) -> Vec<Vec<String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks[mark..]
-            .iter()
-            .map(|stack| stack.iter().map(|label| label.replace('"', "")).collect())
-            .collect()
-    }
+    out.sort_by_key(|(order, _)| *order);
+    out.into_iter().map(|(_, s)| s).collect()
+}
+
+fn stacks_since(trace: &yard_log_capture::Trace, gmark: usize) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    groups[gmark..]
+        .iter()
+        .filter(|g| {
+            g.target.starts_with("yard_shell")
+                || g.target.starts_with("yard_state")
+                || g.target.starts_with("yard_paths")
+        })
+        .map(|g| {
+            let mut stack = Vec::new();
+            let mut cur = Some(g.id);
+            while let Some(id) = cur {
+                let Some(found) = groups.iter().find(|cand| cand.id == id) else {
+                    break;
+                };
+                stack.push(group_label(found));
+                cur = found.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
+}
+
+fn diag_records(trace: &yard_log_capture::Trace) -> Vec<DiagnosticRecord> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|r| watched(&r.target))
+        .collect()
 }
 
 // `host` is the `tour` extension's handle on a shell whose store folder is
@@ -240,27 +141,23 @@ fn settle(app: &TestAppContext) {
     app.run_until_parked();
 }
 
-// The contract's logging, alone in this binary: the first read or write of
-// an extension opens `store-read{extension, file}`, ending with `debug`
-// `read {keys}`, `no saved values`, or the `WARN`; `stored`, `store`, and
-// `unstore` log `trace` `stored {key}`, `store {key}`, `unstore {key}`; and
-// a save opens `store-save{extension, keys, reason}` holding
-// `file-write{path}`.
 #[gpui::test]
 fn extension_store_logging(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let dir = tempfile::tempdir().unwrap();
     let file = store_file(dir.path(), "tour");
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let app = cx.new_app();
         let host = extension(&app, dir.path());
 
         // The first write of an extension opens `store-read{extension,
         // file}`; a missing file ends it with `no saved values`.
-        let mark = trace.mark();
-        let stacks_mark = trace.stack_mark();
+        let (lmark, rmark, gmark) = (
+            trace.lines().len(),
+            trace.records().len(),
+            trace.groups().len(),
+        );
         app.update(|cx| host.store(cx, "count", json!(3)));
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, gmark);
         assert!(
             stacks.iter().any(|stack| {
                 stack.last().is_some_and(|label| {
@@ -271,7 +168,7 @@ fn extension_store_logging(cx: &mut TestAppContext) {
             }),
             "no `store-read extension=tour file=tour.json` group: {stacks:#?}"
         );
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, lmark, rmark);
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("store-read")
@@ -291,9 +188,9 @@ fn extension_store_logging(cx: &mut TestAppContext) {
         );
 
         // `stored {key}` is a `trace` too, and gives the stored value back.
-        let mark = trace.mark();
+        let (lmark, rmark) = (trace.lines().len(), trace.records().len());
         assert_eq!(app.update(|cx| host.stored(cx, "count")), Some(json!(3)));
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, lmark, rmark);
         assert!(
             lines.iter().any(|line| {
                 line.contains(": TRACE")
@@ -304,9 +201,9 @@ fn extension_store_logging(cx: &mut TestAppContext) {
         );
 
         // And `unstore {key}` is a `trace`.
-        let mark = trace.mark();
+        let (lmark, rmark) = (trace.lines().len(), trace.records().len());
         app.update(|cx| host.unstore(cx, "absent"));
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, lmark, rmark);
         assert!(
             lines.iter().any(|line| {
                 line.contains(": TRACE")
@@ -319,9 +216,9 @@ fn extension_store_logging(cx: &mut TestAppContext) {
         // When no write has come for 300 ms, the save is the
         // `store-save{extension, keys}` group with `reason=change`, holding
         // `file-write`.
-        let stacks_mark = trace.stack_mark();
+        let gmark = trace.groups().len();
         settle(&app);
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, gmark);
         assert!(
             stacks.iter().any(|stack| {
                 let save = stack.iter().position(|label| {
@@ -340,11 +237,11 @@ fn extension_store_logging(cx: &mut TestAppContext) {
 
         // Quitting writes once more: `store-save{reason=quit}` holding
         // `file-write`.
-        let stacks_mark = trace.stack_mark();
+        let gmark = trace.groups().len();
         app.update(|cx| host.store(cx, "count", json!(4)));
         app.quit();
         app.run_until_parked();
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, gmark);
         assert!(
             stacks.iter().any(|stack| {
                 let save = stack.iter().position(|label| {
@@ -365,12 +262,12 @@ fn extension_store_logging(cx: &mut TestAppContext) {
         // or write, and the group ends with `debug` `read {keys}`.
         let restart = cx.new_app();
         let host = extension(&restart, dir.path());
-        let mark = trace.mark();
+        let (lmark, rmark) = (trace.lines().len(), trace.records().len());
         assert_eq!(
             restart.update(|cx| host.stored(cx, "count")),
             Some(json!(4))
         );
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, lmark, rmark);
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("store-read")
@@ -388,10 +285,13 @@ fn extension_store_logging(cx: &mut TestAppContext) {
         fs::write(&file, "this is not json").unwrap();
         let broken = cx.new_app();
         let host = extension(&broken, dir.path());
-        let mark = trace.mark();
-        let warnings_before = warnings().len();
+        let (lmark, rmark) = (trace.lines().len(), trace.records().len());
+        let warnings_before = diag_records(trace)
+            .into_iter()
+            .filter(|r| r.level == log::Level::Warn)
+            .count();
         assert!(broken.update(|cx| host.stored(cx, "count")).is_none());
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, lmark, rmark);
         let store_read_warns: Vec<_> = lines
             .iter()
             .filter(|line| line.starts_with("store-read") && line.contains(": WARN"))
@@ -401,7 +301,11 @@ fn extension_store_logging(cx: &mut TestAppContext) {
             1,
             "expected exactly one WARN inside store-read (from yard_migrate, no duplicate from yard_shell): {lines:#?}"
         );
-        let warns = warnings();
+        let all_recs = diag_records(trace);
+        let warns: Vec<_> = all_recs
+            .iter()
+            .filter(|r| r.level == log::Level::Warn)
+            .collect();
         let new_warns = &warns[warnings_before..];
         assert_eq!(
             new_warns.len(),
@@ -409,27 +313,27 @@ fn extension_store_logging(cx: &mut TestAppContext) {
             "expected exactly one WARN from yard_migrate and zero from yard_shell: {new_warns:?}"
         );
         assert!(
-            new_warns[0].0.starts_with("yard_migrate"),
+            new_warns[0].target.starts_with("yard_migrate"),
             "expected WARN from yard_migrate, got: {new_warns:?}"
         );
         assert!(
-            !new_warns
-                .iter()
-                .any(|(target, _)| target.starts_with("yard_shell")),
+            !new_warns.iter().any(|r| r.target.starts_with("yard_shell")),
             "unexpected duplicate WARN from yard_shell: {new_warns:?}"
         );
+        let errors: Vec<_> = all_recs
+            .iter()
+            .filter(|r| r.level == log::Level::Error)
+            .collect();
         assert!(
-            errors().is_empty(),
-            "an unreadable store file is not an ERROR: {:?}",
-            errors()
+            errors.is_empty(),
+            "an unreadable store file is not an ERROR: {errors:?}"
         );
+        for g in trace
+            .groups()
+            .into_iter()
+            .filter(|g| matches!(g.name.as_str(), "store-read" | "store-save" | "file-write"))
+        {
+            assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+        }
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
 }

@@ -1,7 +1,7 @@
-//! Acceptance tests for step 2 of `data-migrations`: the startup warning toast
-//! shown on the first window when one or more saved files at startup are newer,
-//! unreadable, or failed to migrate, localized in English and Vietnamese, and
-//! absent when only a corrupt file or no files exist.
+//! Acceptance tests for the startup warning toast shown on the first window
+//! when one or more saved files at startup are newer, unreadable, or failed to
+//! migrate, localized in English and Vietnamese, and absent when only a corrupt
+//! file or no files exist.
 //!
 //! Uses a recording `PlatformTextSystem` (as `crates/yard_shell/tests/i18n.rs`
 //! does) to inspect the rendered toast message and "Show folder" button text.
@@ -18,11 +18,10 @@ use serde_json::json;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -137,137 +136,44 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 }
 
-#[derive(Default)]
-struct ToastCaptured {
-    next_id: u64,
-    toast_shows: Vec<Option<String>>,
-    missing_translations: Vec<(String, String)>,
+fn toast_shows(trace: &yard_log_capture::Trace) -> Vec<Option<String>> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name == "toast-show")
+        .map(|group| group.fields.get("kind").cloned())
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct ToastTrace(Arc<Mutex<ToastCaptured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
+fn missing_translations(trace: &yard_log_capture::Trace) -> Vec<(String, String)> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| {
+            line.target.starts_with("yard_i18n") && line.message == "missing translation"
+        })
+        .map(|line| {
+            (
+                line.fields.get("locale").cloned().unwrap_or_default(),
+                line.fields.get("key").cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
-impl tracing::Subscriber for ToastTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        if attributes.metadata().name() == "toast-show" {
-            captured.toast_shows.push(fields.0.get("kind").cloned());
-        }
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_i18n") {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").map(String::as_str);
-        let locale = fields.0.get("locale").cloned().unwrap_or_default();
-        let key = fields.0.get("key").cloned().unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if message == Some("missing translation") {
-            captured.missing_translations.push((locale, key));
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-impl ToastTrace {
-    fn toast_shows(&self) -> Vec<Option<String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .toast_shows
-            .clone()
-    }
-
-    fn missing_translations(&self) -> Vec<(String, String)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .missing_translations
-            .clone()
-    }
+fn i18n_warnings(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| record.level <= log::Level::Warn && record.target.starts_with("yard_i18n"))
+        .map(|record| record.message)
+        .collect()
 }
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOG_INIT: Once = Once::new();
-static I18N_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct I18nWarnings;
-
-impl log::Log for I18nWarnings {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Warn && metadata.target().starts_with("yard_i18n")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            I18N_WARNINGS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
 
 fn lock() -> MutexGuard<'static, ()> {
-    LOG_INIT.call_once(|| {
-        log::set_logger(&I18nWarnings).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
-    });
-    let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    I18N_WARNINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    guard
-}
-
-fn i18n_warnings() -> Vec<String> {
-    I18N_WARNINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn test_app() -> Application {
@@ -467,35 +373,30 @@ fn a_failed_quit_without_windows_warns_once_on_reopen() {
     cx.run_until_parked();
     fs::remove_dir(&state).unwrap();
 
-    let trace = ToastTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        for first in [true, false] {
-            let open = cx.update(|cx| yard_app::open_window(cx, test_app(), None, None));
-            let window = cx.foreground_executor().block_test(open);
-            cx.run_until_parked();
-            cx.simulate_window_resize(window, size(px(900.), px(600.)));
-            let lines = redraw(&mut cx, &recorder, window);
-            assert_eq!(
-                lines
-                    .iter()
-                    .any(|line| line
+    let shows =
+        yard_log_capture::capture_logs(|trace| {
+            for first in [true, false] {
+                let open = cx.update(|cx| yard_app::open_window(cx, test_app(), None, None));
+                let window = cx.foreground_executor().block_test(open);
+                cx.run_until_parked();
+                cx.simulate_window_resize(window, size(px(900.), px(600.)));
+                let lines = redraw(&mut cx, &recorder, window);
+                assert_eq!(
+                    lines.iter().any(|line| line
                         == "Some changes may be lost if you quit before saving finishes."),
-                first,
-                "{lines:#?}"
-            );
-        }
-    });
-    assert_eq!(trace.toast_shows(), [Some("warning".to_owned())]);
+                    first,
+                    "{lines:#?}"
+                );
+            }
+            toast_shows(trace)
+        });
+    assert_eq!(shows, [Some("warning".to_owned())]);
 }
 
 #[test]
 fn two_newer_files_show_one_warning_toast_in_english() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -512,7 +413,7 @@ fn two_newer_files_show_one_warning_toast_in_english() {
             "en"
         );
         assert_eq!(
-            trace.toast_shows(),
+            toast_shows(trace),
             vec![Some("warning".to_owned())],
             "two newer files at startup must show exactly one warning toast",
         );
@@ -536,15 +437,12 @@ fn two_newer_files_show_one_warning_toast_in_english() {
             lines.iter().any(|line| line == ENGLISH_ACTION_LABEL),
             "expected English action label {ENGLISH_ACTION_LABEL:?} in rendered lines: {lines:#?}",
         );
+        let missing = missing_translations(trace);
+        assert!(missing.is_empty(), "missing translations: {missing:?}");
+        let warnings = i18n_warnings(trace);
         assert!(
-            trace.missing_translations().is_empty(),
-            "missing translations: {:?}",
-            trace.missing_translations(),
-        );
-        assert!(
-            i18n_warnings().is_empty(),
-            "unexpected yard_i18n warnings: {:?}",
-            i18n_warnings(),
+            warnings.is_empty(),
+            "unexpected yard_i18n warnings: {warnings:?}",
         );
         let _ = window;
     });
@@ -553,11 +451,7 @@ fn two_newer_files_show_one_warning_toast_in_english() {
 #[test]
 fn two_newer_files_show_one_warning_toast_in_vietnamese() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "vi");
@@ -574,7 +468,7 @@ fn two_newer_files_show_one_warning_toast_in_vietnamese() {
             "vi"
         );
         assert_eq!(
-            trace.toast_shows(),
+            toast_shows(trace),
             vec![Some("warning".to_owned())],
             "two newer files at startup must show exactly one warning toast in Vietnamese",
         );
@@ -590,15 +484,15 @@ fn two_newer_files_show_one_warning_toast_in_vietnamese() {
             visual.debug_bounds("TOAST-ACTION").is_some(),
             "toast must include the localized Show folder action button",
         );
+        let missing = missing_translations(trace);
         assert!(
-            trace.missing_translations().is_empty(),
-            "missing Vietnamese translations: {:?}",
-            trace.missing_translations(),
+            missing.is_empty(),
+            "missing Vietnamese translations: {missing:?}",
         );
+        let warnings = i18n_warnings(trace);
         assert!(
-            i18n_warnings().is_empty(),
-            "unexpected yard_i18n warnings: {:?}",
-            i18n_warnings(),
+            warnings.is_empty(),
+            "unexpected yard_i18n warnings: {warnings:?}",
         );
 
         // Assert the literal Vietnamese toast message and action label, not catalog lookups.
@@ -628,11 +522,7 @@ fn two_newer_files_show_one_warning_toast_in_vietnamese() {
 #[test]
 fn unreadable_state_file_shows_warning_toast() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -646,7 +536,7 @@ fn unreadable_state_file_shows_warning_toast() {
             "unreadable state.json directory must be left untouched",
         );
         assert_eq!(
-            trace.toast_shows(),
+            toast_shows(trace),
             vec![Some("warning".to_owned())],
             "an unreadable saved file at startup must show one warning toast",
         );
@@ -676,11 +566,7 @@ fn unreadable_state_file_shows_warning_toast() {
 #[test]
 fn newer_store_read_during_second_restored_window_shows_one_toast() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -710,7 +596,7 @@ fn newer_store_read_during_second_restored_window_shows_one_toast() {
             "newer store/tour.json must stay untouched",
         );
         assert_eq!(
-            trace.toast_shows(),
+            toast_shows(trace),
             vec![Some("warning".to_owned())],
             "a newer store first read while building a later restored window must show exactly one warning toast",
         );
@@ -745,11 +631,7 @@ fn newer_store_read_during_second_restored_window_shows_one_toast() {
 #[test]
 fn newer_startup_file_and_newer_store_in_second_window_show_one_toast_total() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -778,7 +660,7 @@ fn newer_startup_file_and_newer_store_in_second_window_show_one_toast_total() {
         assert_eq!(fs::read(paths.state_file()).unwrap(), newer_state);
         assert_eq!(fs::read(&store_file).unwrap(), newer_store);
         assert_eq!(
-            trace.toast_shows(),
+            toast_shows(trace),
             vec![Some("warning".to_owned())],
             "newer files at startup and during the second restored window must still show one toast in total",
         );
@@ -799,11 +681,7 @@ fn newer_startup_file_and_newer_store_in_second_window_show_one_toast_total() {
 #[test]
 fn corrupt_file_alone_shows_no_toast() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -819,10 +697,10 @@ fn corrupt_file_alone_shows_no_toast() {
             corrupt,
             "corrupt state.json must be moved aside to state.json.corrupt.bak",
         );
+        let shows = toast_shows(trace);
         assert!(
-            trace.toast_shows().is_empty(),
-            "a corrupt file alone must not show a toast, got: {:?}",
-            trace.toast_shows(),
+            shows.is_empty(),
+            "a corrupt file alone must not show a toast, got: {shows:?}",
         );
         assert!(
             !visual.update(|window, cx| yard_shell::has_toast(window, cx)),
@@ -835,21 +713,17 @@ fn corrupt_file_alone_shows_no_toast() {
 #[test]
 fn no_saved_files_show_no_toast() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
 
         let (_cx, _recorder, _window, mut visual, _lines) = boot_and_draw(&paths);
 
+        let shows = toast_shows(trace);
         assert!(
-            trace.toast_shows().is_empty(),
-            "no saved files must not show a toast, got: {:?}",
-            trace.toast_shows(),
+            shows.is_empty(),
+            "no saved files must not show a toast, got: {shows:?}",
         );
         assert!(
             !visual.update(|window, cx| yard_shell::has_toast(window, cx)),
@@ -860,7 +734,7 @@ fn no_saved_files_show_no_toast() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Unusable database notice (YARD#169, item 4)
+// Unusable database notice
 // ---------------------------------------------------------------------------------------------
 
 const DB_MIGRATION_STEPS: &[&str] =
@@ -969,7 +843,7 @@ struct ExpectedToast<'a> {
 }
 
 fn assert_database_warning_toast(
-    trace: &ToastTrace,
+    trace: &yard_log_capture::Trace,
     visual: &mut VisualTestContext,
     lines: &[String],
     expected: ExpectedToast<'_>,
@@ -978,7 +852,7 @@ fn assert_database_warning_toast(
 ) {
     let locale = expected.locale;
     assert_eq!(
-        trace.toast_shows(),
+        toast_shows(trace),
         vec![Some("warning".to_owned())],
         "{locale}: unusable database must show exactly one warning toast",
     );
@@ -1018,15 +892,15 @@ fn assert_database_warning_toast(
             "Vietnamese toast must not render raw yard_shell catalog keys: {lines:#?}",
         );
     }
+    let missing = missing_translations(trace);
     assert!(
-        trace.missing_translations().is_empty(),
-        "{locale}: missing translations: {:?}",
-        trace.missing_translations(),
+        missing.is_empty(),
+        "{locale}: missing translations: {missing:?}",
     );
+    let warnings = i18n_warnings(trace);
     assert!(
-        i18n_warnings().is_empty(),
-        "{locale}: unexpected yard_i18n warnings: {:?}",
-        i18n_warnings(),
+        warnings.is_empty(),
+        "{locale}: unexpected yard_i18n warnings: {warnings:?}",
     );
     assert_eq!(
         fs::read(data_file).unwrap(),
@@ -1036,10 +910,7 @@ fn assert_database_warning_toast(
 }
 
 fn run_unusable_database_toast_case(expected: ExpectedToast<'_>) {
-    let trace = ToastTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, expected.locale);
@@ -1057,7 +928,7 @@ fn run_unusable_database_toast_case(expected: ExpectedToast<'_>) {
         let lines = redraw(&mut cx, &recorder, window);
 
         assert_database_warning_toast(
-            &trace,
+            trace,
             &mut visual,
             &lines,
             expected,
@@ -1085,11 +956,7 @@ fn a_database_that_cannot_be_opened_shows_one_warning_toast() {
 #[test]
 fn a_newer_state_file_and_a_broken_database_show_one_toast_together() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -1110,7 +977,7 @@ fn a_newer_state_file_and_a_broken_database_show_one_toast_together() {
             "newer state.json must remain untouched",
         );
         assert_database_warning_toast(
-            &trace,
+            trace,
             &mut visual,
             &lines,
             ExpectedToast {
@@ -1127,11 +994,7 @@ fn a_newer_state_file_and_a_broken_database_show_one_toast_together() {
 #[test]
 fn a_database_that_fails_after_startup_shows_the_toast_in_the_open_window() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -1142,10 +1005,10 @@ fn a_database_that_fails_after_startup_shows_the_toast_in_the_open_window() {
             boot_with_parking(&paths, &[("probe", db_probe_extension)]);
 
         // Startup succeeded with no data request yet: no warning toast may be shown yet.
+        let shows = toast_shows(trace);
         assert!(
-            trace.toast_shows().is_empty(),
-            "no toast before the first data request fails, got: {:?}",
-            trace.toast_shows(),
+            shows.is_empty(),
+            "no toast before the first data request fails, got: {shows:?}",
         );
         assert!(
             !visual.update(|window, cx| yard_shell::has_toast(window, cx)),
@@ -1157,7 +1020,7 @@ fn a_database_that_fails_after_startup_shows_the_toast_in_the_open_window() {
         let lines = redraw(&mut cx, &recorder, window);
 
         assert_database_warning_toast(
-            &trace,
+            trace,
             &mut visual,
             &lines,
             ExpectedToast {
@@ -1174,11 +1037,7 @@ fn a_database_that_fails_after_startup_shows_the_toast_in_the_open_window() {
 #[test]
 fn with_no_window_the_next_window_shows_it() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -1202,10 +1061,10 @@ fn with_no_window_the_next_window_shows_it() {
         let _ = first_window;
 
         send_unusable_requests(&mut cx, 2, 1);
+        let shows = toast_shows(trace);
         assert!(
-            trace.toast_shows().is_empty(),
-            "no toast may be shown while no window is open, got: {:?}",
-            trace.toast_shows(),
+            shows.is_empty(),
+            "no toast may be shown while no window is open, got: {shows:?}",
         );
 
         let open_task = cx.update(|cx| yard_app::open_window(cx, test_app(), None, None));
@@ -1216,7 +1075,7 @@ fn with_no_window_the_next_window_shows_it() {
         let mut next_visual = VisualTestContext::from_window(next_window, &cx);
 
         assert_database_warning_toast(
-            &trace,
+            trace,
             &mut next_visual,
             &lines,
             ExpectedToast {

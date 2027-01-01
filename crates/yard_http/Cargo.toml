@@ -10,7 +10,7 @@ path = "src/yard_http.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_settings/dev"]
+dev = ["yard_settings/dev", "yard_log_capture/dev"]
 test-support = []
 
 [dependencies]
@@ -34,7 +34,7 @@ rustix = { version = "1", features = ["event", "process"] }
 
 [dev-dependencies]
 yard_http = { workspace = true, default-features = false, features = ["test-support"] }
-ctor.workspace = true
+yard_log_capture = { workspace = true, default-features = false }
 gpui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 

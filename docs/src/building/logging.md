@@ -80,6 +80,5 @@ Three top-level phase groups span the process lifetime: `app-startup`, `app-runn
 
 ## Testing Logs
 
-- Capture `tracing` output with `tracing::subscriber::with_default`, never by installing a process-wide subscriber in a shared test binary.
-- Because `tracing` caches callsite interest per log line, tests that capture `tracing` output must not run in parallel with other tests hitting the same lines: put them in their own integration test file (`tests/<name>.rs`) or guard every test in the binary with a shared lock.
-- Tests that install a process-wide `log` logger (`log::set_logger`) must live alone in their own integration test file (`tests/<name>.rs`).
+- Capture with `yard_test`: `capture_trace`, `capture_logs`, and `capture_logs_on_all_threads` ([Testing](testing.md#checking-logs)). Write no subscriber or logger of your own, and install none for the whole process in a test.
+- Tests that use these captures may share a test file. `capture_logs_on_all_threads` sees the whole process, so a test that uses it is alone in its file (`tests/<name>.rs`).

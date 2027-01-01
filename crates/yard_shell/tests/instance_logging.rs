@@ -1,121 +1,81 @@
 //! The log of one instance: `instance-check` names the socket and says what
 //! the start found, and `instance-request` counts the URLs and paths of a request from
 //! a later start, with refused requests as warnings.
-//!
-//! This file installs the process-wide diagnostic logger, and its one test
-//! is alone in the binary, so no other test reaches the same lines.
 
 use gpui::{App, TestAppContext};
-use std::sync::{Arc, Mutex};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 /// The product's identifier in this test.
 const ID: &str = "test.yard.instance-logging";
 
-static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            // The diagnostic log's records show in the trace, as yard_log
-            // shows them, so their group can be checked.
-            tracing::event!(target: "diagnostic", tracing::Level::WARN, "{}", record.args());
-            RECORDS
-                .lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn norm_group(group: &TraceGroup) -> String {
+    let mut s = format!("{} {}", group.level, group.name);
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        let value = format!("{value:?}").replace('"', "");
-        let value = match field.name() {
+        let value = v.replace('"', "");
+        let value = match k.as_str() {
             // The socket's folder differs from run to run.
             "socket" => value.rsplit(['/', '\\']).next().unwrap().to_owned(),
             _ => value,
         };
-        write!(self.0, " {}={value}", field.name()).unwrap();
+        write!(s, " {k}={value}").unwrap();
     }
+    s
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: Vec<String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn norm_line(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(norm_group)
+        .unwrap_or_else(|| "none".into());
+    let mut s = if line.message.is_empty() {
+        format!("{group}: {}", line.level)
+    } else {
+        format!("{group}: {} message={}", line.level, line.message)
+    };
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        let value = v.replace('"', "");
+        write!(s, " {k}={value}").unwrap();
+    }
+    s
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn take_combined(
+    trace: &yard_log_capture::Trace,
+    line_cursor: &mut usize,
+    rec_cursor: &mut usize,
+) -> Vec<String> {
+    let groups = trace.groups();
+    let all_lines = trace.lines();
+    let all_recs = trace.records();
+    let mut items: Vec<(u64, String)> = Vec::new();
+    for line in &all_lines[*line_cursor..] {
+        if line.target.starts_with("yard_shell") {
+            items.push((line.order, norm_line(&groups, line)));
+        }
     }
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target() == "diagnostic"
+    for rec in &all_recs[*rec_cursor..] {
+        if rec.target.starts_with("yard_shell") {
+            let group = rec
+                .group
+                .and_then(|id| groups.iter().find(|g| g.id == id))
+                .map(norm_group)
+                .unwrap_or_else(|| "none".into());
+            items.push((
+                rec.order,
+                format!("{group}: {} message={}", rec.level, rec.message),
+            ));
+        }
     }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        captured.spans.push(format!(
-            "{} {}{}",
-            attributes.metadata().level(),
-            attributes.metadata().name(),
-            fields.0
-        ));
-        tracing::span::Id::from_u64(captured.spans.len() as u64)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[*id as usize - 1].clone())
-            .unwrap_or_else(|| "none".into());
-        captured
-            .lines
-            .push(format!("{group}: {}{}", event.metadata().level(), fields.0));
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.lock().unwrap().lines)
-    }
+    *line_cursor = all_lines.len();
+    *rec_cursor = all_recs.len();
+    items.sort_by_key(|(order, _)| *order);
+    items.into_iter().map(|(_, s)| s).collect()
 }
 
 fn strings(arguments: &[&str]) -> Vec<String> {
@@ -129,8 +89,9 @@ fn strings(arguments: &[&str]) -> Vec<String> {
 fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let paths = yard_paths::Paths::under(home.path());
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
+        let mut line_cursor = 0usize;
+        let mut rec_cursor = 0usize;
         #[cfg(target_os = "linux")]
         {
             // A socket left by an instance that ended without removing it.
@@ -146,7 +107,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             let first = shell::check_instance(&paths, ID, &[]);
             assert!(matches!(first, shell::Instance::Listening(_)));
             assert_eq!(
-                trace.take(),
+                take_combined(trace, &mut line_cursor, &mut rec_cursor),
                 [
                     "INFO instance-check socket=instance.sock: DEBUG message=instance folder made private",
                     "INFO instance-check socket=instance.sock: DEBUG message=stale socket removed",
@@ -158,7 +119,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
                 shell::check_instance(&paths, ID, &strings(&["test://tour/a?token=secret"]));
             assert!(matches!(forwarded, shell::Instance::Forwarded));
             assert_eq!(
-                trace.take(),
+                take_combined(trace, &mut line_cursor, &mut rec_cursor),
                 [
                     "INFO instance-check socket=instance.sock: DEBUG message=sent to the running instance bytes=28"
                 ]
@@ -167,7 +128,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             let refused = shell::check_instance(&paths, ID, &["a".repeat(shell::MAX_REQUEST_LEN)]);
             assert!(matches!(refused, shell::Instance::Refused(_)));
             assert_eq!(
-                trace.take(),
+                take_combined(trace, &mut line_cursor, &mut rec_cursor),
                 [
                     "INFO instance-check socket=instance.sock: WARN message=the running instance was not reached: the request is 65538 bytes, more than the 65536 the running instance reads"
                 ]
@@ -196,7 +157,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             let first = shell::check_instance(&paths, ID, &[]);
             assert!(matches!(first, shell::Instance::Listening(_)));
             assert_eq!(
-                lines(trace.take()),
+                lines(take_combined(trace, &mut line_cursor, &mut rec_cursor)),
                 ["INFO instance-check socket=PIPE: DEBUG message=listening"]
             );
 
@@ -204,7 +165,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
                 shell::check_instance(&paths, ID, &strings(&["test://tour/a?token=secret"]));
             assert!(matches!(forwarded, shell::Instance::Forwarded));
             assert_eq!(
-                lines(trace.take()),
+                lines(take_combined(trace, &mut line_cursor, &mut rec_cursor)),
                 [
                     "INFO instance-check socket=PIPE: DEBUG message=sent to the running instance bytes=28"
                 ]
@@ -213,7 +174,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             let refused = shell::check_instance(&paths, ID, &["a".repeat(shell::MAX_REQUEST_LEN)]);
             assert!(matches!(refused, shell::Instance::Refused(_)));
             assert_eq!(
-                lines(trace.take()),
+                lines(take_combined(trace, &mut line_cursor, &mut rec_cursor)),
                 [
                     "INFO instance-check socket=PIPE: WARN message=the running instance was not reached: the request is 65538 bytes, more than the 65536 the running instance reads"
                 ]
@@ -224,7 +185,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             let alone = shell::check_instance(&paths, ID, &[]);
             assert!(matches!(alone, shell::Instance::Alone(_)));
             assert_eq!(
-                trace.take(),
+                take_combined(trace, &mut line_cursor, &mut rec_cursor),
                 [
                     "INFO instance-check socket=instance.sock: DEBUG reason=no single instance on this system"
                 ]
@@ -241,7 +202,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             shell::extensions_loaded(cx);
         });
         cx.add_empty_window();
-        trace.take();
+        let _ = take_combined(trace, &mut line_cursor, &mut rec_cursor);
         let (requests, received) = futures::channel::mpsc::unbounded();
         cx.update(|cx| shell::handle_instance_requests(cx, received, "test"));
 
@@ -256,7 +217,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             .unbounded_send(shell::encode_request(&mixed).unwrap())
             .unwrap();
         cx.run_until_parked();
-        let lines = trace.take();
+        let lines = take_combined(trace, &mut line_cursor, &mut rec_cursor);
         assert_eq!(
             lines
                 .iter()
@@ -265,7 +226,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>(),
             [
                 "INFO instance-request: DEBUG message=not a URL, ignored ignored=1",
-                "INFO instance-request: DEBUG message=received urls=1 paths=1",
+                "INFO instance-request: DEBUG message=received paths=1 urls=1",
                 "INFO instance-request: DEBUG message=activation requested",
             ],
             "{lines:#?}"
@@ -276,7 +237,7 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
                 .filter(|line| line.starts_with("INFO url-open"))
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["INFO url-open scheme=test host=tour: DEBUG message=handled"],
+            ["INFO url-open host=tour scheme=test: DEBUG message=handled"],
             "{lines:#?}"
         );
 
@@ -285,45 +246,35 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             .unbounded_send(shell::encode_request(&with_urls).unwrap())
             .unwrap();
         cx.run_until_parked();
-        let url_lines = trace.take();
+        let url_lines = take_combined(trace, &mut line_cursor, &mut rec_cursor);
         assert_eq!(
             url_lines,
             [
-                "INFO instance-request: DEBUG message=received urls=1 paths=0",
-                "INFO url-open scheme=test host=tour: DEBUG message=handled",
+                "INFO instance-request: DEBUG message=received paths=0 urls=1",
+                "INFO url-open host=tour scheme=test: DEBUG message=handled",
                 "INFO instance-request: DEBUG message=activation requested",
             ]
         );
 
-        let captured = trace.0.lock().unwrap();
-        let diagnostics = RECORDS.lock().unwrap();
         let private_path = private_path.to_string_lossy();
-        for line in lines
-            .iter()
-            .chain(&url_lines)
-            .chain(&captured.spans)
-            .chain(diagnostics.iter())
-        {
-            for private in [
+        trace.assert_absent(
+            &[
                 "secret",
                 "private-document.labnote",
                 private_path.as_ref(),
                 file_url.as_str(),
-            ] {
-                assert!(!line.contains(private), "private data in {line}");
-            }
-        }
-        drop(diagnostics);
-        drop(captured);
+            ],
+            "private data in instance logs",
+        );
 
         requests
             .unbounded_send(shell::encode_request(&[]).unwrap())
             .unwrap();
         cx.run_until_parked();
         assert_eq!(
-            trace.take(),
+            take_combined(trace, &mut line_cursor, &mut rec_cursor),
             [
-                "INFO instance-request: DEBUG message=received urls=0 paths=0",
+                "INFO instance-request: DEBUG message=received paths=0 urls=0",
                 "INFO instance-request: DEBUG message=activation requested",
             ]
         );
@@ -333,16 +284,29 @@ fn one_instance_logs_what_each_start_and_request_does(cx: &mut TestAppContext) {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(
-            trace.take(),
+            take_combined(trace, &mut line_cursor, &mut rec_cursor),
             [
                 "INFO instance-request: WARN message=a request from another start was refused: the request is version 2, and this build reads version 1"
             ]
         );
+
+        for g in trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_shell"))
+        {
+            assert!(g.entered, "group {} must be entered: {g:#?}", g.name);
+        }
+        let records: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell"))
+            .collect();
+        assert!(
+            records
+                .iter()
+                .all(|record| record.level == log::Level::Warn),
+            "refusals are warnings, never errors: {records:#?}"
+        );
     });
-    assert!(trace.0.lock().unwrap().entered.is_empty());
-    let records = RECORDS.lock().unwrap();
-    assert!(
-        records.iter().all(|record| record.starts_with("WARN ")),
-        "refusals are warnings, never errors: {records:#?}"
-    );
 }

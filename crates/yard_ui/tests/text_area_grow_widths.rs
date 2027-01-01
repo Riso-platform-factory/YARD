@@ -1,8 +1,4 @@
-// Alone in this binary: captures `tracing` output for `TextArea`'s
-// `"text area layout"` trace event, which would race with any other test
-// reaching the same callsite without a subscriber installed. Every test in
-// this file takes `TRACE_LOCK` and runs inside
-// `tracing::subscriber::with_default`.
+yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
 #[path = "support/text_area_text_system.rs"]
@@ -14,56 +10,18 @@ use gpui::{
     prelude::FluentBuilder, px, relative, size,
 };
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::Trace;
 use yard_ui::{Label, TextArea, bind_text_area_keys, h_flex, v_flex};
 
-type FieldMap = BTreeMap<String, String>;
-type LayoutTraceLog = Arc<Mutex<Vec<LayoutBuildEvent>>>;
 type FrameLog = Rc<RefCell<Vec<FrameSample>>>;
 type ShapedLog = Arc<Mutex<Vec<String>>>;
 type LayoutFactory = fn(Option<f32>) -> DynamicLayout;
-
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_trace() -> MutexGuard<'static, ()> {
-    TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[derive(Default)]
-struct Values(FieldMap);
-
-impl Visit for Values {
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        self.0.insert(field.name().to_owned(), format!("{value}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
 
 #[derive(Clone, Debug)]
 struct LayoutBuildEvent {
@@ -80,59 +38,37 @@ impl LayoutBuildEvent {
     }
 }
 
-#[derive(Clone, Default)]
-struct LayoutTrace(LayoutTraceLog);
+struct LayoutTrace<'a> {
+    trace: &'a Trace,
+    start: Cell<usize>,
+}
 
-impl LayoutTrace {
+impl<'a> LayoutTrace<'a> {
+    fn new(trace: &'a Trace) -> Self {
+        Self {
+            trace,
+            start: Cell::new(trace.lines().len()),
+        }
+    }
+
     fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.start.set(self.trace.lines().len());
     }
 
     fn layout_builds(&self) -> Vec<LayoutBuildEvent> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.trace.lines()[self.start.get()..]
+            .iter()
+            .filter(|line| {
+                line.target.contains("text_area")
+                    && line.message.trim_matches('"') == "text area layout"
+            })
+            .map(|line| LayoutBuildEvent {
+                level: line.level,
+                width: line.fields.get("width").cloned(),
+                text_len: line.fields.get("text_len").cloned(),
+            })
+            .collect()
     }
-}
-
-impl Subscriber for LayoutTrace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        if !event.metadata().target().contains("text_area") {
-            return;
-        }
-        let mut values = Values::default();
-        event.record(&mut values);
-        if values
-            .0
-            .get("message")
-            .is_some_and(|message| message.trim_matches('"') == "text area layout")
-        {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(LayoutBuildEvent {
-                    level: *event.metadata().level(),
-                    width: values.0.get("width").cloned(),
-                    text_len: values.0.get("text_len").cloned(),
-                });
-        }
-    }
-
-    fn enter(&self, _: &Id) {}
-    fn exit(&self, _: &Id) {}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -713,10 +649,9 @@ impl WidthFixture {
 fn percentage_of_odd_parent_matches_snapped_height_and_skips_redraw_layout(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         // With NoopTextSystem at 14px font (8.4px/char), unframed padding 2*8 + caret 2 = 18px:
         // - 14 "m"s need 117.6 + 18 = 135.6 px.
         // - 16 "m"s need 134.4 + 18 = 152.4 px.
@@ -767,7 +702,7 @@ fn percentage_of_odd_parent_matches_snapped_height_and_skips_redraw_layout(
             f.clear_frames();
             f.set_text(&boundary_line);
             f.assert_every_frame_matches_visual_rows(label);
-            f.assert_unchanged_redraws_skip_layout(&trace, label);
+            f.assert_unchanged_redraws_skip_layout(trace, label);
 
             // Two boundary lines clamped by max_rows=3 also stay aligned with clamped visual rows.
             let mut clamped = WidthFixture::open(cx, scale, layout, 1, Some(3));
@@ -776,7 +711,7 @@ fn percentage_of_odd_parent_matches_snapped_height_and_skips_redraw_layout(
             clamped.set_text(&two_lines);
             clamped.assert_every_frame_matches_visual_rows(&format!("{label} (clamped max=3)"));
             clamped
-                .assert_unchanged_redraws_skip_layout(&trace, &format!("{label} (clamped max=3)"));
+                .assert_unchanged_redraws_skip_layout(trace, &format!("{label} (clamped max=3)"));
         }
 
         // Switching scale factor live (2x -> 1.5x -> 2x) on 25% of odd 543px keeps height
@@ -794,17 +729,17 @@ fn percentage_of_odd_parent_matches_snapped_height_and_skips_redraw_layout(
         live.clear_frames();
         live.set_text(&"m".repeat(14));
         live.assert_every_frame_matches_visual_rows("live scale 2x initial");
-        live.assert_unchanged_redraws_skip_layout(&trace, "live scale 2x");
+        live.assert_unchanged_redraws_skip_layout(trace, "live scale 2x");
 
         live.clear_frames();
         live.set_scale_factor(1.5);
         live.assert_every_frame_matches_visual_rows("live scale 2x -> 1.5x");
-        live.assert_unchanged_redraws_skip_layout(&trace, "live scale 1.5x");
+        live.assert_unchanged_redraws_skip_layout(trace, "live scale 1.5x");
 
         live.clear_frames();
         live.set_scale_factor(2.0);
         live.assert_every_frame_matches_visual_rows("live scale 1.5x -> 2x");
-        live.assert_unchanged_redraws_skip_layout(&trace, "live scale back to 2x");
+        live.assert_unchanged_redraws_skip_layout(trace, "live scale back to 2x");
     });
 }
 
@@ -812,10 +747,9 @@ fn percentage_of_odd_parent_matches_snapped_height_and_skips_redraw_layout(
 fn flex_child_with_fixed_sibling_matches_snapped_height_and_skips_redraw_layout(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         let cases = [
             (
                 "1.5x flex row with fixed sibling (300px row, 29px fixed + 2 flex_1)",
@@ -854,20 +788,20 @@ fn flex_child_with_fixed_sibling_matches_snapped_height_and_skips_redraw_layout(
             f.clear_frames();
             f.set_text(&boundary_line);
             f.assert_every_frame_matches_visual_rows(label);
-            f.assert_unchanged_redraws_skip_layout(&trace, label);
+            f.assert_unchanged_redraws_skip_layout(trace, label);
 
             // Crossing the wrap boundary by typing and deleting stays consistent on every frame.
             f.clear_frames();
             f.cx.simulate_input("m");
             f.draw();
             f.assert_every_frame_matches_visual_rows(&format!("{label} (+1 char)"));
-            f.assert_unchanged_redraws_skip_layout(&trace, &format!("{label} (+1 char)"));
+            f.assert_unchanged_redraws_skip_layout(trace, &format!("{label} (+1 char)"));
 
             f.clear_frames();
             f.cx.simulate_keystrokes("backspace backspace");
             f.draw();
             f.assert_every_frame_matches_visual_rows(&format!("{label} (-2 chars)"));
-            f.assert_unchanged_redraws_skip_layout(&trace, &format!("{label} (-2 chars)"));
+            f.assert_unchanged_redraws_skip_layout(trace, &format!("{label} (-2 chars)"));
         }
     });
 }
@@ -876,10 +810,9 @@ fn flex_child_with_fixed_sibling_matches_snapped_height_and_skips_redraw_layout(
 fn trailing_flex_column_with_fractional_origin_matches_snapped_height_and_skips_redraw_layout(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         // At 1.5x: 360px row = 540 dp, 22px fixed sibling = 33 dp, remaining 507 dp split
         // equally gives 253.5 dp per flex_1 column. The second flex_1 column starts at
         // x = 286.5 dp and ends at 540 dp, so GPUI snaps its bounds to [286, 540] = 254 dp
@@ -899,7 +832,7 @@ fn trailing_flex_column_with_fractional_origin_matches_snapped_height_and_skips_
         f.set_text(&"m".repeat(18));
         f.assert_every_frame_matches_visual_rows("1.5x trailing flex column (fractional origin)");
         f.assert_unchanged_redraws_skip_layout(
-            &trace,
+            trace,
             "1.5x trailing flex column (fractional origin)",
         );
     });
@@ -907,10 +840,9 @@ fn trailing_flex_column_with_fractional_origin_matches_snapped_height_and_skips_
 
 #[gpui::test]
 fn unchanged_redraws_on_fractional_widths_build_no_layout(cx: &mut TestAppContext) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         // Control: integer-dp hosts (both percentage and flex-with-fixed-sibling) build
         // zero TextArea layouts on unchanged redraws, verifying the trace observer itself
         // has no false positives from Taffy probes or GPUI redraws.
@@ -945,7 +877,7 @@ fn unchanged_redraws_on_fractional_widths_build_no_layout(cx: &mut TestAppContex
         for (label, scale, layout) in controls {
             let mut f = WidthFixture::open(cx, scale, layout, 1, Some(6));
             f.set_text("short control line");
-            f.assert_unchanged_redraws_skip_layout(&trace, label);
+            f.assert_unchanged_redraws_skip_layout(trace, label);
         }
 
         // Fractional widths away from a wrap boundary still ping-pong between Taffy's
@@ -999,7 +931,7 @@ fn unchanged_redraws_on_fractional_widths_build_no_layout(cx: &mut TestAppContex
         for (label, scale, layout) in fractional_cases {
             let mut f = WidthFixture::open(cx, scale, layout, 1, Some(6));
             f.set_text("short");
-            f.assert_unchanged_redraws_skip_layout(&trace, label);
+            f.assert_unchanged_redraws_skip_layout(trace, label);
         }
     });
 }
@@ -1008,10 +940,9 @@ fn unchanged_redraws_on_fractional_widths_build_no_layout(cx: &mut TestAppContex
 fn scale_1_25_fractional_origins_stay_within_one_device_pixel_and_skip_redraw_layout(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         // At 1.25x, parent_width = 800px equals an exact 1000 device pixels, so
         // `relative(dp / 1000.0)` gives Taffy exact unsnapped fractional device-pixel
         // origins and widths. With unframed padding (2 * 8px) + caret (2px) = 18px
@@ -1074,7 +1005,7 @@ fn scale_1_25_fractional_origins_stay_within_one_device_pixel_and_skip_redraw_la
                 (painted_width - expected_painted_width).abs() < 1e-3,
                 "{label}: expected GPUI-snapped viewport width {expected_painted_width}px, got {painted_width}px"
             );
-            f.assert_snapping_checks_at_threshold(&trace, &threshold_text, label);
+            f.assert_snapping_checks_at_threshold(trace, &threshold_text, label);
         }
     });
 }
@@ -1089,10 +1020,9 @@ fn threshold_line_for(f: &mut WidthFixture) -> String {
 fn h_flex_content_sized_row_with_max_w_keeps_wrap_height_and_redraw_aligned(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         let cases = [
             (
                 "1.25x h_flex content-sized column under max_w (no definite width)",
@@ -1147,17 +1077,16 @@ fn h_flex_content_sized_row_with_max_w_keeps_wrap_height_and_redraw_aligned(
         for (label, scale, layout) in cases {
             let mut f = WidthFixture::open(cx, scale, layout, 1, Some(6));
             let threshold = threshold_line_for(&mut f);
-            f.assert_snapping_checks_at_threshold(&trace, &threshold, label);
+            f.assert_snapping_checks_at_threshold(trace, &threshold, label);
         }
     });
 }
 
 #[gpui::test]
 fn min_w_max_w_bounded_parent_keeps_wrap_height_and_redraw_aligned(cx: &mut TestAppContext) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         let cases = [
             (
                 "1.25x h_flex min_w/max_w bounded parent (px bounds)",
@@ -1208,17 +1137,16 @@ fn min_w_max_w_bounded_parent_keeps_wrap_height_and_redraw_aligned(cx: &mut Test
         for (label, scale, layout) in cases {
             let mut f = WidthFixture::open(cx, scale, layout, 1, Some(6));
             let threshold = threshold_line_for(&mut f);
-            f.assert_snapping_checks_at_threshold(&trace, &threshold, label);
+            f.assert_snapping_checks_at_threshold(trace, &threshold, label);
         }
     });
 }
 
 #[gpui::test]
 fn grid_cell_keeps_wrap_height_and_redraw_aligned(cx: &mut TestAppContext) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         let cases = [
             (
                 "1.25x grid 3x 1fr middle cell (fractional origin & width)",
@@ -1268,7 +1196,7 @@ fn grid_cell_keeps_wrap_height_and_redraw_aligned(cx: &mut TestAppContext) {
         for (label, scale, layout) in cases {
             let mut f = WidthFixture::open(cx, scale, layout, 1, Some(6));
             let threshold = threshold_line_for(&mut f);
-            f.assert_snapping_checks_at_threshold(&trace, &threshold, label);
+            f.assert_snapping_checks_at_threshold(trace, &threshold, label);
         }
     });
 }
@@ -1619,10 +1547,9 @@ impl DynamicWidthFixture {
 fn narrow_definite_width_wraps_at_smallest_width_and_recovers_when_widened(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         let text = "alpha beta\ngamma delta\nepsilon";
         let modes = [
             (
@@ -1669,7 +1596,7 @@ fn narrow_definite_width_wraps_at_smallest_width_and_recovers_when_widened(
             assert_eq!(auto.visual_rows(), wide_rows);
             assert_eq!(auto.visual_row_count(), wide_rows.len());
             auto.assert_every_frame_matches_visual_rows(&format!("{mode_label} wide 300px"));
-            auto.assert_unchanged_redraws_skip_layout(&trace, &format!("{mode_label} wide 300px"));
+            auto.assert_unchanged_redraws_skip_layout(trace, &format!("{mode_label} wide 300px"));
 
             let narrow_widths = [
                 ("at padding + caret", threshold),
@@ -1705,7 +1632,7 @@ fn narrow_definite_width_wraps_at_smallest_width_and_recovers_when_widened(
                 );
                 assert_eq!(auto.visual_row_count(), expected_narrow_rows.len());
                 auto.assert_every_frame_matches_visual_rows(&ctx);
-                auto.assert_unchanged_redraws_skip_layout(&trace, &ctx);
+                auto.assert_unchanged_redraws_skip_layout(trace, &ctx);
 
                 // Widening back must follow with wide rows and wide height in the same draw.
                 let widen_ctx = format!("{mode_label} widened back from {width_label}");
@@ -1721,7 +1648,7 @@ fn narrow_definite_width_wraps_at_smallest_width_and_recovers_when_widened(
                 );
                 assert_eq!(auto.visual_row_count(), wide_rows.len());
                 auto.assert_every_frame_matches_visual_rows(&widen_ctx);
-                auto.assert_unchanged_redraws_skip_layout(&trace, &widen_ctx);
+                auto.assert_unchanged_redraws_skip_layout(trace, &widen_ctx);
             }
         }
     });
@@ -1729,10 +1656,9 @@ fn narrow_definite_width_wraps_at_smallest_width_and_recovers_when_widened(
 
 #[gpui::test]
 fn max_content_parent_without_width_sibling_matches_fixed_and_uses_min_w(cx: &mut TestAppContext) {
-    let _lock = lock_trace();
-    let trace = LayoutTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
+        let trace = LayoutTrace::new(trace);
+        let trace = &trace;
         let long_text = "word ".repeat(20);
         let parents: [(&str, LayoutFactory); 2] = [
             ("h_flex item with no width", |min_width| {
@@ -1804,7 +1730,7 @@ fn max_content_parent_without_width_sibling_matches_fixed_and_uses_min_w(cx: &mu
                 );
                 assert_eq!(auto.viewport().size.width, Pixels::ZERO);
                 auto.assert_unchanged_redraws_skip_layout(
-                    &trace,
+                    trace,
                     &format!("{ctx} (no min_w unchanged redraws)"),
                 );
 
@@ -1845,7 +1771,7 @@ fn max_content_parent_without_width_sibling_matches_fixed_and_uses_min_w(cx: &mu
                 );
                 assert_eq!(auto.visual_row_count(), expected_rows.len());
                 auto.assert_every_frame_matches_visual_rows(&min_ctx);
-                auto.assert_unchanged_redraws_skip_layout(&trace, &min_ctx);
+                auto.assert_unchanged_redraws_skip_layout(trace, &min_ctx);
 
                 // Fresh open directly with min_w=140px must also match fixed width, rows, and height.
                 let fresh_ctx = format!("{ctx} (fresh open with min_w=140px)");
@@ -1878,7 +1804,7 @@ fn max_content_parent_without_width_sibling_matches_fixed_and_uses_min_w(cx: &mu
                     "{fresh_ctx}: wrapped rows must match fixed TextArea at min_w=140px"
                 );
                 fresh_auto.assert_every_frame_matches_visual_rows(&fresh_ctx);
-                fresh_auto.assert_unchanged_redraws_skip_layout(&trace, &fresh_ctx);
+                fresh_auto.assert_unchanged_redraws_skip_layout(trace, &fresh_ctx);
             }
         }
     });

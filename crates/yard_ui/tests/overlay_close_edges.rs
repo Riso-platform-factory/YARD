@@ -1,5 +1,7 @@
 //! Edge-case lifecycle tests for closing menus, dropdowns, and popovers in `yard_ui`.
 
+yard_log_capture::install_before_main!();
+
 #[allow(dead_code)]
 #[path = "support/menu.rs"]
 mod support;
@@ -10,80 +12,29 @@ use gpui::{
     StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
     size,
 };
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, rc::Rc};
 use support::{Card, Fixture, popover, target};
-use tracing::{
-    Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span,
-    subscriber::Interest,
-};
+use tracing::Level;
 use yard_ui::{Button, Dropdown, Menu, Popover};
 
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Default)]
-struct CloseTrace(Arc<Mutex<Vec<(String, String)>>>);
-
-impl Subscriber for CloseTrace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-        span::Id::from_u64(1)
-    }
-    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-    fn enter(&self, _: &span::Id) {}
-    fn exit(&self, _: &span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() != Level::DEBUG
-            || !event.metadata().target().starts_with("yard_ui")
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let message = fields
-            .0
-            .get("message")
-            .map(|v| v.trim_matches('"').to_owned())
-            .unwrap_or_default();
-        if matches!(message.as_str(), "closed menu" | "closed popover") {
-            let reason = fields
-                .0
+fn close_events(trace: &yard_log_capture::Trace) -> Vec<(String, String)> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| {
+            line.level == Level::DEBUG
+                && line.target.starts_with("yard_ui")
+                && matches!(line.message.as_str(), "closed menu" | "closed popover")
+        })
+        .map(|line| {
+            let reason = line
+                .fields
                 .get("reason")
                 .map(|v| v.trim_matches('"').to_owned())
                 .unwrap_or_default();
-            self.0.lock().unwrap().push((message, reason));
-        }
-    }
-}
-
-impl CloseTrace {
-    fn take(&self) -> Vec<(String, String)> {
-        self.0.lock().unwrap().drain(..).collect()
-    }
+            (line.message, reason)
+        })
+        .collect()
 }
 
 fn next_frame(visual: &mut VisualTestContext) {
@@ -143,9 +94,6 @@ fn open_small_popover(cx: &mut TestAppContext) -> Fixture {
 fn unrendered_submenu_closes_whole_menu_on_focus_out_but_collapses_when_focus_stays(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
-
     // Case A: Focus moves to `outside` in the same update that opens the submenu.
     let mut fixture = Fixture::open(cx, |host, _, _| target(host, "Archive").into_any_element());
     let outside = fixture
@@ -157,9 +105,7 @@ fn unrendered_submenu_closes_whole_menu_on_focus_out_but_collapses_when_focus_st
     fixture.bounds("menu-surface");
     assert!(fixture.visual.debug_bounds("menu-submenu").is_none());
 
-    let trace = CloseTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let events = yard_log_capture::capture_trace(|trace| {
         let right = Keystroke::parse("right").unwrap();
         let outside = outside.clone();
         fixture.visual.update(|window, cx| {
@@ -167,8 +113,8 @@ fn unrendered_submenu_closes_whole_menu_on_focus_out_but_collapses_when_focus_st
             outside.focus(window, cx);
         });
         settle_frames(&mut fixture.visual, 3);
+        close_events(trace)
     });
-    let events = trace.take();
     assert!(
         fixture.visual.debug_bounds("menu-surface").is_none(),
         "whole menu must close when focus moved to outside while submenu was unrendered (events: {events:?})"
@@ -223,8 +169,6 @@ fn unrendered_submenu_closes_whole_menu_on_focus_out_but_collapses_when_focus_st
 // in one update closes the menu or popover and keeps focus on that control.
 #[gpui::test]
 fn focus_move_and_shrink_below_room_in_one_update_keeps_new_focus(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     // Menu
     let mut fixture = Fixture::open(cx, |host, _, _| target(host, "Archive").into_any_element());
     let outside = fixture
@@ -277,9 +221,6 @@ fn focus_move_and_shrink_below_room_in_one_update_keeps_new_focus(cx: &mut TestA
 
 #[gpui::test]
 fn ui_font_size_growth_closes_menu_with_no_room(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
-
     let mut fixture = Fixture::open_sized(cx, size(px(90.), px(90.)), |host, _, _| {
         target(host, "Archive").into_any_element()
     });
@@ -293,15 +234,13 @@ fn ui_font_size_growth_closes_menu_with_no_room(cx: &mut TestAppContext) {
     });
     next_frame(&mut fixture.visual);
     fixture.bounds("menu-surface");
-    let trace = CloseTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let events = yard_log_capture::capture_trace(|trace| {
         fixture.visual.update(|window, _| {
             window.set_rem_size(px(100.));
         });
         settle_frames(&mut fixture.visual, 3);
+        close_events(trace)
     });
-    let events = trace.take();
     assert!(
         fixture.visual.debug_bounds("menu-surface").is_none(),
         "menu must close when font size leaves no room"
@@ -324,9 +263,6 @@ fn ui_font_size_growth_closes_menu_with_no_room(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn ui_font_size_growth_closes_active_popover_with_no_room(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
-
     let mut fixture = open_small_popover(cx);
     fixture.click("small-popover-trigger");
     fixture.key("escape");
@@ -340,15 +276,13 @@ fn ui_font_size_growth_closes_active_popover_with_no_room(cx: &mut TestAppContex
     next_frame(&mut fixture.visual);
     fixture.bounds("popover-card");
 
-    let trace = CloseTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let events = yard_log_capture::capture_trace(|trace| {
         fixture
             .visual
             .update(|window, _| window.set_rem_size(px(100.)));
         settle_frames(&mut fixture.visual, 3);
+        close_events(trace)
     });
-    let events = trace.take();
     assert!(
         fixture.visual.debug_bounds("popover-card").is_none(),
         "active popover with pointer-focused trigger must close when font size leaves no room"
@@ -371,9 +305,6 @@ fn ui_font_size_growth_closes_active_popover_with_no_room(cx: &mut TestAppContex
 
 #[gpui::test]
 fn ui_font_size_growth_closes_inactive_popover_with_no_room(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::callsite::rebuild_interest_cache();
-
     let mut fixture = open_small_popover(cx);
     fixture.click("small-popover-trigger");
     fixture.bounds("popover-card");
@@ -381,15 +312,13 @@ fn ui_font_size_growth_closes_inactive_popover_with_no_room(cx: &mut TestAppCont
     next_frame(&mut fixture.visual);
     fixture.bounds("popover-card");
 
-    let trace = CloseTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let events = yard_log_capture::capture_trace(|trace| {
         fixture.visual.update(|window, _| {
             window.set_rem_size(px(100.));
         });
         settle_frames(&mut fixture.visual, 3);
+        close_events(trace)
     });
-    let events = trace.take();
     assert!(
         fixture.visual.debug_bounds("popover-card").is_none(),
         "inactive popover must close when font size leaves no room"

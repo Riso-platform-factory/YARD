@@ -1,5 +1,5 @@
 use std::{sync::mpsc, thread};
-use yard_test::capture_trace;
+use yard_log_capture::capture_trace;
 
 fn emit_fresh(source: &str) {
     tracing::info!(

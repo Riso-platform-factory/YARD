@@ -1,77 +1,39 @@
 use gpui::{AppContext, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
 use yard_shell as shell;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    stack: Vec<u64>,
-    lines: Vec<String>,
-}
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut capture = self.0.lock().unwrap();
-        let id = capture.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attrs.record(&mut fields);
-        capture
-            .spans
-            .insert(id, format!("{}{}", attrs.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = self.0.lock().unwrap();
-        let group = capture
-            .stack
-            .last()
-            .map(|id| capture.spans[id].clone())
-            .unwrap_or_default();
-        capture
-            .lines
-            .push(format!("{group}: {}{}", event.metadata().level(), fields.0));
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().stack.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().stack.pop(), Some(id.into_u64()));
-    }
-}
+yard_log_capture::install_before_main!();
+
 struct Model;
+
+fn group_label(group: &yard_log_capture::TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
+    }
+    s
+}
+
+fn line_text(
+    groups: &[yard_log_capture::TraceGroup],
+    line: &yard_log_capture::TraceLine,
+) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_default();
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
+    }
+    s
+}
 
 #[gpui::test]
 fn contexts_capture_declaration_creation_lookup_and_rule_groups(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_logs(|trace| {
         let ext = cx.update(|cx| {
             yard_ui::init(cx);
             let ext = shell::Extension::new(cx, "edge").unwrap();
@@ -127,66 +89,67 @@ fn contexts_capture_declaration_creation_lookup_and_rule_groups(cx: &mut TestApp
                 model.entity_id()
             );
         });
+        let groups = trace.groups();
+        for g in &groups {
+            if g.target.starts_with("yard_shell") {
+                assert!(g.entered, "group {} must be entered: {g:#?}", g.name);
+            }
+        }
+        trace
+            .lines()
+            .into_iter()
+            .filter(|l| l.target.starts_with("yard_shell"))
+            .map(|l| line_text(&groups, &l))
+            .collect::<Vec<_>>()
     });
-    let capture = trace.0.lock().unwrap();
-    assert!(capture.stack.is_empty());
     for kind in ["provide", "require", "window"] {
         assert!(
-            capture
-                .lines
-                .iter()
-                .any(|line| line.starts_with("context-declare")
-                    && line.contains(kind)
-                    && line.contains("Model")
-                    && line.contains("DEBUG message=declared")),
-            "{:?}",
-            capture.lines
+            lines.iter().any(|line| line.starts_with("context-declare")
+                && line.contains(kind)
+                && line.contains("Model")
+                && line.contains("DEBUG message=declared")),
+            "{lines:?}"
         );
     }
     assert!(
-        capture
-            .lines
+        lines
             .iter()
-            .any(|line| line.starts_with("component-create node=giver")
+            .any(|line| line.starts_with("component-create ")
+                && line.contains("node=giver")
                 && line.contains("DEBUG")
                 && line.contains("context created")
-                && line.contains("model=\"Model\"")),
-        "{:?}",
-        capture.lines
+                && line.contains("model=Model")),
+        "{lines:?}"
     );
     for from in ["giver", "none", "window"] {
         assert!(
-            capture.lines.iter().any(|line| line.contains("TRACE")
+            lines.iter().any(|line| line.contains("TRACE")
                 && line.contains("message=context")
-                && line.contains(&format!("from=\"{from}\""))),
-            "{:?}",
-            capture.lines
+                && line.contains(&format!("from={from}"))),
+            "{lines:?}"
         );
     }
     for (group, message) in [
         (
-            "node-place node=\"stray\" component=\"edge.leaf\" parent=\"root\" slot=\"children\": INFO",
+            "node-place component=edge.leaf node=stray parent=root slot=children: INFO",
             "stray requires a Model model, and none is above root",
         ),
         (
-            "layout-op op=\"add\" node=\"added\" extension=\"edge\": INFO",
+            "layout-op extension=edge node=added op=add: INFO",
             "added requires a Model model, and none is above root",
         ),
     ] {
         assert!(
-            capture
-                .lines
+            lines
                 .iter()
                 .any(|line| line.starts_with(group) && line.contains(message)),
-            "{:?}",
-            capture.lines
+            "{lines:?}"
         );
     }
     assert!(
-        capture.lines.iter().any(|line| line
-            .starts_with("layout-op op=\"move\" node=\"leaf\" extension=\"edge\": INFO")
+        lines.iter().any(|line| line
+            .starts_with("layout-op extension=edge node=leaf op=move: INFO")
             && line.contains("leaf requires a Model model, and none is above root")),
-        "{:?}",
-        capture.lines
+        "{lines:?}"
     );
 }

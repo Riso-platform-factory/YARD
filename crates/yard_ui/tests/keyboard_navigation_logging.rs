@@ -1,117 +1,14 @@
-// Alone in this binary: every captured callsite runs under one scoped subscriber,
-// preventing tracing's per-callsite interest cache from racing across tests.
+yard_log_capture::install_before_main!();
+
 use gpui::{
     FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled,
     TestAppContext, VisualTestContext, div, px, size,
 };
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup, TraceLine};
 use yard_ui::{Button, Label, List, ListItem, StatusBar, Tab, TabBar, Toolbar, v_flex};
 
 gpui::actions!(keyboard_nav_logging_test, [FocusNext, FocusPrevious]);
-
-#[allow(dead_code)]
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    name: String,
-    level: tracing::Level,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    group: Option<u64>,
-    level: tracing::Level,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: Vec<SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        captured.spans.push(SpanRecord {
-            id,
-            name: attributes.metadata().name().to_owned(),
-            level: *attributes.metadata().level(),
-        });
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut captured = self.0.lock().unwrap();
-        let group = captured.entered.last().copied();
-        captured.events.push(EventRecord {
-            group,
-            level: *event.metadata().level(),
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
 
 fn step_frames(visual: &mut VisualTestContext, frames: usize) {
     for _ in 0..frames {
@@ -123,16 +20,13 @@ fn step_frames(visual: &mut VisualTestContext, frames: usize) {
     }
 }
 
-fn capture_slice(trace: &Trace, f: impl FnOnce()) -> (Vec<SpanRecord>, Vec<EventRecord>) {
-    let (spans_before, events_before) = {
-        let captured = trace.0.lock().unwrap();
-        (captured.spans.len(), captured.events.len())
-    };
+fn capture_slice(trace: &Trace, f: impl FnOnce()) -> (Vec<TraceGroup>, Vec<TraceLine>) {
+    let spans_before = trace.groups().len();
+    let events_before = trace.lines().len();
     f();
-    let captured = trace.0.lock().unwrap();
     (
-        captured.spans[spans_before..].to_vec(),
-        captured.events[events_before..].to_vec(),
+        trace.groups()[spans_before..].to_vec(),
+        trace.lines()[events_before..].to_vec(),
     )
 }
 
@@ -152,7 +46,7 @@ fn assert_roving_keystroke_trace(
         spans.is_empty(),
         "{composite} `{key}` must not open a lifecycle group per keystroke: {spans:#?}"
     );
-    let roving: Vec<&EventRecord> = events
+    let roving: Vec<_> = events
         .iter()
         .filter(|event| event.message == "roving focus")
         .collect();
@@ -269,9 +163,7 @@ impl gpui::Render for CompositesLogView {
 
 #[gpui::test]
 fn roving_focus_logs_trace_only_with_index_and_no_group_per_keystroke(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_ui::init(cx);
             cx.bind_keys([
@@ -296,24 +188,24 @@ fn roving_focus_logs_trace_only_with_index_and_no_group_per_keystroke(cx: &mut T
         // 1. TabBar: Tab enters tab 0; Right -> 1, End -> 2, Home -> 0.
         visual.simulate_keystrokes("tab");
         step_frames(&mut visual, 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "TabBar", "right", 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "TabBar", "end", 2);
-        assert_roving_keystroke_trace(&trace, &mut visual, "TabBar", "home", 0);
+        assert_roving_keystroke_trace(trace, &mut visual, "TabBar", "right", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "TabBar", "end", 2);
+        assert_roving_keystroke_trace(trace, &mut visual, "TabBar", "home", 0);
 
         // 2. List: Tab leaves TabBar and enters List row 0; Down -> 1, End -> 2, Up -> 1, Home -> 0.
         visual.simulate_keystrokes("tab");
         step_frames(&mut visual, 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "List", "down", 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "List", "end", 2);
-        assert_roving_keystroke_trace(&trace, &mut visual, "List", "up", 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "List", "home", 0);
+        assert_roving_keystroke_trace(trace, &mut visual, "List", "down", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "List", "end", 2);
+        assert_roving_keystroke_trace(trace, &mut visual, "List", "up", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "List", "home", 0);
 
         // 3. StatusBar: Tab leaves List and enters StatusBar control 0; Right -> 1, Right -> 2, Left -> 1.
         visual.simulate_keystrokes("tab");
         step_frames(&mut visual, 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "StatusBar", "right", 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "StatusBar", "right", 2);
-        assert_roving_keystroke_trace(&trace, &mut visual, "StatusBar", "left", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "StatusBar", "right", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "StatusBar", "right", 2);
+        assert_roving_keystroke_trace(trace, &mut visual, "StatusBar", "left", 1);
 
         // 4. Toolbar: each StatusBar control is its own Tab stop (s0, s1, s2), so from s1 two Tabs
         // reach Toolbar control 0 (s1 -> s2 -> tb0); Right -> 1, Right -> 2, Left -> 1, Left -> 0.
@@ -322,25 +214,23 @@ fn roving_focus_logs_trace_only_with_index_and_no_group_per_keystroke(cx: &mut T
         step_frames(&mut visual, 1);
         visual.simulate_keystrokes("tab");
         step_frames(&mut visual, 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "Toolbar", "right", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "Toolbar", "right", 1);
         assert_eq!(
             selected_tab.get(),
             tab_before_toolbar,
             "two Tabs from StatusBar s1 must land in Toolbar, not wrap back to TabBar"
         );
-        assert_roving_keystroke_trace(&trace, &mut visual, "Toolbar", "right", 2);
-        assert_roving_keystroke_trace(&trace, &mut visual, "Toolbar", "left", 1);
-        assert_roving_keystroke_trace(&trace, &mut visual, "Toolbar", "left", 0);
-    });
+        assert_roving_keystroke_trace(trace, &mut visual, "Toolbar", "right", 2);
+        assert_roving_keystroke_trace(trace, &mut visual, "Toolbar", "left", 1);
+        assert_roving_keystroke_trace(trace, &mut visual, "Toolbar", "left", 0);
 
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty(), "every span must exit cleanly");
-    assert!(
-        captured
-            .events
-            .iter()
-            .all(|event| event.level != tracing::Level::ERROR),
-        "no ERROR events expected: {:#?}",
-        captured.events
-    );
+        assert!(
+            trace
+                .lines()
+                .iter()
+                .all(|event| event.level != tracing::Level::ERROR),
+            "no ERROR events expected: {:#?}",
+            trace.lines()
+        );
+    });
 }

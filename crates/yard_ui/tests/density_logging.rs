@@ -1,14 +1,14 @@
 use gpui::TestAppContext;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -38,74 +38,6 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct Group {
-    id: u64,
-    parent: Option<u64>,
-    level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Event {
-    seq: u64,
-    group: Option<u64>,
-    level: tracing::Level,
-    message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Diagnostic {
-    seq: u64,
-    level: log::Level,
-    group: Option<u64>,
-    message: String,
-}
-
-struct Captured {
-    next_id: u64,
-    next_seq: u64,
-    spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
-    entered_groups: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            next_seq: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            entered_groups: BTreeSet::new(),
-            groups: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn next_sequence(&mut self) -> u64 {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        seq
-    }
-
-    // The innermost entered span of the same crate: the group open at that moment.
-    fn current_group(&self, target: &str) -> Option<u64> {
-        let krate = crate_of(target);
-        self.entered
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| crate_of(self.spans[id]) == krate)
-    }
-}
-
 fn crate_of(target: &str) -> &str {
     target.split("::").next().unwrap_or(target)
 }
@@ -115,179 +47,41 @@ fn watched(target: &str) -> bool {
         && matches!(crate_of(target), "yard_ui" | "yard_settings")
 }
 
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn watched_groups(trace: &Trace) -> Vec<TraceGroup> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|g| watched(&g.target))
+        .collect()
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        watched(metadata.target())
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let mut captured = CAPTURED.lock().unwrap();
-        let seq = captured.next_sequence();
-        let group = captured.current_group(record.metadata().target());
-        captured.diagnostics.push(Diagnostic {
-            seq,
-            level: record.level(),
-            group,
-            message,
-        });
-    }
-
-    fn flush(&self) {}
+fn watched_events(trace: &Trace) -> Vec<TraceLine> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| watched(&e.target))
+        .collect()
 }
 
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
+fn watched_diagnostics(trace: &Trace) -> Vec<DiagnosticRecord> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| watched(&d.target))
+        .collect()
 }
 
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        let parent = if attributes.is_contextual() {
-            captured.entered.last().copied()
-        } else {
-            attributes.parent().map(|id| id.into_u64())
-        };
-        if watched(metadata.target()) {
-            captured.groups.push(Group {
-                id,
-                parent,
-                level: *metadata.level(),
-                name: metadata.name(),
-                fields: fields.values,
-            });
-        }
-        captured.spans.insert(id, metadata.target());
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = id.into_u64();
-        if let Some(group) = captured.groups.iter_mut().find(|group| group.id == id) {
-            group.fields.extend(fields.values);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        if !watched(metadata.target()) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let seq = captured.next_sequence();
-        let group = captured.current_group(metadata.target());
-        captured.events.push(Event {
-            seq,
-            group,
-            level: *metadata.level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = CAPTURED.lock().unwrap();
-        if watched(captured.spans[&id]) {
-            captured.entered_groups.insert(id);
-        }
-        captured.entered.push(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(CAPTURED.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-// A field's text, however it was recorded (`str`, `%`, or `?`).
 fn text(value: &str) -> &str {
     value
         .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
+        .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(value)
 }
 
-// The density the settings provider gives Zed's components.
 fn density(cx: &gpui::App) -> theme::UiDensity {
     theme::theme_settings(cx).ui_density(cx)
 }
 
-// The startup's order: the store, the file, the watch, the UI, then the theme
-// setting, inside the group that surrounds them, as `app-init` does in the
-// application.
 fn startup(cx: &mut gpui::App, settings: &Path, content: Option<&str>) -> u64 {
     if let Some(content) = content {
         fs::write(settings, content).unwrap();
@@ -305,20 +99,20 @@ fn startup(cx: &mut gpui::App, settings: &Path, content: Option<&str>) -> u64 {
     app_init_id
 }
 
-fn assert_group(group: &Group, entered: &BTreeSet<u64>, name: &str) {
-    assert!(
-        entered.contains(&group.id),
-        "group {} was opened but never entered",
-        group.id
-    );
+fn assert_group(group: &TraceGroup, name: &str) {
     assert_eq!(group.level, tracing::Level::INFO);
     assert_eq!(group.name, name);
+    assert!(
+        group.entered,
+        "group {} was opened but never entered",
+        group.name
+    );
 }
 
-fn assert_path_group(group: &Group, entered: &BTreeSet<u64>, name: &str, expected_path: &Path) {
-    assert_group(group, entered, name);
+fn assert_path_group(group: &TraceGroup, name: &str, expected_path: &Path) {
+    assert_group(group, name);
     assert_eq!(
-        group.fields.keys().copied().collect::<Vec<_>>(),
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["path"],
         "unexpected {name} fields: {:#?}",
         group.fields
@@ -332,21 +126,15 @@ fn assert_path_group(group: &Group, entered: &BTreeSet<u64>, name: &str, expecte
     );
 }
 
-fn assert_apply_group(
-    group: &Group,
-    entered: &BTreeSet<u64>,
-    app_init_id: u64,
-    mode: &str,
-    theme: &str,
-) {
-    assert_group(group, entered, "theme-apply");
+fn assert_apply_group(group: &TraceGroup, app_init_id: u64, mode: &str, theme: &str) {
+    assert_group(group, "theme-apply");
     assert_eq!(
         group.parent,
         Some(app_init_id),
         "theme-apply must sit inside the group open when apply_theme_setting is called"
     );
     assert_eq!(
-        group.fields.keys().copied().collect::<Vec<_>>(),
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["mode", "theme"],
         "unexpected theme-apply fields: {:#?}",
         group.fields
@@ -355,17 +143,17 @@ fn assert_apply_group(
     assert_eq!(text(&group.fields["theme"]), theme);
 }
 
-fn assert_density_keys(group: &Group) {
+fn assert_density_keys(group: &TraceGroup) {
     assert_eq!(
-        group.fields.keys().copied().collect::<Vec<_>>(),
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["density"],
         "unexpected density-apply fields: {:#?}",
         group.fields
     );
 }
 
-fn assert_density_group(group: &Group, entered: &BTreeSet<u64>, app_init_id: u64) {
-    assert_group(group, entered, "density-apply");
+fn assert_density_group(group: &TraceGroup, app_init_id: u64) {
+    assert_group(group, "density-apply");
     assert_eq!(
         group.parent,
         Some(app_init_id),
@@ -374,13 +162,12 @@ fn assert_density_group(group: &Group, entered: &BTreeSet<u64>, app_init_id: u64
     assert_density_keys(group);
 }
 
-fn assert_density_fields(group: &Group, density: &str) {
+fn assert_density_fields(group: &TraceGroup, density: &str) {
     assert_density_keys(group);
     assert_eq!(text(&group.fields["density"]), density);
 }
 
-// The one group of `name` in `rest`.
-fn only<'a>(rest: &'a [Group], name: &str) -> &'a Group {
+fn only<'a>(rest: &'a [TraceGroup], name: &str) -> &'a TraceGroup {
     let mut found = rest.iter().filter(|group| group.name == name);
     let Some(group) = found.next() else {
         panic!("no {name} group in {rest:#?}");
@@ -392,19 +179,14 @@ fn only<'a>(rest: &'a [Group], name: &str) -> &'a Group {
     group
 }
 
-// The eight groups of one dev startup: settings-init, settings-load,
-// settings-watch, ui-init, settings-register{section=theme}, then
-// theme-apply{mode, theme}, ui-font-apply and density-apply{density} beside
-// each other. Returns the settings-watch, settings-register and density-apply
-// groups.
 fn scenario_groups<'a>(
-    captured: &'a Captured,
+    groups: &'a [TraceGroup],
     cursor: usize,
     path: &Path,
     app_init_id: u64,
     mode: &str,
     theme: &str,
-) -> (&'a Group, &'a Group, &'a Group) {
+) -> (&'a TraceGroup, &'a TraceGroup, &'a TraceGroup) {
     let [
         init_g,
         load_g,
@@ -413,30 +195,30 @@ fn scenario_groups<'a>(
         bundled_g,
         register_g,
         applies @ ..,
-    ] = &captured.groups[cursor..]
+    ] = &groups[cursor..]
     else {
-        panic!("expected 9 groups, got {:#?}", &captured.groups[cursor..]);
+        panic!("expected 9 groups, got {:#?}", &groups[cursor..]);
     };
     assert_eq!(
         applies.len(),
         3,
         "expected theme-apply, ui-font-apply and density-apply, got {applies:#?}"
     );
-    assert_group(init_g, &captured.entered_groups, "settings-init");
+    assert_group(init_g, "settings-init");
     assert!(
         init_g.fields.is_empty(),
         "unexpected settings-init fields: {:#?}",
         init_g.fields
     );
-    assert_path_group(load_g, &captured.entered_groups, "settings-load", path);
-    assert_group(watch_g, &captured.entered_groups, "settings-watch");
+    assert_path_group(load_g, "settings-load", path);
+    assert_group(watch_g, "settings-watch");
     assert!(
         watch_g.fields.is_empty(),
         "unexpected settings-watch fields: {:#?}",
         watch_g.fields
     );
-    assert_group(ui_init_g, &captured.entered_groups, "ui-init");
-    assert_group(bundled_g, &captured.entered_groups, "theme-load");
+    assert_group(ui_init_g, "ui-init");
+    assert_group(bundled_g, "theme-load");
     assert_eq!(bundled_g.parent, Some(ui_init_g.id));
     assert_eq!(bundled_g.fields["source"], "bundled");
     assert_eq!(bundled_g.fields["count"], "2");
@@ -445,21 +227,21 @@ fn scenario_groups<'a>(
         "unexpected ui-init fields: {:#?}",
         ui_init_g.fields
     );
-    assert_group(register_g, &captured.entered_groups, "settings-register");
+    assert_group(register_g, "settings-register");
     assert_eq!(
         register_g.fields,
-        BTreeMap::from([("section", "theme".to_owned())])
+        BTreeMap::from([("section".to_owned(), "theme".to_owned())])
     );
     let apply_g = only(applies, "theme-apply");
-    assert_apply_group(apply_g, &captured.entered_groups, app_init_id, mode, theme);
+    assert_apply_group(apply_g, app_init_id, mode, theme);
     let font_g = only(applies, "ui-font-apply");
-    assert_group(font_g, &captured.entered_groups, "ui-font-apply");
+    assert_group(font_g, "ui-font-apply");
     assert_eq!(
         font_g.parent, apply_g.parent,
         "ui-font-apply must sit beside theme-apply"
     );
     let density_g = only(applies, "density-apply");
-    assert_density_group(density_g, &captured.entered_groups, app_init_id);
+    assert_density_group(density_g, app_init_id);
     assert_eq!(
         density_g.parent, apply_g.parent,
         "density-apply must sit beside theme-apply"
@@ -467,20 +249,16 @@ fn scenario_groups<'a>(
     (watch_g, register_g, density_g)
 }
 
-// The groups of one change of the section while running: settings-reload{path}
-// inside settings-watch, then theme-apply, ui-font-apply and
-// density-apply{density} beside each other inside settings-watch.
-// Returns the density-apply group.
 fn change_groups<'a>(
-    captured: &'a Captured,
+    groups: &'a [TraceGroup],
     cursor: usize,
     path: &Path,
     watch_id: u64,
-) -> &'a Group {
-    let [reload_g, applies @ ..] = &captured.groups[cursor..] else {
+) -> &'a TraceGroup {
+    let [reload_g, applies @ ..] = &groups[cursor..] else {
         panic!(
             "expected settings-reload, theme-apply, ui-font-apply and density-apply, got {:#?}",
-            &captured.groups[cursor..]
+            &groups[cursor..]
         );
     };
     assert_eq!(
@@ -488,18 +266,18 @@ fn change_groups<'a>(
         3,
         "expected theme-apply, ui-font-apply and density-apply, got {applies:#?}"
     );
-    assert_path_group(reload_g, &captured.entered_groups, "settings-reload", path);
+    assert_path_group(reload_g, "settings-reload", path);
     assert_eq!(
         reload_g.parent,
         Some(watch_id),
         "settings-reload must sit inside settings-watch"
     );
     let apply_g = only(applies, "theme-apply");
-    assert_group(apply_g, &captured.entered_groups, "theme-apply");
+    assert_group(apply_g, "theme-apply");
     let font_g = only(applies, "ui-font-apply");
-    assert_group(font_g, &captured.entered_groups, "ui-font-apply");
+    assert_group(font_g, "ui-font-apply");
     let density_g = only(applies, "density-apply");
-    assert_group(density_g, &captured.entered_groups, "density-apply");
+    assert_group(density_g, "density-apply");
     assert_density_keys(density_g);
     for group in [apply_g, font_g, density_g] {
         assert_eq!(
@@ -512,21 +290,19 @@ fn change_groups<'a>(
     density_g
 }
 
-// The one group of a change whose section cannot be read:
-// settings-reload{path} inside settings-watch, and no apply group beside it.
 fn unreadable_change_group<'a>(
-    captured: &'a Captured,
+    groups: &'a [TraceGroup],
     cursor: usize,
     path: &Path,
     watch_id: u64,
-) -> &'a Group {
-    let [reload_g] = &captured.groups[cursor..] else {
+) -> &'a TraceGroup {
+    let [reload_g] = &groups[cursor..] else {
         panic!(
             "expected settings-reload alone, got {:#?}",
-            &captured.groups[cursor..]
+            &groups[cursor..]
         );
     };
-    assert_path_group(reload_g, &captured.entered_groups, "settings-reload", path);
+    assert_path_group(reload_g, "settings-reload", path);
     assert_eq!(
         reload_g.parent,
         Some(watch_id),
@@ -535,14 +311,14 @@ fn unreadable_change_group<'a>(
     reload_g
 }
 
-fn events_in_group(captured: &Captured, cursor: usize, group: u64) -> Vec<&Event> {
-    captured.events[cursor..]
+fn events_in_group(events: &[TraceLine], cursor: usize, group: u64) -> Vec<&TraceLine> {
+    events[cursor..]
         .iter()
         .filter(|event| event.group == Some(group))
         .collect()
 }
 
-fn assert_only_event<'a>(events: &[&'a Event], message: &str) -> &'a Event {
+fn assert_only_event<'a>(events: &[&'a TraceLine], message: &str) -> &'a TraceLine {
     assert_eq!(
         events.len(),
         1,
@@ -550,7 +326,7 @@ fn assert_only_event<'a>(events: &[&'a Event], message: &str) -> &'a Event {
     );
     let event = events[0];
     assert_eq!(event.level, tracing::Level::DEBUG);
-    assert_eq!(event.message.as_deref(), Some(message));
+    assert_eq!(event.message, message);
     assert!(
         event.fields.is_empty(),
         "unexpected {message} fields: {:#?}",
@@ -559,36 +335,40 @@ fn assert_only_event<'a>(events: &[&'a Event], message: &str) -> &'a Event {
     event
 }
 
-fn diagnostics_since(captured: &Captured, cursor: usize, expected: usize) -> &[Diagnostic] {
-    let diagnostics = &captured.diagnostics[cursor..];
+fn diagnostics_since(
+    diagnostics: &[DiagnosticRecord],
+    cursor: usize,
+    expected: usize,
+) -> &[DiagnosticRecord] {
+    let slice = &diagnostics[cursor..];
     assert_eq!(
-        diagnostics.len(),
+        slice.len(),
         expected,
-        "expected {expected} diagnostics, got {diagnostics:#?}"
+        "expected {expected} diagnostics, got {slice:#?}"
     );
-    diagnostics
+    slice
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
 #[gpui::test]
 fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppContext) {
     let temp = TempDir::new();
 
-    tracing::subscriber::with_default(Trace, || {
+    yard_log_capture::capture_logs(|trace| {
         let mut groups_cursor = 0;
         let mut events_cursor = 0;
         let mut diagnostics_cursor = 0;
 
-        // 1. No file: the defaults hold — the default density.
-        //    density-apply{density=default} inside app-init, `applied` at DEBUG.
+        // 1. No file: default density.
         let missing = temp.path().join("missing.json");
         let app_init = cx.update(|cx| startup(cx, &missing, None));
         cx.read(|cx| assert_eq!(density(cx), theme::UiDensity::Default));
         assert!(!missing.exists());
         {
-            let captured = CAPTURED.lock().unwrap();
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (_, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &missing,
                 app_init,
@@ -597,26 +377,27 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             );
             assert_density_fields(density_g, "default");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 2. A section without `ui_density` is still no value:
-        //    density-apply{density=default}, `applied`.
+        // 2. Section without `ui_density`.
         let plain = temp.path().join("plain.json");
         let app = cx.new_app();
         let app_init =
             app.update(|cx| startup(cx, &plain, Some(r#"{"theme": {"mode": "light"}}"#)));
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Default));
         {
-            let captured = CAPTURED.lock().unwrap();
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (_, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &plain,
                 app_init,
@@ -625,16 +406,16 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             );
             assert_density_fields(density_g, "default");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 3. `compact` applies: density-apply{density=compact}, `applied`.
+        // 3. `compact`.
         let compact = temp.path().join("compact.json");
         let app = cx.new_app();
         let app_init = app.update(|cx| {
@@ -646,9 +427,11 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
         });
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Compact));
         {
-            let captured = CAPTURED.lock().unwrap();
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (_, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &compact,
                 app_init,
@@ -657,16 +440,16 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             );
             assert_density_fields(density_g, "compact");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 4. `comfortable` applies: density-apply{density=comfortable}, `applied`.
+        // 4. `comfortable`.
         let comfortable = temp.path().join("comfortable.json");
         let app = cx.new_app();
         let app_init = app.update(|cx| {
@@ -678,9 +461,11 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
         });
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Comfortable));
         {
-            let captured = CAPTURED.lock().unwrap();
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (_, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &comfortable,
                 app_init,
@@ -689,28 +474,27 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             );
             assert_density_fields(density_g, "comfortable");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 5. A value that is none of the three makes the section unreadable at
-        //    startup: the settings engine's WARN `section theme cannot be read`
-        //    inside settings-register{section=theme}, then `applied` for the
-        //    defaults in density-apply{density=default} inside app-init.
+        // 5. Invalid value warns inside settings-register, then `applied` for defaults.
         let huge = temp.path().join("huge.json");
         let app = cx.new_app();
         let app_init =
             app.update(|cx| startup(cx, &huge, Some(r#"{"theme": {"ui_density": "huge"}}"#)));
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Default));
         {
-            let captured = CAPTURED.lock().unwrap();
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (_, register_g, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &huge,
                 app_init,
@@ -719,10 +503,10 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             );
             assert_density_fields(density_g, "default");
             let applied = assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            let warn = &diagnostics_since(&captured, diagnostics_cursor, 1)[0];
+            let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
             assert_eq!(warn.level, log::Level::Warn);
             assert_eq!(warn.group, Some(register_g.id));
             let Some(reason) = warn.message.strip_prefix("section theme cannot be read: ") else {
@@ -730,91 +514,92 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             };
             assert!(!reason.trim().is_empty());
             assert!(
-                warn.seq < applied.seq,
+                warn.order < applied.order,
                 "the settings engine's WARN must precede `applied`"
             );
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 6. An edit of the density while running applies at once: a new
-        //    density-apply{density=compact} inside settings-watch, `applied`.
+        // 6. Edit density while running.
         let edited = temp.path().join("edited.json");
         let app = cx.new_app();
         let app_init =
             app.update(|cx| startup(cx, &edited, Some(r#"{"theme": {"ui_density": "default"}}"#)));
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Default));
-        let watch_id;
-        {
-            let captured = CAPTURED.lock().unwrap();
+        let watch_id = {
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (watch_g, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &edited,
                 app_init,
                 "system",
                 "One Light",
             );
-            watch_id = watch_g.id;
             assert_density_fields(density_g, "default");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
-        }
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
+            watch_g.id
+        };
         fs::write(&edited, r#"{"theme": {"ui_density": "compact"}}"#).unwrap();
         app.executor().advance_clock(Duration::from_secs(1));
         app.run_until_parked();
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Compact));
         {
-            let captured = CAPTURED.lock().unwrap();
-            let density_g = change_groups(&captured, groups_cursor, &edited, watch_id);
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            let density_g = change_groups(&groups, groups_cursor, &edited, watch_id);
             assert_density_fields(density_g, "compact");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 7. An edit that changes only the theme leaves the density as it was:
-        //    `unchanged` in density-apply{density=compact} inside
-        //    settings-watch, while theme-apply applies One Dark beside it.
+        // 7. Edit only theme: density is `unchanged`.
         let same = temp.path().join("same.json");
         let app = cx.new_app();
         let app_init =
             app.update(|cx| startup(cx, &same, Some(r#"{"theme": {"ui_density": "compact"}}"#)));
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Compact));
-        let watch_id;
-        {
-            let captured = CAPTURED.lock().unwrap();
+        let watch_id = {
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (watch_g, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &same,
                 app_init,
                 "system",
                 "One Light",
             );
-            watch_id = watch_g.id;
             assert_density_fields(density_g, "compact");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
-        }
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
+            watch_g.id
+        };
         fs::write(
             &same,
             r#"{"theme": {"mode": "dark", "ui_density": "compact"}}"#,
@@ -827,57 +612,58 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_eq!(density(cx), theme::UiDensity::Compact);
         });
         {
-            let captured = CAPTURED.lock().unwrap();
-            let density_g = change_groups(&captured, groups_cursor, &same, watch_id);
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            let density_g = change_groups(&groups, groups_cursor, &same, watch_id);
             assert_density_fields(density_g, "compact");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "unchanged",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            events_cursor = captured.events.len();
-            diagnostics_cursor = captured.diagnostics.len();
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
         }
 
-        // 8. An edit to a value that is none of the three cannot be read: the
-        //    settings engine's WARN `section theme cannot be read` inside
-        //    settings-reload, no apply group at all, and the last good density
-        //    stays.
+        // 8. Edit to invalid density warns inside settings-reload, no apply group.
         let broken = temp.path().join("broken.json");
         let app = cx.new_app();
         let app_init =
             app.update(|cx| startup(cx, &broken, Some(r#"{"theme": {"ui_density": "compact"}}"#)));
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Compact));
-        let watch_id;
-        {
-            let captured = CAPTURED.lock().unwrap();
+        let watch_id = {
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
             let (watch_g, _, density_g) = scenario_groups(
-                &captured,
+                &groups,
                 groups_cursor,
                 &broken,
                 app_init,
                 "system",
                 "One Light",
             );
-            watch_id = watch_g.id;
             assert_density_fields(density_g, "compact");
             assert_only_event(
-                &events_in_group(&captured, events_cursor, density_g.id),
+                &events_in_group(&events, events_cursor, density_g.id),
                 "applied",
             );
-            diagnostics_since(&captured, diagnostics_cursor, 0);
-            groups_cursor = captured.groups.len();
-            diagnostics_cursor = captured.diagnostics.len();
-        }
+            diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            diagnostics_cursor = diagnostics.len();
+            watch_g.id
+        };
         fs::write(&broken, r#"{"theme": {"ui_density": "huge"}}"#).unwrap();
         app.executor().advance_clock(Duration::from_secs(1));
         app.run_until_parked();
         app.read(|cx| assert_eq!(density(cx), theme::UiDensity::Compact));
         {
-            let captured = CAPTURED.lock().unwrap();
-            let reload_g = unreadable_change_group(&captured, groups_cursor, &broken, watch_id);
-            let warn = &diagnostics_since(&captured, diagnostics_cursor, 1)[0];
+            let groups = watched_groups(trace);
+            let diagnostics = watched_diagnostics(trace);
+            let reload_g = unreadable_change_group(&groups, groups_cursor, &broken, watch_id);
+            let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
             assert_eq!(warn.level, log::Level::Warn);
             assert_eq!(warn.group, Some(reload_g.id));
             let Some(reason) = warn.message.strip_prefix("section theme cannot be read: ") else {
@@ -886,11 +672,4 @@ fn density_opens_density_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert!(!reason.trim().is_empty());
         }
     });
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        captured.entered.is_empty(),
-        "spans still entered: {:?}",
-        captured.entered
-    );
 }

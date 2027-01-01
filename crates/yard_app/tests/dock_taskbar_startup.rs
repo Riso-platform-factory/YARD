@@ -1,4 +1,4 @@
-//! Startup tests for `dock_taskbar` (#72 part A) through `yard_app::init_with_backends`.
+//! Startup tests for `dock_taskbar` through `yard_app::init_with_backends`.
 //!
 //! Verifies that:
 //! - an ordinary launch (`cx.is_test() == false`) installs the native backend
@@ -14,7 +14,6 @@ mod platform;
 use gpui::{App, Global, Menu, TestAppContext};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -30,6 +29,8 @@ use yard_shell::{
     self as shell, AutostartBackend, DockTaskbarBackend, DockTaskbarResult, Extension, SecretStore,
     TaskbarProgress, TrayBackend,
 };
+
+yard_log_capture::install_before_main!();
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -104,58 +105,6 @@ fn probe_extension(cx: &mut App, extension: &Extension) {
     .detach();
 }
 
-type StartupSpan = (String, BTreeMap<String, String>);
-
-#[derive(Clone, Default)]
-struct StartupTrace(Arc<Mutex<Vec<StartupSpan>>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for StartupTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut spans = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        spans.push((attributes.metadata().name().to_owned(), fields.0));
-        tracing::span::Id::from_u64(spans.len() as u64)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[gpui::test]
 fn preinstalled_fake_backend_is_ready_before_extensions_run(cx: &mut TestAppContext) {
     let _lock = SERIAL
@@ -216,9 +165,7 @@ fn init_in_test_context_installs_memory_backend_before_extensions_without_touchi
     let app = test_app_config();
     let extensions: &[(&'static str, Init)] = &[("probe", probe_extension)];
     let open_urls = RefCell::new(OpenUrls::default());
-    let trace = StartupTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    let spans = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_app::init_with_backends(
                 cx,
@@ -235,6 +182,7 @@ fn init_in_test_context_installs_memory_backend_before_extensions_without_touchi
             );
         });
         cx.run_until_parked();
+        trace.groups()
     });
 
     assert_eq!(
@@ -247,15 +195,14 @@ fn init_in_test_context_installs_memory_backend_before_extensions_without_touchi
         Some(DockTaskbarResult::Submitted)
     );
 
-    let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
     let badge_span = spans
         .iter()
-        .find(|(name, _)| name == "dock-badge-set")
+        .find(|group| group.name == "dock-badge-set")
         .unwrap_or_else(|| {
             panic!("expected dock-badge-set span during extension init: {spans:#?}")
         });
     assert_eq!(
-        badge_span.1.get("backend").map(String::as_str),
+        badge_span.fields.get("backend").map(String::as_str),
         Some("memory"),
         "test-context startup must install the memory fake rather than touching the host: {badge_span:#?}"
     );

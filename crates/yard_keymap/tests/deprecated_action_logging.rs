@@ -1,15 +1,14 @@
 use gpui::TestAppContext;
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_keymap::{load_user_keymap, watch_user_keymap};
+use yard_log_capture::DiagnosticRecord;
+
+yard_log_capture::install_before_main!();
 
 #[derive(Clone, PartialEq, Default, gpui::Action)]
 #[action(namespace = deprecated_log_test, deprecated_aliases = ["deprecated_log_test::OldBind"])]
@@ -57,116 +56,6 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct Diagnostic {
-    level: log::Level,
-    span_name: Option<&'static str>,
-    message: String,
-}
-
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, (&'static str, &'static str)>,
-    entered: Vec<u64>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn current_keymap_span(&self) -> Option<&'static str> {
-        self.entered.iter().rev().find_map(|id| {
-            self.spans
-                .get(id)
-                .filter(|(target, _)| target.starts_with("yard_keymap"))
-                .map(|(_, name)| *name)
-        })
-    }
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_keymap")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let mut captured = CAPTURED.lock().unwrap();
-        let span_name = captured.current_keymap_span();
-        captured.diagnostics.push(Diagnostic {
-            level: record.level(),
-            span_name,
-            message: record.args().to_string(),
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let meta = attrs.metadata();
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        captured.spans.insert(id, (meta.target(), meta.name()));
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
-
-    fn enter(&self, id: &tracing::span::Id) {
-        CAPTURED.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        let mut captured = CAPTURED.lock().unwrap();
-        if let Some(pos) = captured
-            .entered
-            .iter()
-            .rposition(|entry| *entry == id.into_u64())
-        {
-            captured.entered.remove(pos);
-        }
-    }
-}
-
 fn contains_token(text: &str, token: &str) -> bool {
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
     let mut start = 0;
@@ -205,77 +94,83 @@ fn deprecated_action_warns_once_per_alias_per_run(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    tracing::subscriber::with_default(Trace, || {
-        // First load: one WARN per deprecated action name, none for canonical.
+    // First load: one WARN per deprecated action name, none for canonical.
+    yard_log_capture::capture_logs(|trace| {
         assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 4);
 
-        let after_first = {
-            let captured = CAPTURED.lock().unwrap();
-            assert!(
-                captured
-                    .diagnostics
-                    .iter()
-                    .all(|d| d.level != log::Level::Error),
-                "unexpected ERROR diagnostics: {:#?}",
-                captured.diagnostics
-            );
-            let warns: Vec<&Diagnostic> = captured
-                .diagnostics
-                .iter()
-                .filter(|d| d.level == log::Level::Warn)
-                .collect();
-            assert_eq!(
-                warns.len(),
-                2,
-                "expected exactly 2 WARNs (one for OldBind, one for OldUnbind), got: {warns:#?}"
-            );
-            assert!(
-                warns.iter().all(|w| w.span_name == Some("keymap-load")),
-                "expected alias WARNs inside keymap-load span, got: {warns:#?}"
-            );
-            let bind_warns = warns
-                .iter()
-                .filter(|w| {
-                    contains_token(&w.message, OLD_BIND) && contains_token(&w.message, BIND_ACTION)
+        let groups = trace.groups();
+        let diagnostics: Vec<DiagnosticRecord> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_keymap"))
+            .collect();
+        assert!(
+            diagnostics.iter().all(|d| d.level != log::Level::Error),
+            "unexpected ERROR diagnostics: {diagnostics:#?}"
+        );
+        let warns: Vec<&DiagnosticRecord> = diagnostics
+            .iter()
+            .filter(|d| d.level == log::Level::Warn)
+            .collect();
+        assert_eq!(
+            warns.len(),
+            2,
+            "expected exactly 2 WARNs (one for OldBind, one for OldUnbind), got: {warns:#?}"
+        );
+        assert!(
+            warns.iter().all(|w| {
+                w.group.is_some_and(|id| {
+                    groups.iter().any(|g| {
+                        g.id == id && g.target.starts_with("yard_keymap") && g.name == "keymap-load"
+                    })
                 })
-                .count();
-            assert_eq!(
-                bind_warns, 1,
-                "expected 1 WARN naming {OLD_BIND} and {BIND_ACTION}: {warns:#?}"
-            );
-            let unbind_warns = warns
+            }),
+            "expected alias WARNs inside keymap-load span, got: {warns:#?}"
+        );
+        let bind_warns = warns
+            .iter()
+            .filter(|w| {
+                contains_token(&w.message, OLD_BIND) && contains_token(&w.message, BIND_ACTION)
+            })
+            .count();
+        assert_eq!(
+            bind_warns, 1,
+            "expected 1 WARN naming {OLD_BIND} and {BIND_ACTION}: {warns:#?}"
+        );
+        let unbind_warns = warns
+            .iter()
+            .filter(|w| {
+                contains_token(&w.message, OLD_UNBIND) && contains_token(&w.message, UNBIND_ACTION)
+            })
+            .count();
+        assert_eq!(
+            unbind_warns, 1,
+            "expected 1 WARN naming {OLD_UNBIND} and {UNBIND_ACTION}: {warns:#?}"
+        );
+        assert!(
+            warns
                 .iter()
-                .filter(|w| {
-                    contains_token(&w.message, OLD_UNBIND)
-                        && contains_token(&w.message, UNBIND_ACTION)
-                })
-                .count();
-            assert_eq!(
-                unbind_warns, 1,
-                "expected 1 WARN naming {OLD_UNBIND} and {UNBIND_ACTION}: {warns:#?}"
-            );
-            assert!(
-                warns
-                    .iter()
-                    .all(|w| !contains_token(&w.message, CURRENT_ACTION)),
-                "canonical action name must not warn: {warns:#?}"
-            );
-            captured.diagnostics.len()
-        };
+                .all(|w| !contains_token(&w.message, CURRENT_ACTION)),
+            "canonical action name must not warn: {warns:#?}"
+        );
+    });
 
-        // Reload via load_user_keymap: must NOT warn again.
+    // Reload via load_user_keymap: must NOT warn again.
+    yard_log_capture::capture_logs(|trace| {
         assert_eq!(cx.update(|cx| load_user_keymap(cx, &path)), 4);
-        {
-            let captured = CAPTURED.lock().unwrap();
-            assert_eq!(
-                captured.diagnostics.len(),
-                after_first,
-                "reloading emitted duplicate WARN(s): {:#?}",
-                &captured.diagnostics[after_first..]
-            );
-        }
+        let diagnostics: Vec<DiagnosticRecord> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_keymap"))
+            .collect();
+        assert!(
+            diagnostics.is_empty(),
+            "reloading emitted duplicate WARN(s): {diagnostics:#?}"
+        );
+    });
 
-        // Reload via watch_user_keymap after modifying the file: must NOT warn again.
+    // Reload via watch_user_keymap after modifying the file: must NOT warn again.
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| watch_user_keymap(cx, path.clone()));
         fs::write(
             &path,
@@ -295,16 +190,14 @@ fn deprecated_action_warns_once_per_alias_per_run(cx: &mut TestAppContext) {
         .unwrap();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        {
-            let captured = CAPTURED.lock().unwrap();
-            let new_warns: Vec<&Diagnostic> = captured.diagnostics[after_first..]
-                .iter()
-                .filter(|d| d.level == log::Level::Warn)
-                .collect();
-            assert!(
-                new_warns.is_empty(),
-                "watched reload emitted duplicate WARN(s): {new_warns:#?}"
-            );
-        }
+        let new_warns: Vec<DiagnosticRecord> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_keymap") && d.level == log::Level::Warn)
+            .collect();
+        assert!(
+            new_warns.is_empty(),
+            "watched reload emitted duplicate WARN(s): {new_warns:#?}"
+        );
     });
 }

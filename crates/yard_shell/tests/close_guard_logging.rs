@@ -3,164 +3,53 @@ use gpui::{
     AnyWindowHandle, PromptLevel, TestAppContext, VisualTestContext, WindowHandle, WindowOptions,
     px, size,
 };
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::{
     CloseDecision, CloseOutcome, Extension, Prompt, Quit, Shell, bind_default_keys, handle_quit,
     new_shell,
 };
 
-// Re-emit diagnostic `log` records as tracing events under this target so one
-// subscriber captures both logs with their enclosing groups.
-const PROBE: &str = "close_guard_probe";
+yard_log_capture::install_before_main!();
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    // Each created `yard_shell` span with the stack of enclosing span IDs.
-    span_stacks: Vec<Vec<u64>>,
-    // Each event from `yard_shell` or `PROBE` (including `TRACE`, needed for
-    // `window-edited`): `(enclosing span IDs, level, fields)`.
-    events: Vec<(Vec<u64>, tracing::Level, String)>,
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn group_labels(groups: &[TraceGroup]) -> BTreeMap<u64, String> {
+    groups
+        .iter()
+        .map(|group| (group.id, format_group(group)))
+        .collect()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn ancestor_stack(groups_by_id: &BTreeMap<u64, &TraceGroup>, id: u64) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut current = Some(id);
+    while let Some(cur) = current {
+        let Some(group) = groups_by_id.get(&cur) else {
+            break;
+        };
+        stack.push(format_group(group));
+        current = group.parent;
     }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        captured.spans.insert(id, label);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack = captured.entered.clone();
-            stack.push(id);
-            captured.span_stacks.push(stack);
-        }
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        if fields.0.is_empty() {
-            return;
-        }
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(span) = captured.spans.get_mut(&id.into_u64()) {
-            span.push_str(&fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target == PROBE) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let stack = captured.entered.clone();
-        captured
-            .events
-            .push((stack, *event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
+    stack.reverse();
+    stack
 }
 
 #[derive(Clone, Debug)]
@@ -176,50 +65,90 @@ impl RecordedEvent {
     }
 }
 
-impl Trace {
-    fn event_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .events
-            .len()
-    }
+struct Marks {
+    groups: usize,
+    lines: usize,
+    records: usize,
+}
 
-    fn stack_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks
-            .len()
+impl Marks {
+    fn now(trace: &Trace) -> Self {
+        Self {
+            groups: trace.groups().len(),
+            lines: trace.lines().len(),
+            records: trace.records().len(),
+        }
     }
+}
 
-    fn events_since(&self, mark: usize) -> Vec<RecordedEvent> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured.events[mark..]
-            .iter()
-            .map(|(stack, level, fields)| RecordedEvent {
-                stack: stack
-                    .iter()
-                    .map(|id| captured.spans[id].replace('"', ""))
-                    .collect(),
-                level: *level,
-                fields: fields.replace('"', ""),
-            })
-            .collect()
+fn events_since(trace: &Trace, marks: &Marks) -> Vec<RecordedEvent> {
+    let all_groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all_groups.iter().map(|g| (g.id, g)).collect();
+    let mut merged: Vec<(u64, RecordedEvent)> = Vec::new();
+    for line in &trace.lines()[marks.lines..] {
+        if !line.target.starts_with("yard_shell") {
+            continue;
+        }
+        let mut fields = String::new();
+        if !line.message.is_empty() {
+            write!(fields, " message={}", line.message).unwrap();
+        }
+        for (key, value) in &line.fields {
+            write!(fields, " {key}={}", value.trim_matches('"')).unwrap();
+        }
+        let stack = line
+            .group
+            .map(|id| ancestor_stack(&by_id, id))
+            .unwrap_or_default();
+        merged.push((
+            line.order,
+            RecordedEvent {
+                stack,
+                level: line.level,
+                fields,
+            },
+        ));
     }
+    for record in &trace.records()[marks.records..] {
+        if !record.target.starts_with("yard_shell") {
+            continue;
+        }
+        let level = match record.level {
+            log::Level::Error => tracing::Level::ERROR,
+            log::Level::Warn => tracing::Level::WARN,
+            log::Level::Info => tracing::Level::INFO,
+            log::Level::Debug => tracing::Level::DEBUG,
+            log::Level::Trace => tracing::Level::TRACE,
+        };
+        let stack = record
+            .group
+            .map(|id| ancestor_stack(&by_id, id))
+            .unwrap_or_default();
+        merged.push((
+            record.order,
+            RecordedEvent {
+                stack,
+                level,
+                fields: format!(" message={}", record.message),
+            },
+        ));
+    }
+    merged.sort_by_key(|(order, _)| *order);
+    merged.into_iter().map(|(_, event)| event).collect()
+}
 
-    fn stacks_since(&self, mark: usize) -> Vec<Vec<String>> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured.span_stacks[mark..]
-            .iter()
-            .map(|stack| {
-                stack
-                    .iter()
-                    .map(|id| captured.spans[id].replace('"', ""))
-                    .collect()
-            })
-            .collect()
-    }
+fn stacks_since(trace: &Trace, marks: &Marks) -> Vec<Vec<String>> {
+    let all_groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all_groups.iter().map(|g| (g.id, g)).collect();
+    let _ = group_labels(&all_groups);
+    all_groups[marks.groups..]
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| {
+            assert!(group.entered, "expected group to be entered: {group:#?}");
+            ancestor_stack(&by_id, group.id)
+        })
+        .collect()
 }
 
 fn open_window(app: &mut TestAppContext) -> WindowHandle<Shell> {
@@ -292,18 +221,11 @@ enum BetaMode {
     Allow,
 }
 
-// Alone in this binary: verifies every logging group, field, and level in
+// Verifies every logging group, field, and level in
 // `docs/src/development/close-guard.md`.
 #[gpui::test]
 fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    // Keep tracing's `log` feature from forwarding tracing lines into the
-    // diagnostic logger before our scoped subscriber is active.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-
-    let trace = Trace::default();
-    let run_trace = trace.clone();
-    let check_trace = trace.clone();
-    tracing::subscriber::with_default(run_trace, move || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(|cx| {
             yard_ui::init(cx);
@@ -320,14 +242,13 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         // 1. `close-guard-register{extension}`: `DEBUG` registered; `ERROR`
         // for a second guard of the same extension.
-        let event_mark = trace.event_mark();
-        let stack_mark = trace.stack_mark();
+        let marks = Marks::now(trace);
         let alpha_reg = alpha.clone();
         app.update(move |cx| {
             alpha_reg.on_close_request(cx, |_, _, _| CloseDecision::Allow);
         });
-        let stacks = trace.stacks_since(stack_mark);
-        let events = trace.events_since(event_mark);
+        let stacks = stacks_since(trace, &marks);
+        let events = events_since(trace, &marks);
         assert!(
             stacks.iter().any(|stack| {
                 stack.last().is_some_and(|span| {
@@ -345,17 +266,16 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             }),
             "missing `DEBUG registered` in `close-guard-register`: {events:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
 
-        // Second guard for `alpha` logs exactly one `ERROR` (through `log::error!`
-        // and the log bridge) inside `close-guard-register`.
-        let event_mark = trace.event_mark();
+        // Second guard for `alpha` logs exactly one `ERROR` inside `close-guard-register`.
+        let marks = Marks::now(trace);
         let alpha_dup = alpha.clone();
         app.update(move |cx| {
             alpha_dup.on_close_request(cx, |_, _, _| CloseDecision::Cancel);
         });
-        let events = trace.events_since(event_mark);
-        assert_eq!(errors().len(), 1, "{:?}", errors());
+        let events = events_since(trace, &marks);
+        assert_eq!(errors(trace).len(), 1, "{:?}", errors(trace));
         let duplicate_errors: Vec<_> = events
             .iter()
             .filter(|event| event.level == tracing::Level::ERROR)
@@ -423,7 +343,7 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 BetaMode::Allow => CloseDecision::Allow,
             });
         });
-        assert_eq!(errors().len(), 1, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 1, "{:?}", errors(trace));
 
         // 2. `window-edited{window, extension, edited}`: `DEBUG` when the
         // window's combined state changes, `TRACE` otherwise.
@@ -437,9 +357,9 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         };
 
         // Combined state changes: false -> true (`DEBUG`).
-        let event_mark = trace.event_mark();
+        let marks = Marks::now(trace);
         set_edited(&alpha, true, &mut app);
-        let events = trace.events_since(event_mark);
+        let events = events_since(trace, &marks);
         assert!(
             events.iter().any(move |event| {
                 is_edited_span(event.group(), first_id, "alpha", true)
@@ -449,9 +369,9 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         );
 
         // Combined state unchanged: true -> true (`TRACE`, no `DEBUG`).
-        let event_mark = trace.event_mark();
+        let marks = Marks::now(trace);
         set_edited(&beta, true, &mut app);
-        let events = trace.events_since(event_mark);
+        let events = events_since(trace, &marks);
         assert!(
             events.iter().any(move |event| {
                 is_edited_span(event.group(), first_id, "beta", true)
@@ -468,9 +388,9 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         );
 
         // Combined state unchanged: true -> true when alpha clears (`TRACE`, no `DEBUG`).
-        let event_mark = trace.event_mark();
+        let marks = Marks::now(trace);
         set_edited(&alpha, false, &mut app);
-        let events = trace.events_since(event_mark);
+        let events = events_since(trace, &marks);
         assert!(
             events.iter().any(move |event| {
                 is_edited_span(event.group(), first_id, "alpha", false)
@@ -487,9 +407,9 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         );
 
         // Combined state changes: true -> false when beta clears (`DEBUG`).
-        let event_mark = trace.event_mark();
+        let marks = Marks::now(trace);
         set_edited(&beta, false, &mut app);
-        let events = trace.events_since(event_mark);
+        let events = events_since(trace, &marks);
         assert!(
             events.iter().any(move |event| {
                 is_edited_span(event.group(), first_id, "beta", false)
@@ -501,11 +421,10 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // 3a. `window-close-request{window, intent}` with `DEBUG` per guard
         // (`allowed`, `cancelled`) and `INFO` `cancelled` naming the extension.
         *mode.borrow_mut() = BetaMode::Cancel;
-        let event_mark = trace.event_mark();
-        let stack_mark = trace.stack_mark();
+        let marks = Marks::now(trace);
         request_close(first, &app);
-        let stacks = trace.stacks_since(stack_mark);
-        let events = trace.events_since(event_mark);
+        let stacks = stacks_since(trace, &marks);
+        let events = events_since(trace, &marks);
         assert!(
             stacks.iter().any(move |stack| stack
                 .last()
@@ -540,10 +459,10 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         // 3b. `DEBUG prompted`, `INFO already in progress`, and `DEBUG waiting`.
         *mode.borrow_mut() = BetaMode::PromptThenWait;
-        let event_mark = trace.event_mark();
+        let marks = Marks::now(trace);
         request_close(first, &app);
         assert!(app.has_pending_prompt());
-        let events = trace.events_since(event_mark);
+        let events = events_since(trace, &marks);
         assert!(
             events.iter().any(move |event| {
                 is_close_request_span(event.group(), first_id, "close")
@@ -553,9 +472,9 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             "missing `DEBUG prompted` in `window-close-request`: {events:#?}"
         );
 
-        let repeat_mark = trace.event_mark();
+        let repeat_marks = Marks::now(trace);
         request_close(first, &app);
-        let repeat_events = trace.events_since(repeat_mark);
+        let repeat_events = events_since(trace, &repeat_marks);
         assert!(
             repeat_events.iter().any(move |event| {
                 is_close_request_span(event.group(), first_id, "close")
@@ -565,9 +484,9 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             "missing `INFO already in progress` for repeated window close: {repeat_events:#?}"
         );
 
-        let quit_during_close_mark = trace.event_mark();
+        let quit_during_close_marks = Marks::now(trace);
         dispatch_quit(&app);
-        let quit_during_close_events = trace.events_since(quit_during_close_mark);
+        let quit_during_close_events = events_since(trace, &quit_during_close_marks);
         assert!(
             quit_during_close_events.iter().any(|event| {
                 event.group().starts_with("app-quit")
@@ -577,10 +496,10 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             "missing `INFO a close is in progress` for Quit during close: {quit_during_close_events:#?}"
         );
 
-        let wait_mark = trace.event_mark();
+        let wait_marks = Marks::now(trace);
         app.simulate_prompt_answer("Save");
         app.run_until_parked();
-        let wait_events = trace.events_since(wait_mark);
+        let wait_events = events_since(trace, &wait_marks);
         assert!(
             wait_events.iter().any(move |event| {
                 is_close_request_span(event.group(), first_id, "close")
@@ -599,14 +518,13 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // and ends `cancelled` when a window cancels.
         activate(second, &mut app);
         *mode.borrow_mut() = BetaMode::PromptSecondCancelFirst;
-        let event_mark = trace.event_mark();
-        let stack_mark = trace.stack_mark();
+        let marks = Marks::now(trace);
         dispatch_quit(&app);
         assert!(app.has_pending_prompt());
 
-        let repeat_quit_mark = trace.event_mark();
+        let repeat_quit_marks = Marks::now(trace);
         dispatch_quit(&app);
-        let repeat_quit_events = trace.events_since(repeat_quit_mark);
+        let repeat_quit_events = events_since(trace, &repeat_quit_marks);
         assert!(
             repeat_quit_events.iter().any(|event| {
                 event.group().starts_with("app-quit")
@@ -618,8 +536,8 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         app.simulate_prompt_answer("Allow");
         app.run_until_parked();
-        let stacks = trace.stacks_since(stack_mark);
-        let events = trace.events_since(event_mark);
+        let stacks = stacks_since(trace, &marks);
+        let events = events_since(trace, &marks);
 
         let has_windows_two = stacks.iter().any(|stack| {
             stack
@@ -661,11 +579,10 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         // 4b. `app-quit` ends `quitting` when every window allows.
         *mode.borrow_mut() = BetaMode::Allow;
-        let event_mark = trace.event_mark();
-        let stack_mark = trace.stack_mark();
+        let marks = Marks::now(trace);
         dispatch_quit(&app);
-        let stacks = trace.stacks_since(stack_mark);
-        let events = trace.events_since(event_mark);
+        let stacks = stacks_since(trace, &marks);
+        let events = events_since(trace, &marks);
         let has_windows_two = stacks.iter().any(|stack| {
             stack
                 .iter()
@@ -693,15 +610,6 @@ fn close_guard_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         );
 
         // Only the intentional duplicate-registration error occurred.
-        assert_eq!(errors().len(), 1, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 1, "{:?}", errors(trace));
     });
-
-    assert!(
-        check_trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
 }

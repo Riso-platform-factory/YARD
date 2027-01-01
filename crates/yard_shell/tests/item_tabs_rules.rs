@@ -1,146 +1,119 @@
 use gpui::{AppContext, IntoElement, ParentElement, SharedString, Styled, TestAppContext, px};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, fmt::Write as _};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// Every test captures the trace with its own scoped subscriber, one at a
-// time, so no test reaches a log line while another listens to it.
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    // Each line, with the groups open around it, outermost first.
-    lines: Vec<(Vec<String>, String)>,
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}").replace('"', "");
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
+fn ancestor_stack(by_id: &BTreeMap<u64, &TraceGroup>, id: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = id;
+    while let Some(gid) = cur {
+        let Some(group) = by_id.get(&gid) else {
+            break;
+        };
+        stack.push(format_group(group));
+        cur = group.parent;
     }
+    stack.reverse();
+    stack
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+struct TraceEntry {
+    stack: Vec<String>,
+    line: String,
+}
+
+fn entries(trace: &Trace) -> Vec<TraceEntry> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+    let mut items: Vec<(u64, TraceEntry)> = Vec::new();
+    for group in &groups {
+        items.push((
+            group.order,
+            TraceEntry {
+                stack: ancestor_stack(&by_id, Some(group.id)),
+                line: String::from("group opened"),
+            },
+        ));
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        // A group's opening is a line too, so a group with no line of its own
-        // still shows where it opened.
-        let mut stack: Vec<String> = captured
-            .entered
-            .iter()
-            .map(|id| captured.spans[id].clone())
-            .collect();
-        stack.push(label.clone());
-        captured.lines.push((stack, String::from("group opened")));
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
+    for line in trace.lines() {
+        if !line.target.starts_with("yard_shell") || line.level == tracing::Level::TRACE {
+            continue;
         }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let stack = captured
-            .entered
-            .iter()
-            .map(|id| captured.spans[id].clone())
-            .collect();
-        let line = format!("{}{}", event.metadata().level(), fields.0);
-        captured.lines.push((stack, line));
+        let mut text = format!("{}", line.level);
+        if !line.message.is_empty() {
+            write!(text, " message={}", line.message).unwrap();
+        }
+        for (key, value) in &line.fields {
+            write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+        }
+        items.push((
+            line.order,
+            TraceEntry {
+                stack: ancestor_stack(&by_id, line.group),
+                line: text,
+            },
+        ));
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        let mut captured = self.0.lock().unwrap();
-        assert_eq!(captured.entered.pop(), Some(id.into_u64()));
-    }
+    items.sort_by_key(|(order, _)| *order);
+    items.into_iter().map(|(_, entry)| entry).collect()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
+fn mark(trace: &Trace) -> usize {
+    entries(trace).len()
+}
 
-    // True when a line after `from` holds every part of `parts` and was
-    // logged inside a group starting with `group` and holding `group_part`.
-    fn held(&self, from: usize, group: &str, group_part: &str, parts: &[&str]) -> bool {
-        self.0.lock().unwrap().lines[from..]
-            .iter()
-            .any(|(stack, line)| {
-                parts.iter().all(|part| line.contains(part))
-                    && stack
-                        .iter()
-                        .any(|label| label.starts_with(group) && label.contains(group_part))
-            })
-    }
+// True when a line after `from` holds every part of `parts` and was
+// logged inside a group starting with `group` and holding `group_part`.
+fn held(trace: &Trace, from: usize, group: &str, group_part: &str, parts: &[&str]) -> bool {
+    entries(trace)[from..].iter().any(|entry| {
+        parts.iter().all(|part| entry.line.contains(part))
+            && entry
+                .stack
+                .iter()
+                .any(|label| label.starts_with(group) && label.contains(group_part))
+    })
+}
 
-    // How many lines after `from` hold every part of `parts`.
-    fn count(&self, from: usize, parts: &[&str]) -> usize {
-        self.0.lock().unwrap().lines[from..]
-            .iter()
-            .filter(|(_, line)| parts.iter().all(|part| line.contains(part)))
-            .count()
-    }
+// How many lines after `from` hold every part of `parts`.
+fn count(trace: &Trace, from: usize, parts: &[&str]) -> usize {
+    entries(trace)[from..]
+        .iter()
+        .filter(|entry| parts.iter().all(|part| entry.line.contains(part)))
+        .count()
+}
 
-    // True when a group starting with `group` opened, after `from`, inside
-    // no other group.
-    fn top_level(&self, from: usize, group: &str) -> bool {
-        self.0.lock().unwrap().lines[from..]
-            .iter()
-            .any(|(stack, line)| {
-                line == "group opened" && stack.len() == 1 && stack[0].starts_with(group)
-            })
-    }
+// True when a group starting with `group` opened, after `from`, inside
+// no other group.
+fn top_level(trace: &Trace, from: usize, group: &str) -> bool {
+    entries(trace)[from..].iter().any(|entry| {
+        entry.line == "group opened" && entry.stack.len() == 1 && entry.stack[0].starts_with(group)
+    })
+}
 
-    // True when a group starting with `inner` opened, after `from`, inside
-    // a group starting with `outer` and holding `outer_part`.
-    fn nested(&self, from: usize, outer: &str, outer_part: &str, inner: &str) -> bool {
-        self.0.lock().unwrap().lines[from..]
+// True when a group starting with `inner` opened, after `from`, inside
+// a group starting with `outer` and holding `outer_part`.
+fn nested(trace: &Trace, from: usize, outer: &str, outer_part: &str, inner: &str) -> bool {
+    entries(trace)[from..].iter().any(|entry| {
+        let at = entry
+            .stack
             .iter()
-            .any(|(stack, _)| {
-                let at = stack
-                    .iter()
-                    .position(|label| label.starts_with(outer) && label.contains(outer_part));
-                at.is_some_and(|at| stack[at + 1..].iter().any(|l| l.starts_with(inner)))
-            })
-    }
+            .position(|label| label.starts_with(outer) && label.contains(outer_part));
+        at.is_some_and(|at| entry.stack[at + 1..].iter().any(|l| l.starts_with(inner)))
+    })
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A list of names. `close_item` removes the key unless it is kept, and
@@ -359,7 +332,7 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
-        let click = trace.mark();
+        let click = mark(trace);
         click_close(&mut visual, window, &mut app, "name@bob");
         assert_eq!(
             app.update(|cx| model.read(cx).asked.clone()),
@@ -370,7 +343,8 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
             "the tab stays until the model changes its items"
         );
         assert!(
-            trace.held(
+            held(
+                trace,
                 click,
                 "item-close",
                 "key=bob",
@@ -378,14 +352,20 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
             ),
             "the click's group says the items did not change"
         );
-        let click = trace.mark();
+        let click = mark(trace);
         click_new(&mut visual, window, &mut app, "tabs");
         assert_eq!(app.update(|cx| model.read(cx).added), 1);
         assert!(visual.debug_bounds("TAB-name@new-1").is_none());
-        assert!(trace.held(click, "item-new", "tabs=tabs", &["items unchanged"]));
+        assert!(held(
+            trace,
+            click,
+            "item-new",
+            "tabs=tabs",
+            &["items unchanged"]
+        ));
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
 
-        let later = trace.mark();
+        let later = mark(trace);
         app.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
         draw(window, &mut app);
         assert!(
@@ -399,19 +379,21 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
             "the key the later change adds is selected"
         );
         assert!(
-            trace.top_level(later, "window")
-                && trace.nested(later, "window", "id=4294967297", "items-changed"),
+            top_level(trace, later, "window")
+                && nested(trace, later, "window", "id=4294967297", "items-changed"),
             "the later notify's items-changed is inside its window group"
         );
-        assert!(!trace.nested(later, "item-close", "", "items-changed"));
-        assert!(!trace.nested(later, "item-new", "", "items-changed"));
-        assert!(trace.held(
+        assert!(!nested(trace, later, "item-close", "", "items-changed"));
+        assert!(!nested(trace, later, "item-new", "", "items-changed"));
+        assert!(held(
+            trace,
             later,
             "items-changed",
             "removed=bob",
             &["DEBUG", "view dropped", "name@bob"]
         ));
-        assert!(trace.held(
+        assert!(held(
+            trace,
             later,
             "items-changed",
             "added=new-1",
@@ -453,7 +435,7 @@ fn a_refused_close_of_the_selected_tab_keeps_it_selected(cx: &mut TestAppContext
         draw(window, &mut app);
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@bob"));
 
-        let click = trace.mark();
+        let click = mark(trace);
         click_close(&mut visual, window, &mut app, "name@bob");
         assert_eq!(
             app.update(|cx| model.read(cx).names.len()),
@@ -466,7 +448,13 @@ fn a_refused_close_of_the_selected_tab_keeps_it_selected(cx: &mut TestAppContext
             Some("name@bob"),
             "the refused close keeps the selection"
         );
-        assert!(trace.held(click, "item-close", "key=bob", &["items unchanged"]));
+        assert!(held(
+            trace,
+            click,
+            "item-close",
+            "key=bob",
+            &["items unchanged"]
+        ));
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
     });
 }
@@ -508,7 +496,7 @@ fn two_item_tabs_over_models_of_the_same_type_ask_their_own_model(cx: &mut TestA
         let left = models.borrow()["left_owner"].clone();
         let right = models.borrow()["right_owner"].clone();
 
-        let click = trace.mark();
+        let click = mark(trace);
         click_new(&mut visual, window, &mut app, "left");
         assert_eq!(app.update(|cx| left.read(cx).added), 1);
         assert_eq!(app.update(|cx| right.read(cx).added), 0);
@@ -522,21 +510,34 @@ fn two_item_tabs_over_models_of_the_same_type_ask_their_own_model(cx: &mut TestA
             selected(&mut app, "right").as_deref(),
             Some("right_name@ada")
         );
-        assert!(trace.nested(click, "item-new", "tabs=left", "items-changed"));
-        assert!(trace.held(
+        assert!(nested(
+            trace,
+            click,
+            "item-new",
+            "tabs=left",
+            "items-changed"
+        ));
+        assert!(held(
+            trace,
             click,
             "item-new",
             "tabs=left",
             &["tab selected", "left_name@new-1"]
         ));
 
-        let click = trace.mark();
+        let click = mark(trace);
         click_close(&mut visual, window, &mut app, "right_name@bob");
         assert_eq!(app.update(|cx| right.read(cx).names.len()), 1);
         assert_eq!(app.update(|cx| left.read(cx).names.len()), 3);
         assert!(visual.debug_bounds("TAB-right_name@bob").is_none());
         assert!(visual.debug_bounds("TAB-left_name@bob").is_some());
-        assert!(trace.nested(click, "item-close", "tabs=right", "items-changed"));
+        assert!(nested(
+            trace,
+            click,
+            "item-close",
+            "tabs=right",
+            "items-changed"
+        ));
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
     });
 }
@@ -565,7 +566,7 @@ fn the_new_items_tab_is_scrolled_into_view(cx: &mut TestAppContext) {
             "the bar overflows: {last:?} vs {button:?}"
         );
 
-        let click = trace.mark();
+        let click = mark(trace);
         click_new(&mut visual, window, &mut app, "tabs");
         draw(window, &mut app);
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
@@ -577,7 +578,8 @@ fn the_new_items_tab_is_scrolled_into_view(cx: &mut TestAppContext) {
             tab.origin.x >= bar.left() && tab.right() <= button.origin.x + px(1.),
             "the new tab is in view: {tab:?}, the button at {button:?}"
         );
-        assert!(trace.held(
+        assert!(held(
+            trace,
             click,
             "item-new",
             "tabs=tabs",
@@ -627,13 +629,13 @@ fn new_clicks_before_the_change_select_the_first_added_key_once(cx: &mut TestApp
         click_new(&mut visual, window, &mut app, "tabs");
         click_new(&mut visual, window, &mut app, "tabs");
         assert_eq!(app.update(|cx| model.read(cx).added), 2);
-        let change = trace.mark();
+        let change = mark(trace);
         app.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@new-2").is_some());
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
         assert_eq!(
-            trace.count(change, &["tab selected"]),
+            count(trace, change, &["tab selected"]),
             1,
             "one selection for both clicks"
         );
@@ -661,7 +663,7 @@ fn a_removal_only_change_consumes_the_pending_selection(cx: &mut TestAppContext)
         // A notify that changes nothing does not consume it.
         app.update(|cx| model.update(cx, |_, cx| cx.notify()));
         draw(window, &mut app);
-        let removal = trace.mark();
+        let removal = mark(trace);
         app.update(|cx| {
             model.update(cx, |names, cx| {
                 names.names.retain(|name| name.as_str() != "cy");
@@ -670,18 +672,19 @@ fn a_removal_only_change_consumes_the_pending_selection(cx: &mut TestAppContext)
         });
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@cy").is_none());
-        assert!(trace.held(
+        assert!(held(
+            trace,
             removal,
             "items-changed",
             "removed=cy",
             &["DEBUG", "no new item to select"]
         ));
-        let addition = trace.mark();
+        let addition = mark(trace);
         add_name(&mut app, &model, "dee");
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
-        assert_eq!(trace.count(addition, &["tab selected"]), 0);
+        assert_eq!(count(trace, addition, &["tab selected"]), 0);
     });
 }
 
@@ -702,12 +705,12 @@ fn a_reset_clears_the_pending_selection(cx: &mut TestAppContext) {
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
         draw(window, &mut app);
-        let addition = trace.mark();
+        let addition = mark(trace);
         add_name(&mut app, &model, "dee");
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
-        assert_eq!(trace.count(addition, &["tab selected"]), 0);
+        assert_eq!(count(trace, addition, &["tab selected"]), 0);
     });
 }
 
@@ -728,7 +731,7 @@ fn a_removed_container_loses_the_pending_selection(cx: &mut TestAppContext) {
         app.update(|cx| host.remove(cx, "tabs"));
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@ada").is_none());
-        let back = trace.mark();
+        let back = mark(trace);
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 host.add(window, cx, "tabs", "yard.tabs", "root", "children");
@@ -744,6 +747,6 @@ fn a_removed_container_loses_the_pending_selection(cx: &mut TestAppContext) {
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
         assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
-        assert_eq!(trace.count(back, &["tab selected"]), 0);
+        assert_eq!(count(trace, back, &["tab selected"]), 0);
     });
 }

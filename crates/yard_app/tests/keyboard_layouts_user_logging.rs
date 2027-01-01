@@ -4,55 +4,19 @@
 #[path = "support/keyboard_layouts.rs"]
 mod support;
 
-#[allow(dead_code)]
-#[path = "support/keyboard_layout_trace.rs"]
-mod trace;
-
 use gpui::TestAppContext;
 use std::{fs, time::Duration};
 use support::{TestPaths, bindings, simulate_layout_change, start};
-use trace::Trace;
 
-// This test is alone in its integration binary because it installs a logger
-// to capture the diagnostic WARN alongside lifecycle trace events.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&KeymapWarnings).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
-}
-
-struct KeymapWarnings;
-
-impl log::Log for KeymapWarnings {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_keymap")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Warn => tracing::warn!(target: "keymap_warning_probe", "{}", record.args()),
-            log::Level::Error => {
-                tracing::error!(target: "keymap_warning_probe", "{}", record.args())
-            }
-            _ => {}
-        }
-    }
-
-    fn flush(&self) {}
-}
+yard_log_capture::install_before_main!();
 
 #[gpui::test]
 fn user_empty_keys_are_refused_at_startup_reload_and_layout_change(cx: &mut TestAppContext) {
     let test = TestPaths::with_keymap(
         r#"[{"bindings":{"ctrl-alt-":"layout_probe::First","ctrl-u":"layout_probe::Survivor"}},42]"#,
     );
-    let trace = Trace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let phases = [
             ("startup", "u"),
             ("file reload", "v"),
@@ -60,7 +24,8 @@ fn user_empty_keys_are_refused_at_startup_reload_and_layout_change(cx: &mut Test
         ];
         let mut observations = Vec::new();
         for (phase, valid_key) in phases {
-            let mark = trace.0.lock().unwrap().lines.len();
+            let line_mark = trace.lines().len();
+            let record_mark = trace.records().len();
             match phase {
                 "startup" => {
                     cx.update(|cx| start(cx, &test.paths, &[("layout_probe", support::first)]));
@@ -85,29 +50,28 @@ fn user_empty_keys_are_refused_at_startup_reload_and_layout_change(cx: &mut Test
                 .iter()
                 .any(|binding| binding.keys.iter().any(|key| key.key().is_empty()));
 
-            let records = trace.0.lock().unwrap();
-            let lines = records.lines_since(mark);
+            let lines = &trace.lines()[line_mark..];
+            let records = &trace.records()[record_mark..];
             let refusals: Vec<_> = lines
                 .iter()
                 .filter(|line| {
                     matches!(
                         line.level,
                         tracing::Level::INFO | tracing::Level::WARN | tracing::Level::ERROR
-                    ) && line
-                        .fields
-                        .values()
-                        .any(|value| value.contains("ctrl-alt-"))
+                    ) && (line.message.contains("ctrl-alt-")
+                        || line
+                            .fields
+                            .values()
+                            .any(|value| value.contains("ctrl-alt-")))
                 })
                 .map(|line| line.level)
                 .collect();
-            let warnings = lines
+            let warnings = records
                 .iter()
-                .filter(|line| {
-                    line.level == tracing::Level::WARN
-                        && line
-                            .fields
-                            .values()
-                            .any(|value| value.contains("section 1"))
+                .filter(|record| {
+                    record.target.starts_with("yard_keymap")
+                        && record.level == log::Level::Warn
+                        && record.message.contains("section 1")
                 })
                 .count();
             observations.push((phase, valid_installed, empty_installed, refusals, warnings));

@@ -2,15 +2,18 @@
 //! no other test reaches `yard_paths`' `file-write` call site first without a
 //! tracing subscriber (which would cache it as disabled).
 
+#[path = "support/meanwhile.rs"]
+mod meanwhile;
+
 use gpui::TestAppContext;
+use meanwhile::Meanwhile;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Mutex,
+        atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -155,63 +158,6 @@ fn set(
     }
 }
 
-type Replacement = Box<dyn FnOnce() + Send>;
-type Replacements = Arc<Mutex<VecDeque<Replacement>>>;
-
-/// Edits the file as someone else would, between the writer's read and its
-/// write: `yard_paths`' atomic writing opens its `file-write` group after the
-/// new bytes are ready and before it checks the file is still the one read.
-/// Each write takes the next edit, if any.
-#[derive(Clone, Default)]
-struct Meanwhile {
-    replacements: Replacements,
-    writes: Arc<AtomicUsize>,
-}
-
-impl Meanwhile {
-    fn edit(&self, path: &Path, content: &'static str) {
-        let path = path.to_owned();
-        self.replacements
-            .lock()
-            .unwrap()
-            .push_back(Box::new(move || fs::write(path, content).unwrap()));
-    }
-}
-
-impl tracing::Subscriber for Meanwhile {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        if attributes.metadata().name() == "file-write" {
-            self.writes.fetch_add(1, Ordering::Relaxed);
-            let replacement = self.replacements.lock().unwrap().pop_front();
-            if let Some(replacement) = replacement {
-                replacement();
-            }
-        }
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, _: &tracing::Event<'_>) {}
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[gpui::test]
 fn an_edit_made_meanwhile_is_kept_and_the_change_applied_to_it(cx: &mut TestAppContext) {
     let _serial = SERIAL
@@ -246,7 +192,10 @@ fn an_edit_made_meanwhile_is_kept_and_the_change_applied_to_it(cx: &mut TestAppC
         meanwhile.replacements.lock().unwrap().is_empty(),
         "the edit did not run during the first write"
     );
-    assert_eq!(meanwhile.writes.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        meanwhile.writes.load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
 
     // Both edits are in the file.
     let file = read_json(&path);
@@ -280,6 +229,9 @@ fn a_file_that_changes_again_during_the_retry_is_refused(cx: &mut TestAppContext
     assert_eq!(outcome, Err(ShortcutError::Changed));
     assert!(meanwhile.replacements.lock().unwrap().is_empty());
     // Read again once, then refused.
-    assert_eq!(meanwhile.writes.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        meanwhile.writes.load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
     assert_eq!(fs::read(&path).unwrap(), EDITED_AGAIN.as_bytes());
 }

@@ -3,10 +3,10 @@
 //! Headless application and logging helpers for extension tests.
 
 pub mod harness;
-pub mod logs;
+pub use yard_log_capture as logs;
 
 pub use harness::{TestApp, TestAppBuilder, press_key};
-pub use logs::{
+pub use yard_log_capture::{
     __ctor, __install_before_main, DiagnosticRecord, Trace, TraceGroup, TraceLine, capture_logs,
-    capture_logs_on_all_threads, capture_trace,
+    capture_logs_on_all_threads, capture_trace, install_before_main,
 };

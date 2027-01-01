@@ -7,10 +7,7 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_shell as shell;
@@ -43,48 +40,22 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's diagnostic records.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn records(trace: &yard_log_capture::Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|r| r.target.starts_with("yard_shell"))
+        .map(|r| (r.level, r.message))
+        .collect()
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
+fn errors(trace: &yard_log_capture::Trace) -> Vec<String> {
+    records(trace)
+        .into_iter()
         .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+        .map(|(_, message)| message)
         .collect()
 }
 
@@ -221,50 +192,51 @@ fn selected(app: &mut TestAppContext) -> Option<String> {
 fn three_items_show_three_tabs_each_with_a_close_button_and_a_new_button_at_the_bars_end(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (_host, _model, _views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    for (tab, close) in [
-        ("TAB-name@ada", "CLOSE-name@ada"),
-        ("TAB-name@bob", "CLOSE-name@bob"),
-        ("TAB-name@cy", "CLOSE-name@cy"),
-    ] {
-        assert!(visual.debug_bounds(tab).is_some(), "{tab} draws");
-        assert!(visual.debug_bounds(close).is_some(), "{close} is there");
-    }
-    assert_eq!(
-        selected(&mut app).as_deref(),
-        Some("name@ada"),
-        "the first item's tab is selected"
-    );
-    let last = visual
-        .debug_bounds("TAB-name@cy")
-        .expect("the last tab draws");
-    let drop_target = visual
-        .debug_bounds("TABBAR-tabs")
-        .expect("the bar's drop target draws");
-    let button = visual
-        .debug_bounds("NEW-tabs")
-        .expect("the new button draws");
-    assert!(
-        button.origin.x > last.right(),
-        "the new button is after the tabs: {button:?} vs {last:?}"
-    );
-    assert!(
-        button.origin.x >= drop_target.right(),
-        "the new button is outside the scrolling row: {button:?} vs {drop_target:?}"
-    );
-    let bar = app
-        .update(|cx| shell::node_bounds(cx, "tabs"))
-        .expect("the tabs container is drawn");
-    assert!(
-        button.right() > bar.right() - px(80.) && button.right() <= bar.right(),
-        "the new button is at the bar's end: {button:?} in {bar:?}"
-    );
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-    assert!(errors().is_empty(), "{:?}", errors());
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (_host, _model, _views) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        for (tab, close) in [
+            ("TAB-name@ada", "CLOSE-name@ada"),
+            ("TAB-name@bob", "CLOSE-name@bob"),
+            ("TAB-name@cy", "CLOSE-name@cy"),
+        ] {
+            assert!(visual.debug_bounds(tab).is_some(), "{tab} draws");
+            assert!(visual.debug_bounds(close).is_some(), "{close} is there");
+        }
+        assert_eq!(
+            selected(&mut app).as_deref(),
+            Some("name@ada"),
+            "the first item's tab is selected"
+        );
+        let last = visual
+            .debug_bounds("TAB-name@cy")
+            .expect("the last tab draws");
+        let drop_target = visual
+            .debug_bounds("TABBAR-tabs")
+            .expect("the bar's drop target draws");
+        let button = visual
+            .debug_bounds("NEW-tabs")
+            .expect("the new button draws");
+        assert!(
+            button.origin.x > last.right(),
+            "the new button is after the tabs: {button:?} vs {last:?}"
+        );
+        assert!(
+            button.origin.x >= drop_target.right(),
+            "the new button is outside the scrolling row: {button:?} vs {drop_target:?}"
+        );
+        let bar = app
+            .update(|cx| shell::node_bounds(cx, "tabs"))
+            .expect("the tabs container is drawn");
+        assert!(
+            button.right() > bar.right() - px(80.) && button.right() <= bar.right(),
+            "the new button is at the bar's end: {button:?} in {bar:?}"
+        );
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }
 
 // A click on a copy's close button — drawn while the pointer is over the
@@ -276,188 +248,190 @@ fn three_items_show_three_tabs_each_with_a_close_button_and_a_new_button_at_the_
 fn the_close_button_and_a_middle_click_ask_the_model_to_close_the_item_once(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
-    let temp = TempDir::new();
-    let layout_path = temp.path().join("layout.json");
-    fs::write(&layout_path, r#"{"version":1,"operations":[]}"#).unwrap();
-    let mut app = cx.new_app();
-    app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
-    let (_host, model, views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let layout_on_disk = fs::read_to_string(&layout_path).unwrap();
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+    yard_log_capture::capture_logs(|trace| {
+        let temp = TempDir::new();
+        let layout_path = temp.path().join("layout.json");
+        fs::write(&layout_path, r#"{"version":1,"operations":[]}"#).unwrap();
+        let mut app = cx.new_app();
+        app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
+        let (_host, model, views) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let layout_on_disk = fs::read_to_string(&layout_path).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
-    // Hidden until the pointer is over the tab: resting in a corner, a
-    // click on the button's spot does not reach it.
-    let button = visual
-        .debug_bounds("CLOSE-name@bob")
-        .expect("bob's tab has a close button")
-        .center();
-    visual.simulate_mouse_move(point(px(850.), px(550.)), None, gpui::Modifiers::default());
-    draw(window, &mut app);
-    visual.simulate_click(button, gpui::Modifiers::default());
-    assert!(
-        app.update(|cx| model.read(cx).closed.is_empty()),
-        "the button is hidden until the pointer is over the tab"
-    );
+        // Hidden until the pointer is over the tab: resting in a corner, a
+        // click on the button's spot does not reach it.
+        let button = visual
+            .debug_bounds("CLOSE-name@bob")
+            .expect("bob's tab has a close button")
+            .center();
+        visual.simulate_mouse_move(point(px(850.), px(550.)), None, gpui::Modifiers::default());
+        draw(window, &mut app);
+        visual.simulate_click(button, gpui::Modifiers::default());
+        assert!(
+            app.update(|cx| model.read(cx).closed.is_empty()),
+            "the button is hidden until the pointer is over the tab"
+        );
 
-    // Over the tab, a click on the button calls `close_item` once with the
-    // copy's key; the model removes `bob`, so its tab goes and its view is
-    // dropped.
-    let bob = visual
-        .debug_bounds("TAB-name@bob")
-        .expect("bob's tab draws")
-        .center();
-    visual.simulate_mouse_move(bob, None, gpui::Modifiers::default());
-    draw(window, &mut app);
-    let button = visual
-        .debug_bounds("CLOSE-name@bob")
-        .expect("bob's close button draws on hover")
-        .center();
-    visual.simulate_click(button, gpui::Modifiers::default());
-    assert_eq!(
-        app.update(|cx| model.read(cx).closed.clone()),
-        [SharedString::from("bob")],
-        "close_item is called once, with bob's key"
-    );
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-name@bob").is_none(),
-        "bob's tab is gone"
-    );
-    assert!(
-        views.borrow()["name@bob"].upgrade().is_none(),
-        "bob's view is dropped"
-    );
-    for tab in ["TAB-name@ada", "TAB-name@cy"] {
-        assert!(visual.debug_bounds(tab).is_some(), "{tab} stays");
-    }
+        // Over the tab, a click on the button calls `close_item` once with the
+        // copy's key; the model removes `bob`, so its tab goes and its view is
+        // dropped.
+        let bob = visual
+            .debug_bounds("TAB-name@bob")
+            .expect("bob's tab draws")
+            .center();
+        visual.simulate_mouse_move(bob, None, gpui::Modifiers::default());
+        draw(window, &mut app);
+        let button = visual
+            .debug_bounds("CLOSE-name@bob")
+            .expect("bob's close button draws on hover")
+            .center();
+        visual.simulate_click(button, gpui::Modifiers::default());
+        assert_eq!(
+            app.update(|cx| model.read(cx).closed.clone()),
+            [SharedString::from("bob")],
+            "close_item is called once, with bob's key"
+        );
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-name@bob").is_none(),
+            "bob's tab is gone"
+        );
+        assert!(
+            views.borrow()["name@bob"].upgrade().is_none(),
+            "bob's view is dropped"
+        );
+        for tab in ["TAB-name@ada", "TAB-name@cy"] {
+            assert!(visual.debug_bounds(tab).is_some(), "{tab} stays");
+        }
 
-    // A middle click on `cy`'s tab asks the same way, once.
-    let cy = visual
-        .debug_bounds("TAB-name@cy")
-        .expect("cy's tab draws")
-        .center();
-    visual.simulate_mouse_down(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    visual.simulate_mouse_up(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    assert_eq!(
-        app.update(|cx| model.read(cx).closed.clone()),
-        [SharedString::from("bob"), SharedString::from("cy")],
-        "close_item is called once, with cy's key"
-    );
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-name@cy").is_none(),
-        "cy's tab is gone"
-    );
-    assert!(
-        views.borrow()["name@cy"].upgrade().is_none(),
-        "cy's view is dropped"
-    );
+        // A middle click on `cy`'s tab asks the same way, once.
+        let cy = visual
+            .debug_bounds("TAB-name@cy")
+            .expect("cy's tab draws")
+            .center();
+        visual.simulate_mouse_down(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        visual.simulate_mouse_up(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        assert_eq!(
+            app.update(|cx| model.read(cx).closed.clone()),
+            [SharedString::from("bob"), SharedString::from("cy")],
+            "close_item is called once, with cy's key"
+        );
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-name@cy").is_none(),
+            "cy's tab is gone"
+        );
+        assert!(
+            views.borrow()["name@cy"].upgrade().is_none(),
+            "cy's view is dropped"
+        );
 
-    // The model keeps `ada`: asked once, its tab and its view stay.
-    let ada = visual
-        .debug_bounds("TAB-name@ada")
-        .expect("ada's tab draws")
-        .center();
-    visual.simulate_mouse_move(ada, None, gpui::Modifiers::default());
-    draw(window, &mut app);
-    let button = visual
-        .debug_bounds("CLOSE-name@ada")
-        .expect("ada's close button draws on hover")
-        .center();
-    visual.simulate_click(button, gpui::Modifiers::default());
-    assert_eq!(
-        app.update(|cx| model.read(cx).closed.clone()),
-        [
-            SharedString::from("bob"),
-            SharedString::from("cy"),
-            SharedString::from("ada"),
-        ],
-        "close_item is called once, with ada's key"
-    );
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-name@ada").is_some(),
-        "ada's tab stays: the model kept it"
-    );
-    assert!(
-        views.borrow()["name@ada"].upgrade().is_some(),
-        "ada's view stays"
-    );
-    assert_eq!(
-        selected(&mut app).as_deref(),
-        Some("name@ada"),
-        "the remaining tab is selected"
-    );
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        0,
-        "nothing is recorded"
-    );
-    app.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
-    assert_eq!(
-        fs::read_to_string(&layout_path).unwrap(),
-        layout_on_disk,
-        "nothing is saved"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
+        // The model keeps `ada`: asked once, its tab and its view stay.
+        let ada = visual
+            .debug_bounds("TAB-name@ada")
+            .expect("ada's tab draws")
+            .center();
+        visual.simulate_mouse_move(ada, None, gpui::Modifiers::default());
+        draw(window, &mut app);
+        let button = visual
+            .debug_bounds("CLOSE-name@ada")
+            .expect("ada's close button draws on hover")
+            .center();
+        visual.simulate_click(button, gpui::Modifiers::default());
+        assert_eq!(
+            app.update(|cx| model.read(cx).closed.clone()),
+            [
+                SharedString::from("bob"),
+                SharedString::from("cy"),
+                SharedString::from("ada"),
+            ],
+            "close_item is called once, with ada's key"
+        );
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-name@ada").is_some(),
+            "ada's tab stays: the model kept it"
+        );
+        assert!(
+            views.borrow()["name@ada"].upgrade().is_some(),
+            "ada's view stays"
+        );
+        assert_eq!(
+            selected(&mut app).as_deref(),
+            Some("name@ada"),
+            "the remaining tab is selected"
+        );
+        assert_eq!(
+            app.update(|cx| shell::user_layer_len(cx)),
+            0,
+            "nothing is recorded"
+        );
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        assert_eq!(
+            fs::read_to_string(&layout_path).unwrap(),
+            layout_on_disk,
+            "nothing is saved"
+        );
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }
 
 // A click on the new button calls `new_item` once; the key the model adds
 // gets a tab, which is the selected one. Nothing is recorded or saved.
 #[gpui::test]
 fn clicking_the_new_button_asks_the_model_for_an_item_and_selects_its_tab(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let temp = TempDir::new();
-    let layout_path = temp.path().join("layout.json");
-    fs::write(&layout_path, r#"{"version":1,"operations":[]}"#).unwrap();
-    let mut app = cx.new_app();
-    app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
-    let (_host, model, _views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let layout_on_disk = fs::read_to_string(&layout_path).unwrap();
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    for (n, tab, card, node) in [
-        (1usize, "TAB-name@new-1", "CARD-name@new-1", "name@new-1"),
-        (2, "TAB-name@new-2", "CARD-name@new-2", "name@new-2"),
-    ] {
-        let button = visual
-            .debug_bounds("NEW-tabs")
-            .expect("the new button draws")
-            .center();
-        visual.simulate_click(button, gpui::Modifiers::default());
+    yard_log_capture::capture_logs(|trace| {
+        let temp = TempDir::new();
+        let layout_path = temp.path().join("layout.json");
+        fs::write(&layout_path, r#"{"version":1,"operations":[]}"#).unwrap();
+        let mut app = cx.new_app();
+        app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
+        let (_host, model, _views) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let layout_on_disk = fs::read_to_string(&layout_path).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        for (n, tab, card, node) in [
+            (1usize, "TAB-name@new-1", "CARD-name@new-1", "name@new-1"),
+            (2, "TAB-name@new-2", "CARD-name@new-2", "name@new-2"),
+        ] {
+            let button = visual
+                .debug_bounds("NEW-tabs")
+                .expect("the new button draws")
+                .center();
+            visual.simulate_click(button, gpui::Modifiers::default());
+            assert_eq!(
+                app.update(|cx| model.read(cx).added),
+                n,
+                "new_item is called once per click"
+            );
+            draw(window, &mut app);
+            assert!(visual.debug_bounds(tab).is_some(), "{node}'s tab draws");
+            assert_eq!(
+                selected(&mut app).as_deref(),
+                Some(node),
+                "the new item's tab is selected"
+            );
+            assert!(
+                visual.debug_bounds(card).is_some(),
+                "the selected copy's view is shown"
+            );
+        }
         assert_eq!(
-            app.update(|cx| model.read(cx).added),
-            n,
-            "new_item is called once per click"
+            app.update(|cx| shell::user_layer_len(cx)),
+            0,
+            "nothing is recorded"
         );
-        draw(window, &mut app);
-        assert!(visual.debug_bounds(tab).is_some(), "{node}'s tab draws");
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
-            selected(&mut app).as_deref(),
-            Some(node),
-            "the new item's tab is selected"
+            fs::read_to_string(&layout_path).unwrap(),
+            layout_on_disk,
+            "nothing is saved"
         );
-        assert!(
-            visual.debug_bounds(card).is_some(),
-            "the selected copy's view is shown"
-        );
-    }
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        0,
-        "nothing is recorded"
-    );
-    app.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
-    assert_eq!(
-        fs::read_to_string(&layout_path).unwrap(),
-        layout_on_disk,
-        "nothing is saved"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }
 
 // When the selected item leaves — closed by the model or dropped by a
@@ -465,94 +439,96 @@ fn clicking_the_new_button_asks_the_model_for_an_item_and_selects_its_tab(cx: &m
 // it does after a close.
 #[gpui::test]
 fn when_the_selected_item_leaves_the_first_shown_tab_is_selected(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (_host, model, _views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // `cy` is selected; a middle click on its tab asks the model, which
-    // removes it: the first shown tab is selected.
-    let cy = visual
-        .debug_bounds("TAB-name@cy")
-        .expect("cy's tab draws")
-        .center();
-    visual.simulate_click(cy, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert_eq!(selected(&mut app).as_deref(), Some("name@cy"));
-    visual.simulate_mouse_down(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    visual.simulate_mouse_up(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-name@cy").is_none(),
-        "cy's tab is gone"
-    );
-    assert_eq!(
-        selected(&mut app).as_deref(),
-        Some("name@ada"),
-        "closing the selected item selects the first shown tab"
-    );
-    // The model dropping the selected item does the same.
-    let bob = visual
-        .debug_bounds("TAB-name@bob")
-        .expect("bob's tab draws")
-        .center();
-    visual.simulate_click(bob, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert_eq!(selected(&mut app).as_deref(), Some("name@bob"));
-    app.update(|cx| {
-        model.update(cx, |names, cx| {
-            names.names.retain(|name| name.as_str() != "bob");
-            cx.notify();
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (_host, model, _views) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // `cy` is selected; a middle click on its tab asks the model, which
+        // removes it: the first shown tab is selected.
+        let cy = visual
+            .debug_bounds("TAB-name@cy")
+            .expect("cy's tab draws")
+            .center();
+        visual.simulate_click(cy, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert_eq!(selected(&mut app).as_deref(), Some("name@cy"));
+        visual.simulate_mouse_down(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        visual.simulate_mouse_up(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-name@cy").is_none(),
+            "cy's tab is gone"
+        );
+        assert_eq!(
+            selected(&mut app).as_deref(),
+            Some("name@ada"),
+            "closing the selected item selects the first shown tab"
+        );
+        // The model dropping the selected item does the same.
+        let bob = visual
+            .debug_bounds("TAB-name@bob")
+            .expect("bob's tab draws")
+            .center();
+        visual.simulate_click(bob, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert_eq!(selected(&mut app).as_deref(), Some("name@bob"));
+        app.update(|cx| {
+            model.update(cx, |names, cx| {
+                names.names.retain(|name| name.as_str() != "bob");
+                cx.notify();
+            });
         });
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-name@bob").is_none(),
+            "bob's tab is gone"
+        );
+        assert_eq!(
+            selected(&mut app).as_deref(),
+            Some("name@ada"),
+            "the selected item leaving selects the first shown tab"
+        );
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-name@bob").is_none(),
-        "bob's tab is gone"
-    );
-    assert_eq!(
-        selected(&mut app).as_deref(),
-        Some("name@ada"),
-        "the selected item leaving selects the first shown tab"
-    );
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-    assert!(errors().is_empty(), "{:?}", errors());
 }
 
 // `item_tabs` on a node that is not in the tree, or whose component is not
 // `yard.tabs`, is refused with an ERROR and declares no item slot.
 #[gpui::test]
 fn item_tabs_on_a_missing_node_or_a_node_that_is_not_yard_tabs_is_refused(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _model, _views) = setup(&mut app);
-    app.update(|cx| {
-        host.item_tabs::<Names>(cx, "missing");
-        host.place(cx, "row", "yard.row", "root", "children");
-        host.item_tabs::<Names>(cx, "row");
-        host.place(cx, "plain", "tour.card", "row", "children");
-    });
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    let errors = errors();
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    for node in ["missing", "row"] {
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _model, _views) = setup(&mut app);
+        app.update(|cx| {
+            host.item_tabs::<Names>(cx, "missing");
+            host.place(cx, "row", "yard.row", "root", "children");
+            host.item_tabs::<Names>(cx, "row");
+            host.place(cx, "plain", "tour.card", "row", "children");
+        });
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        let errors = errors(trace);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        for node in ["missing", "row"] {
+            assert!(
+                errors.iter().any(|message| message.contains(node)),
+                "missing the refusal of {node}: {errors:?}"
+            );
+        }
         assert!(
-            errors.iter().any(|message| message.contains(node)),
-            "missing the refusal of {node}: {errors:?}"
+            visual.debug_bounds("CARD-plain").is_some(),
+            "the row shows its child once, as before"
         );
-    }
-    assert!(
-        visual.debug_bounds("CARD-plain").is_some(),
-        "the row shows its child once, as before"
-    );
-    assert!(
-        app.update(|cx| shell::item(cx, "plain@ada")).is_none(),
-        "no item slot was declared on the row"
-    );
-    assert!(
-        visual.debug_bounds("TAB-name@ada").is_some(),
-        "the real item tabs are unaffected"
-    );
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(
+            app.update(|cx| shell::item(cx, "plain@ada")).is_none(),
+            "no item slot was declared on the row"
+        );
+        assert!(
+            visual.debug_bounds("TAB-name@ada").is_some(),
+            "the real item tabs are unaffected"
+        );
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    });
 }

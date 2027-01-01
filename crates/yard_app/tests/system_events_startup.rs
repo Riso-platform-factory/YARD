@@ -1,4 +1,4 @@
-//! Startup tests for `system_events` (#71 part A) through `yard_app::init_with_backends`.
+//! Startup tests for `system_events` through `yard_app::init_with_backends`.
 //!
 //! Verifies that the system-events service is installed before extensions run,
 //! that a pre-installed fake backend is respected without touching the host,
@@ -8,11 +8,10 @@
 use gpui::{App, Global, Menu, Subscription, TestAppContext};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -24,6 +23,8 @@ use yard_shell::{
     self as shell, AutostartBackend, Extension, NetworkStatus, PowerSource, SecretStore,
     SystemEvent, SystemEventsBackend, SystemReading, SystemState, TrayBackend,
 };
+
+yard_log_capture::install_before_main!();
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -94,54 +95,6 @@ fn probe_extension(cx: &mut App, extension: &Extension) {
     probe._subscription = Some(sub);
 }
 
-type StartupSpan = (String, BTreeMap<String, String>);
-
-#[derive(Clone, Default)]
-struct StartupTrace(Arc<Mutex<Vec<StartupSpan>>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for StartupTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut spans = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        spans.push((attributes.metadata().name().to_owned(), fields.0));
-        tracing::span::Id::from_u64(spans.len() as u64)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[gpui::test]
 fn preinstalled_fake_service_is_ready_before_extensions_run(cx: &mut TestAppContext) {
     let _lock = SERIAL
@@ -210,9 +163,8 @@ fn init_in_test_context_installs_memory_service_before_extensions_without_touchi
     let app = test_app_config();
     let extensions: &[(&'static str, Init)] = &[("probe", probe_extension)];
     let open_urls = RefCell::new(OpenUrls::default());
-    let trace = StartupTrace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    let spans = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_app::init_with_backends(
                 cx,
@@ -232,16 +184,16 @@ fn init_in_test_context_installs_memory_service_before_extensions_without_touchi
                 "extension init must succeed reading system_state"
             );
         });
+        trace.groups()
     });
 
-    let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
     let start_pos = spans
         .iter()
-        .position(|(name, _)| name == "system-events-start")
+        .position(|group| group.name == "system-events-start")
         .unwrap_or_else(|| panic!("expected system-events-start span during init: {spans:#?}"));
     let ext_pos = spans
         .iter()
-        .position(|(name, _)| name == "extension-init")
+        .position(|group| group.name == "extension-init")
         .unwrap_or_else(|| panic!("expected extension-init span during init: {spans:#?}"));
 
     assert!(
@@ -249,7 +201,7 @@ fn init_in_test_context_installs_memory_service_before_extensions_without_touchi
         "system-events-start (index {start_pos}) must run before extension-init (index {ext_pos}): {spans:#?}"
     );
     assert_eq!(
-        spans[start_pos].1.get("backend").map(String::as_str),
+        spans[start_pos].fields.get("backend").map(String::as_str),
         Some("memory"),
         "test-context startup must install the memory fake rather than touching the host: {:#?}",
         spans[start_pos]

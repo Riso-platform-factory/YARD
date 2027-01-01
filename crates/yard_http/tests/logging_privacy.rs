@@ -1,14 +1,15 @@
 //! Neither the lifecycle trace nor the diagnostic log may record request paths, queries,
 //! headers, bodies, or proxy credentials.
-//!
-//! Installs a process-wide `log` logger and a process-wide `tracing` subscriber; alone in its binary.
+
+#[path = "support/http_trace.rs"]
+mod http_trace;
 
 use std::{
     future::Future,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -20,6 +21,7 @@ use yard_http::{
     http_client::{AsyncBody, HttpClient as _, Method, Request, Response, StatusCode},
     read_limited,
 };
+use yard_log_capture::capture_logs_on_all_threads;
 
 const SECRET_PATH: &str = "secret-path";
 const SECRET_QUERY: &str = "token=abc";
@@ -32,102 +34,6 @@ const SECRET_RESP_BODY: &str = "resp-body-secret-66f";
 const SECRET_OVERFLOW_BODY: &str = "overflow-secret-body-77g";
 const SECRET_PROXY_USER: &str = "proxy-user-91a";
 const SECRET_PROXY_PASS: &str = "proxy-pass-82b";
-
-static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-            || metadata.target().starts_with("reqwest_client")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            LOGS.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
-                "log {} {}: {}",
-                record.level(),
-                record.target(),
-                record.args()
-            ));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        if attributes.metadata().target().starts_with("yard_http") {
-            let mut fields = Fields::default();
-            attributes.record(&mut fields);
-            LOGS.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
-                "span {} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ));
-            tracing::span::Id::from_u64(1)
-        } else {
-            tracing::span::Id::from_u64(2)
-        }
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        if id.into_u64() != 1 {
-            return;
-        }
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        if !fields.0.is_empty() {
-            LOGS.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!("record{}", fields.0));
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_http") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        LOGS.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
-            "event {}{}",
-            event.metadata().level(),
-            fields.0
-        ));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
 
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWaker(thread::Thread);
@@ -244,110 +150,118 @@ impl Drop for PrivacyServer {
 
 #[test]
 fn neither_log_contains_path_query_headers_body_or_proxy_credentials() {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    tracing::subscriber::set_global_default(Trace).unwrap();
-
     let server = PrivacyServer::start();
 
-    // 1. Configure with proxy credentials, then reconfigure to direct.
-    let proxy_url = format!("http://{SECRET_PROXY_USER}:{SECRET_PROXY_PASS}@127.0.0.1:18081");
-    let client = HttpClient::new(
-        "PrivacyTest/1.0",
-        &NetworkSettings {
-            proxy: Some(proxy_url),
+    capture_logs_on_all_threads(|trace| {
+        // 1. Configure with proxy credentials, then reconfigure to direct.
+        let proxy_url = format!("http://{SECRET_PROXY_USER}:{SECRET_PROXY_PASS}@127.0.0.1:18081");
+        let client = HttpClient::new(
+            "PrivacyTest/1.0",
+            &NetworkSettings {
+                proxy: Some(proxy_url),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        client.reconfigure(&NetworkSettings {
+            proxy: None,
             ..Default::default()
-        },
-    )
-    .unwrap();
-    client.reconfigure(&NetworkSettings {
-        proxy: None,
-        ..Default::default()
-    });
+        });
 
-    // 2. Successful POST with secret path, query, header, and body; secret response header & body.
-    let ok_req = Request::builder()
-        .method(Method::POST)
-        .uri(format!(
-            "http://{}/{SECRET_PATH}?{SECRET_QUERY}",
-            server.addr
-        ))
-        .header(SECRET_REQ_HEADER_NAME, SECRET_REQ_HEADER_VAL)
-        .body(AsyncBody::from(SECRET_REQ_BODY))
-        .unwrap();
-    let ok_resp = block_on(client.send(ok_req)).unwrap();
-    assert_eq!(ok_resp.status(), StatusCode::OK);
-    let body = block_on(read_limited(ok_resp, 1024)).unwrap();
-    assert_eq!(body, SECRET_RESP_BODY.as_bytes());
+        // 2. Successful POST with secret path, query, header, and body; secret response header & body.
+        let ok_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "http://{}/{SECRET_PATH}?{SECRET_QUERY}",
+                server.addr
+            ))
+            .header(SECRET_REQ_HEADER_NAME, SECRET_REQ_HEADER_VAL)
+            .body(AsyncBody::from(SECRET_REQ_BODY))
+            .unwrap();
+        let ok_resp = block_on(client.send(ok_req)).unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let body = block_on(read_limited(ok_resp, 1024)).unwrap();
+        assert_eq!(body, SECRET_RESP_BODY.as_bytes());
 
-    // 3. 404 response on the same secret path and query.
-    let not_found_req = Request::builder()
-        .method(Method::DELETE)
-        .uri(format!(
-            "http://{}/{SECRET_PATH}?{SECRET_QUERY}",
-            server.addr
-        ))
-        .header(SECRET_REQ_HEADER_NAME, SECRET_REQ_HEADER_VAL)
-        .body(AsyncBody::empty())
-        .unwrap();
-    let not_found_resp = block_on(client.send(not_found_req)).unwrap();
-    assert_eq!(not_found_resp.status(), StatusCode::NOT_FOUND);
+        // 3. 404 response on the same secret path and query.
+        let not_found_req = Request::builder()
+            .method(Method::DELETE)
+            .uri(format!(
+                "http://{}/{SECRET_PATH}?{SECRET_QUERY}",
+                server.addr
+            ))
+            .header(SECRET_REQ_HEADER_NAME, SECRET_REQ_HEADER_VAL)
+            .body(AsyncBody::empty())
+            .unwrap();
+        let not_found_resp = block_on(client.send(not_found_req)).unwrap();
+        assert_eq!(not_found_resp.status(), StatusCode::NOT_FOUND);
 
-    // 4. Transport failure (refused connection) with secret path and query.
-    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_addr = unused.local_addr().unwrap();
-    drop(unused);
-    let fail_req = Request::builder()
-        .uri(format!("http://{closed_addr}/{SECRET_PATH}?{SECRET_QUERY}"))
-        .header(SECRET_REQ_HEADER_NAME, SECRET_REQ_HEADER_VAL)
-        .body(AsyncBody::from(SECRET_REQ_BODY))
-        .unwrap();
-    assert!(block_on(client.send(fail_req)).is_err());
+        // 4. Transport failure (refused connection) with secret path and query.
+        let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = unused.local_addr().unwrap();
+        drop(unused);
+        let fail_req = Request::builder()
+            .uri(format!("http://{closed_addr}/{SECRET_PATH}?{SECRET_QUERY}"))
+            .header(SECRET_REQ_HEADER_NAME, SECRET_REQ_HEADER_VAL)
+            .body(AsyncBody::from(SECRET_REQ_BODY))
+            .unwrap();
+        assert!(block_on(client.send(fail_req)).is_err());
 
-    // 5. Refused scheme with secret path and query.
-    let bad_scheme = Request::builder()
-        .uri(format!("ftp://127.0.0.1/{SECRET_PATH}?{SECRET_QUERY}"))
-        .body(AsyncBody::empty())
-        .unwrap();
-    assert!(block_on(client.send(bad_scheme)).is_err());
+        // 5. Refused scheme with secret path and query.
+        let bad_scheme = Request::builder()
+            .uri(format!("ftp://127.0.0.1/{SECRET_PATH}?{SECRET_QUERY}"))
+            .body(AsyncBody::empty())
+            .unwrap();
+        assert!(block_on(client.send(bad_scheme)).is_err());
 
-    // 6. `read_limited` overflow with secret body.
-    let overflow_resp = Response::builder()
-        .status(StatusCode::OK)
-        .body(AsyncBody::from(SECRET_OVERFLOW_BODY))
-        .unwrap();
-    assert!(block_on(read_limited(overflow_resp, 8)).is_err());
+        // 6. `read_limited` overflow with secret body.
+        let overflow_resp = Response::builder()
+            .status(StatusCode::OK)
+            .body(AsyncBody::from(SECRET_OVERFLOW_BODY))
+            .unwrap();
+        assert!(block_on(read_limited(overflow_resp, 8)).is_err());
 
-    let entries = LOGS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    assert!(
-        entries.iter().any(|entry| entry.contains("http-configure")),
-        "expected `http-configure` in captured logs: {entries:#?}"
-    );
-    assert!(
-        entries.iter().any(|entry| entry.contains("http-request")),
-        "expected `http-request` in captured logs: {entries:#?}"
-    );
-
-    let lowered: Vec<String> = entries.iter().map(|e| e.to_ascii_lowercase()).collect();
-    for needle in [
-        SECRET_PATH,
-        SECRET_QUERY,
-        SECRET_REQ_HEADER_NAME,
-        SECRET_REQ_HEADER_VAL,
-        SECRET_REQ_BODY,
-        SECRET_RESP_HEADER_NAME,
-        SECRET_RESP_HEADER_VAL,
-        SECRET_RESP_BODY,
-        SECRET_OVERFLOW_BODY,
-        SECRET_PROXY_USER,
-        SECRET_PROXY_PASS,
-    ] {
-        let needle_lower = needle.to_ascii_lowercase();
+        let groups: Vec<_> = trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_http"))
+            .collect();
+        let lines: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|l| l.target.starts_with("yard_http"))
+            .collect();
+        let records: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_http") || r.target.starts_with("reqwest_client"))
+            .collect();
+        let entries = http_trace::render_filtered(&groups, &lines, &records);
         assert!(
-            lowered
-                .iter()
-                .all(move |entry| !entry.contains(&needle_lower)),
-            "log leaked sensitive HTTP data ({needle}): {entries:#?}"
+            groups.iter().any(|g| g.name == "http-configure"),
+            "expected `http-configure` in captured logs: {entries:#?}"
         );
-    }
+        assert!(
+            groups.iter().any(|g| g.name == "http-request"),
+            "expected `http-request` in captured logs: {entries:#?}"
+        );
+
+        http_trace::assert_absent_ci(
+            &entries,
+            &[
+                SECRET_PATH,
+                SECRET_QUERY,
+                SECRET_REQ_HEADER_NAME,
+                SECRET_REQ_HEADER_VAL,
+                SECRET_REQ_BODY,
+                SECRET_RESP_HEADER_NAME,
+                SECRET_RESP_HEADER_VAL,
+                SECRET_RESP_BODY,
+                SECRET_OVERFLOW_BODY,
+                SECRET_PROXY_USER,
+                SECRET_PROXY_PASS,
+            ],
+            "log leaked sensitive HTTP data",
+        );
+    });
 }

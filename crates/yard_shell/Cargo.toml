@@ -17,6 +17,7 @@ dev = [
     "yard_i18n/dev",
     "yard_keymap/dev",
     "yard_layout/dev",
+    "yard_log_capture/dev",
     "yard_migrate/dev",
     "yard_paths/dev",
     "yard_product/dev",
@@ -179,6 +180,7 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 http_client = { workspace = true, features = ["test-support"] }
 yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
+yard_log_capture = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false, features = ["test-support"] }
 yard_shell = { workspace = true, default-features = false, features = ["test-support"] }
 lopdf = { version = "0.44", default-features = false }

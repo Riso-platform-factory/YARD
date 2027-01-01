@@ -1,4 +1,4 @@
-//! Startup tests for `spellcheck` (#78 part B) through `yard_app::init_with_backends`.
+//! Startup tests for `spellcheck` through `yard_app::init_with_backends`.
 //!
 //! Verifies that:
 //! - an ordinary launch (`cx.is_test() == false`) on the main thread initializes
@@ -72,7 +72,6 @@ mod scenarios {
     }
     use std::{
         cell::RefCell,
-        collections::BTreeMap,
         fs,
         future::Future,
         path::{Path, PathBuf},
@@ -143,58 +142,6 @@ mod scenarios {
 
     fn empty_menus(_: &Product, _: &App) -> Vec<Menu> {
         Vec::new()
-    }
-
-    type StartupSpan = (String, BTreeMap<String, String>);
-
-    #[derive(Clone, Default)]
-    struct StartupTrace(Arc<Mutex<Vec<StartupSpan>>>);
-
-    #[derive(Default)]
-    struct FieldMap(BTreeMap<String, String>);
-
-    impl tracing::field::Visit for FieldMap {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            self.0.insert(field.name().to_owned(), value.to_owned());
-        }
-
-        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-            self.0.insert(field.name().to_owned(), value.to_string());
-        }
-
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            self.0.insert(
-                field.name().to_owned(),
-                format!("{value:?}").trim_matches('"').to_owned(),
-            );
-        }
-    }
-
-    impl tracing::Subscriber for StartupTrace {
-        fn register_callsite(
-            &self,
-            _: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            tracing::subscriber::Interest::sometimes()
-        }
-
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            let mut fields = FieldMap::default();
-            attributes.record(&mut fields);
-            let mut spans = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            spans.push((attributes.metadata().name().to_owned(), fields.0));
-            tracing::span::Id::from_u64(spans.len() as u64)
-        }
-
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, _: &tracing::Event<'_>) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
     }
 
     #[derive(Default)]
@@ -278,7 +225,6 @@ mod scenarios {
     fn ordinary_launch_installs_system_backend_and_initializes_appkit_on_main_thread() {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
-        let trace = StartupTrace::default();
         let observed_backend = Arc::new(Mutex::new(None::<String>));
         let observed_languages = Arc::new(Mutex::new(
             None::<Result<Vec<SharedString>, SpellcheckUnavailable>>,
@@ -286,7 +232,7 @@ mod scenarios {
         let observed_backend_in_app = observed_backend.clone();
         let observed_languages_in_app = observed_languages.clone();
 
-        tracing::subscriber::with_default(trace.clone(), || {
+        let spans = yard_log_capture::capture_logs_on_all_threads(|trace| {
             platform::run_with_real_worker(None, false, move |cx, control| {
                 assert!(
                     !cx.is_test(),
@@ -326,6 +272,7 @@ mod scenarios {
                 })
                 .detach();
             });
+            trace.groups()
         });
 
         let expected_name = expected_system_backend_name();
@@ -357,15 +304,14 @@ mod scenarios {
             assert_eq!(result, Err(SpellcheckUnavailable::UnsupportedSystem));
         }
 
-        let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
         let discover_span = spans
             .iter()
-            .find(|(name, _)| name == "spellcheck-discover")
+            .find(|group| group.name == "spellcheck-discover")
             .unwrap_or_else(|| {
                 panic!("expected spellcheck-discover span during ordinary launch: {spans:#?}")
             });
         assert_eq!(
-            discover_span.1.get("backend").map(String::as_str),
+            discover_span.fields.get("backend").map(String::as_str),
             Some(expected_name),
             "ordinary launch must route discovery through the system backend: {discover_span:#?}"
         );
@@ -389,7 +335,6 @@ mod scenarios {
     fn preinstalled_system_backend_child() {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
-        let trace = StartupTrace::default();
         let observed_backend = Arc::new(Mutex::new(None::<String>));
         let observed_languages = Arc::new(Mutex::new(
             None::<Result<Vec<SharedString>, SpellcheckUnavailable>>,
@@ -401,7 +346,7 @@ mod scenarios {
         let observed_languages_in_app = observed_languages.clone();
         let observed_check_suggest_in_app = observed_check_suggest.clone();
 
-        tracing::subscriber::with_default(trace.clone(), || {
+        let spans = yard_log_capture::capture_logs_on_all_threads(|trace| {
             platform::run_with_real_worker(None, false, move |cx, control| {
                 assert!(
                     !cx.is_test(),
@@ -513,6 +458,7 @@ mod scenarios {
                 })
                 .detach();
             });
+            trace.groups()
         });
 
         let expected_name = expected_system_backend_name();
@@ -561,17 +507,16 @@ mod scenarios {
             assert_eq!(result, Err(SpellcheckUnavailable::UnsupportedSystem));
         }
 
-        let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
         let discover_span = spans
             .iter()
-            .find(|(name, _)| name == "spellcheck-discover")
+            .find(|group| group.name == "spellcheck-discover")
             .unwrap_or_else(|| {
                 panic!(
                     "expected spellcheck-discover span for preinstalled system backend: {spans:#?}"
                 )
             });
         assert_eq!(
-            discover_span.1.get("backend").map(String::as_str),
+            discover_span.fields.get("backend").map(String::as_str),
             Some(expected_name),
             "preinstalled system backend must route discovery through {expected_name}: {discover_span:#?}"
         );
@@ -581,7 +526,6 @@ mod scenarios {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         let paths_in_app = paths.clone();
-        let trace = StartupTrace::default();
         let backend = SpellcheckBackend::memory();
         let backend_in_app = backend.clone();
         let observed_backend = Arc::new(Mutex::new(None::<String>));
@@ -589,7 +533,7 @@ mod scenarios {
         let observed_backend_in_app = observed_backend.clone();
         let observed_learn_in_app = observed_learn.clone();
 
-        tracing::subscriber::with_default(trace.clone(), || {
+        let spans = yard_log_capture::capture_logs_on_all_threads(|trace| {
             platform::run_with_real_worker(None, false, move |cx, control| {
                 assert!(!cx.is_test());
                 set_spellcheck_backend(cx, backend_in_app.clone());
@@ -665,6 +609,7 @@ mod scenarios {
                 })
                 .detach();
             });
+            trace.groups()
         });
 
         let backend_debug = observed_backend
@@ -697,13 +642,12 @@ mod scenarios {
             "learning must never touch the system dictionary"
         );
 
-        let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
         let discover_span = spans
             .iter()
-            .find(|(name, _)| name == "spellcheck-discover")
+            .find(|group| group.name == "spellcheck-discover")
             .unwrap_or_else(|| panic!("expected spellcheck-discover span: {spans:#?}"));
         assert_eq!(
-            discover_span.1.get("backend").map(String::as_str),
+            discover_span.fields.get("backend").map(String::as_str),
             Some("memory"),
             "pre-installed memory backend must handle discovery: {discover_span:#?}"
         );
@@ -718,9 +662,8 @@ mod scenarios {
         let app = test_app_config();
         let extensions: &[(&'static str, Init)] = &[("probe", probe_memory_extension)];
         let open_urls = RefCell::new(OpenUrls::default());
-        let trace = StartupTrace::default();
 
-        tracing::subscriber::with_default(trace.clone(), || {
+        let spans = yard_log_capture::capture_logs_on_all_threads(|trace| {
             cx.update(|cx| {
                 yard_app::init_with_backends(
                     cx,
@@ -739,10 +682,10 @@ mod scenarios {
             cx.run_until_parked();
 
             let backend_debug = cx
-            .read(|cx| cx.global::<MemoryProbe>().backend_debug.clone())
-            .expect(
-                "test-context startup must install the spellcheck backend before extensions run",
-            );
+                .read(|cx| cx.global::<MemoryProbe>().backend_debug.clone())
+                .expect(
+                    "test-context startup must install the spellcheck backend before extensions run",
+                );
             assert!(
                 backend_debug.contains("memory"),
                 "test-context startup must install the memory backend, got {backend_debug:?}"
@@ -772,6 +715,7 @@ mod scenarios {
                 .expect("target for speling");
             let learn_task = field.update(cx, |f, cx| f.learn_word(&target, cx));
             assert_eq!(resolve_test_task(cx, learn_task), Ok(()));
+            trace.groups()
         });
 
         let word_list = paths.data_dir().join("spellcheck").join("en-US.json");
@@ -779,13 +723,12 @@ mod scenarios {
             .unwrap_or_else(|err| panic!("expected app word list at {word_list:?}: {err}"));
         assert!(contents.contains("speling"));
 
-        let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
         let discover_span = spans
             .iter()
-            .find(|(name, _)| name == "spellcheck-discover")
+            .find(|group| group.name == "spellcheck-discover")
             .unwrap_or_else(|| panic!("expected spellcheck-discover span: {spans:#?}"));
         assert_eq!(
-            discover_span.1.get("backend").map(String::as_str),
+            discover_span.fields.get("backend").map(String::as_str),
             Some("memory"),
             "test-context startup must route discovery through the memory fake: {discover_span:#?}"
         );

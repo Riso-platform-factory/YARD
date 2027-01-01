@@ -1,27 +1,21 @@
-//! Lifecycle trace, diagnostic log, and privacy tests for `yard_ui/print_layout`
-//! (#79 part A): verifies that layout and PDF encoding (including refusals) open
-//! spans and emit events at `TRACE` only, carry only the exact allowlist of
-//! numeric count fields, emit no diagnostic errors, and never leak planted
-//! document text, link labels, link URLs, or refused text.
+//! Lifecycle trace, diagnostic log, and privacy tests for `yard_ui/print_layout`:
+//! verifies that layout and PDF encoding (including refusals) open spans and emit
+//! events at `TRACE` only, carry only the exact allowlist of numeric count fields,
+//! emit no diagnostic errors, and never leak planted document text, link labels,
+//! link URLs, or refused text.
 //!
-//! Uses scoped tracing capture (`tracing::subscriber::with_default` — never
-//! `set_global_default`) serialized under one shared test lock, alone in its
-//! own integration test binary because it also installs the process-wide `log`
-//! diagnostic logger once. Run 20 times to confirm zero flakiness.
+//! Uses a typed `Visit` subscriber (`support/typed_trace.rs`) to distinguish
+//! numeric count fields from strings and verify that every span was entered.
 //!
 //! Assumed API and seams are documented in `support/print_layout.rs`.
 
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    fmt::Debug,
-    sync::{Arc, Mutex, MutexGuard, Once},
-};
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
+#[path = "support/typed_trace.rs"]
+mod typed_trace;
+
+use std::cell::Cell;
+use tracing::Level;
+use typed_trace::{
+    Captured, DiagnosticRecord, EventRecord, SpanRecord, capture_scoped, lock_logging,
 };
 use yard_ui::{
     RichText, Span,
@@ -74,239 +68,6 @@ const ALL_CANARIES: &[&str] = &[
 /// and events.
 const ALLOWED_NUMERIC_FIELDS: &[&str] =
     &["span_count", "page_count", "refusal_count", "byte_count"];
-
-#[derive(Clone, Debug, Default)]
-struct Fields {
-    numeric: BTreeMap<String, u128>,
-    non_numeric: BTreeMap<String, String>,
-}
-
-impl Visit for Fields {
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.numeric
-            .insert(field.name().to_owned(), u128::from(value));
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        if let Ok(non_neg) = u128::try_from(value) {
-            self.numeric.insert(field.name().to_owned(), non_neg);
-        } else {
-            self.non_numeric
-                .insert(field.name().to_owned(), value.to_string());
-        }
-    }
-
-    fn record_u128(&mut self, field: &Field, value: u128) {
-        self.numeric.insert(field.name().to_owned(), value);
-    }
-
-    fn record_i128(&mut self, field: &Field, value: i128) {
-        if let Ok(non_neg) = u128::try_from(value) {
-            self.numeric.insert(field.name().to_owned(), non_neg);
-        } else {
-            self.non_numeric
-                .insert(field.name().to_owned(), value.to_string());
-        }
-    }
-
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        self.non_numeric
-            .insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.non_numeric
-            .insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.non_numeric
-            .insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
-        self.non_numeric
-            .insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    name: &'static str,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-    entered: bool,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    group: Option<u64>,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    #[expect(
-        dead_code,
-        reason = "included in the debug dump for privacy assertions"
-    )]
-    level: log::Level,
-    target: String,
-    #[expect(
-        dead_code,
-        reason = "included in the debug dump for privacy assertions"
-    )]
-    line: String,
-}
-
-#[derive(Clone, Debug, Default)]
-struct Captured {
-    spans: Vec<SpanRecord>,
-    entered_stack: Vec<u64>,
-    events: Vec<EventRecord>,
-    diagnostics: Vec<DiagnosticRecord>,
-}
-
-static LOGGING_LOCK: Mutex<()> = Mutex::new(());
-static INIT_LOGGER: Once = Once::new();
-static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Captured>>>> = Mutex::new(None);
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        if let Some(capture) = ACTIVE_CAPTURE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            capture
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .diagnostics
-                .push(DiagnosticRecord {
-                    level: record.level(),
-                    target: record.target().to_owned(),
-                    line: format!("{} {} {}", record.level(), record.target(), record.args()),
-                });
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Default)]
-struct ScopedTrace(Arc<Mutex<Captured>>);
-
-impl Subscriber for ScopedTrace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attrs: &Attributes<'_>) -> Id {
-        let mut fields = Fields::default();
-        attrs.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        captured.spans.push(SpanRecord {
-            id,
-            name: attrs.metadata().name(),
-            target: attrs.metadata().target(),
-            level: *attrs.metadata().level(),
-            fields,
-            entered: false,
-        });
-        Id::from_u64(id)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = captured.spans.get_mut(span.into_u64() as usize - 1) {
-            values.record(&mut entry.fields);
-        }
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let group = event
-            .parent()
-            .map(Id::into_u64)
-            .or_else(|| captured.entered_stack.last().copied());
-        captured.events.push(EventRecord {
-            group,
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            fields,
-        });
-    }
-
-    fn enter(&self, span: &Id) {
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let id = span.into_u64();
-        if let Some(entry) = captured.spans.get_mut(id as usize - 1) {
-            entry.entered = true;
-        }
-        captured.entered_stack.push(id);
-    }
-
-    fn exit(&self, span: &Id) {
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let popped = captured.entered_stack.pop();
-        assert_eq!(popped, Some(span.into_u64()));
-    }
-}
-
-struct ClearActiveCapture;
-
-impl Drop for ClearActiveCapture {
-    fn drop(&mut self) {
-        *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-}
-
-fn lock_logging() -> MutexGuard<'static, ()> {
-    let guard = LOGGING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // Ensure tracing's optional `log` bridge does not echo trace records into
-    // the diagnostic logger before the first scoped subscriber runs.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    INIT_LOGGER.call_once(|| {
-        log::set_logger(&DiagnosticLogger).expect("install diagnostic logger");
-        log::set_max_level(log::LevelFilter::Trace);
-    });
-    guard
-}
-
-fn capture_scoped<R>(_guard: &MutexGuard<'static, ()>, body: impl FnOnce() -> R) -> (R, Captured) {
-    let trace = ScopedTrace::default();
-    *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(trace.0.clone());
-    let _clear = ClearActiveCapture;
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-        body()
-    });
-    drop(_clear);
-    let captured = trace.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    (result, captured)
-}
 
 fn is_print_layout_target(target: &str) -> bool {
     const PREFIX: &str = "yard_ui::print_layout";

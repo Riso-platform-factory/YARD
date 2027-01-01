@@ -1,120 +1,24 @@
-// Alone in this binary: every captured callsite runs under one scoped subscriber,
-// preventing tracing's per-callsite interest cache from racing across tests.
 use gpui::{
     AppContext, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Styled,
     TestAppContext, VisualTestContext, px, size,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell::Extension;
 use yard_ui::{Button, Modal, ModalView, Section, v_flex};
 
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    name: String,
-    level: tracing::Level,
-    fields: BTreeMap<String, String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Debug)]
-struct EventRecord {
-    group: Option<u64>,
-    level: tracing::Level,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: Vec<SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        captured.spans.push(SpanRecord {
-            id,
-            name: attributes.metadata().name().to_owned(),
-            level: *attributes.metadata().level(),
-            fields: fields.0,
-        });
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        if let Some(span) = captured
-            .spans
-            .iter_mut()
-            .find(|span| span.id == id.into_u64())
-        {
-            span.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut captured = self.0.lock().unwrap();
-        let group = captured.entered.last().copied();
-        captured.events.push(EventRecord {
-            group,
-            level: *event.metadata().level(),
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn capture_slice(
+    trace: &yard_log_capture::Trace,
+    f: impl FnOnce(),
+) -> (Vec<TraceGroup>, Vec<TraceLine>) {
+    let groups_before = trace.groups().len();
+    let lines_before = trace.lines().len();
+    f();
+    (
+        trace.groups()[groups_before..].to_vec(),
+        trace.lines()[lines_before..].to_vec(),
+    )
 }
 
 struct TwoButtonsPane {
@@ -188,30 +92,15 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
 }
 
-fn capture_slice(trace: &Trace, f: impl FnOnce()) -> (Vec<SpanRecord>, Vec<EventRecord>) {
-    let (spans_before, events_before) = {
-        let captured = trace.0.lock().unwrap();
-        (captured.spans.len(), captured.events.len())
-    };
-    f();
-    let captured = trace.0.lock().unwrap();
-    (
-        captured.spans[spans_before..].to_vec(),
-        captured.events[events_before..].to_vec(),
-    )
-}
-
 #[gpui::test]
 fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_count(
     cx: &mut TestAppContext,
 ) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let all_events = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
 
         // 1. `keys-bind` counts the new `tab` and `shift-tab` bindings.
-        let (bind_spans, bind_events) = capture_slice(&trace, || {
+        let (bind_spans, bind_events) = capture_slice(trace, || {
             let _group = tracing::info_span!("app-init").entered();
             app.update(yard_shell::bind_default_keys);
         });
@@ -220,13 +109,14 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
             .iter()
             .find(|span| span.name == "keys-bind")
             .expect("keys-bind group must open");
+        assert!(keys_bind.entered, "`keys-bind` must be entered");
         assert_eq!(keys_bind.level, tracing::Level::INFO);
         assert_eq!(
             keys_bind.fields.get("count").map(String::as_str),
             Some(expected_keys_bind_count.to_string().as_str()),
             "keys-bind count must include tab and shift-tab: {keys_bind:#?}"
         );
-        let inside_bind: Vec<&EventRecord> = bind_events
+        let inside_bind: Vec<&TraceLine> = bind_events
             .iter()
             .filter(|event| event.group == Some(keys_bind.id))
             .collect();
@@ -244,9 +134,11 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
                     .iter()
                     .filter(|event| {
                         event.level == tracing::Level::DEBUG
-                            && event.fields.get("keys").map(String::as_str) == Some(keys)
-                            && event.fields.get("action").map(String::as_str) == Some(action)
-                            && event.fields.get("context").map(String::as_str) == Some("Shell")
+                            && event.fields.get("keys").map(|v| v.trim_matches('"')) == Some(keys)
+                            && event.fields.get("action").map(|v| v.trim_matches('"'))
+                                == Some(action)
+                            && event.fields.get("context").map(|v| v.trim_matches('"'))
+                                == Some("Shell")
                     })
                     .count(),
                 1,
@@ -299,7 +191,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
         draw(window, &mut app);
 
         // 2. Shell focus movement logs `focus moved` at TRACE only, with no group per keystroke.
-        let (shell_move_spans, shell_move_events) = capture_slice(&trace, || {
+        let (shell_move_spans, shell_move_events) = capture_slice(trace, || {
             visual.simulate_keystrokes("tab");
             visual.simulate_keystrokes("shift-tab");
         });
@@ -307,7 +199,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
             shell_move_spans.is_empty(),
             "Tab / Shift+Tab must not open a lifecycle group per keystroke: {shell_move_spans:#?}"
         );
-        let focus_moved: Vec<&EventRecord> = shell_move_events
+        let focus_moved: Vec<&TraceLine> = shell_move_events
             .iter()
             .filter(|event| event.message == "focus moved")
             .collect();
@@ -350,7 +242,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
 
         // 3. Modal focus movement logs `modal focus moved` at TRACE only, with no group per keystroke.
         // Move through the two modal buttons and wrap both forward and backward.
-        let (modal_move_spans, modal_move_events) = capture_slice(&trace, || {
+        let (modal_move_spans, modal_move_events) = capture_slice(trace, || {
             visual.simulate_keystrokes("tab"); // -> m-1 (not wrapped)
             visual.simulate_keystrokes("tab"); // -> m-2 (not wrapped)
             visual.simulate_keystrokes("tab"); // -> m-1 (wrapped forward)
@@ -360,7 +252,7 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
             modal_move_spans.is_empty(),
             "Tab / Shift+Tab inside a modal must not open a group per keystroke: {modal_move_spans:#?}"
         );
-        let modal_moved: Vec<&EventRecord> = modal_move_events
+        let modal_moved: Vec<&TraceLine> = modal_move_events
             .iter()
             .filter(|event| event.message == "modal focus moved")
             .collect();
@@ -408,13 +300,14 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
         );
 
         // 4. Closing the modal while earlier focus still exists logs `focus restored` inside `modal-hide`.
-        let (restore_spans, restore_events) = capture_slice(&trace, || {
+        let (restore_spans, restore_events) = capture_slice(trace, || {
             visual.simulate_keystrokes("escape");
         });
         let restore_hide = restore_spans
             .iter()
             .find(|span| span.name == "modal-hide")
             .expect("closing modal opens `modal-hide`");
+        assert!(restore_hide.entered, "`modal-hide` must be entered");
         assert_eq!(restore_hide.level, tracing::Level::INFO);
         assert!(
             restore_events.iter().any(|event| {
@@ -447,13 +340,14 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
         draw(window, &mut app);
         draw(window, &mut app);
 
-        let (fallback_spans, fallback_events) = capture_slice(&trace, || {
+        let (fallback_spans, fallback_events) = capture_slice(trace, || {
             visual.simulate_keystrokes("escape");
         });
         let fallback_hide = fallback_spans
             .iter()
             .find(|span| span.name == "modal-hide")
             .expect("closing modal with stale focus opens `modal-hide`");
+        assert!(fallback_hide.entered, "`modal-hide` must be entered");
         assert_eq!(fallback_hide.level, tracing::Level::INFO);
         assert!(
             fallback_events.iter().any(|event| {
@@ -469,16 +363,13 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
                 .any(|event| event.message == "focus restored"),
             "must not log `focus restored` when falling back to shell: {fallback_events:#?}"
         );
+        trace.lines()
     });
 
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty(), "every span must exit cleanly");
     assert!(
-        captured
-            .events
+        all_events
             .iter()
             .all(|event| event.level != tracing::Level::ERROR),
-        "no ERROR events expected: {:#?}",
-        captured.events
+        "no ERROR events expected: {all_events:#?}"
     );
 }

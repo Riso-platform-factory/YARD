@@ -1,58 +1,35 @@
 use gpui::{AppContext, TestAppContext};
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, rc::Rc, sync::Mutex};
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Vec<String>>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let _ = write!(self.0, " {}={value:?}", field.name());
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-impl Trace {
-    fn refuses(&self, expected: &str, run: impl FnOnce()) {
-        self.0.lock().unwrap().clear();
-        tracing::subscriber::with_default(self.clone(), run);
-        let lines = self.0.lock().unwrap();
-        assert!(
-            lines.iter().any(|line| line.contains(expected)),
-            "{expected}: {lines:?}"
-        );
-        assert!(
-            !lines.iter().any(|line| line.contains("requires a Count")),
-            "{lines:?}"
-        );
-    }
+fn refuses(expected: &str, run: impl FnOnce()) {
+    let lines = yard_log_capture::capture_logs(|trace| {
+        run();
+        trace
+            .lines()
+            .into_iter()
+            .map(|l| {
+                let mut s = format!("message={}", l.message);
+                for (k, v) in l.fields {
+                    use std::fmt::Write;
+                    let _ = write!(s, " {k}={v}");
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        lines.iter().any(|line| line.contains(expected)),
+        "{expected}: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("requires a Count")),
+        "{lines:?}"
+    );
 }
 
 struct Count;
@@ -216,7 +193,6 @@ fn restore_skips_a_move_without_context_and_applies_the_next_operation(cx: &mut 
 #[gpui::test]
 fn shell_refusals_precede_context_and_new_nodes_have_no_subtree(cx: &mut TestAppContext) {
     let _lock = LOCK.lock().unwrap();
-    let trace = Trace::default();
     let ext = cx.update(|cx| {
         yard_ui::init(cx);
         let ext = shell::Extension::new(cx, "edge").unwrap();
@@ -233,7 +209,7 @@ fn shell_refusals_precede_context_and_new_nodes_have_no_subtree(cx: &mut TestApp
         ext.place(cx, "branch", "edge.plain", "giver", "body");
         ext.place(cx, "leaf", "edge.leaf", "branch", "body");
         for component in ["edge.plain", "edge.leaf"] {
-            trace.refuses("the node ID is already in the tree", || {
+            refuses("the node ID is already in the tree", || {
                 ext.place(cx, "branch", component, "root", "children")
             });
         }
@@ -261,17 +237,17 @@ fn shell_refusals_precede_context_and_new_nodes_have_no_subtree(cx: &mut TestApp
     window
         .update(cx, |_, window, cx| {
             for component in ["edge.plain", "edge.leaf"] {
-                trace.refuses("the node ID is already in the tree", || {
+                refuses("the node ID is already in the tree", || {
                     ext.add(window, cx, "branch", component, "root", "children")
                 });
             }
-            trace.refuses("component is not registered", || {
+            refuses("component is not registered", || {
                 ext.add(window, cx, "new", "edge.unregistered", "root", "children")
             });
-            trace.refuses("parent component does not declare slot", || {
+            refuses("parent component does not declare slot", || {
                 ext.add(window, cx, "new", "edge.leaf", "root", "missing")
             });
-            trace.refuses("parent component does not declare slot", || {
+            refuses("parent component does not declare slot", || {
                 ext.move_node(cx, "leaf", "root", "missing", 0)
             });
             assert_eq!(shell::user_layer_len(cx), 0);

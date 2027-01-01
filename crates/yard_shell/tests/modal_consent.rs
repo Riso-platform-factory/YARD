@@ -5,75 +5,43 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell::{Extension, Prompt, Shell};
 use yard_ui::{Modal, ModalHideReason, ModalView, Section, TextInput, v_flex};
+
+yard_log_capture::install_before_main!();
 
 // Every test takes this lock, including those that do not capture tracing.
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = if line.message.is_empty() {
+        format!("{group}: {}", line.level)
+    } else {
+        format!("{group}: {} message={}", line.level, line.message)
+    };
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    s.replace('"', "")
 }
 
 struct Card {
@@ -437,8 +405,7 @@ fn refusal_logs_info_without_modal_hide_group_and_allowed_close_logs_as_today(
     cx: &mut TestAppContext,
 ) {
     let _lock = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let ext = setup_extension(&mut app);
         let window = open_window(&mut app);
@@ -448,27 +415,18 @@ fn refusal_logs_info_without_modal_hide_group_and_allowed_close_logs_as_today(
         let (modal, _prompts, _hidden) = open_form(&ext, window, &mut app);
         let _ = dirty_and_focus_input(&modal, window, &mut app, "unsaved");
 
-        let before_spans = trace.0.lock().unwrap().spans.len();
-        let before_lines = trace.0.lock().unwrap().lines.len();
+        let before_groups = trace.groups().len();
+        let before_lines = trace.lines().len();
         press_escape(window, &mut app);
 
-        let refusal_spans: Vec<String> = trace
-            .0
-            .lock()
-            .unwrap()
-            .spans
-            .values()
-            .skip(before_spans)
-            .map(|span| span.replace('"', ""))
-            .collect();
-        let refusal_lines: Vec<String> = trace
-            .0
-            .lock()
-            .unwrap()
-            .lines
+        let cur_groups = trace.groups();
+        let refusal_spans: Vec<String> = cur_groups[before_groups..]
             .iter()
-            .skip(before_lines)
-            .map(|line| line.replace('"', ""))
+            .map(group_label)
+            .collect();
+        let refusal_lines: Vec<String> = trace.lines()[before_lines..]
+            .iter()
+            .map(|l| line_label(&cur_groups, l))
             .collect();
 
         assert!(
@@ -501,20 +459,20 @@ fn refusal_logs_info_without_modal_hide_group_and_allowed_close_logs_as_today(
         let (_clean, _prompts, _hidden) = open_form(&ext, window, &mut app);
         press_escape(window, &mut app);
         assert!(!has_modal(window, &mut app));
+
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        (groups, lines)
     });
 
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let spans: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
+    for g in groups.iter().filter(|g| g.name == "modal-hide") {
+        assert!(g.entered, "`modal-hide` must be entered: {g:#?}");
+    }
+    let spans: Vec<String> = groups.iter().map(group_label).collect();
 
     for reason in ["dismiss-event", "escape"] {
         let group = format!("modal-hide modal=PromptFormModal reason={reason}");

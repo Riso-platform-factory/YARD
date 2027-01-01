@@ -1,6 +1,4 @@
-// Alone in this binary: captures tracing output and installs a diagnostic
-// logger, which would race with any other test reaching the same log lines.
-// Run this target in a fresh process for each repetition.
+yard_log_capture::install_before_main!();
 
 #[path = "support/virtual_list.rs"]
 mod support;
@@ -8,193 +6,31 @@ mod support;
 use gpui::{
     AppContext, ElementId, InteractiveElement, ParentElement, Styled, TestAppContext, div, px,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeMap;
 use support::{bounds, draw, draw_once, open_list, wheel};
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{DiagnosticRecord, TraceGroup, TraceLine};
 use yard_ui::{Label, VirtualList, VirtualListRow};
 
-#[derive(Debug, Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.record_str(field, &format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
+fn operations<'a>(groups: &'a [TraceGroup], name: &str) -> impl Iterator<Item = &'a TraceGroup> {
+    groups.iter().filter(move |group| group.name == name)
 }
 
-#[allow(dead_code)]
-#[derive(Debug)]
-struct Group {
-    name: &'static str,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-}
-
-#[allow(dead_code)]
-#[derive(Debug)]
-struct Line {
-    group: Option<u64>,
-    level: Level,
-    target: &'static str,
-    fields: Fields,
-}
-
-#[derive(Default, Debug)]
-struct Capture {
-    groups: Vec<Group>,
-    entered: Vec<u64>,
-    lines: Vec<Line>,
-}
-
-impl Capture {
-    fn operations(&self, name: &str) -> impl Iterator<Item = (u64, &Group)> {
-        self.groups
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, group)| {
-                (group.name == name).then_some((index as u64 + 1, group))
-            })
-    }
-
-    fn has_level(&self, group: u64, level: Level) -> bool {
-        self.lines
-            .iter()
-            .any(|line| line.group == Some(group) && line.level == level)
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Capture>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let mut capture = self.0.lock().unwrap();
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        capture.groups.push(Group {
-            name: attributes.metadata().name(),
-            target: attributes.metadata().target(),
-            level: *attributes.metadata().level(),
-            fields,
-        });
-        Id::from_u64(capture.groups.len() as u64)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        values.record(&mut self.0.lock().unwrap().groups[span.into_u64() as usize - 1].fields);
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut capture = self.0.lock().unwrap();
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = event
-            .parent()
-            .map(Id::into_u64)
-            .or_else(|| capture.entered.last().copied());
-        capture.lines.push(Line {
-            group,
-            level: *event.metadata().level(),
-            target: event.metadata().target(),
-            fields,
-        });
-    }
-
-    fn enter(&self, span: &Id) {
-        self.0.lock().unwrap().entered.push(span.into_u64());
-    }
-
-    fn exit(&self, span: &Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(span.into_u64()));
-    }
-}
-
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(format!(
-                "{} {} {}",
-                record.level(),
-                record.target(),
-                record.args()
-            ));
-    }
-
-    fn flush(&self) {}
-}
-
-fn init_diagnostics() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+fn has_level(lines: &[TraceLine], group_id: u64, level: Level) -> bool {
+    lines
+        .iter()
+        .any(|line| line.group == Some(group_id) && line.level == level)
 }
 
 #[gpui::test]
 fn virtual_list_logging_groups_levels_refusals_trace_and_no_leaks(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_LIST_ID: &str = "secret-virtual-list-id";
     const SECRET_LIST_NAME: &str = "secret-virtual-list-name";
     const SECRET_ITEM_ID: &str = "secret-row-element-id";
     const SECRET_ROW_TEXT: &str = "secret-row-body-content";
     const SECRET_EMPTY_TEXT: &str = "secret-empty-placeholder";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let mut draw_trace_range = 0..0;
-    let mut draw_group_range = 0..0;
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let list = cx.update(|cx| {
             yard_ui::init(cx);
             cx.new(|cx| {
@@ -220,20 +56,13 @@ fn virtual_list_logging_groups_levels_refusals_trace_and_no_leaks(cx: &mut TestA
         let mut visual = open_list(cx, list.clone(), 320., 180.);
 
         // Empty state renders a muted label.
-        let lines_before_empty = trace.0.lock().unwrap().lines.len();
+        let lines_before_empty = trace.lines().len();
         draw(&mut visual);
         {
-            let capture = trace.0.lock().unwrap();
-            let labels: Vec<_> = capture.lines[lines_before_empty..]
+            let lines = trace.lines();
+            let labels: Vec<_> = lines[lines_before_empty..]
                 .iter()
-                .filter(|line| {
-                    line.target == "yard_ui::text"
-                        && line
-                            .fields
-                            .0
-                            .get("message")
-                            .is_some_and(|msg| msg == "rendering label")
-                })
+                .filter(|line| line.target == "yard_ui::text" && line.message == "rendering label")
                 .collect();
             assert!(
                 !labels.is_empty(),
@@ -242,7 +71,6 @@ fn virtual_list_logging_groups_levels_refusals_trace_and_no_leaks(cx: &mut TestA
             assert!(
                 labels.iter().all(|line| {
                     line.fields
-                        .0
                         .get("color")
                         .is_some_and(|color| color == "Muted")
                 }),
@@ -271,11 +99,11 @@ fn virtual_list_logging_groups_levels_refusals_trace_and_no_leaks(cx: &mut TestA
         });
 
         // Plain draw frame with 25 rows: built rows log at TRACE only, no lifecycle groups opened.
-        let groups_before_draw = trace.0.lock().unwrap().groups.len();
-        let lines_before_draw = trace.0.lock().unwrap().lines.len();
+        let groups_before_draw = trace.groups().len();
+        let lines_before_draw = trace.lines().len();
         draw(&mut visual);
-        draw_group_range = groups_before_draw..trace.0.lock().unwrap().groups.len();
-        draw_trace_range = lines_before_draw..trace.0.lock().unwrap().lines.len();
+        let draw_group_range = groups_before_draw..trace.groups().len();
+        let draw_trace_range = lines_before_draw..trace.lines().len();
 
         // scroll_to_end while keep_at_bottom is off: logs scroll-to-end, no follow transition.
         visual.update(|_, cx| list.update(cx, |list, cx| list.scroll_to_end(cx)));
@@ -304,212 +132,201 @@ fn virtual_list_logging_groups_levels_refusals_trace_and_no_leaks(cx: &mut TestA
         // Upward wheel stops following again.
         let area = bounds(&mut visual, "LIST");
         wheel(&mut visual, area.center(), 0., 90.);
-    });
 
-    let capture = trace.0.lock().unwrap();
+        let groups = trace.groups();
+        let lines = trace.lines();
+        let diagnostics = trace.records();
 
-    // 1. virtual-list-splice{removed, added, total}
-    let splices: Vec<_> = capture.operations("virtual-list-splice").collect();
-    assert_eq!(
-        splices.len(),
-        5,
-        "expected 3 valid + 2 refused virtual-list-splice groups: {splices:?}"
-    );
-    let expected_valid = [
-        ("0", "5", "5"),  // push(5)
-        ("2", "4", "7"),  // splice(1..3, 4)
-        ("0", "3", "10"), // prepend_keeping_position(3)
-    ];
-    for ((id, group), (removed, added, total)) in splices[..3].iter().zip(expected_valid) {
-        assert_eq!(group.level, Level::INFO);
+        // 1. virtual-list-splice{removed, added, total}
+        let splices: Vec<_> = operations(&groups, "virtual-list-splice").collect();
         assert_eq!(
-            group.fields.0,
-            BTreeMap::from([
-                ("removed".into(), removed.into()),
-                ("added".into(), added.into()),
-                ("total".into(), total.into()),
-            ]),
-            "unexpected fields on valid splice group: {group:?}"
+            splices.len(),
+            5,
+            "expected 3 valid + 2 refused virtual-list-splice groups: {splices:?}"
         );
-        assert!(
-            capture.has_level(*id, Level::DEBUG),
-            "valid splice group must log at DEBUG: {capture:?}"
-        );
-        assert!(
-            !capture.has_level(*id, Level::WARN) && !capture.has_level(*id, Level::ERROR),
-            "valid splice group must not warn or error: {capture:?}"
-        );
-    }
-    for ((id, group), expected_added) in splices[3..].iter().zip(["1", "2"]) {
-        assert_eq!(group.level, Level::INFO);
-        assert_eq!(group.fields.0.len(), 3, "{group:?}");
-        assert!(group.fields.0.contains_key("removed"), "{group:?}");
-        assert_eq!(
-            group.fields.0.get("added").map(String::as_str),
-            Some(expected_added),
-            "{group:?}"
-        );
-        assert_eq!(
-            group.fields.0.get("total").map(String::as_str),
-            Some("10"),
-            "refused splice keeps previous total: {group:?}"
-        );
-        assert!(
-            capture.has_level(*id, Level::WARN),
-            "refused splice range must log WARN inside its group: {capture:?}"
-        );
-        assert!(
-            !capture.has_level(*id, Level::ERROR),
-            "refused splice range must be WARN, not ERROR: {capture:?}"
-        );
-    }
+        let expected_valid = [
+            ("0", "5", "5"),  // push(5)
+            ("2", "4", "7"),  // splice(1..3, 4)
+            ("0", "3", "10"), // prepend_keeping_position(3)
+        ];
+        for (group, (removed, added, total)) in splices[..3].iter().zip(expected_valid) {
+            assert_eq!(group.level, Level::INFO);
+            assert_eq!(
+                group.fields,
+                BTreeMap::from([
+                    ("removed".into(), removed.into()),
+                    ("added".into(), added.into()),
+                    ("total".into(), total.into()),
+                ]),
+                "unexpected fields on valid splice group: {group:?}"
+            );
+            assert!(
+                has_level(&lines, group.id, Level::DEBUG),
+                "valid splice group must log at DEBUG: {lines:?}"
+            );
+            assert!(
+                !has_level(&lines, group.id, Level::WARN)
+                    && !has_level(&lines, group.id, Level::ERROR),
+                "valid splice group must not warn or error: {lines:?}"
+            );
+        }
+        for (group, expected_added) in splices[3..].iter().zip(["1", "2"]) {
+            assert_eq!(group.level, Level::INFO);
+            assert_eq!(group.fields.len(), 3, "{group:?}");
+            assert!(group.fields.contains_key("removed"), "{group:?}");
+            assert_eq!(
+                group.fields.get("added").map(String::as_str),
+                Some(expected_added),
+                "{group:?}"
+            );
+            assert_eq!(
+                group.fields.get("total").map(String::as_str),
+                Some("10"),
+                "refused splice keeps previous total: {group:?}"
+            );
+            assert!(
+                has_level(&lines, group.id, Level::WARN),
+                "refused splice range must log WARN inside its group: {lines:?}"
+            );
+            assert!(
+                !has_level(&lines, group.id, Level::ERROR),
+                "refused splice range must be WARN, not ERROR: {lines:?}"
+            );
+        }
 
-    // 2. virtual-list-reset{total}
-    let resets: Vec<_> = capture.operations("virtual-list-reset").collect();
-    assert_eq!(resets.len(), 1, "expected one reset group: {resets:?}");
-    let (reset_id, reset_group) = resets[0];
-    assert_eq!(reset_group.level, Level::INFO);
-    assert_eq!(
-        reset_group.fields.0,
-        BTreeMap::from([("total".into(), "25".into())]),
-        "{reset_group:?}"
-    );
-    assert!(
-        capture.has_level(reset_id, Level::DEBUG),
-        "reset group must log at DEBUG: {capture:?}"
-    );
-
-    // 3. virtual-list-scroll-to-end{total}
-    let scroll_ends: Vec<_> = capture.operations("virtual-list-scroll-to-end").collect();
-    assert_eq!(
-        scroll_ends.len(),
-        2,
-        "expected two scroll-to-end groups: {scroll_ends:?}"
-    );
-    for (id, group) in scroll_ends {
-        assert_eq!(group.level, Level::INFO);
+        // 2. virtual-list-reset{total}
+        let resets: Vec<_> = operations(&groups, "virtual-list-reset").collect();
+        assert_eq!(resets.len(), 1, "expected one reset group: {resets:?}");
+        let reset_group = resets[0];
+        assert_eq!(reset_group.level, Level::INFO);
         assert_eq!(
-            group.fields.0,
+            reset_group.fields,
             BTreeMap::from([("total".into(), "25".into())]),
-            "{group:?}"
+            "{reset_group:?}"
         );
         assert!(
-            capture.has_level(id, Level::DEBUG),
-            "scroll-to-end group must log at DEBUG: {capture:?}"
+            has_level(&lines, reset_group.id, Level::DEBUG),
+            "reset group must log at DEBUG: {lines:?}"
         );
-    }
 
-    // 4. virtual-list-follow{following} — only when following state actually changes
-    let follows: Vec<_> = capture.operations("virtual-list-follow").collect();
-    assert_eq!(
-        follows.len(),
-        4,
-        "expected exactly 4 follow transitions (true, false, true, false): {follows:?}"
-    );
-    for ((id, group), expected_following) in
-        follows.into_iter().zip(["true", "false", "true", "false"])
-    {
-        assert_eq!(group.level, Level::INFO);
+        // 3. virtual-list-scroll-to-end{total}
+        let scroll_ends: Vec<_> = operations(&groups, "virtual-list-scroll-to-end").collect();
         assert_eq!(
-            group.fields.0,
-            BTreeMap::from([("following".into(), expected_following.into())]),
-            "{group:?}"
+            scroll_ends.len(),
+            2,
+            "expected two scroll-to-end groups: {scroll_ends:?}"
+        );
+        for group in scroll_ends {
+            assert_eq!(group.level, Level::INFO);
+            assert_eq!(
+                group.fields,
+                BTreeMap::from([("total".into(), "25".into())]),
+                "{group:?}"
+            );
+            assert!(
+                has_level(&lines, group.id, Level::DEBUG),
+                "scroll-to-end group must log at DEBUG: {lines:?}"
+            );
+        }
+
+        // 4. virtual-list-follow{following} — only when following state actually changes
+        let follows: Vec<_> = operations(&groups, "virtual-list-follow").collect();
+        assert_eq!(
+            follows.len(),
+            4,
+            "expected exactly 4 follow transitions (true, false, true, false): {follows:?}"
+        );
+        for (group, expected_following) in
+            follows.into_iter().zip(["true", "false", "true", "false"])
+        {
+            assert_eq!(group.level, Level::INFO);
+            assert_eq!(
+                group.fields,
+                BTreeMap::from([("following".into(), expected_following.into())]),
+                "{group:?}"
+            );
+            assert!(
+                has_level(&lines, group.id, Level::DEBUG),
+                "follow group must log at DEBUG: {lines:?}"
+            );
+        }
+
+        // 5. Built rows log at TRACE only, with no lifecycle group opened during draw.
+        let draw_groups: Vec<_> = groups[draw_group_range]
+            .iter()
+            .filter(|group| group.name.starts_with("virtual-list"))
+            .collect();
+        assert!(
+            draw_groups.is_empty(),
+            "plain draw frame must not open virtual-list groups: {draw_groups:?}"
+        );
+        let draw_vlist_lines: Vec<_> = lines[draw_trace_range]
+            .iter()
+            .filter(|line| line.target.contains("virtual_list"))
+            .collect();
+        assert!(
+            !draw_vlist_lines.is_empty(),
+            "building visible rows must emit at least one TRACE line from virtual_list"
         );
         assert!(
-            capture.has_level(id, Level::DEBUG),
-            "follow group must log at DEBUG: {capture:?}"
+            draw_vlist_lines
+                .iter()
+                .all(|line| line.level == Level::TRACE && line.group.is_none()),
+            "built-row logs must be TRACE outside any lifecycle group: {draw_vlist_lines:?}"
         );
-    }
 
-    // 5. Built rows log at TRACE only, with no lifecycle group opened during draw.
-    let draw_groups: Vec<_> = capture.groups[draw_group_range]
-        .iter()
-        .filter(|group| group.name.starts_with("virtual-list"))
-        .collect();
-    assert!(
-        draw_groups.is_empty(),
-        "plain draw frame must not open virtual-list groups: {draw_groups:?}"
-    );
-    let draw_vlist_lines: Vec<_> = capture.lines[draw_trace_range]
-        .iter()
-        .filter(|line| line.target.contains("virtual_list"))
-        .collect();
-    assert!(
-        !draw_vlist_lines.is_empty(),
-        "building visible rows must emit at least one TRACE line from virtual_list"
-    );
-    assert!(
-        draw_vlist_lines
+        // 6. Diagnostic log has WARN for refused ranges and zero ERRORs from yard_ui.
+        let yard_errors: Vec<_> = lines
             .iter()
-            .all(|line| line.level == Level::TRACE && line.group.is_none()),
-        "built-row logs must be TRACE outside any lifecycle group: {draw_vlist_lines:?}"
-    );
-
-    // 6. Diagnostic log has WARN for refused ranges and zero ERRORs from yard_ui.
-    let diagnostics = DIAGNOSTICS.lock().unwrap();
-    let yard_errors: Vec<_> = capture
-        .lines
-        .iter()
-        .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
-        .collect();
-    assert!(
-        yard_errors.is_empty(),
-        "no ERROR tracing events expected from yard_ui: {yard_errors:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|record| record.starts_with("WARN ") && record.contains("yard_ui")),
-        "refused splice range should also write a WARN diagnostic record: {diagnostics:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "no ERROR diagnostic records expected from yard_ui: {diagnostics:?}"
-    );
-
-    // 7. No row text, empty text, or application id appears in any tracing or diagnostic line.
-    let serialized = format!("{capture:?}\n{diagnostics:?}");
-    for secret in [
-        SECRET_LIST_ID,
-        SECRET_LIST_NAME,
-        SECRET_ITEM_ID,
-        SECRET_ROW_TEXT,
-        SECRET_EMPTY_TEXT,
-    ] {
+            .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
+            .collect();
         assert!(
-            !serialized.contains(secret),
-            "secret {secret:?} leaked into logs: {serialized}"
+            yard_errors.is_empty(),
+            "no ERROR tracing events expected from yard_ui: {yard_errors:?}"
         );
-    }
+        assert!(
+            diagnostics
+                .iter()
+                .any(|record| record.level == log::Level::Warn && record.target.contains("yard_ui")),
+            "refused splice range should also write a WARN diagnostic record: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|record| !(record.level == log::Level::Error
+                    && record.target.contains("yard_ui"))),
+            "no ERROR diagnostic records expected from yard_ui: {diagnostics:?}"
+        );
+
+        // 7. No row text, empty text, or application id appears in any tracing or diagnostic line.
+        trace.assert_absent(
+            &[
+                SECRET_LIST_ID,
+                SECRET_LIST_NAME,
+                SECRET_ITEM_ID,
+                SECRET_ROW_TEXT,
+                SECRET_EMPTY_TEXT,
+            ],
+            "virtual list logging",
+        );
+    });
 }
 
 #[gpui::test]
 fn duplicate_row_ids_log_one_warn_per_list_without_id_and_keep_drawing(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_DUP_ID: &str = "secret-duplicate-row-element-id";
     const SECRET_UNIQUE_PREFIX: &str = "secret-unique-row-element-id";
     const SECRET_LIST_A: &str = "secret-dup-list-a";
     const SECRET_LIST_B: &str = "secret-dup-list-b";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let snapshot_diagnostics = || {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    };
-    let count_diag_warns = |records: &[String]| {
+    let count_diag_warns = |records: &[DiagnosticRecord]| {
         records
             .iter()
-            .filter(|record| record.starts_with("WARN ") && record.contains("yard_ui"))
+            .filter(|record| record.level == log::Level::Warn && record.target.contains("yard_ui"))
             .count()
     };
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         // List A: rows 1 and 3 share `SECRET_DUP_ID` in the same frame across multiple draws.
         let mut app_a = cx.new_app();
         let list_a = app_a.update(|cx| {
@@ -550,7 +367,7 @@ fn duplicate_row_ids_log_one_warn_per_list_without_id_and_keep_drawing(cx: &mut 
                 "list with duplicate ids must keep drawing {selector}"
             );
         }
-        let diag_a = snapshot_diagnostics();
+        let diag_a = trace.records();
         assert_eq!(
             count_diag_warns(&diag_a),
             1,
@@ -591,61 +408,56 @@ fn duplicate_row_ids_log_one_warn_per_list_without_id_and_keep_drawing(cx: &mut 
             visual_b.debug_bounds("ROW/0").is_some() && visual_b.debug_bounds("ROW/2").is_some(),
             "second list with duplicate ids must keep drawing"
         );
-        let diag_b = snapshot_diagnostics();
+        let diag_b = trace.records();
         assert_eq!(
             count_diag_warns(&diag_b),
             2,
             "each list with duplicate ids must log its own single WARN (one per list): {diag_b:?}"
         );
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
+        let lines = trace.lines();
+        let diagnostics = trace.records();
 
-    let trace_warns: Vec<_> = capture
-        .lines
-        .iter()
-        .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
-        .collect();
-    assert!(
-        trace_warns.len() >= 2,
-        "each list with duplicate row ids must also log a WARN in the lifecycle trace: {trace_warns:?}"
-    );
-    let trace_errors: Vec<_> = capture
-        .lines
-        .iter()
-        .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
-        .collect();
-    assert!(
-        trace_errors.is_empty(),
-        "duplicate row ids must be WARN, not ERROR: {trace_errors:?}"
-    );
-    assert!(
-        diagnostics
+        let trace_warns: Vec<_> = lines
             .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "duplicate row ids must not log diagnostic ERRORs: {diagnostics:?}"
-    );
-
-    let serialized = format!("{capture:?}\n{diagnostics:?}");
-    for secret in [
-        SECRET_DUP_ID,
-        SECRET_UNIQUE_PREFIX,
-        SECRET_LIST_A,
-        SECRET_LIST_B,
-    ] {
+            .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
+            .collect();
         assert!(
-            !serialized.contains(secret),
-            "row/list id {secret:?} must not leak into logs: {serialized}"
+            trace_warns.len() >= 2,
+            "each list with duplicate row ids must also log a WARN in the lifecycle trace: {trace_warns:?}"
         );
-    }
+        let trace_errors: Vec<_> = lines
+            .iter()
+            .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
+            .collect();
+        assert!(
+            trace_errors.is_empty(),
+            "duplicate row ids must be WARN, not ERROR: {trace_errors:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|record| !(record.level == log::Level::Error
+                    && record.target.contains("yard_ui"))),
+            "duplicate row ids must not log diagnostic ERRORs: {diagnostics:?}"
+        );
+
+        trace.assert_absent(
+            &[
+                SECRET_DUP_ID,
+                SECRET_UNIQUE_PREFIX,
+                SECRET_LIST_A,
+                SECRET_LIST_B,
+            ],
+            "duplicate row ids",
+        );
+    });
 }
 
 #[gpui::test]
 fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per_list(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_DUP_TWO: &str = "secret-dup-two-rows-id";
     const SECRET_DUP_MULTI_A: &str = "secret-dup-multi-a-id";
     const SECRET_DUP_MULTI_B: &str = "secret-dup-multi-b-id";
@@ -653,29 +465,21 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
     const SECRET_LIST_TWO: &str = "secret-dup-two-list";
     const SECRET_LIST_MULTI: &str = "secret-dup-multi-list";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let snapshot_diagnostics = || {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    };
-    let count_diag_warns = |records: &[String]| {
+    let count_diag_warns = |records: &[DiagnosticRecord]| {
         records
             .iter()
-            .filter(|record| record.starts_with("WARN ") && record.contains("yard_ui"))
-            .count()
-    };
-    let count_trace_warns_since = |start: usize| {
-        trace.0.lock().unwrap().lines[start..]
-            .iter()
-            .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
+            .filter(|record| record.level == log::Level::Warn && record.target.contains("yard_ui"))
             .count()
     };
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
+        let count_trace_warns_since = |start: usize| {
+            trace.lines()[start..]
+                .iter()
+                .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
+                .count()
+        };
+
         // 1. Two built rows sharing an id, redrawn several frames:
         //    diagnostic log has exactly one WARN for the list, and each frame emits at most
         //    one lifecycle trace WARN.
@@ -707,7 +511,7 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
             })
         });
 
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         let mut visual_a = open_list(&mut app_a, list_a, 320., 180.);
         let open_warns_a = count_trace_warns_since(start);
         assert!(
@@ -717,7 +521,7 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
         let mut total_warns_a = open_warns_a;
 
         for frame in 1..=3 {
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
             draw_once(&mut visual_a);
             let warns = count_trace_warns_since(start);
             assert!(
@@ -734,7 +538,7 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
             visual_a.debug_bounds("ROW/1").is_some() && visual_a.debug_bounds("ROW/3").is_some(),
             "list with two duplicate rows must keep drawing both rows"
         );
-        let diag_after_a = snapshot_diagnostics();
+        let diag_after_a = trace.records();
         assert_eq!(
             count_diag_warns(&diag_after_a),
             1,
@@ -770,7 +574,7 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
             })
         });
 
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         let mut visual_b = open_list(&mut app_b, list_b, 320., 180.);
         let open_warns_b = count_trace_warns_since(start);
         assert!(
@@ -780,7 +584,7 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
         let mut total_warns_b = open_warns_b;
 
         for frame in 1..=3 {
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
             draw_once(&mut visual_b);
             let warns = count_trace_warns_since(start);
             assert!(
@@ -799,44 +603,41 @@ fn duplicate_row_ids_log_at_most_one_trace_warn_per_frame_and_one_diagnostic_per
                 "list with multiple duplicate rows must keep drawing {selector}"
             );
         }
-        let diag_after_b = snapshot_diagnostics();
+        let diag_after_b = trace.records();
         assert_eq!(
             count_diag_warns(&diag_after_b),
             2,
             "second list with duplicate rows must add exactly one diagnostic WARN (one per list): {diag_after_b:?}"
         );
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-    let trace_errors: Vec<_> = capture
-        .lines
-        .iter()
-        .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
-        .collect();
-    assert!(
-        trace_errors.is_empty(),
-        "duplicate row ids must be WARN, not ERROR: {trace_errors:?}"
-    );
-    assert!(
-        diagnostics
+        let lines = trace.lines();
+        let diagnostics = trace.records();
+        let trace_errors: Vec<_> = lines
             .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "duplicate row ids must not log diagnostic ERRORs: {diagnostics:?}"
-    );
-
-    let serialized = format!("{capture:?}\n{diagnostics:?}");
-    for secret in [
-        SECRET_DUP_TWO,
-        SECRET_DUP_MULTI_A,
-        SECRET_DUP_MULTI_B,
-        SECRET_UNIQUE_PREFIX,
-        SECRET_LIST_TWO,
-        SECRET_LIST_MULTI,
-    ] {
+            .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
+            .collect();
         assert!(
-            !serialized.contains(secret),
-            "row/list id {secret:?} must not leak into logs: {serialized}"
+            trace_errors.is_empty(),
+            "duplicate row ids must be WARN, not ERROR: {trace_errors:?}"
         );
-    }
+        assert!(
+            diagnostics
+                .iter()
+                .all(|record| !(record.level == log::Level::Error
+                    && record.target.contains("yard_ui"))),
+            "duplicate row ids must not log diagnostic ERRORs: {diagnostics:?}"
+        );
+
+        trace.assert_absent(
+            &[
+                SECRET_DUP_TWO,
+                SECRET_DUP_MULTI_A,
+                SECRET_DUP_MULTI_B,
+                SECRET_UNIQUE_PREFIX,
+                SECRET_LIST_TWO,
+                SECRET_LIST_MULTI,
+            ],
+            "duplicate row ids per frame",
+        );
+    });
 }

@@ -1,14 +1,11 @@
-// Alone in this binary: captures tracing output, which would race with any
-// other test reaching the same log lines.
+yard_log_capture::install_before_main!();
+
 use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput,
     Point, ResizeEdge, Styled, TestAppContext, point, px,
 };
-use std::{
-    collections::BTreeMap,
-    panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
-};
+use std::panic::AssertUnwindSafe;
+use tracing::Level;
 use yard_ui::{
     WindowButtons, WindowControlAction, WindowsWindowButtons, client_decorations,
     default_button_layout, h_flex, v_flex,
@@ -44,138 +41,64 @@ impl gpui::Render for Page {
     }
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .and_then(|id| captured.spans.get(id))
-            .map_or_else(|| "none".to_string(), String::clone);
-        captured.lines.push(format!(
-            "{group}: {} {}{}",
-            event.metadata().level(),
-            event.metadata().target(),
-            fields.0
-        ));
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-fn take_lines(trace: &Trace) -> (Vec<String>, Vec<String>) {
-    let mut captured = trace.0.lock().unwrap();
-    let spans = captured.spans.values().cloned().collect();
-    let lines = std::mem::take(&mut captured.lines);
-    captured.spans.clear();
-    captured.entered.clear();
-    (spans, lines)
-}
-
 #[gpui::test]
 fn a_draw_traces_and_each_action_logs_in_its_group(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let (_page, cx) = cx.add_window_view(|_, _| Page);
-    let trace = Trace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+        let lines = trace.lines();
+        assert!(
+            lines.iter().any(|line| {
+                line.group.is_none()
+                    && line.level == Level::TRACE
+                    && line.target == "yard_ui::window_controls"
+                    && line.message == "rendering window buttons"
+                    && line.fields.get("buttons").map(String::as_str) == Some("3")
+                    && line.fields.get("maximized").map(String::as_str) == Some("false")
+            }),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.group.is_none()
+                    && line.level == Level::TRACE
+                    && line.target == "yard_ui::window_controls"
+                    && line.message == "rendering windows caption buttons"
+                    && line.fields.get("maximized").map(String::as_str) == Some("false")
+                    && line.fields.get("preview").map(String::as_str) == Some("false")
+            }),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.group.is_none()
+                    && line.level == Level::TRACE
+                    && line.target == "yard_ui::window_controls"
+                    && line.message == "rendering windows caption buttons"
+                    && line.fields.get("maximized").map(String::as_str) == Some("false")
+                    && line.fields.get("preview").map(String::as_str) == Some("true")
+            }),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.group.is_none()
+                    && line.level == Level::TRACE
+                    && line.target == "yard_ui::client_decorations"
+                    && line.message.contains("rendering client decorations")
+            }),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| line.level == Level::TRACE),
+            "a draw logs only at trace: {lines:?}"
+        );
     });
-    let (_, lines) = take_lines(&trace);
-    assert!(
-        lines
-            .iter()
-            .any(|line| line == "none: TRACE yard_ui::window_controls message=rendering window buttons buttons=3 maximized=false"),
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().any(|line| line
-            == "none: TRACE yard_ui::window_controls message=rendering windows caption buttons maximized=false preview=false"),
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().any(|line| line
-            == "none: TRACE yard_ui::window_controls message=rendering windows caption buttons maximized=false preview=true"),
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().any(
-            |line| line.starts_with("none: TRACE yard_ui::client_decorations")
-                && line.contains("rendering client decorations")
-        ),
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().all(|line| line.contains(": TRACE ")),
-        "a draw logs only at trace: {lines:?}"
-    );
 
     // GPUI's test window does not implement minimizing, zooming, moving, or
     // the window menu: it panics when the action reaches it, after the action
@@ -196,48 +119,73 @@ fn a_draw_traces_and_each_action_logs_in_its_group(cx: &mut TestAppContext) {
             false,
         ),
     ];
-    std::panic::set_hook(Box::new(|_| {}));
     for (action, message, reaches_unimplemented) in cases {
-        let reached = tracing::subscriber::with_default(trace.clone(), || {
-            cx.update(|window, _| {
+        yard_log_capture::capture_trace(|trace| {
+            std::panic::set_hook(Box::new(|_| {}));
+            let reached = cx.update(|window, _| {
                 std::panic::catch_unwind(AssertUnwindSafe(|| action.perform(window))).is_err()
-            })
+            });
+            let _ = std::panic::take_hook();
+            assert_eq!(reached, reaches_unimplemented, "{action:?}");
+            let groups = trace.groups();
+            assert_eq!(groups.len(), 1, "{action:?}: {groups:?}");
+            let group = &groups[0];
+            assert_eq!(group.level, Level::INFO, "{action:?}");
+            assert_eq!(group.name, "window-control", "{action:?}");
+            assert_eq!(
+                group.fields.get("action").map(String::as_str),
+                Some(action.name()),
+                "{action:?}: {group:?}"
+            );
+            let lines = trace.lines();
+            assert_eq!(lines.len(), 1, "{action:?}: {lines:?}");
+            assert_eq!(lines[0].group, Some(group.id), "{action:?}: {lines:?}");
+            assert_eq!(lines[0].level, Level::DEBUG, "{action:?}: {lines:?}");
+            assert_eq!(
+                lines[0].target, "yard_ui::window_controls",
+                "{action:?}: {lines:?}"
+            );
+            assert!(lines[0].message.contains(message), "{action:?}: {lines:?}");
+            if let WindowControlAction::Resize(_) = action {
+                assert_eq!(
+                    lines[0].fields.get("edge").map(String::as_str),
+                    Some("BottomRight"),
+                    "{lines:?}"
+                );
+            }
+            if let WindowControlAction::Menu(_) = action {
+                assert_eq!(
+                    lines[0].fields.get("x").map(String::as_str),
+                    Some("40.0"),
+                    "{lines:?}"
+                );
+                assert_eq!(
+                    lines[0].fields.get("y").map(String::as_str),
+                    Some("10.0"),
+                    "{lines:?}"
+                );
+            }
         });
-        assert_eq!(reached, reaches_unimplemented, "{action:?}");
-        let (spans, lines) = take_lines(&trace);
-        let group = format!("INFO window-control action={}", action.name());
-        assert_eq!(spans, vec![group.clone()], "{action:?}");
-        assert_eq!(lines.len(), 1, "{action:?}: {lines:?}");
-        assert!(
-            lines[0].starts_with(&format!("{group}: DEBUG yard_ui::window_controls"))
-                && lines[0].contains(message),
-            "{action:?}: {lines:?}"
-        );
-        if let WindowControlAction::Resize(_) = action {
-            assert!(lines[0].contains("edge=BottomRight"), "{lines:?}");
-        }
-        if let WindowControlAction::Menu(_) = action {
-            assert!(lines[0].contains("x=40.0 y=10.0"), "{lines:?}");
-        }
     }
-    let _ = std::panic::take_hook();
 
     // An action that Windows does itself logs only, in the same group.
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         WindowControlAction::Maximize.leave_to_system();
+        let groups = trace.groups();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].level, Level::INFO);
+        assert_eq!(groups[0].name, "window-control");
+        assert_eq!(
+            groups[0].fields.get("action").map(String::as_str),
+            Some("maximize")
+        );
+        let lines = trace.lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].group, Some(groups[0].id));
+        assert_eq!(lines[0].level, Level::DEBUG);
+        assert_eq!(lines[0].target, "yard_ui::window_controls");
+        assert_eq!(lines[0].message, "left to the system");
     });
-    let (spans, lines) = take_lines(&trace);
-    assert_eq!(
-        spans,
-        vec!["INFO window-control action=maximize".to_string()]
-    );
-    assert_eq!(
-        lines,
-        vec![
-            "INFO window-control action=maximize: DEBUG yard_ui::window_controls message=left to the system"
-                .to_string()
-        ]
-    );
 
     // The Windows buttons end the 200 px row below the Linux buttons: 36 px
     // each, 32 px high, from y = 20. A click logs its action, and no element
@@ -245,8 +193,8 @@ fn a_draw_traces_and_each_action_logs_in_its_group(cx: &mut TestAppContext) {
     // caption button's action only then.
     for (x, action) in [(110., "minimize"), (146., "maximize"), (182., "close")] {
         let position = point(px(x), px(36.));
-        let propagated = tracing::subscriber::with_default(trace.clone(), || {
-            cx.update(|window, cx| {
+        yard_log_capture::capture_trace(|trace| {
+            let propagated = cx.update(|window, cx| {
                 let down = window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
                         button: MouseButton::Left,
@@ -267,17 +215,27 @@ fn a_draw_traces_and_each_action_logs_in_its_group(cx: &mut TestAppContext) {
                     cx,
                 );
                 (down.propagate, up.propagate)
-            })
+            });
+            assert_eq!(propagated, (true, true), "{action}");
+            let groups = trace.groups();
+            let group = groups
+                .iter()
+                .find(|g| {
+                    g.level == Level::INFO
+                        && g.name == "window-control"
+                        && g.fields.get("action").map(String::as_str) == Some(action)
+                })
+                .unwrap_or_else(|| panic!("{action}: {groups:?}"));
+            assert!(
+                trace.lines_in(group).iter().any(|line| {
+                    line.level == Level::DEBUG
+                        && line.target == "yard_ui::window_controls"
+                        && line.message == "left to the system"
+                }),
+                "{action}: {:?}",
+                trace.lines()
+            );
         });
-        assert_eq!(propagated, (true, true), "{action}");
-        let (spans, lines) = take_lines(&trace);
-        let group = format!("INFO window-control action={action}");
-        assert!(spans.contains(&group), "{action}: {spans:?}");
-        assert!(
-            lines.iter().any(|line| line
-                == &format!("{group}: DEBUG yard_ui::window_controls message=left to the system")),
-            "{action}: {lines:?}"
-        );
     }
 
     // Windows acts only on a left release over a caption button, so a
@@ -302,7 +260,7 @@ fn a_draw_traces_and_each_action_logs_in_its_group(cx: &mut TestAppContext) {
         ],
     ];
     for sequence in sequences {
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_trace(|trace| {
             cx.update(|window, cx| {
                 for &(button, down, position) in sequence {
                     let input = if down {
@@ -323,28 +281,39 @@ fn a_draw_traces_and_each_action_logs_in_its_group(cx: &mut TestAppContext) {
                     };
                     window.dispatch_event(input, cx);
                 }
-            })
+            });
+            let groups = trace.groups();
+            assert!(
+                !groups
+                    .iter()
+                    .any(|group| group.name.contains("window-control")),
+                "{sequence:?}: {groups:?} {:?}",
+                trace.lines()
+            );
         });
-        let (spans, lines) = take_lines(&trace);
-        assert!(
-            !spans.iter().any(|span| span.contains("window-control")),
-            "{sequence:?}: {spans:?} {lines:?}"
-        );
     }
 
     // The buttons sit at the top left: 12 px of padding, then 20 px buttons
     // 12 px apart, so close is centred at (86, 10).
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         cx.simulate_click(point(px(86.), px(10.)), gpui::Modifiers::default());
+        let groups = trace.groups();
+        let close_group = groups
+            .iter()
+            .find(|g| {
+                g.level == Level::INFO
+                    && g.name == "window-control"
+                    && g.fields.get("action").map(String::as_str) == Some("close")
+            })
+            .unwrap_or_else(|| panic!("clicking close opens its group: {groups:?}"));
+        assert!(
+            trace.lines_in(close_group).iter().any(|line| {
+                line.level == Level::DEBUG
+                    && line.target == "yard_ui::window_controls"
+                    && line.message == "closing"
+            }),
+            "{:?}",
+            trace.lines()
+        );
     });
-    let (spans, lines) = take_lines(&trace);
-    assert!(
-        spans.contains(&"INFO window-control action=close".to_string()),
-        "clicking close opens its group: {spans:?}"
-    );
-    assert!(
-        lines.iter().any(|line| line
-            == "INFO window-control action=close: DEBUG yard_ui::window_controls message=closing"),
-        "{lines:?}"
-    );
 }

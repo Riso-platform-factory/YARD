@@ -1,107 +1,40 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell::{FocusDown, FocusLeft, FocusRight, FocusUp};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = format!("{} {}", group.level, group.name);
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s
 }
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && event.metadata().target() != "focus_by_direction_diagnostic"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        // Every enclosing group, outermost first, so a group inside `layout-action` is seen.
-        let group = if captured.entered.is_empty() {
-            String::from("none")
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
+
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let mut stack = Vec::new();
+    let mut cur = line.group;
+    while let Some(id) = cur {
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
         };
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
+        stack.push(group_label(g));
+        cur = g.parent;
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+    let group = if stack.is_empty() {
+        String::from("none")
+    } else {
+        stack.reverse();
+        stack.join(" > ")
+    };
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "focus_by_direction_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+    s.replace('"', "")
 }
 
 struct Card {
@@ -147,14 +80,12 @@ fn in_action_group(line: &str, action: &str, node: &str) -> bool {
         && group.ends_with(&format!(" node={node}"))
 }
 
-// Alone in this binary: all calls reaching the captured lines use one subscriber.
 #[gpui::test]
 fn each_move_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let mut a_bounds = None;
     let mut b_bounds = None;
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, records) = yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "tour").unwrap();
             ext.register(cx, "tour.card", &[], |node, _, _, cx| {
@@ -212,14 +143,26 @@ fn each_move_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAp
         draw(window, cx);
         visual.dispatch_action(FocusLeft);
         draw(window, cx);
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .filter(|l| l.target.starts_with("yard_shell") && l.level != tracing::Level::TRACE)
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        let records = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell"))
+            .collect::<Vec<_>>();
+        (groups, lines, records)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
+    for g in groups
         .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
+        .filter(|g| matches!(g.name.as_str(), "layout-action" | "focus-change"))
+    {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
     let a_bounds = a_bounds.expect("`a` was drawn");
     let b_bounds = b_bounds.expect("`b` was drawn");
     // An applied move logs `done` at DEBUG inside its `layout-action` group, with `target`.
@@ -309,5 +252,9 @@ fn each_move_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAp
     assert!(
         !lines.iter().any(|line| line.contains(": ERROR")),
         "unexpected error in {lines:#?}"
+    );
+    assert!(
+        records.is_empty(),
+        "unexpected diagnostic record in {records:#?}"
     );
 }

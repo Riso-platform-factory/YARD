@@ -1,21 +1,24 @@
-//! YARD#166 item 2: the appearance is read when a window opens, so a change
-//! made while no window was open is followed (docs/src/themes.md, "System
-//! Appearance and Choosing a Theme"). Every platform runs this file.
+//! The appearance is read when a window opens, so a change made while no
+//! window was open is followed (docs/src/themes.md, "System Appearance and
+//! Choosing a Theme"). Every platform runs this file.
 //!
 //! A test window always reports the light appearance. A change nothing saw is
 //! therefore staged the other way round: the application last recorded dark,
 //! and the window that opens finds light.
+
+yard_log_capture::install_before_main!();
 
 use gpui::{App, TestAppContext};
 use std::{
     fs,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::Trace;
 use yard_ui::{active_theme, apply_theme_setting, follow_appearance};
 
 struct TempDir(PathBuf);
@@ -48,137 +51,37 @@ impl Drop for TempDir {
     }
 }
 
-static LOCK: Mutex<()> = Mutex::new(());
-static PROBLEMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn mark(trace: &Trace) -> (usize, usize) {
+    (trace.groups().len(), trace.lines().len())
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard") && metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            PROBLEMS.lock().unwrap().push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
+fn groups_since(
+    trace: &Trace,
+    mark: (usize, usize),
+    name: &str,
+) -> Vec<yard_log_capture::TraceGroup> {
+    trace.groups()[mark.0..]
+        .iter()
+        .filter(|group| group.target.starts_with("yard_ui") && group.name == name)
+        .cloned()
+        .collect()
 }
 
-#[derive(Default)]
-struct Records {
-    spans: Vec<String>,
-    entered: Vec<u64>,
-    // Each event as `group: fields`.
-    events: Vec<String>,
+fn lines_since(trace: &Trace, mark: (usize, usize)) -> Vec<yard_log_capture::TraceLine> {
+    trace.lines()[mark.1..]
+        .iter()
+        .filter(|line| line.target.starts_with("yard_ui"))
+        .cloned()
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Records>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write as _;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut records = self.0.lock().unwrap();
-        records
-            .spans
-            .push(format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(records.spans.len() as u64)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_ui") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut records = self.0.lock().unwrap();
-        let group = records
-            .entered
-            .last()
-            .map_or("none", |id| records.spans[*id as usize - 1].as_str());
-        let line = format!("{group}:{}", fields.0);
-        records.events.push(line);
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> (usize, usize) {
-        let records = self.0.lock().unwrap();
-        (records.spans.len(), records.events.len())
-    }
-
-    // The groups opened since `mark` whose name is `name`.
-    fn groups(&self, mark: (usize, usize), name: &str) -> Vec<String> {
-        self.0.lock().unwrap().spans[mark.0..]
-            .iter()
-            .filter(|span| span.split(' ').next() == Some(name))
-            .cloned()
-            .collect()
-    }
-
-    fn events(&self, mark: (usize, usize)) -> Vec<String> {
-        self.0.lock().unwrap().events[mark.1..].to_vec()
-    }
-}
-
-fn lock() -> MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    PROBLEMS.lock().unwrap().clear();
-    guard
-}
-
-fn problems() -> Vec<String> {
-    PROBLEMS.lock().unwrap().clone()
-}
-
-// Every test runs, startup and all, under the lock and its own subscriber.
-fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
+fn problems(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| record.target.starts_with("yard") && record.level <= log::Level::Warn)
+        .map(|record| record.message)
+        .collect()
 }
 
 fn record(cx: &mut App, appearance: theme::Appearance) {
@@ -220,7 +123,7 @@ fn theme_switches(cx: &mut App) -> (Arc<AtomicU64>, gpui::Subscription) {
 // Guard: GPUI reports the appearance to a new window's observers.
 #[gpui::test]
 fn a_window_opened_after_the_system_changed_uses_the_new_appearance(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    yard_log_capture::capture_logs(|_| {
         let temp = TempDir::new();
         let settings = temp.settings("{}");
         cx.update(|cx| startup(cx, settings, theme::Appearance::Dark));
@@ -236,60 +139,68 @@ fn a_window_opened_after_the_system_changed_uses_the_new_appearance(cx: &mut Tes
 
 #[gpui::test]
 fn a_change_found_at_open_is_logged_once(cx: &mut TestAppContext) {
-    captured(cx, |cx, trace| {
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let settings = temp.settings("{}");
         cx.update(|cx| startup(cx, settings, theme::Appearance::Dark));
-        let mark = trace.mark();
+        let mark = mark(trace);
 
         open_window(cx);
         // The second window finds what the first one recorded.
         open_window(cx);
 
+        let changes = groups_since(trace, mark, "appearance-change");
+        assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(
-            trace.groups(mark, "appearance-change"),
-            ["appearance-change appearance=light"]
+            changes[0].fields.get("appearance").map(String::as_str),
+            Some("light")
         );
-        assert_eq!(trace.groups(mark, "theme-apply").len(), 1);
-        let events = trace.events(mark);
+        let applies = groups_since(trace, mark, "theme-apply");
+        assert_eq!(applies.len(), 1, "{applies:?}");
+        assert_eq!(
+            applies[0].fields.get("theme").map(String::as_str),
+            Some("One Light"),
+            "{applies:?}"
+        );
+        let events = lines_since(trace, mark);
         assert!(
-            events.iter().any(|line| line.starts_with("theme-apply")
-                && line.contains("theme=One Light")
-                && line.ends_with("message=applied")),
+            events
+                .iter()
+                .any(|line| line.group == Some(applies[0].id) && line.message == "applied"),
             "{events:?}"
         );
         assert!(
-            !events.iter().any(|line| line.contains("unchanged")),
+            !events.iter().any(|line| line.message.contains("unchanged")),
             "{events:?}"
         );
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
 // Guard: an appearance that did not change is not reported at all.
 #[gpui::test]
 fn an_unchanged_appearance_at_open_logs_nothing(cx: &mut TestAppContext) {
-    captured(cx, |cx, trace| {
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let settings = temp.settings("{}");
         cx.update(|cx| startup(cx, settings, theme::Appearance::Light));
         let (switches, _subscription) = cx.update(theme_switches);
-        let mark = trace.mark();
+        let mark = mark(trace);
 
         open_window(cx);
 
         cx.read(|cx| assert_eq!(active_theme(cx), "One Light"));
         assert_eq!(switches.load(Ordering::Relaxed), 0);
-        assert!(trace.groups(mark, "appearance-change").is_empty());
-        assert!(trace.groups(mark, "theme-apply").is_empty());
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(groups_since(trace, mark, "appearance-change").is_empty());
+        assert!(groups_since(trace, mark, "theme-apply").is_empty());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
 // Guard: the application's startup order, then its first window.
 #[gpui::test]
 fn the_startup_theme_is_not_applied_again_by_the_first_window(cx: &mut TestAppContext) {
-    captured(cx, |cx, trace| {
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let settings = temp.settings("{}");
         cx.update(|cx| {
@@ -304,32 +215,35 @@ fn the_startup_theme_is_not_applied_again_by_the_first_window(cx: &mut TestAppCo
         cx.run_until_parked();
         cx.read(|cx| assert_eq!(active_theme(cx), "One Light"));
         let (switches, _subscription) = cx.update(theme_switches);
-        let mark = trace.mark();
+        let mark = mark(trace);
 
         open_window(cx);
 
         assert_eq!(switches.load(Ordering::Relaxed), 0);
-        assert!(trace.groups(mark, "theme-apply").is_empty());
+        assert!(groups_since(trace, mark, "theme-apply").is_empty());
     });
 }
 
 // Guard: a fixed mode does not follow what the window finds.
 #[gpui::test]
 fn a_fixed_mode_ignores_the_appearance_found_at_open(cx: &mut TestAppContext) {
-    captured(cx, |cx, trace| {
+    yard_log_capture::capture_logs(|trace| {
         for (mode, theme_name) in [("dark", "One Dark"), ("light", "One Light")] {
             let mut app = cx.new_app();
             let temp = TempDir::new();
             let settings = temp.settings(&format!(r#"{{"theme": {{"mode": "{mode}"}}}}"#));
             app.update(|cx| startup(cx, settings, theme::Appearance::Dark));
             let (switches, _subscription) = app.update(theme_switches);
-            let mark = trace.mark();
+            let mark = mark(trace);
 
             open_window(&mut app);
 
             app.read(|cx| assert_eq!(active_theme(cx), theme_name, "mode {mode}"));
             assert_eq!(switches.load(Ordering::Relaxed), 0, "mode {mode}");
-            assert!(trace.groups(mark, "theme-apply").is_empty(), "mode {mode}");
+            assert!(
+                groups_since(trace, mark, "theme-apply").is_empty(),
+                "mode {mode}"
+            );
         }
     });
 }

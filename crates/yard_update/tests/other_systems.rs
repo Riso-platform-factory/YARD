@@ -1,10 +1,10 @@
 //! On a system other than macOS, the check and the install do nothing, and
 //! say why once, inside their groups.
-//!
-//! Alone in its binary: it captures the trace of the lines it reaches.
 
 // The check and the install run only on macOS until the release-updates slice.
 #![cfg(not(target_os = "macos"))]
+
+yard_log_capture::install_before_main!();
 
 use gpui::TestAppContext;
 use http_client::{AsyncBody, FakeHttpClient, Response};
@@ -17,70 +17,9 @@ use yard_shell::Extension;
 
 const WHY: &str = "updates on this system come with the release-updates slice";
 
-/// Every group opened, in the order of their ids, the groups entered, and
-/// each line as `<group>: <level> <message>`.
-#[derive(Default)]
-struct Captured {
-    spans: Vec<String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut trace = self.0.lock().unwrap();
-        trace
-            .spans
-            .push(format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(trace.spans.len() as u64)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_update") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut trace = self.0.lock().unwrap();
-        let group = trace.entered.last().map_or_else(
-            || String::from("none"),
-            |id| trace.spans[*id as usize - 1].clone(),
-        );
-        trace
-            .lines
-            .push(format!("{group}: {}{}", event.metadata().level(), fields.0));
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, _: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.pop();
-    }
-}
-
 #[gpui::test]
 fn the_check_and_the_install_do_nothing_and_say_why_once(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let app = cx.new_app();
         app.update(yard_ui::init);
         let extension = app.update(|cx| Extension::new(cx, "update").unwrap());
@@ -124,15 +63,34 @@ fn the_check_and_the_install_do_nothing_and_say_why_once(cx: &mut TestAppContext
         assert_eq!(installed, Err(String::from(WHY)));
         assert_eq!(yard_update::running_bundle(), Err(String::from(WHY)));
         assert_eq!(*requests.lock().unwrap(), 0, "nothing is requested");
+
+        let groups = trace.groups();
+        let lines: Vec<String> = trace
+            .lines()
+            .into_iter()
+            .filter(|line| line.target.starts_with("yard_update"))
+            .map(|line| {
+                let group = groups
+                    .iter()
+                    .find(|g| Some(g.id) == line.group)
+                    .map(|g| {
+                        let mut label = g.name.clone();
+                        for (k, v) in &g.fields {
+                            label.push_str(&format!(" {k}=\"{v}\""));
+                        }
+                        label
+                    })
+                    .unwrap_or_else(|| String::from("none"));
+                format!("{group}: {} message={}", line.level, line.message)
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                format!("update-check current=\"0.1.0\": DEBUG message={WHY}"),
+                format!("update-install version=\"0.2.0\": DEBUG message={WHY}"),
+            ],
+            "{lines:#?}"
+        );
     });
-    let trace = trace.0.lock().unwrap();
-    assert_eq!(
-        trace.lines,
-        [
-            format!("update-check current=\"0.1.0\": DEBUG message={WHY}"),
-            format!("update-install version=\"0.2.0\": DEBUG message={WHY}"),
-        ],
-        "{:#?}",
-        trace.lines
-    );
 }

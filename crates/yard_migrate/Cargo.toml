@@ -10,7 +10,7 @@ path = "src/yard_migrate.rs"
 
 [features]
 default = ["dev"]
-dev = ["yard_paths/dev"]
+dev = ["yard_paths/dev", "yard_log_capture/dev"]
 
 [dependencies]
 log.workspace = true
@@ -20,6 +20,7 @@ yard_paths = { workspace = true, default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
+yard_log_capture = { workspace = true, default-features = false }
 
 [lints]
 workspace = true

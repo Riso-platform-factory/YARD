@@ -6,7 +6,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -20,162 +19,54 @@ use yard_settings::{
     load_policies, register, register_described, repair_value, reset_value, watch, write_value,
 };
 
-type CapturedDiagnostics = Vec<DiagnosticRecord>;
-type CapturedEvents = Vec<String>;
-type SpanMap = BTreeMap<u64, (&'static str, &'static str)>;
+yard_log_capture::install_before_main!();
 
 #[derive(Clone, Debug)]
 struct DiagnosticRecord {
     level: log::Level,
-    span_name: Option<&'static str>,
+    span_name: Option<String>,
     message: String,
 }
 
-struct Captured {
-    next_id: u64,
-    spans: SpanMap,
-    entered: Vec<u64>,
-    events: CapturedEvents,
-    diagnostics: CapturedDiagnostics,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn current_settings_span(&self) -> Option<&'static str> {
-        self.entered.iter().rev().find_map(|id| {
-            self.spans
-                .get(id)
-                .filter(|(target, _)| target.starts_with("yard_settings"))
-                .map(|(_, name)| *name)
-        })
-    }
-
-    fn clear(&mut self) {
-        self.events.clear();
-        self.diagnostics.clear();
-        self.entered.clear();
-        self.spans.clear();
-        self.next_id = 1;
-    }
-}
-
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-// yard_settings does not depend on yard_test, and Cargo.toml cannot be edited in this task,
-// so install the static log logger before main via ctor (matching existing yard_settings tests).
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
 
 fn test_lock() -> MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_settings")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let mut captured = CAPTURED.lock().unwrap();
-        let span_name = captured.current_settings_span();
-        captured.diagnostics.push(DiagnosticRecord {
-            level: record.level(),
-            span_name,
-            message: record.args().to_string(),
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-struct Trace;
-
-struct FieldRecorder<'a>(&'a mut Vec<String>);
-
-impl tracing::field::Visit for FieldRecorder<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.push(format!("{field}={value:?}"));
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let meta = attrs.metadata();
-        let mut fields = Vec::new();
-        attrs.record(&mut FieldRecorder(&mut fields));
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        captured.spans.insert(id, (meta.target(), meta.name()));
-        if meta.target().starts_with("yard_settings") {
-            captured
-                .events
-                .push(format!("span {} {}", meta.name(), fields.join(" ")));
-        }
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Vec::new();
-        values.record(&mut FieldRecorder(&mut fields));
-        CAPTURED.lock().unwrap().events.push(fields.join(" "));
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_settings") {
-            return;
-        }
-        let mut fields = Vec::new();
-        event.record(&mut FieldRecorder(&mut fields));
-        CAPTURED.lock().unwrap().events.push(fields.join(" "));
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        CAPTURED.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        let mut captured = CAPTURED.lock().unwrap();
-        if let Some(pos) = captured
-            .entered
-            .iter()
-            .rposition(|entry| *entry == id.into_u64())
-        {
-            captured.entered.remove(pos);
-        }
-    }
-}
-
 fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, Vec<DiagnosticRecord>, Vec<String>) {
-    CAPTURED.lock().unwrap().clear();
-    let out = tracing::subscriber::with_default(Trace, f);
-    let captured = CAPTURED.lock().unwrap();
-    (out, captured.diagnostics.clone(), captured.events.clone())
+    yard_log_capture::capture_logs(|trace| {
+        let out = f();
+        let groups = trace.groups();
+        let diagnostics = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_settings"))
+            .map(|r| {
+                let span_name = r
+                    .group
+                    .and_then(|id| groups.iter().find(|g| g.id == id))
+                    .map(|g| g.name.clone());
+                DiagnosticRecord {
+                    level: r.level,
+                    span_name,
+                    message: r.message,
+                }
+            })
+            .collect();
+        let mut events = Vec::new();
+        for g in &groups {
+            if g.target.starts_with("yard_settings") {
+                events.push(format!("span {} {:?}", g.name, g.fields));
+            }
+        }
+        for l in trace.lines() {
+            if l.target.starts_with("yard_settings") {
+                events.push(format!("{} {:?}", l.message, l.fields));
+            }
+        }
+        (out, diagnostics, events)
+    })
 }
 
 struct TempDir(PathBuf);
@@ -402,7 +293,7 @@ fn one_wrong_field_keeps_valid_siblings_at_startup_and_reload(cx: &mut TestAppCo
     assert!(
         startup_diags.iter().any(|diag| {
             diag.level == log::Level::Warn
-                && diag.span_name == Some("settings-register")
+                && diag.span_name.as_deref() == Some("settings-register")
                 && diag.message.contains("sample")
                 && diag.message.contains("size")
         }),
@@ -428,7 +319,7 @@ fn one_wrong_field_keeps_valid_siblings_at_startup_and_reload(cx: &mut TestAppCo
     assert!(
         reload_diags.iter().any(|diag| {
             diag.level == log::Level::Warn
-                && diag.span_name == Some("settings-reload")
+                && diag.span_name.as_deref() == Some("settings-reload")
                 && diag.message.contains("sample")
                 && diag.message.contains("size")
         }),
@@ -787,7 +678,7 @@ fn a_non_object_section_still_falls_back_and_respects_policy(cx: &mut TestAppCon
     assert!(
         startup_diags.iter().any(|diag| {
             diag.level == log::Level::Warn
-                && diag.span_name == Some("settings-register")
+                && diag.span_name.as_deref() == Some("settings-register")
                 && diag.message.contains("sample")
         }),
         "expected WARN naming sample in settings-register, got {startup_diags:#?}"
@@ -905,7 +796,7 @@ fn cross_field_serde_failure_falls_back_cleanly(cx: &mut TestAppContext) {
     assert!(
         startup_diags.iter().any(|diag| {
             diag.level == log::Level::Warn
-                && diag.span_name == Some("settings-register")
+                && diag.span_name.as_deref() == Some("settings-register")
                 && diag.message.contains("range")
         }),
         "expected WARN naming range in settings-register, got {startup_diags:#?}"
@@ -930,7 +821,7 @@ fn cross_field_serde_failure_falls_back_cleanly(cx: &mut TestAppContext) {
     assert!(
         reload_diags.iter().any(|diag| {
             diag.level == log::Level::Warn
-                && diag.span_name == Some("settings-reload")
+                && diag.span_name.as_deref() == Some("settings-reload")
                 && diag.message.contains("range")
         }),
         "expected WARN naming range in settings-reload, got {reload_diags:#?}"

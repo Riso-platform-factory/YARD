@@ -1,105 +1,33 @@
 //! The quiet lookup `yard_i18n::try_t`: active language, parent fallback, English fallback,
 //! and a total miss that logs nothing and records nothing as missing.
-//!
-//! Alone in this binary: it installs the process-wide `log` logger, and every test takes one
-//! shared lock because it captures `tracing` output.
+
+yard_log_capture::install_before_main!();
 
 use gpui::TestAppContext;
 use serde_json::json;
 use std::{
     fs,
     path::PathBuf,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
-    },
-};
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
+    sync::atomic::{AtomicU64, Ordering},
 };
 use yard_i18n::{register, set_system_locale_for_tests, t, try_t};
 
-static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if record.level() <= log::Level::Warn {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-/// Collects every `tracing` event at WARN or above.
-#[derive(Clone, Default)]
-struct Warnings(Arc<Mutex<Vec<String>>>);
-
-impl Subscriber for Warnings {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        if *event.metadata().level() <= Level::WARN {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(event.metadata().name().to_owned());
-        }
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
-
 /// Runs `body`, returning the `tracing` warnings and the diagnostic warnings it caused.
 fn warnings_during<R>(body: impl FnOnce() -> R) -> (R, usize, usize) {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    let trace = Warnings::default();
-    let result = tracing::subscriber::with_default(trace.clone(), body);
-    let traced = trace.0.lock().unwrap_or_else(|e| e.into_inner()).len();
-    let logged = DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()).len();
-    (result, traced, logged)
+    yard_log_capture::capture_logs(|trace| {
+        let result = body();
+        let traced = trace
+            .lines()
+            .iter()
+            .filter(|line| line.level <= tracing::Level::WARN)
+            .count();
+        let logged = trace
+            .records()
+            .iter()
+            .filter(|record| record.level <= log::Level::Warn)
+            .count();
+        (result, traced, logged)
+    })
 }
 
 fn temp_settings() -> PathBuf {
@@ -161,7 +89,6 @@ fn set_locale(cx: &mut TestAppContext, tag: &str) {
 
 #[gpui::test]
 fn try_t_reads_the_active_language_then_each_parent_then_english(cx: &mut TestAppContext) {
-    let _lock = lock();
     let path = boot(cx);
 
     // English active: only English applies.
@@ -215,7 +142,6 @@ fn try_t_reads_the_active_language_then_each_parent_then_english(cx: &mut TestAp
 
 #[gpui::test]
 fn a_total_miss_gives_none_with_no_warning_and_records_nothing_as_missing(cx: &mut TestAppContext) {
-    let _lock = lock();
     let path = boot(cx);
     set_locale(cx, "vi-VN");
 
@@ -253,7 +179,6 @@ fn a_total_miss_gives_none_with_no_warning_and_records_nothing_as_missing(cx: &m
 
 #[gpui::test]
 fn without_a_catalog_try_t_gives_none_and_stays_quiet(cx: &mut TestAppContext) {
-    let _lock = lock();
     let (result, traced, logged) =
         warnings_during(|| cx.read(|cx| [try_t(cx, "app.anything"), try_t(cx, "plain")]));
     assert!(result.iter().all(Option::is_none));

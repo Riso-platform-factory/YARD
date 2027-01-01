@@ -1,3 +1,5 @@
+yard_log_capture::install_before_main!();
+
 use gpui::{Along, AppContext, IntoElement, ParentElement, Styled};
 use std::{cell::RefCell, rc::Rc};
 use yard_ui::{AxisChild, AxisSize};
@@ -16,41 +18,6 @@ fn with_minimums(axis: gpui::Axis, sizes: Vec<AxisSize>) -> Vec<AxisChild> {
             collapsed: false,
         })
         .collect()
-}
-
-#[derive(Clone, Default)]
-struct Trace(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(&mut self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if event.metadata().target() == "yard_ui::axis" {
-            let mut fields = Fields(event.metadata().level().to_string());
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 struct Probe {
@@ -108,13 +75,10 @@ fn position(axis: gpui::Axis, along: f32) -> gpui::Point<gpui::Pixels> {
     gpui::point(gpui::px(20.), gpui::px(20.)).apply_along(axis, |_| gpui::px(along))
 }
 
-// Alone in this binary: every event and render reaching the captured lines has
-// the same thread-local subscriber.
 #[gpui::test]
 fn handles_resize_reset_and_log(cx: &mut gpui::TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_trace(|trace| {
         for axis in [gpui::Axis::Horizontal, gpui::Axis::Vertical] {
             let mut shares = Rc::new(RefCell::new(with_minimums(
                 axis,
@@ -308,58 +272,77 @@ fn handles_resize_reset_and_log(cx: &mut gpui::TestAppContext) {
                 Default::default(),
             );
         }
+        trace
+            .lines()
+            .into_iter()
+            .filter(|line| line.target == "yard_ui::axis")
+            .collect::<Vec<_>>()
     });
-    let lines = trace.0.lock().unwrap();
     let resize: Vec<_> = lines
         .iter()
-        .filter(|line| !line.contains("axis child size") && !line.contains("child minimums"))
+        .filter(|line| line.message != "axis child size" && line.message != "child minimums")
         .collect();
     assert_eq!(
         resize
             .iter()
-            .filter(|line| line.contains("resize started"))
+            .filter(|line| line.message == "resize started")
             .count(),
         8
     );
     assert_eq!(
         resize
             .iter()
-            .filter(|line| line.contains("resize ended"))
+            .filter(|line| line.message == "resize ended")
             .count(),
         8
     );
     assert_eq!(
         resize
             .iter()
-            .filter(|line| line.contains("shares reset"))
+            .filter(|line| line.message == "shares reset")
             .count(),
         2
     );
     assert_eq!(
         resize
             .iter()
-            .filter(|line| line.contains("shares changed"))
+            .filter(|line| line.message == "shares changed")
             .count(),
         7
     );
     for line in resize {
-        assert!(line.contains("id=\"split\""), "{line}");
-        if line.contains("shares changed") {
+        assert_eq!(
+            line.fields.get("id").map(String::as_str),
+            Some("split"),
+            "{line:?}"
+        );
+        if line.message == "shares changed" {
+            assert_eq!(line.level, tracing::Level::TRACE, "{line:?}");
             assert!(
-                line.starts_with("TRACE ") && line.contains("shares=["),
-                "{line}"
+                line.fields
+                    .get("shares")
+                    .is_some_and(|shares| shares.starts_with('[')),
+                "{line:?}"
             );
         } else {
-            assert!(line.starts_with("DEBUG "), "{line}");
+            assert_eq!(line.level, tracing::Level::DEBUG, "{line:?}");
         }
-        if line.contains("resize started") {
+        if line.message == "resize started" {
             assert!(
-                (line.contains("handle=0") || line.contains("handle=1")),
-                "{line}"
+                matches!(
+                    line.fields.get("handle").map(String::as_str),
+                    Some("0" | "1")
+                ),
+                "{line:?}"
             );
         }
-        if line.contains("resize ended") {
-            assert!(line.contains("shares=["), "{line}");
+        if line.message == "resize ended" {
+            assert!(
+                line.fields
+                    .get("shares")
+                    .is_some_and(|shares| shares.starts_with('[')),
+                "{line:?}"
+            );
         }
     }
 }

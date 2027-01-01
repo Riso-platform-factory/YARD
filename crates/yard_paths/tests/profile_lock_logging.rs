@@ -1,99 +1,46 @@
-//! One test owns every captured callsite; no subscriber is installed globally.
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use yard_log_capture::{Trace, TraceGroup};
 use yard_paths::{Paths, ProfileLockError, take_profile_lock, take_profile_lock_waiting};
-
-type Lines = Arc<Mutex<Vec<String>>>;
-type Groups = Arc<Mutex<Vec<(u64, String)>>>;
-
-#[derive(Clone, Default)]
-struct Trace {
-    lines: Lines,
-    groups: Groups,
-}
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write as _;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl Trace {
-    fn event_line(&self, level: impl std::fmt::Display, fields: &str) {
-        let group = self.groups.lock().unwrap().last().cloned();
-        self.lines.lock().unwrap().push(format!(
-            "{}: {level}{fields}",
-            group.map(|(_, name)| name).unwrap_or_default(),
-        ));
-    }
-}
-
-// Capture log records using the same thread-local subscriber as tracing events,
-// preserving both their actual level and the entered profile-lock group.
-struct CaptureLog;
-impl log::Log for CaptureLog {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        tracing::dispatcher::get_default(|dispatch| {
-            if let Some(trace) = dispatch.downcast_ref::<Trace>() {
-                trace.event_line(record.level(), &format!(" message={}", record.args()));
-            }
-        });
-    }
-    fn flush(&self) {}
-}
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut lines = self.lines.lock().unwrap();
-        lines.push(format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(lines.len() as u64)
-    }
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        self.lines.lock().unwrap().push(fields.0);
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        self.event_line(event.metadata().level(), &fields.0);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        let name = self.lines.lock().unwrap()[id.into_u64() as usize - 1].clone();
-        self.groups.lock().unwrap().push((id.into_u64(), name));
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.groups.lock().unwrap().pop().unwrap().0, id.into_u64());
-    }
-}
 
 #[test]
 fn profile_lock_logs_taken_held_and_unavailable_in_its_group_without_the_data_path() {
-    log::set_logger(&CaptureLog).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::under(home.path().join("private-profile-s10"));
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+
+    let first = yard_log_capture::capture_logs(|trace| {
         let first = take_profile_lock(&paths).unwrap();
         assert!(matches!(
             take_profile_lock(&paths),
             Err(ProfileLockError::Held)
         ));
-        let mut attempts = 0;
-        let before = trace.lines.lock().unwrap().len();
+        let groups = trace.groups();
+        assert_eq!(groups.len(), 2, "{groups:#?}");
+        assert!(groups.iter().all(|g| g.name == "profile-lock"));
+        assert!(
+            trace
+                .lines_in(&groups[0])
+                .iter()
+                .any(|line| line.level == tracing::Level::DEBUG && line.message == "taken"),
+            "{:#?}",
+            trace.lines_in(&groups[0])
+        );
+        assert!(
+            trace
+                .lines_in(&groups[1])
+                .iter()
+                .any(|line| line.level == tracing::Level::INFO && line.message == "held"),
+            "{:#?}",
+            trace.lines_in(&groups[1])
+        );
+        trace.assert_absent(
+            &["private-profile-s10", &home.path().display().to_string()],
+            "profile lock take and held",
+        );
+        first
+    });
+
+    let mut attempts = 0;
+    yard_log_capture::capture_logs(|trace| {
         assert!(matches!(
             take_profile_lock_waiting(&paths, Duration::from_millis(200), || {
                 attempts += 1;
@@ -101,81 +48,81 @@ fn profile_lock_logs_taken_held_and_unavailable_in_its_group_without_the_data_pa
             }),
             Err(ProfileLockError::Held)
         ));
-        assert_retries(&trace, before, attempts, "INFO message=held");
+        let group = single_group(trace);
+        assert_retries(trace, &group, attempts, tracing::Level::INFO, "held");
+        trace.assert_absent(
+            &["private-profile-s10", &home.path().display().to_string()],
+            "profile lock waiting held",
+        );
+    });
 
-        let mut owner = Some(first);
-        let before = trace.lines.lock().unwrap().len();
+    let mut owner = Some(first);
+    let next = yard_log_capture::capture_logs(|trace| {
         let next = take_profile_lock_waiting(&paths, Duration::from_secs(2), || {
             drop(owner.take());
             false
         })
         .unwrap();
-        assert_retries(&trace, before, 1, "DEBUG message=taken");
-        drop(next);
-        std::fs::remove_file(paths.data_dir().join("profile.lock")).unwrap();
-        std::fs::create_dir(paths.data_dir().join("profile.lock")).unwrap();
-        let before = trace.lines.lock().unwrap().len();
+        let group = single_group(trace);
+        assert_retries(trace, &group, 1, tracing::Level::DEBUG, "taken");
+        trace.assert_absent(
+            &["private-profile-s10", &home.path().display().to_string()],
+            "profile lock waiting taken",
+        );
+        next
+    });
+    drop(next);
+
+    std::fs::remove_file(paths.data_dir().join("profile.lock")).unwrap();
+    std::fs::create_dir(paths.data_dir().join("profile.lock")).unwrap();
+    yard_log_capture::capture_logs(|trace| {
         assert!(matches!(
             take_profile_lock_waiting(&paths, Duration::from_secs(2), || panic!(
                 "unexpected retry"
             )),
             Err(ProfileLockError::Unavailable(_))
         ));
-        let lines = trace.lines.lock().unwrap();
-        let unavailable = &lines[before..];
-        assert_eq!(unavailable.len(), 2, "{unavailable:#?}");
-        assert_eq!(unavailable[0], "profile-lock");
-        assert!(
-            unavailable[1].starts_with("profile-lock: WARN message="),
-            "{unavailable:#?}"
+        let group = single_group(trace);
+        let lines = trace.lines_in(&group);
+        let records = trace.records_in(&group);
+        assert_eq!(lines.len(), 0, "{lines:#?}");
+        assert_eq!(records.len(), 1, "{records:#?}");
+        assert_eq!(records[0].level, log::Level::Warn);
+        trace.assert_absent(
+            &["private-profile-s10", &home.path().display().to_string()],
+            "profile lock unavailable",
         );
     });
-    let lines = trace.lines.lock().unwrap();
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| line.as_str() == "profile-lock")
-            .count(),
-        5,
-        "{lines:#?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line == "profile-lock: DEBUG message=taken"),
-        "{lines:#?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line == "profile-lock: INFO message=held"),
-        "{lines:#?}"
-    );
-    let rendered = lines.join("\n");
-    assert!(
-        !rendered.contains("private-profile-s10"),
-        "path leaked: {rendered}"
-    );
-    assert!(
-        !rendered.contains(&home.path().display().to_string()),
-        "path leaked: {rendered}"
-    );
 }
 
-fn assert_retries(trace: &Trace, before: usize, attempts: usize, last: &str) {
-    let lines = trace.lines.lock().unwrap();
-    let group = &lines[before..];
+fn single_group(trace: &Trace) -> TraceGroup {
+    let groups = trace.groups();
+    assert_eq!(groups.len(), 1, "{groups:#?}");
+    assert_eq!(groups[0].name, "profile-lock");
+    groups.into_iter().next().unwrap()
+}
+
+fn assert_retries(
+    trace: &Trace,
+    group: &TraceGroup,
+    attempts: usize,
+    last_level: tracing::Level,
+    last_message: &str,
+) {
+    let lines = trace.lines_in(group);
     assert!(attempts > 0);
-    assert_eq!(group.len(), attempts + 2, "{group:#?}");
-    assert_eq!(group[0], "profile-lock");
-    for (attempt, line) in group.iter().enumerate().skip(1).take(attempts) {
-        assert!(line.starts_with("profile-lock: DEBUG "), "{line}");
-        let fields: Vec<_> = line.split_whitespace().collect();
-        assert!(fields.contains(&"message=retry"), "{line}");
-        assert!(
-            fields.contains(&format!("attempt={attempt}").as_str()),
-            "{line}"
+    assert_eq!(lines.len(), attempts + 1, "{lines:#?}");
+    for (index, line) in lines.iter().take(attempts).enumerate() {
+        let attempt = index + 1;
+        assert_eq!(line.level, tracing::Level::DEBUG, "{line:#?}");
+        assert_eq!(line.message, "retry", "{line:#?}");
+        assert_eq!(
+            line.fields.get("attempt").map(String::as_str),
+            Some(attempt.to_string()).as_deref(),
+            "{line:#?}"
         );
     }
-    assert_eq!(group[attempts + 1], format!("profile-lock: {last}"));
+    let last = &lines[attempts];
+    assert_eq!(last.level, last_level, "{last:#?}");
+    assert_eq!(last.message, last_message, "{last:#?}");
 }

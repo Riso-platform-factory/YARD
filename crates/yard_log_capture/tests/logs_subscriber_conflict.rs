@@ -1,5 +1,5 @@
 use std::{any::Any, panic::catch_unwind};
-use yard_test::capture_trace;
+use yard_log_capture::capture_trace;
 
 struct ExistingSubscriber;
 

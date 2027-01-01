@@ -1,14 +1,11 @@
-//! Every test in this binary shares `LOCK`, installs one process-wide diagnostic
-//! logger, and runs under a scoped tracing subscriber so no thread can race on
-//! tracing's callsite interest cache while testing every row of the
-//! `c6-file-dialogs` contract table for both `choose_paths` and `choose_new_path`.
+//! Verifies every row of the file-dialog error contract table for both
+//! `choose_paths` and `choose_new_path`.
 
 #[path = "support/printing_platform.rs"]
 mod platform;
 
 use gpui::PathPromptOptions;
 use std::{
-    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -16,7 +13,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use yard_log_capture::{DiagnosticRecord, TraceGroup, TraceLine};
 use yard_shell::{Extension, FileDialogError};
+
+yard_log_capture::install_before_main!();
 
 const NO_PORTAL: &str =
     "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
@@ -31,165 +31,6 @@ const WARN_UNAVAILABLE: &str = "could not show file dialog: unavailable";
 const ERROR_FAILED: &str = "could not show file dialog: failed";
 
 static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    level: tracing::Level,
-    name: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    level: tracing::Level,
-    target: String,
-    span_stack: Vec<u64>,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
-        self.0.insert(
-            field.name().to_string(),
-            format!("{value:?}").trim_matches('"').to_string(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        captured.spans.insert(
-            id,
-            SpanRecord {
-                id,
-                level: *attributes.metadata().level(),
-                name: attributes.metadata().name().to_string(),
-                fields: fields.0,
-            },
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(span) = captured.spans.get_mut(&id.into_u64()) {
-            span.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target == CALLBACK_TARGET)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").cloned().unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let span_stack = captured.entered.clone();
-        captured.events.push(EventRecord {
-            level: *event.metadata().level(),
-            target: target.to_string(),
-            span_stack,
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
 
 #[derive(Debug)]
 struct WrappedError {
@@ -223,44 +64,44 @@ struct RunOutcome<T> {
     sync_inside_call: bool,
     ran_on_main_thread: bool,
     open_calls: usize,
-    trace: Trace,
-    diagnostics: Vec<(log::Level, String)>,
+    groups: Vec<TraceGroup>,
+    lines: Vec<TraceLine>,
+    diagnostics: Vec<DiagnosticRecord>,
 }
 
 impl<T> RunOutcome<T> {
-    fn file_dialog_span(&self) -> SpanRecord {
-        let captured = self
-            .trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let spans: Vec<SpanRecord> = captured
-            .spans
-            .values()
-            .filter(|span| span.name == "file-dialog")
+    fn file_dialog_group(&self) -> TraceGroup {
+        let groups: Vec<TraceGroup> = self
+            .groups
+            .iter()
+            .filter(|group| group.name == "file-dialog")
             .cloned()
             .collect();
-        assert_eq!(spans.len(), 1, "expected one file-dialog span: {spans:#?}");
-        assert_eq!(spans[0].level, tracing::Level::INFO);
-        spans[0].clone()
+        assert_eq!(
+            groups.len(),
+            1,
+            "expected one file-dialog group: {groups:#?}"
+        );
+        assert!(groups[0].entered, "file-dialog group must be entered");
+        assert!(groups[0].closed, "file-dialog group must close cleanly");
+        assert_eq!(groups[0].level, tracing::Level::INFO);
+        groups[0].clone()
     }
 
-    fn events_in_file_dialog(&self, span_id: u64) -> Vec<EventRecord> {
-        let captured = self
-            .trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        assert!(captured.entered.is_empty(), "every span exited cleanly");
-        captured
-            .events
+    fn lines_in_file_dialog(&self, group_id: u64) -> Vec<TraceLine> {
+        let ids = yard_log_capture::group_and_descendants(&self.groups, group_id);
+        self.lines
             .iter()
-            .filter(|event| event.span_stack.contains(&span_id))
+            .filter(|line| {
+                (line.target.starts_with("yard_shell") || line.target == CALLBACK_TARGET)
+                    && line.level != tracing::Level::TRACE
+                    && line.group.is_some_and(|id| ids.contains(&id))
+            })
             .cloned()
             .collect()
     }
 
-    fn assert_callback_contract(&self, expected_kind: &str) -> Vec<EventRecord> {
+    fn assert_callback_contract(&self, expected_kind: &str) -> Vec<TraceLine> {
         assert!(
             !self.sync_inside_call,
             "callback must run later, not inside the call"
@@ -270,49 +111,45 @@ impl<T> RunOutcome<T> {
             "callback must run on the main thread"
         );
         assert_eq!(self.received.len(), 1, "callback must run exactly once");
-        let span = self.file_dialog_span();
+        let group = self.file_dialog_group();
         assert_eq!(
-            span.fields.get("kind").map(String::as_str),
+            group.fields.get("kind").map(|v| v.trim_matches('"')),
             Some(expected_kind)
         );
-        let events = self.events_in_file_dialog(span.id);
+        let lines = self.lines_in_file_dialog(group.id);
         assert!(
-            events.iter().any(|event| event.target == CALLBACK_TARGET),
-            "callback must run inside the file-dialog group: {events:#?}"
+            lines.iter().any(|line| line.target == CALLBACK_TARGET),
+            "callback must run inside the file-dialog group: {lines:#?}"
         );
-        events
+        lines
     }
 
     fn assert_no_leaks(&self, needles: &[&str]) {
-        let captured = self
-            .trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let check = |text: &str, what: &str, needle: &str| {
+            assert!(!text.contains(needle), "{what} leaked {needle:?}: {text}");
+        };
         for needle in needles {
-            assert!(
-                self.diagnostics
-                    .iter()
-                    .all(|(_, message)| !message.contains(needle)),
-                "diagnostic log leaked {needle:?}: {:#?}",
-                self.diagnostics
-            );
-            assert!(
-                captured
-                    .spans
-                    .values()
-                    .all(|span| span.fields.values().all(|value| !value.contains(needle))),
-                "trace span leaked {needle:?}: {:#?}",
-                captured.spans
-            );
-            assert!(
-                captured.events.iter().all(|event| {
-                    !event.message.contains(needle)
-                        && event.fields.values().all(|value| !value.contains(needle))
-                }),
-                "trace event leaked {needle:?}: {:#?}",
-                captured.events
-            );
+            for record in &self.diagnostics {
+                check(
+                    &format!("{} {}", record.target, record.message),
+                    "diagnostic log",
+                    needle,
+                );
+            }
+            for group in &self.groups {
+                check(
+                    &format!("{} {} {:?}", group.target, group.name, group.fields),
+                    "trace group",
+                    needle,
+                );
+            }
+            for line in &self.lines {
+                check(
+                    &format!("{} {} {:?}", line.target, line.message, line.fields),
+                    "trace line",
+                    needle,
+                );
+            }
         }
     }
 
@@ -320,7 +157,7 @@ impl<T> RunOutcome<T> {
         let matching: Vec<_> = self
             .diagnostics
             .iter()
-            .filter(|(lvl, msg)| *lvl == level && msg == expected_message)
+            .filter(|record| record.level == level && record.message == expected_message)
             .collect();
         assert_eq!(
             matching.len(),
@@ -331,7 +168,7 @@ impl<T> RunOutcome<T> {
         let unexpected: Vec<_> = self
             .diagnostics
             .iter()
-            .filter(|(lvl, _)| matches!(lvl, log::Level::Warn | log::Level::Error))
+            .filter(|record| matches!(record.level, log::Level::Warn | log::Level::Error))
             .collect();
         assert_eq!(
             unexpected.len(),
@@ -345,7 +182,7 @@ impl<T> RunOutcome<T> {
         let unexpected: Vec<_> = self
             .diagnostics
             .iter()
-            .filter(|(lvl, _)| matches!(lvl, log::Level::Warn | log::Level::Error))
+            .filter(|record| matches!(record.level, log::Level::Warn | log::Level::Error))
             .collect();
         assert!(
             unexpected.is_empty(),
@@ -358,11 +195,6 @@ fn run_open_case(
     options: PathPromptOptions,
     setup: impl FnOnce(&platform::RealWorkerControl) + 'static,
 ) -> RunOutcome<Vec<PathBuf>> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    let trace = Trace::default();
     let received = Arc::new(Mutex::new(Vec::new()));
     let sync_inside_call = Arc::new(AtomicBool::new(false));
     let ran_on_main_thread = Arc::new(AtomicBool::new(false));
@@ -375,7 +207,7 @@ fn run_open_case(
     let in_call = Arc::new(AtomicBool::new(false));
     let in_call_cb = in_call.clone();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, diagnostics) = yard_log_capture::capture_logs_on_all_threads(|trace| {
         platform::run_with_real_worker(move |cx, control| {
             let ext = Extension::new(cx, "tour").unwrap();
             let ui_thread = control.ui_thread();
@@ -401,6 +233,12 @@ fn run_open_case(
             })
             .detach();
         });
+        let diagnostics = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.target.starts_with("yard"))
+            .collect();
+        (trace.groups(), trace.lines(), diagnostics)
     });
 
     RunOutcome {
@@ -408,8 +246,9 @@ fn run_open_case(
         sync_inside_call: sync_inside_call.load(Ordering::SeqCst),
         ran_on_main_thread: ran_on_main_thread.load(Ordering::SeqCst),
         open_calls: *open_calls.lock().unwrap(),
-        trace,
-        diagnostics: DIAGNOSTICS.lock().unwrap().clone(),
+        groups,
+        lines,
+        diagnostics,
     }
 }
 
@@ -418,11 +257,6 @@ fn run_save_case(
     suggested_name: Option<&'static str>,
     setup: impl FnOnce(&platform::RealWorkerControl) + 'static,
 ) -> RunOutcome<PathBuf> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    let trace = Trace::default();
     let received = Arc::new(Mutex::new(Vec::new()));
     let sync_inside_call = Arc::new(AtomicBool::new(false));
     let ran_on_main_thread = Arc::new(AtomicBool::new(false));
@@ -433,7 +267,7 @@ fn run_save_case(
     let in_call = Arc::new(AtomicBool::new(false));
     let in_call_cb = in_call.clone();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, diagnostics) = yard_log_capture::capture_logs_on_all_threads(|trace| {
         platform::run_with_real_worker(move |cx, control| {
             let ext = Extension::new(cx, "tour").unwrap();
             let ui_thread = control.ui_thread();
@@ -463,6 +297,12 @@ fn run_save_case(
             })
             .detach();
         });
+        let diagnostics = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.target.starts_with("yard"))
+            .collect();
+        (trace.groups(), trace.lines(), diagnostics)
     });
 
     RunOutcome {
@@ -470,8 +310,9 @@ fn run_save_case(
         sync_inside_call: sync_inside_call.load(Ordering::SeqCst),
         ran_on_main_thread: ran_on_main_thread.load(Ordering::SeqCst),
         open_calls: 0,
-        trace,
-        diagnostics: DIAGNOSTICS.lock().unwrap().clone(),
+        groups,
+        lines,
+        diagnostics,
     }
 }
 
@@ -484,19 +325,19 @@ fn file_options() -> PathPromptOptions {
     }
 }
 
-fn assert_trace_line_once(events: &[EventRecord], level: tracing::Level, substring: &str) {
-    let matches: Vec<_> = events
+fn assert_trace_line_once(lines: &[TraceLine], level: tracing::Level, substring: &str) {
+    let matches: Vec<_> = lines
         .iter()
-        .filter(|event| {
-            event.target.starts_with("yard_shell")
-                && event.level == level
-                && event.message.contains(substring)
+        .filter(|line| {
+            line.target.starts_with("yard_shell")
+                && line.level == level
+                && line.message.contains(substring)
         })
         .collect();
     assert_eq!(
         matches.len(),
         1,
-        "expected one {level} line containing {substring:?} in {events:#?}"
+        "expected one {level} line containing {substring:?} in {lines:#?}"
     );
 }
 

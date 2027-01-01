@@ -1,5 +1,7 @@
 #![cfg(feature = "dev")]
 
+yard_log_capture::install_before_main!();
+
 #[path = "support/menu.rs"]
 #[allow(dead_code)]
 mod support;
@@ -15,10 +17,7 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use support::Fixture;
@@ -28,9 +27,6 @@ use yard_ui::{
     NumberField, RadioGroup, SectionHeader, Slider, Space, StatusLine, Switch, TextArea, TextColor,
     TextField, Toast, ToastKind, ToastLayer,
 };
-
-// The trace assertion shares the Label renderer with the control test in this binary.
-static TEXT_RENDER: Mutex<()> = Mutex::new(());
 
 struct ThemeFixture(PathBuf);
 
@@ -103,55 +99,6 @@ fn named_spacing_resolves_through_density_and_the_ui_font(cx: &mut TestAppContex
     }
 }
 
-#[derive(Clone, Default)]
-struct LabelTrace(std::sync::Arc<Mutex<Vec<(String, String)>>>);
-
-impl tracing::Subscriber for LabelTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.is_event() && metadata.target() == "yard_ui::text"
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        #[derive(Default)]
-        struct Role {
-            size: String,
-            color: String,
-        }
-
-        impl tracing::field::Visit for Role {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                match field.name() {
-                    "size" => self.size = format!("{value:?}"),
-                    "color" => self.color = format!("{value:?}"),
-                    _ => {}
-                }
-            }
-        }
-
-        let mut role = Role::default();
-        event.record(&mut role);
-        if !role.color.is_empty() {
-            self.0.lock().unwrap().push((role.size, role.color));
-        }
-    }
-}
-
 fn measured_text(
     cx: &mut TestAppContext,
     content: impl Fn() -> gpui::AnyElement + 'static,
@@ -169,15 +116,23 @@ fn measured_text(
             )
             .into_any_element()
     });
-    let trace = LabelTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let roles = yard_log_capture::capture_trace(|trace| {
         fixture.visual.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+        trace
+            .lines()
+            .into_iter()
+            .filter(|line| line.target == "yard_ui::text")
+            .filter_map(|line| {
+                let size = line.fields.get("size").cloned().unwrap_or_default();
+                let color = line.fields.get("color").cloned().unwrap_or_default();
+                (!color.is_empty()).then_some((size, color))
+            })
+            .collect()
     });
     let width = fixture.bounds("rule-text").size.width;
-    let roles = trace.0.lock().unwrap().clone();
     (width, roles)
 }
 
@@ -185,9 +140,6 @@ fn measured_text(
 fn typography_measures_the_default_scale_and_uses_muted_caption_and_status(
     cx: &mut TestAppContext,
 ) {
-    let _guard = TEXT_RENDER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let text = "Settings";
     let expected_width = |font| {
         gpui::PlatformTextSystem::layout_line(&gpui::NoopTextSystem, text, px(font), &[])
@@ -322,9 +274,6 @@ fn measure_child(
 
 #[gpui::test]
 fn card_is_bounded_and_start_aligned_and_rows_keep_controls_reachable(cx: &mut TestAppContext) {
-    let _guard = TEXT_RENDER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let [card_bounds, action_bounds, form_bounds] = [(); 3].map(|_| Rc::new(Cell::default()));
     let (card, actions, form) = (
         card_bounds.clone(),
@@ -430,9 +379,6 @@ fn paint_width_or_height(
 fn custom_control_marks_scale_with_font_and_density_and_keep_keyboard_rings(
     cx: &mut TestAppContext,
 ) {
-    let _guard = TEXT_RENDER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let mut samples = Vec::new();
     for (density, font) in [("compact", 16.), ("default", 16.), ("default", 24.)] {
         let mut app = cx.new_app();
@@ -539,9 +485,6 @@ fn custom_control_marks_scale_with_font_and_density_and_keep_keyboard_rings(
 fn control_rows_match_their_label_line_height_and_focus_rings_do_not_change_layout(
     cx: &mut TestAppContext,
 ) {
-    let _guard = TEXT_RENDER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let mut app = cx.new_app();
     let [check_outer, radio_outer, switch_outer] = [(); 3].map(|_| Rc::new(Cell::default()));
     let (check_box, radio_box, switch_box) = (
@@ -674,9 +617,6 @@ fn painted_cursor_in(fixture: &mut Fixture, within: Bounds<Pixels>) -> Bounds<Pi
 
 #[gpui::test]
 fn text_area_inset_matches_rule_13_and_aligns_with_text_field_in_column(cx: &mut TestAppContext) {
-    let _guard = TEXT_RENDER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let mut app = cx.new_app();
     let field_slot: Rc<RefCell<Option<Entity<TextField>>>> = Rc::default();
     let area_slot: Rc<RefCell<Option<Entity<TextArea>>>> = Rc::default();
@@ -876,9 +816,6 @@ fn text_area_inset_matches_rule_13_and_aligns_with_text_field_in_column(cx: &mut
 fn toast_entrance_target_offset_uses_space_s40_with_and_without_reduced_motion(
     cx: &mut TestAppContext,
 ) {
-    let _guard = TEXT_RENDER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let mut app = cx.new_app();
     app.update(yard_ui::init);
     let viewport_size = size(px(800.), px(600.));

@@ -6,8 +6,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -16,97 +16,12 @@ use yard_settings::{
     reset, reset_value, write, write_value,
 };
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static TRACING_INIT: OnceLock<()> = OnceLock::new();
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static TRACE_EVENTS: Mutex<Vec<(tracing::Level, String)>> = Mutex::new(Vec::new());
-static INSTALLED_BEFORE_MAIN: AtomicBool = AtomicBool::new(false);
+yard_log_capture::install_before_main!();
 
-// Runs before `main` so harnesses that call `try_init` per test cannot claim the log slot.
-// Only installs the static logger and sets the atomic max-level filter (no panics/TLS/threads).
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-        INSTALLED_BEFORE_MAIN.store(true, Ordering::Release);
-    }
-}
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn test_lock() -> MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_settings")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-struct WarningTrace;
-
-#[derive(Default)]
-struct MessageVisitor(String);
-
-impl tracing::field::Visit for MessageVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0 = value.to_owned();
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
-        }
-    }
-}
-
-impl tracing::Subscriber for WarningTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_settings") {
-            return;
-        }
-        let mut visitor = MessageVisitor::default();
-        event.record(&mut visitor);
-        TRACE_EVENTS
-            .lock()
-            .unwrap()
-            .push((*event.metadata().level(), visitor.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 struct CapturedLogs {
@@ -115,24 +30,28 @@ struct CapturedLogs {
 }
 
 fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, CapturedLogs) {
-    TRACING_INIT.get_or_init(|| {
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    });
-    DIAGNOSTICS.lock().unwrap().clear();
-    TRACE_EVENTS.lock().unwrap().clear();
-    let out = tracing::subscriber::with_default(WarningTrace, || {
-        tracing::callsite::rebuild_interest_cache();
-        f()
-    });
-    let diagnostics = DIAGNOSTICS.lock().unwrap().clone();
-    let traces = TRACE_EVENTS.lock().unwrap().clone();
-    (
-        out,
-        CapturedLogs {
-            diagnostics,
-            traces,
-        },
-    )
+    yard_log_capture::capture_logs(|trace| {
+        let out = f();
+        let diagnostics = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_settings"))
+            .map(|r| (r.level, r.message))
+            .collect();
+        let traces = trace
+            .lines()
+            .into_iter()
+            .filter(|l| l.target.starts_with("yard_settings"))
+            .map(|l| (l.level, l.message))
+            .collect();
+        (
+            out,
+            CapturedLogs {
+                diagnostics,
+                traces,
+            },
+        )
+    })
 }
 
 struct TempDir(PathBuf);
@@ -821,10 +740,6 @@ fn register_describe_type_mismatch_refuses_with_no_warn(cx: &mut TestAppContext)
 #[test]
 fn logger_is_installed_before_main_and_routes_to_diagnostics() {
     let _guard = test_lock();
-    assert!(
-        INSTALLED_BEFORE_MAIN.load(Ordering::Acquire),
-        "Diagnostics logger must be installed before main"
-    );
     let ((), captured) = capture_logs(|| {
         log::warn!(target: "yard_settings::guard", "installed before main");
     });

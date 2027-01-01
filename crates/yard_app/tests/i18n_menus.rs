@@ -26,6 +26,8 @@ use yard_product::Product;
 use yard_settings::WriteOutcome;
 use yard_shell::{AutostartBackend, NewWindow, Quit, SecretStore, ToggleZoom, TrayBackend};
 
+yard_log_capture::install_before_main!();
+
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
@@ -295,79 +297,6 @@ fn changing_language_setting_rebuilds_menus_in_new_language(cx: &mut TestAppCont
 
 #[cfg(target_os = "macos")]
 mod macos_window_menu_trace {
-    use std::{
-        collections::BTreeMap,
-        sync::{Arc, Mutex},
-    };
-
-    #[derive(Clone, Default)]
-    pub struct LookupTrace(Arc<Mutex<Vec<String>>>);
-
-    impl LookupTrace {
-        pub fn clear(&self) {
-            self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
-
-        pub fn snapshot(&self) -> Vec<String> {
-            self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        }
-    }
-
-    #[derive(Default)]
-    struct FieldMap(BTreeMap<String, String>);
-
-    impl tracing::field::Visit for FieldMap {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            self.0.insert(field.name().to_owned(), value.to_owned());
-        }
-
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            self.0.insert(
-                field.name().to_owned(),
-                format!("{value:?}").trim_matches('"').to_owned(),
-            );
-        }
-    }
-
-    impl tracing::Subscriber for LookupTrace {
-        fn register_callsite(
-            &self,
-            _: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            tracing::subscriber::Interest::sometimes()
-        }
-
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            if !event.metadata().target().starts_with("yard_i18n") {
-                return;
-            }
-            let mut fields = FieldMap::default();
-            event.record(&mut fields);
-            if fields.0.get("message").map(String::as_str) == Some("translated")
-                && let Some(key) = fields.0.get("key")
-            {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(key.clone());
-            }
-        }
-
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
     pub fn yard_shell_window_keys() -> Vec<(String, String)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
@@ -452,12 +381,9 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
     #[cfg(target_os = "macos")]
     {
         let window_keys = macos_window_menu_trace::yard_shell_window_keys();
-        let trace = macos_window_menu_trace::LookupTrace::default();
-        tracing::subscriber::with_default(trace.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
-            run_test();
+        run_test();
 
-            trace.clear();
+        let lookups = yard_log_capture::capture_trace(|trace| {
             let task =
                 cx.update(|cx| yard_settings::write_value(cx, "language", "locale", json!("vi")));
             let outcome = settle(cx, task);
@@ -484,20 +410,26 @@ fn macos_window_menu_keeps_english_name_and_translates_shown_title(cx: &mut Test
                 );
             });
 
-            // Verify `yard_shell::set_menus` looked up the translated shown title for `"Window"`.
-            let lookups = trace.snapshot();
-            let matched = window_keys
-                .iter()
-                .find(|(full_key, _)| lookups.contains(full_key));
-            let (full_key, expected_vi) = matched.unwrap_or_else(|| {
-                panic!(
-                    "expected yard_shell::set_menus to translate the macOS Window menu title in \"vi\" via one of {:?}, got {lookups:#?}",
-                    window_keys.iter().map(|(k, _)| k).collect::<Vec<_>>()
-                )
-            });
-            cx.read(|cx| {
-                assert_eq!(yard_i18n::t(cx, full_key).as_str(), expected_vi.as_str());
-            });
+            trace
+                .lines()
+                .into_iter()
+                .filter(|line| line.target.starts_with("yard_i18n") && line.message == "translated")
+                .filter_map(|line| line.fields.get("key").cloned())
+                .collect::<Vec<_>>()
+        });
+
+        // Verify `yard_shell::set_menus` looked up the translated shown title for `"Window"`.
+        let matched = window_keys
+            .iter()
+            .find(|(full_key, _)| lookups.contains(full_key));
+        let (full_key, expected_vi) = matched.unwrap_or_else(|| {
+            panic!(
+                "expected yard_shell::set_menus to translate the macOS Window menu title in \"vi\" via one of {:?}, got {lookups:#?}",
+                window_keys.iter().map(|(k, _)| k).collect::<Vec<_>>()
+            )
+        });
+        cx.read(|cx| {
+            assert_eq!(yard_i18n::t(cx, full_key).as_str(), expected_vi.as_str());
         });
     }
 }

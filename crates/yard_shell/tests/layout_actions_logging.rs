@@ -1,108 +1,47 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell::{Hide, SelectNextTab, SelectPreviousTab, ToggleZoom};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = format!("{} {}", group.level, group.name);
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-            && event.metadata().target() != "layout_action_diagnostic"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        // Every enclosing group, outermost first, so a group inside `layout-action` is seen.
-        let group = if captured.entered.is_empty() {
-            String::from("none")
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
+
+fn stack_label(groups: &[TraceGroup], group_id: Option<u64>) -> String {
+    let mut parts = Vec::new();
+    let mut cur = group_id;
+    while let Some(id) = cur {
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
         };
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
+        parts.push(group_label(g));
+        cur = g.parent;
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+    if parts.is_empty() {
+        return String::from("none");
     }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    parts.reverse();
+    parts.join(" > ")
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let mut s = format!(
+        "{}: {} message={}",
+        stack_label(groups, line.group),
+        line.level,
+        line.message
+    );
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "layout_action_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+    s.replace('"', "")
 }
 
 struct Card {
@@ -155,12 +94,10 @@ fn in_action_group(line: &str, node: &str) -> bool {
     group.starts_with("INFO layout-action action=") && group.ends_with(&format!(" node={node}"))
 }
 
-// Alone in this binary: all calls reaching the captured lines use one subscriber.
 #[gpui::test]
 fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, records) = yard_log_capture::capture_logs(|trace| {
         let ext = cx.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "tour").unwrap();
             ext.register(cx, "tour.card", &[], |node, _, _, cx| {
@@ -305,14 +242,31 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
         draw(window, &mut app2);
         visual.dispatch_action(Hide);
         draw(window, &mut app2);
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .filter(|l| {
+                (l.target.starts_with("yard_shell") || l.target.starts_with("yard_layout"))
+                    && l.level != tracing::Level::TRACE
+            })
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        let records = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell"))
+            .collect::<Vec<_>>();
+        (groups, lines, records)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
+    for g in groups.iter().filter(|g| {
+        matches!(
+            g.name.as_str(),
+            "layout-action" | "layout-op" | "zoom" | "zoom-out"
+        )
+    }) {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
     // An applied action logs `done` at DEBUG inside its `layout-action` group.
     for (node, expected) in [("a", 1), ("b", 3), ("one", 1), ("t1", 1), ("right", 1)] {
         assert_eq!(
@@ -364,7 +318,7 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
     // and the root's refusals are the operations' own.
     for (group, event) in [
         (
-            "INFO zoom node=b extension=yard",
+            "INFO zoom extension=yard node=b",
             "DEBUG message=zoomed node=b",
         ),
         (
@@ -372,27 +326,27 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
             "DEBUG message=zoomed out node=b",
         ),
         (
-            "INFO layout-op op=hide node=b extension=yard",
+            "INFO layout-op extension=yard node=b op=hide",
             "DEBUG message=node hidden node=b",
         ),
         (
-            "INFO layout-op op=hide node=b extension=yard",
+            "INFO layout-op extension=yard node=b op=hide",
             "DEBUG message=focus moved target=one",
         ),
         (
-            "INFO layout-op op=hide node=a extension=yard",
+            "INFO layout-op extension=yard node=a op=hide",
             "DEBUG message=focus moved target=one",
         ),
         (
-            "INFO zoom node=one extension=yard",
+            "INFO zoom extension=yard node=one",
             "DEBUG message=zoomed node=one",
         ),
         (
-            "INFO zoom node=root extension=yard",
+            "INFO zoom extension=yard node=root",
             "INFO message=the root already fills the body",
         ),
         (
-            "INFO layout-op op=hide node=root extension=yard",
+            "INFO layout-op extension=yard node=root op=hide",
             "INFO message=the root cannot be hidden or shown node=root",
         ),
     ] {
@@ -411,7 +365,7 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
             lines.iter().any(|line| {
                 stack_of(line.as_str()).contains("layout-action")
                     && line.contains(": DEBUG message=tab selected")
-                    && line.contains(&format!("tabs=right tab={tab}"))
+                    && line.contains(&format!("tab={tab} tabs=right"))
             }),
             "selecting {tab} inside layout-action in {lines:#?}"
         );
@@ -419,5 +373,9 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
     assert!(
         !lines.iter().any(|line| line.contains(": ERROR")),
         "unexpected error in {lines:#?}"
+    );
+    assert!(
+        records.is_empty(),
+        "unexpected diagnostic record in {records:#?}"
     );
 }

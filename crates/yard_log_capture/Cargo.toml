@@ -1,0 +1,23 @@
+[package]
+name = "yard_log_capture"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/yard_log_capture.rs"
+
+[features]
+default = ["dev"]
+# Compiles the parts that are not in production.
+dev = []
+
+[dependencies]
+ctor.workspace = true
+log.workspace = true
+tracing.workspace = true
+tracing-core.workspace = true
+
+[lints]
+workspace = true

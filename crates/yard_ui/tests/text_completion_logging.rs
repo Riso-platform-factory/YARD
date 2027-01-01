@@ -1,12 +1,4 @@
-// Alone in this binary: captures tracing output and installs a diagnostic
-// logger, which would race with any other test reaching the same log lines.
-// Every test in this file takes `LOG_LOCK` so no thread reaches a completion
-// tracing callsite without a subscriber installed.
-//
-// Note: `yard_ui` sits below `yard_test` in the workspace dependency graph, so
-// this binary captures tracing and diagnostics directly with
-// `tracing::subscriber::with_default` and a process-wide diagnostic logger,
-// matching `text_area_grow_logging.rs` and `text_area_logging.rs`.
+yard_log_capture::install_before_main!();
 
 use futures::channel::oneshot;
 use gpui::{
@@ -18,21 +10,16 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{DiagnosticRecord, Trace as RawTrace, TraceGroup, TraceLine};
 use yard_ui::{
     CompletionItem, CompletionProvider, CompletionQuery, CompletionResult, TextArea, TextInput,
     bind_text_area_keys, bind_text_input_keys, v_flex,
 };
 
 type FieldMap = BTreeMap<String, String>;
-type CaptureArc = Arc<Mutex<Captured>>;
 type PendingRequest = (String, oneshot::Sender<Vec<CompletionItem>>);
 type PendingSenderList = Rc<RefCell<Vec<PendingRequest>>>;
 type ProviderFn = Rc<dyn Fn(&CompletionQuery, &mut App) -> CompletionResult>;
@@ -43,88 +30,15 @@ const SELECT_ALL_KEY: &str = "cmd-a";
 #[cfg(not(target_os = "macos"))]
 const SELECT_ALL_KEY: &str = "ctrl-a";
 
-static LOG_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<DiagnosticEntry>> = Mutex::new(Vec::new());
-
-fn lock_logging() -> MutexGuard<'static, ()> {
-    LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticEntry {
-    level: log::Level,
-    target: String,
-    message: String,
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(DiagnosticEntry {
-                level: record.level(),
-                target: record.target().to_owned(),
-                message: record.args().to_string(),
-            });
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default, Debug)]
-struct Values(FieldMap);
-
-impl Visit for Values {
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
 #[derive(Clone, Debug)]
 struct TraceEntry {
-    name: &'static str,
-    target: &'static str,
+    #[allow(dead_code, reason = "printed via Debug on assertion failure")]
+    name: String,
+    #[allow(dead_code, reason = "printed via Debug on assertion failure")]
+    target: String,
     level: Level,
     fields: FieldMap,
-    parents: Vec<u64>,
-}
-
-#[derive(Default, Debug)]
-struct Captured {
-    spans: BTreeMap<u64, TraceEntry>,
-    entered: Vec<u64>,
-    events: Vec<TraceEntry>,
-    next_id: u64,
+    parent: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -143,39 +57,105 @@ fn is_completion_target(target: &str) -> bool {
     target.contains("text_input") || target.contains("text_area") || target.contains("completion")
 }
 
-impl Captured {
-    fn clear(&mut self) {
-        self.spans.clear();
-        self.entered.clear();
-        self.events.clear();
+struct Trace<'a> {
+    raw: &'a RawTrace,
+    groups_start: Cell<usize>,
+    lines_start: Cell<usize>,
+    records_start: Cell<usize>,
+}
+
+impl<'a> Trace<'a> {
+    fn new(raw: &'a RawTrace) -> Self {
+        Self {
+            raw,
+            groups_start: Cell::new(raw.groups().len()),
+            lines_start: Cell::new(raw.lines().len()),
+            records_start: Cell::new(raw.records().len()),
+        }
     }
 
-    fn enclosing_completion_span(&self, parents: &[u64]) -> Option<&TraceEntry> {
-        parents
-            .iter()
-            .rev()
-            .filter_map(|id| self.spans.get(id))
-            .find(|span| span.name == "text-completion")
+    fn clear(&self) {
+        self.groups_start.set(self.raw.groups().len());
+        self.lines_start.set(self.raw.lines().len());
     }
 
-    fn completion_groups(&self) -> Vec<TraceEntry> {
-        self.spans
-            .values()
-            .filter(|span| span.name == "text-completion")
-            .cloned()
+    fn clear_diagnostics(&self) {
+        self.records_start.set(self.raw.records().len());
+    }
+
+    fn all_groups(&self) -> Vec<TraceGroup> {
+        self.raw.groups()
+    }
+
+    fn groups_since(&self) -> Vec<TraceGroup> {
+        let all = self.raw.groups();
+        let start = self.groups_start.get().min(all.len());
+        all[start..].to_vec()
+    }
+
+    fn lines_since(&self) -> Vec<TraceLine> {
+        let all = self.raw.lines();
+        let start = self.lines_start.get().min(all.len());
+        all[start..].to_vec()
+    }
+
+    fn diagnostics(&self) -> Vec<DiagnosticRecord> {
+        let all = self.raw.records();
+        let start = self.records_start.get().min(all.len());
+        all[start..].to_vec()
+    }
+
+    fn completion_diagnostic_warns(&self) -> Vec<DiagnosticRecord> {
+        self.diagnostics()
+            .into_iter()
+            .filter(|entry| entry.level == log::Level::Warn && is_completion_target(&entry.target))
             .collect()
     }
 
-    /// Collects a named step whether emitted as an event (`debug!(..., "name")`)
-    /// or as a span (`debug_span!("name", ...)`).
+    fn completion_diagnostic_errors(&self) -> Vec<DiagnosticRecord> {
+        self.diagnostics()
+            .into_iter()
+            .filter(|entry| entry.level == log::Level::Error && is_completion_target(&entry.target))
+            .collect()
+    }
+
+    fn enclosing_completion_span(
+        all_groups: &[TraceGroup],
+        mut current: Option<u64>,
+    ) -> Option<&TraceGroup> {
+        while let Some(id) = current {
+            let span = all_groups.iter().find(|group| group.id == id)?;
+            if span.name == "text-completion" {
+                return Some(span);
+            }
+            current = span.parent;
+        }
+        None
+    }
+
+    fn completion_groups(&self) -> Vec<TraceEntry> {
+        self.groups_since()
+            .into_iter()
+            .filter(|span| span.name == "text-completion")
+            .map(|span| TraceEntry {
+                name: span.name,
+                target: span.target,
+                level: span.level,
+                fields: span.fields,
+                parent: span.parent,
+            })
+            .collect()
+    }
+
     fn steps(&self, step_name: &str) -> Vec<StepRecord> {
+        let all_groups = self.all_groups();
         let mut out = Vec::new();
-        for span in self.spans.values() {
+        for span in self.groups_since() {
             if span.name == step_name {
-                let group = self.enclosing_completion_span(&span.parents);
+                let group = Self::enclosing_completion_span(&all_groups, span.parent);
                 out.push(StepRecord {
                     level: span.level,
-                    fields: span.fields.clone(),
+                    fields: span.fields,
                     in_completion_group: group.is_some(),
                     group_trigger: group
                         .and_then(|g| g.fields.get("trigger"))
@@ -183,18 +163,12 @@ impl Captured {
                 });
             }
         }
-        for event in &self.events {
-            if event
-                .fields
-                .get("message")
-                .is_some_and(|message| unquote(message) == step_name)
-            {
-                let mut fields = event.fields.clone();
-                fields.remove("message");
-                let group = self.enclosing_completion_span(&event.parents);
+        for line in self.lines_since() {
+            if unquote(&line.message) == step_name {
+                let group = Self::enclosing_completion_span(&all_groups, line.group);
                 out.push(StepRecord {
-                    level: event.level,
-                    fields,
+                    level: line.level,
+                    fields: line.fields,
                     in_completion_group: group.is_some(),
                     group_trigger: group
                         .and_then(|g| g.fields.get("trigger"))
@@ -206,12 +180,13 @@ impl Captured {
     }
 
     fn trace_query_counts(&self) -> Vec<(usize, bool)> {
+        let all_groups = self.all_groups();
         let mut out = Vec::new();
-        for event in &self.events {
-            if event.level != Level::TRACE || !is_completion_target(event.target) {
+        for event in self.lines_since() {
+            if event.level != Level::TRACE || !is_completion_target(&event.target) {
                 continue;
             }
-            let in_group = self.enclosing_completion_span(&event.parents).is_some();
+            let in_group = Self::enclosing_completion_span(&all_groups, event.group).is_some();
             if let Some(count) = event
                 .fields
                 .get("count")
@@ -225,245 +200,81 @@ impl Captured {
     }
 
     fn stale_pending_debug_events(&self) -> Vec<TraceEntry> {
-        self.events
-            .iter()
+        self.lines_since()
+            .into_iter()
             .filter(|event| {
                 event.level == Level::DEBUG
-                    && is_completion_target(event.target)
+                    && is_completion_target(&event.target)
                     && event.fields.contains_key("reason")
-                    && event
-                        .fields
-                        .get("message")
-                        .is_none_or(|m| unquote(m) != "text-completion-close")
+                    && unquote(&event.message) != "text-completion-close"
             })
-            .cloned()
+            .map(|event| TraceEntry {
+                name: event.message,
+                target: event.target,
+                level: event.level,
+                fields: event.fields,
+                parent: event.group,
+            })
             .collect()
     }
 
     fn stale_pending_records(&self) -> Vec<(String, bool)> {
+        let all_groups = self.all_groups();
         self.stale_pending_debug_events()
             .into_iter()
             .filter_map(|event| {
                 let reason = unquote(event.fields.get("reason")?).to_owned();
-                let in_group = self.enclosing_completion_span(&event.parents).is_some();
+                let in_group = Self::enclosing_completion_span(&all_groups, event.parent).is_some();
                 Some((reason, in_group))
             })
             .collect()
     }
 
     fn completion_warns(&self) -> Vec<TraceEntry> {
-        self.events
-            .iter()
-            .filter(|event| event.level == Level::WARN && is_completion_target(event.target))
-            .cloned()
+        self.lines_since()
+            .into_iter()
+            .filter(|event| event.level == Level::WARN && is_completion_target(&event.target))
+            .map(|event| TraceEntry {
+                name: event.message,
+                target: event.target,
+                level: event.level,
+                fields: event.fields,
+                parent: event.group,
+            })
             .collect()
     }
 
     fn completion_errors(&self) -> Vec<TraceEntry> {
-        self.events
-            .iter()
-            .filter(|event| event.level == Level::ERROR && is_completion_target(event.target))
-            .cloned()
+        self.lines_since()
+            .into_iter()
+            .filter(|event| event.level == Level::ERROR && is_completion_target(&event.target))
+            .map(|event| TraceEntry {
+                name: event.message,
+                target: event.target,
+                level: event.level,
+                fields: event.fields,
+                parent: event.group,
+            })
             .collect()
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace(CaptureArc);
-
-impl Trace {
-    fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
-    fn completion_groups(&self) -> Vec<TraceEntry> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .completion_groups()
-    }
-
-    fn steps(&self, step_name: &str) -> Vec<StepRecord> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .steps(step_name)
-    }
-
-    fn trace_query_counts(&self) -> Vec<(usize, bool)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .trace_query_counts()
-    }
-
-    fn stale_pending_debug_events(&self) -> Vec<TraceEntry> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stale_pending_debug_events()
-    }
-
-    fn stale_pending_records(&self) -> Vec<(String, bool)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stale_pending_records()
-    }
-
-    fn completion_warns(&self) -> Vec<TraceEntry> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .completion_warns()
-    }
-
-    fn completion_errors(&self) -> Vec<TraceEntry> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .completion_errors()
     }
 
     fn debug_dump(&self) -> String {
-        let data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        format!("{:?}\n{:?}", data.spans, data.events)
+        format!("{:?}\n{:?}", self.groups_since(), self.lines_since())
     }
 
-    fn span_names(&self, ids: &[u64]) -> Vec<&'static str> {
-        let data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        ids.iter()
-            .filter_map(|id| data.spans.get(id).map(|span| span.name))
-            .collect()
-    }
-}
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let mut values = Values::default();
-        attributes.record(&mut values);
-        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        data.next_id += 1;
-        let id = data.next_id;
-        let parents = if attributes.is_contextual() {
-            data.entered.clone()
-        } else if let Some(parent_id) = attributes.parent() {
-            let pid = parent_id.into_u64();
-            let mut chain = data
-                .spans
-                .get(&pid)
-                .map(|span| span.parents.clone())
-                .unwrap_or_default();
-            chain.push(pid);
-            chain
-        } else {
-            Vec::new()
-        };
-        data.spans.insert(
-            id,
-            TraceEntry {
-                name: attributes.metadata().name(),
-                target: attributes.metadata().target(),
-                level: *attributes.metadata().level(),
-                fields: values.0,
-                parents,
-            },
-        );
-        Id::from_u64(id)
-    }
-
-    fn record(&self, id: &Id, values: &Record<'_>) {
-        let mut fields = Values::default();
-        values.record(&mut fields);
-        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(span) = data.spans.get_mut(&id.into_u64()) {
-            span.fields.extend(fields.0);
+    fn span_names(&self, parent: Option<u64>) -> Vec<String> {
+        let all_groups = self.all_groups();
+        let mut names = Vec::new();
+        let mut current = parent;
+        while let Some(id) = current {
+            let Some(span) = all_groups.iter().find(|group| group.id == id) else {
+                break;
+            };
+            names.push(span.name.clone());
+            current = span.parent;
         }
+        names
     }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut values = Values::default();
-        event.record(&mut values);
-        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let parents = if event.is_contextual() {
-            data.entered.clone()
-        } else if let Some(parent_id) = event.parent() {
-            let pid = parent_id.into_u64();
-            let mut chain = data
-                .spans
-                .get(&pid)
-                .map(|span| span.parents.clone())
-                .unwrap_or_default();
-            chain.push(pid);
-            chain
-        } else {
-            Vec::new()
-        };
-        data.events.push(TraceEntry {
-            name: event.metadata().name(),
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            fields: values.0,
-            parents,
-        });
-    }
-
-    fn enter(&self, id: &Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &Id) {
-        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = data
-            .entered
-            .iter()
-            .rposition(|&entry| entry == id.into_u64())
-        {
-            data.entered.remove(pos);
-        }
-    }
-}
-
-fn clear_diagnostics() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-fn diagnostics() -> Vec<DiagnosticEntry> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
-
-fn completion_diagnostic_warns() -> Vec<DiagnosticEntry> {
-    diagnostics()
-        .into_iter()
-        .filter(|entry| entry.level == log::Level::Warn && is_completion_target(&entry.target))
-        .collect()
-}
-
-fn completion_diagnostic_errors() -> Vec<DiagnosticEntry> {
-    diagnostics()
-        .into_iter()
-        .filter(|entry| entry.level == log::Level::Error && is_completion_target(&entry.target))
-        .collect()
 }
 
 struct FnProvider {
@@ -749,12 +560,8 @@ fn completion_logs_group_items_accept_all_close_reasons_query_trace_and_never_le
     const SECRET_INSERT_0: &str = "@secInsertZeroBv8";
     const SECRET_INSERT_1: &str = "@secInsertOneCv9";
 
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    let mut all_trace_dumps = Vec::new();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let provider = FnProvider::new(&['@', '#'], move |query, _| {
                 if query.text.contains("nomatch") {
@@ -775,7 +582,6 @@ fn completion_logs_group_items_accept_all_close_reasons_query_trace_and_never_le
             });
             let mut app = cx.new_app();
             let mut f = LogFixture::open(&mut app, kind, provider, None);
-            all_trace_dumps.push(trace.debug_dump());
             trace.clear();
 
             // 1. Open with '@', narrow query with SECRET_QUERY, select index 0, accept.
@@ -835,7 +641,6 @@ fn completion_logs_group_items_accept_all_close_reasons_query_trace_and_never_le
                 accepts[0].fields.get("index").map(|v| unquote(v)),
                 Some("0")
             );
-            all_trace_dumps.push(trace.debug_dump());
             trace.clear();
 
             // 2. Open with '#', press down to index 1, accept -> trigger='#' and index=1.
@@ -860,7 +665,6 @@ fn completion_logs_group_items_accept_all_close_reasons_query_trace_and_never_le
                 Some("1"),
                 "{kind:?}: accepting second item must log index=1: {accepts:?}"
             );
-            all_trace_dumps.push(trace.debug_dump());
             trace.clear();
 
             // 3. Verify every contract close reason emits debug text-completion-close{reason}
@@ -890,7 +694,6 @@ fn completion_logs_group_items_accept_all_close_reasons_query_trace_and_never_le
                     }),
                     "{kind:?}: expected debug text-completion-close{{reason={expected_reason:?}}} inside group, got {closes:?}"
                 );
-                all_trace_dumps.push(trace.debug_dump());
                 trace.clear();
             }
 
@@ -900,49 +703,36 @@ fn completion_logs_group_items_accept_all_close_reasons_query_trace_and_never_le
                 trace.completion_errors()
             );
         }
-    });
 
-    assert!(
-        completion_diagnostic_errors().is_empty(),
-        "valid completion flow must not emit diagnostic ERROR: {:?}",
-        completion_diagnostic_errors()
-    );
-
-    let full_trace = all_trace_dumps.join("\n");
-    let full_diag = diagnostics()
-        .into_iter()
-        .map(|entry| entry.message)
-        .collect::<Vec<_>>()
-        .join("\n");
-    for (kind, secret) in [
-        ("query", SECRET_QUERY),
-        ("item id 0", SECRET_ID_0),
-        ("item id 1", SECRET_ID_1),
-        ("item label 0", SECRET_LABEL_0),
-        ("item label 1", SECRET_LABEL_1),
-        ("item detail 0", SECRET_DETAIL_0),
-        ("item detail 1", SECRET_DETAIL_1),
-        ("item insert 0", SECRET_INSERT_0),
-        ("item insert 1", SECRET_INSERT_1),
-    ] {
         assert!(
-            !full_trace.contains(secret) && !full_diag.contains(secret),
-            "{kind} leaked to tracing ({}) or diagnostics ({})",
-            full_trace.contains(secret),
-            full_diag.contains(secret)
+            trace.completion_diagnostic_errors().is_empty(),
+            "valid completion flow must not emit diagnostic ERROR: {:?}",
+            trace.completion_diagnostic_errors()
         );
-    }
+
+        trace.raw.assert_absent(
+            &[
+                SECRET_QUERY,
+                SECRET_ID_0,
+                SECRET_ID_1,
+                SECRET_LABEL_0,
+                SECRET_LABEL_1,
+                SECRET_DETAIL_0,
+                SECRET_DETAIL_1,
+                SECRET_INSERT_0,
+                SECRET_INSERT_1,
+            ],
+            "completion flow",
+        );
+    });
 }
 
 #[gpui::test]
 fn stale_pending_result_logs_debug_reason_and_failing_pending_task_logs_warn(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         // 1. Stale Pending result dropped logs at DEBUG with a reason field.
         {
             let senders: PendingSenderList = Rc::default();
@@ -998,7 +788,7 @@ fn stale_pending_result_logs_debug_reason_and_failing_pending_task_logs_warn(
 
         // 2. A failing Pending task returns no items and logs a WARN (never ERROR).
         trace.clear();
-        clear_diagnostics();
+        trace.clear_diagnostics();
         {
             let provider = FnProvider::new(&['@'], |_, _| {
                 CompletionResult::Pending(failing_pending_task())
@@ -1006,7 +796,7 @@ fn stale_pending_result_logs_debug_reason_and_failing_pending_task_logs_warn(
             let mut app = cx.new_app();
             let mut f = LogFixture::open(&mut app, FieldKind::Input, provider, None);
             trace.clear();
-            clear_diagnostics();
+            trace.clear_diagnostics();
 
             f.type_text("@a");
             assert!(
@@ -1019,9 +809,9 @@ fn stale_pending_result_logs_debug_reason_and_failing_pending_task_logs_warn(
                 trace.debug_dump()
             );
             assert!(
-                !completion_diagnostic_warns().is_empty(),
+                !trace.completion_diagnostic_warns().is_empty(),
                 "failing Pending task must log a diagnostic WARN; diagnostics: {:?}",
-                diagnostics()
+                trace.diagnostics()
             );
             assert!(
                 trace.completion_errors().is_empty(),
@@ -1029,13 +819,13 @@ fn stale_pending_result_logs_debug_reason_and_failing_pending_task_logs_warn(
                 trace.completion_errors()
             );
         }
-    });
 
-    assert!(
-        completion_diagnostic_errors().is_empty(),
-        "failing Pending task must not log diagnostic ERROR: {:?}",
-        completion_diagnostic_errors()
-    );
+        assert!(
+            trace.completion_diagnostic_errors().is_empty(),
+            "failing Pending task must not log diagnostic ERROR: {:?}",
+            trace.completion_diagnostic_errors()
+        );
+    });
 }
 
 #[gpui::test]
@@ -1044,11 +834,8 @@ fn text_input_max_length_refusal_logs_one_diagnostic_warn_per_field_and_never_le
 ) {
     const SECRET_INSERT: &str = "@secTooLongInsert7k";
 
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         let make_provider = || {
             FnProvider::new(&['@'], |_, _| {
                 CompletionResult::Ready(vec![
@@ -1061,15 +848,15 @@ fn text_input_max_length_refusal_logs_one_diagnostic_warn_per_field_and_never_le
         let mut app_a = cx.new_app();
         let mut field_a = LogFixture::open(&mut app_a, FieldKind::Input, make_provider(), Some(5));
         trace.clear();
-        clear_diagnostics();
+        trace.clear_diagnostics();
 
         field_a.type_text("@t");
         field_a.key("enter");
         assert_eq!(
-            completion_diagnostic_warns().len(),
+            trace.completion_diagnostic_warns().len(),
             1,
             "first max_length refusal on field A must emit one diagnostic WARN: {:?}",
-            completion_diagnostic_warns()
+            trace.completion_diagnostic_warns()
         );
         assert_eq!(
             trace.completion_warns().len(),
@@ -1083,7 +870,7 @@ fn text_input_max_length_refusal_logs_one_diagnostic_warn_per_field_and_never_le
         field_a.type_text("@t");
         field_a.key("enter");
         assert_eq!(
-            completion_diagnostic_warns().len(),
+            trace.completion_diagnostic_warns().len(),
             1,
             "repeated max_length refusals on the same field must keep one diagnostic WARN"
         );
@@ -1099,43 +886,27 @@ fn text_input_max_length_refusal_logs_one_diagnostic_warn_per_field_and_never_le
         field_b.type_text("@t");
         field_b.key("enter");
         assert_eq!(
-            completion_diagnostic_warns().len(),
+            trace.completion_diagnostic_warns().len(),
             2,
             "second independent TextInput must emit its own diagnostic WARN"
         );
         assert_eq!(trace.completion_warns().len(), 3);
         assert!(trace.completion_errors().is_empty());
+        assert!(trace.completion_diagnostic_errors().is_empty());
 
-        assert!(
-            !trace.debug_dump().contains(SECRET_INSERT),
-            "refused insert text must never leak into trace"
-        );
+        trace
+            .raw
+            .assert_absent(&[SECRET_INSERT], "max_length refusal");
     });
-
-    assert!(completion_diagnostic_errors().is_empty());
-    let full_diag = diagnostics()
-        .into_iter()
-        .map(|entry| entry.message)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        !full_diag.contains(SECRET_INSERT),
-        "refused insert text must never leak into diagnostics"
-    );
 }
 
-// ---------------------------------------------------------------------------
-// Review findings (#85 tests 2): Points 9a-log and 11
-// ---------------------------------------------------------------------------
+// Detached completion groups and stale pending drop reasons.
 
-// Point 11: text-completion group has no parent span (not a child of text-area-edit).
+// text-completion group has no parent span (not a child of text-area-edit).
 #[gpui::test]
 fn text_completion_group_has_no_parent_span(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let provider = FnProvider::new(&['@'], |_, _| {
                 CompletionResult::Ready(vec![
@@ -1155,23 +926,20 @@ fn text_completion_group_has_no_parent_span(cx: &mut TestAppContext) {
                 "{kind:?}: expected one text-completion group, got {groups:?}"
             );
             assert!(
-                groups[0].parents.is_empty(),
+                groups[0].parent.is_none(),
                 "{kind:?}: text-completion group must have no parent span, got parents {:?} ({:?})",
-                trace.span_names(&groups[0].parents),
+                trace.span_names(groups[0].parent),
                 groups[0]
             );
         }
     });
 }
 
-// Point 11: Stale Pending result dropped on blur or close logs that reason, not "query".
+// Stale Pending result dropped on blur or close logs that reason, not "query".
 #[gpui::test]
 fn stale_pending_dropped_on_blur_or_close_logs_that_reason_not_query(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let senders: PendingSenderList = Rc::default();
             let senders_for_provider = senders.clone();
@@ -1307,14 +1075,11 @@ fn stale_pending_dropped_on_blur_or_close_logs_that_reason_not_query(cx: &mut Te
     });
 }
 
-// Point 11: shift-escape does not close an open list or cancel an in-flight Pending request.
+// shift-escape does not close an open list or cancel an in-flight Pending request.
 #[gpui::test]
 fn shift_escape_does_not_close_open_list_or_cancel_pending_request(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             // 1. Open Ready list stays open on shift-escape.
             {
@@ -1414,14 +1179,11 @@ impl Render for RemovableLogHost {
     }
 }
 
-// Point 9: Removing or dropping the field while the list is open closes the completion group in the log.
+// Removing or dropping the field while the list is open closes the completion group in the log.
 #[gpui::test]
 fn removing_or_dropping_field_while_list_open_closes_completion_group(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             for drop_entity in [false, true] {
                 let provider = FnProvider::new(&['@'], |_, _| {
@@ -1506,18 +1268,13 @@ fn removing_or_dropping_field_while_list_open_closes_completion_group(cx: &mut T
     });
 }
 
-// ---------------------------------------------------------------------------
-// Re-review findings (#85 tests 3): Points 4, 6, and 10
-// ---------------------------------------------------------------------------
+// Query length limit, empty ready results, trigger removal, and cancellation.
 
-// Point 4: Typing the 257th query character closes the list with reason "long".
+// Typing the 257th query character closes the list with reason "long".
 #[gpui::test]
 fn query_exceeding_256_chars_closes_with_long_reason(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let provider = FnProvider::new(&['@'], |_, _| {
                 CompletionResult::Ready(vec![CompletionItem::new("ada", "Ada").insert("@ada")])
@@ -1567,16 +1324,13 @@ fn query_exceeding_256_chars_closes_with_long_reason(cx: &mut TestAppContext) {
     });
 }
 
-// Point 6: With a Ready(vec![]) provider, typing '@', 'a', 'b' asks 3 times and logs 3 query trace lines.
+// With a Ready(vec![]) provider, typing '@', 'a', 'b' asks 3 times and logs 3 query trace lines.
 #[gpui::test]
 fn empty_ready_provider_logs_exactly_three_query_trace_lines_for_three_edits(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let calls = Rc::new(Cell::new(0usize));
             let calls_for_provider = calls.clone();
@@ -1613,17 +1367,14 @@ fn empty_ready_provider_logs_exactly_three_query_trace_lines_for_three_edits(
     });
 }
 
-// Point 10: "hi @a" + left past trigger closes with "left"; backspace of trigger closes with a
+// "hi @a" + left past trigger closes with "left"; backspace of trigger closes with a
 // reason that is not "whitespace".
 #[gpui::test]
 fn left_past_trigger_closes_with_left_and_backspace_of_trigger_is_not_whitespace(
     cx: &mut TestAppContext,
 ) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let provider = FnProvider::new(&['@'], |_, _| {
                 CompletionResult::Ready(vec![CompletionItem::new("ada", "Ada").insert("@ada")])
@@ -1697,14 +1448,11 @@ fn left_past_trigger_closes_with_left_and_backspace_of_trigger_is_not_whitespace
     });
 }
 
-// Point 10: set_read_only(true) closes with reason="read-only" in both fields.
+// set_read_only(true) closes with reason="read-only" in both fields.
 #[gpui::test]
 fn set_read_only_closes_with_read_only_reason_in_both_fields(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let provider = FnProvider::new(&['@'], |_, _| {
                 CompletionResult::Ready(vec![CompletionItem::new("ada", "Ada").insert("@ada")])
@@ -1731,15 +1479,12 @@ fn set_read_only_closes_with_read_only_reason_in_both_fields(cx: &mut TestAppCon
     });
 }
 
-// Point 10: A Pending refresh cancelled while a list is open logs its stale drop inside the
+// A Pending refresh cancelled while a list is open logs its stale drop inside the
 // text-completion group with the right reason (query, closed, blur).
 #[gpui::test]
 fn pending_refresh_cancelled_while_list_open_logs_stale_drop_inside_group(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             let senders: PendingSenderList = Rc::default();
             let senders_for_provider = senders.clone();
@@ -1833,14 +1578,11 @@ fn pending_refresh_cancelled_while_list_open_logs_stale_drop_inside_group(cx: &m
     });
 }
 
-// Point 10: Closing the window while a list is open closes the text-completion group.
+// Closing the window while a list is open closes the text-completion group.
 #[gpui::test]
 fn closing_window_while_list_open_closes_completion_group(cx: &mut TestAppContext) {
-    let _lock = lock_logging();
-    let trace = Trace::default();
-    clear_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|raw| {
+        let trace = Trace::new(raw);
         for kind in FieldKind::BOTH {
             for keep_field_handle in [false, true] {
                 let provider = FnProvider::new(&['@'], |_, _| {

@@ -1,128 +1,50 @@
-#[allow(dead_code)]
-#[path = "support/form_controls.rs"]
-mod support;
+yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
 #[path = "support/form_text.rs"]
 mod form_text;
-
 #[allow(dead_code)]
 #[path = "support/number_field.rs"]
 mod number_fixture;
+#[allow(dead_code)]
+#[path = "support/form_controls.rs"]
+mod support;
 
 use form_text::Editor;
 use gpui::{
     IntoElement, Keystroke, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
     accesskit::Action, div, point, px,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
 use support::Form;
-use tracing::{Level, Metadata, Subscriber, field::Visit, span, subscriber::Interest};
+use tracing::Level;
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_ui::{CheckState, Checkbox, NumberField, RadioGroup, Slider, Switch, TextInput, v_flex};
-
-type Fields = BTreeMap<String, String>;
 
 /// The `valid` and `clamped` fields of one `number-field-commit` group.
 type Commit = (String, String);
 
-#[derive(Default)]
-struct Values(Fields);
-
-impl Visit for Values {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
+struct Capture {
+    groups: Vec<TraceGroup>,
+    lines: Vec<TraceLine>,
 }
 
-#[derive(Debug)]
-struct Entry {
-    name: &'static str,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-    parents: Vec<u64>,
-}
-
-impl Entry {
-    fn new(metadata: &Metadata<'static>, fields: Values, parents: Vec<u64>) -> Self {
-        Self {
-            name: metadata.name(),
-            target: metadata.target(),
-            level: *metadata.level(),
-            fields: fields.0,
-            parents,
+fn capture_trace(f: impl FnOnce()) -> Capture {
+    yard_log_capture::capture_trace(|trace| {
+        f();
+        Capture {
+            groups: trace.groups(),
+            lines: trace.lines(),
         }
-    }
+    })
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, Entry>,
-    entered: Vec<u64>,
-    events: Vec<Entry>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
-        let mut values = Values::default();
-        attributes.record(&mut values);
-        let mut data = self.0.lock().unwrap();
-        let id = data.spans.len() as u64 + 1;
-        let parents = data.entered.clone();
-        data.spans
-            .insert(id, Entry::new(attributes.metadata(), values, parents));
-        span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &span::Id, values: &span::Record<'_>) {
-        let mut fields = Values::default();
-        values.record(&mut fields);
-        self.0
-            .lock()
-            .unwrap()
-            .spans
-            .get_mut(&id.into_u64())
-            .unwrap()
-            .fields
-            .extend(fields.0);
-    }
-
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Values::default();
-        event.record(&mut fields);
-        let mut data = self.0.lock().unwrap();
-        let parents = data.entered.clone();
-        data.events
-            .push(Entry::new(event.metadata(), fields, parents));
-    }
-
-    fn enter(&self, id: &span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn lines_under(captured: &Capture, root_id: u64) -> Vec<&TraceLine> {
+    let scope = yard_log_capture::group_and_descendants(&captured.groups, root_id);
+    captured
+        .lines
+        .iter()
+        .filter(|event| event.group.is_some_and(|id| scope.contains(&id)))
+        .collect()
 }
 
 #[gpui::test]
@@ -144,8 +66,7 @@ fn form_changes_and_a11y_actions_are_grouped_and_disabled_actions_only_trace(
             .on_change(|_, _, _| {})
             .into_any_element()
     });
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let captured = capture_trace(|| {
         check.click("checkbox-indicator");
         switch.click("logging-switch");
         radio.click("logging-radio-option");
@@ -153,81 +74,84 @@ fn form_changes_and_a11y_actions_are_grouped_and_disabled_actions_only_trace(
             .visual
             .update(|window, cx| checkbox().a11y_click(window, cx));
     });
-    {
-        let captured = trace.0.lock().unwrap();
-        for (controls, id) in [
-            (&["checkbox"][..], "logging-checkbox"),
-            (&["switch"][..], "logging-switch"),
-            (
-                &["radio", "radio-group", "radio_group"][..],
-                "logging-radio",
-            ),
-        ] {
-            assert!(
-                captured.spans.iter().any(|(span_id, span)| {
-                    span.name == "form-control-change"
-                        && span
-                            .fields
-                            .get("control")
-                            .is_some_and(|value| controls.contains(&value.trim_matches('"')))
-                        && span
-                            .fields
-                            .get("id")
-                            .is_some_and(|value| value.trim_matches('"') == id)
-                        && captured.events.iter().any(|event| {
-                            event.parents.contains(span_id) && event.level == Level::DEBUG
-                        })
-                }),
-                "expected form-control-change and a DEBUG event for {id}"
-            );
-        }
+    for (controls, id) in [
+        (&["checkbox"][..], "logging-checkbox"),
+        (&["switch"][..], "logging-switch"),
+        (
+            &["radio", "radio-group", "radio_group"][..],
+            "logging-radio",
+        ),
+    ] {
         assert!(
-            captured.spans.values().any(|span| {
-                span.name == "form-control-a11y"
+            captured.groups.iter().any(|span| {
+                span.name == "form-control-change"
                     && span
                         .fields
                         .get("control")
-                        .is_some_and(|value| value.trim_matches('"') == "checkbox")
+                        .is_some_and(|value| controls.contains(&value.trim_matches('"')))
                     && span
                         .fields
-                        .get("action")
-                        .is_some_and(|value| value.trim_matches('"').eq_ignore_ascii_case("click"))
+                        .get("id")
+                        .is_some_and(|value| value.trim_matches('"') == id)
+                    && lines_under(&captured, span.id)
+                        .iter()
+                        .any(|event| event.level == Level::DEBUG)
             }),
-            "the checkbox accessibility click opens its own group"
+            "expected form-control-change and a DEBUG event for {id}"
         );
     }
+    assert!(
+        captured.groups.iter().any(|span| {
+            span.name == "form-control-a11y"
+                && span
+                    .fields
+                    .get("control")
+                    .is_some_and(|value| value.trim_matches('"') == "checkbox")
+                && span
+                    .fields
+                    .get("action")
+                    .is_some_and(|value| value.trim_matches('"').eq_ignore_ascii_case("click"))
+        }),
+        "the checkbox accessibility click opens its own group"
+    );
 
-    let refused = Trace::default();
-    tracing::subscriber::with_default(refused.clone(), || {
+    let refused = capture_trace(|| {
         check
             .visual
             .update(|window, cx| checkbox().disabled(true).a11y_click(window, cx));
     });
-    let captured = refused.0.lock().unwrap();
-    let entries: Vec<_> = captured
-        .spans
-        .values()
-        .chain(&captured.events)
+    let mut traced_disabled = false;
+    for span in refused
+        .groups
+        .iter()
         .filter(|entry| entry.target.starts_with("yard_ui"))
-        .collect();
-    assert!(
-        entries.iter().any(|entry| {
-            entry
+    {
+        assert_eq!(span.level, Level::TRACE, "{span:?}");
+        if span
+            .fields
+            .values()
+            .any(|value| value.trim_matches('"') == "disabled")
+        {
+            traced_disabled = true;
+        }
+    }
+    for line in refused
+        .lines
+        .iter()
+        .filter(|entry| entry.target.starts_with("yard_ui"))
+    {
+        assert_eq!(line.level, Level::TRACE, "{line:?}");
+        if line.message.contains("disabled")
+            || line
                 .fields
-                .get("message")
-                .is_some_and(|message| message.contains("disabled"))
-                || entry
-                    .fields
-                    .values()
-                    .any(|value| value.trim_matches('"') == "disabled")
-        }),
-        "a disabled attempt is traced"
-    );
-    assert!(
-        entries.iter().all(|entry| entry.level == Level::TRACE),
-        "{entries:?}"
-    );
-    drop(captured);
+                .values()
+                .any(|value| value.trim_matches('"') == "disabled")
+        {
+            traced_disabled = true;
+        }
+    }
+    assert!(traced_disabled, "a disabled attempt is traced");
+
     assert_text_field_limit_logging(cx);
     assert_number_and_slider_logging(cx);
     assert_number_step_and_commit_logging(cx);
@@ -242,8 +166,7 @@ fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
     let pasted = format!("{CLIPPED}{DISCARDED}");
     let mut editor = Editor::open(cx, TextInput::new);
     editor.focus();
-    let logs = Trace::default();
-    tracing::subscriber::with_default(logs.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         for (masked, value) in [(false, TYPED), (true, PASSWORD)] {
             editor.update(|input, _, cx| input.set_masked(masked, cx));
             editor.set_text("");
@@ -264,37 +187,33 @@ fn assert_text_field_limit_logging(cx: &mut TestAppContext) {
         editor.draw();
         editor.paste(&pasted);
         assert_eq!(editor.text(), CLIPPED);
-    });
 
-    let logs = logs.0.lock().unwrap();
-    let before = pasted.len().to_string();
-    let after = CLIPPED.len().to_string();
-    assert!(
-        logs.spans.iter().any(|(span_id, span)| {
-            span.name == "text-field-limit"
-                && span
-                    .fields
-                    .get("id")
-                    .is_some_and(|id| !id.trim_matches('"').is_empty())
-                && logs.events.iter().any(|event| {
-                    event.parents.contains(span_id)
-                        && event.level == Level::DEBUG
-                        && event.fields.values().any(|field| field == &before)
-                        && event.fields.values().any(|field| field == &after)
-                })
-        }),
-        "expected a text-field-limit span with a DEBUG event carrying both byte lengths"
-    );
-    for entry in logs.spans.values().chain(&logs.events) {
-        for (key, value) in &entry.fields {
-            for secret in [TYPED, PASSWORD, CLIPPED, DISCARDED, &pasted] {
-                assert!(
-                    !key.contains(secret) && !value.contains(secret),
-                    "leak in field {key}"
-                );
-            }
-        }
-    }
+        let logs = Capture {
+            groups: trace.groups(),
+            lines: trace.lines(),
+        };
+        let before = pasted.len().to_string();
+        let after = CLIPPED.len().to_string();
+        assert!(
+            logs.groups.iter().any(|span| {
+                span.name == "text-field-limit"
+                    && span
+                        .fields
+                        .get("id")
+                        .is_some_and(|id| !id.trim_matches('"').is_empty())
+                    && lines_under(&logs, span.id).iter().any(|event| {
+                        event.level == Level::DEBUG
+                            && event.fields.values().any(|field| field == &before)
+                            && event.fields.values().any(|field| field == &after)
+                    })
+            }),
+            "expected a text-field-limit span with a DEBUG event carrying both byte lengths"
+        );
+        trace.assert_absent(
+            &[TYPED, PASSWORD, CLIPPED, DISCARDED, &pasted],
+            "text field limit log leaked secret",
+        );
+    });
 }
 
 fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
@@ -313,8 +232,7 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
     });
     form.key("tab");
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         number_fixture::focus(&mut editor);
         for input in [ACCEPTED, CLAMPED, INVALID] {
             number_fixture::type_text(&mut editor, input);
@@ -324,19 +242,20 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
         form.key("right");
         form.visual
             .update(|window, cx| slider().a11y_action(Action::Increment, None, window, cx));
-    });
-    {
-        let captured = trace.0.lock().unwrap();
+
+        let captured = Capture {
+            groups: trace.groups(),
+            lines: trace.lines(),
+        };
         let commit = |valid: &str, clamped: &str| {
-            captured.spans.iter().any(|(span_id, span)| {
+            captured.groups.iter().any(|span| {
                 span.name == "number-field-commit"
                     && span
                         .fields
                         .get("id")
                         .is_some_and(|id| !id.trim_matches('"').is_empty())
-                    && captured.events.iter().any(|event| {
-                        event.parents.contains(span_id)
-                            && event.level == Level::DEBUG
+                    && lines_under(&captured, span.id).iter().any(|event| {
+                        event.level == Level::DEBUG
                             && event
                                 .fields
                                 .get("valid")
@@ -357,7 +276,7 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
             (&["slider"][..], "increment"),
         ] {
             assert!(
-                captured.spans.iter().any(|(span_id, span)| {
+                captured.groups.iter().any(|span| {
                     span.name == "form-control-change"
                         && span
                             .fields
@@ -367,14 +286,14 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
                             .fields
                             .get("id")
                             .is_some_and(|id| !id.trim_matches('"').is_empty())
-                        && captured.events.iter().any(|event| {
-                            event.parents.contains(span_id) && event.level == Level::DEBUG
-                        })
+                        && lines_under(&captured, span.id)
+                            .iter()
+                            .any(|event| event.level == Level::DEBUG)
                 }),
                 "missing change group for {names:?}"
             );
             assert!(
-                captured.spans.values().any(|span| {
+                captured.groups.iter().any(|span| {
                     span.name == "form-control-a11y"
                         && span
                             .fields
@@ -387,24 +306,17 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
                 "missing accessibility group for {names:?}"
             );
         }
-        for entry in captured.spans.values().chain(&captured.events) {
-            for (key, value) in &entry.fields {
-                for secret in [ACCEPTED, CLAMPED, INVALID] {
-                    assert!(
-                        !key.contains(secret) && !value.contains(secret),
-                        "leak in field {key}"
-                    );
-                }
-            }
-        }
-    }
+        trace.assert_absent(
+            &[ACCEPTED, CLAMPED, INVALID],
+            "number/slider log leaked secret",
+        );
+    });
 
     let track = form.bounds("slider-track");
     form.visual
         .simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
     form.draw();
-    let drag = Trace::default();
-    tracing::subscriber::with_default(drag.clone(), || {
+    let drag = capture_trace(|| {
         for x in [
             track.left() + track.size.width / 4.,
             track.right() + px(10.),
@@ -418,20 +330,22 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
     });
     form.visual
         .simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
-    let drag = drag.0.lock().unwrap();
-    let entries: Vec<_> = drag
-        .spans
-        .values()
-        .chain(&drag.events)
+    for entry in drag
+        .groups
+        .iter()
         .filter(|entry| entry.target.starts_with("yard_ui"))
-        .collect();
-    assert!(
-        entries.iter().all(|entry| entry.level == Level::TRACE),
-        "{entries:?}"
-    );
+    {
+        assert_eq!(entry.level, Level::TRACE, "{entry:?}");
+    }
+    for entry in drag
+        .lines
+        .iter()
+        .filter(|entry| entry.target.starts_with("yard_ui"))
+    {
+        assert_eq!(entry.level, Level::TRACE, "{entry:?}");
+    }
 
-    let warning = Trace::default();
-    tracing::subscriber::with_default(warning.clone(), || {
+    let warning = capture_trace(|| {
         let mut bad = Form::open(cx, || {
             v_flex()
                 .w(px(300.))
@@ -444,24 +358,34 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
             bad.draw();
         }
     });
-    let warning = warning.0.lock().unwrap();
     for id in ["bad-range-one", "bad-range-two", "nonfinite-slider"] {
         let count = warning
-            .events
+            .lines
             .iter()
             .filter(|event| {
-                let has_id = |entry: &Entry| {
-                    entry
-                        .fields
-                        .get("id")
-                        .is_some_and(|value| value.trim_matches('"') == id)
-                };
-                event.level == Level::WARN
-                    && (has_id(event)
-                        || event
-                            .parents
-                            .iter()
-                            .any(|parent| has_id(&warning.spans[parent])))
+                let event_has_id = event
+                    .fields
+                    .get("id")
+                    .is_some_and(|value| value.trim_matches('"') == id);
+                let ancestor_has_id = event.group.is_some_and(|mut gid| {
+                    loop {
+                        let Some(group) = warning.groups.iter().find(|g| g.id == gid) else {
+                            break false;
+                        };
+                        if group
+                            .fields
+                            .get("id")
+                            .is_some_and(|value| value.trim_matches('"') == id)
+                        {
+                            break true;
+                        }
+                        let Some(parent) = group.parent else {
+                            break false;
+                        };
+                        gid = parent;
+                    }
+                });
+                event.level == Level::WARN && (event_has_id || ancestor_has_id)
             })
             .count();
         assert_eq!(count, 1, "{id} should warn exactly once across redraws");
@@ -471,11 +395,11 @@ fn assert_number_and_slider_logging(cx: &mut TestAppContext) {
 const NUMBER_FIELD_NAMES: [&str; 3] = ["number-field", "number_field", "number"];
 
 /// The `form-control-change` groups of a number field, each with a `DEBUG` line.
-fn number_changes(captured: &Captured) -> usize {
+fn number_changes(captured: &Capture) -> usize {
     captured
-        .spans
+        .groups
         .iter()
-        .filter(|(span_id, span)| {
+        .filter(|span| {
             span.name == "form-control-change"
                 && span
                     .fields
@@ -485,32 +409,28 @@ fn number_changes(captured: &Captured) -> usize {
                     .fields
                     .get("id")
                     .is_some_and(|id| !id.trim_matches('"').is_empty())
-                && captured
-                    .events
+                && lines_under(captured, span.id)
                     .iter()
-                    .any(|event| event.parents.contains(span_id) && event.level == Level::DEBUG)
+                    .any(|event| event.level == Level::DEBUG)
         })
         .count()
 }
 
 /// One entry per `number-field-commit` group: what its `DEBUG` line says, or
 /// two empty strings when the group has no id or no such line.
-fn number_commits(captured: &Captured) -> Vec<Commit> {
+fn number_commits(captured: &Capture) -> Vec<Commit> {
     captured
-        .spans
+        .groups
         .iter()
-        .filter(|(_, span)| span.name == "number-field-commit")
-        .map(|(span_id, span)| {
+        .filter(|span| span.name == "number-field-commit")
+        .map(|span| {
             let named = span
                 .fields
                 .get("id")
                 .is_some_and(|id| !id.trim_matches('"').is_empty());
-            captured
-                .events
-                .iter()
-                .filter(|event| {
-                    named && event.parents.contains(span_id) && event.level == Level::DEBUG
-                })
+            lines_under(captured, span.id)
+                .into_iter()
+                .filter(|event| named && event.level == Level::DEBUG)
                 .find_map(|event| {
                     Some((
                         event.fields.get("valid")?.clone(),
@@ -520,20 +440,6 @@ fn number_commits(captured: &Captured) -> Vec<Commit> {
                 .unwrap_or_default()
         })
         .collect()
-}
-
-fn assert_no_entered_number(captured: &Captured, secrets: &[&str], during: &str) {
-    for entry in captured.spans.values().chain(&captured.events) {
-        for (key, value) in &entry.fields {
-            for secret in secrets {
-                assert!(
-                    !key.contains(secret) && !value.contains(secret),
-                    "{during}: leak in field {key} of {}",
-                    entry.name
-                );
-            }
-        }
-    }
 }
 
 /// A step that starts from the text being typed, and `commit(cx)` called by a
@@ -557,13 +463,13 @@ fn assert_number_step_and_commit_logging(cx: &mut TestAppContext) {
     });
     number_fixture::focus(&mut editor);
 
-    let step = Trace::default();
-    tracing::subscriber::with_default(step.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         number_fixture::type_text(&mut editor, TYPED);
         editor.keys("up");
-    });
-    {
-        let captured = step.0.lock().unwrap();
+        let captured = Capture {
+            groups: trace.groups(),
+            lines: trace.lines(),
+        };
         assert_eq!(
             number_changes(&captured),
             1,
@@ -575,8 +481,8 @@ fn assert_number_step_and_commit_logging(cx: &mut TestAppContext) {
             Vec::<Commit>::new(),
             "a step from typed text opens no number-field-commit group"
         );
-        assert_no_entered_number(&captured, &SECRETS, "a step from typed text");
-    }
+        trace.assert_absent(&SECRETS, "a step from typed text");
+    });
     assert_eq!(editor.read(NumberField::value), 618.4291);
 
     for (typed, returned, group, changes) in [
@@ -584,26 +490,29 @@ fn assert_number_step_and_commit_logging(cx: &mut TestAppContext) {
         (CLAMPED, Some(999.), commit("true", "true"), 1),
         (INVALID, None, commit("false", "false"), 0),
     ] {
-        let trace = Trace::default();
-        let got: Option<f64> = tracing::subscriber::with_default(trace.clone(), || {
+        let got: Option<f64> = yard_log_capture::capture_trace(|trace| {
             number_fixture::type_text(&mut editor, typed);
-            editor.update(|field, _, cx| field.commit(cx))
+            let got = editor.update(|field, _, cx| field.commit(cx));
+            let captured = Capture {
+                groups: trace.groups(),
+                lines: trace.lines(),
+            };
+            assert_eq!(
+                number_commits(&captured),
+                [group],
+                "commit(cx) opens one number-field-commit group with valid and clamped \
+                 (returned {returned:?})"
+            );
+            assert_eq!(
+                number_changes(&captured),
+                changes,
+                "commit(cx) logs a form-control-change only when the value changes \
+                 (returned {returned:?})"
+            );
+            trace.assert_absent(&SECRETS, "commit(cx)");
+            got
         });
         assert_eq!(got, returned, "commit(cx) of a typed text");
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            number_commits(&captured),
-            [group],
-            "commit(cx) opens one number-field-commit group with valid and clamped \
-             (returned {returned:?})"
-        );
-        assert_eq!(
-            number_changes(&captured),
-            changes,
-            "commit(cx) logs a form-control-change only when the value changes \
-             (returned {returned:?})"
-        );
-        assert_no_entered_number(&captured, &SECRETS, "commit(cx)");
     }
 }
 
@@ -627,8 +536,7 @@ fn assert_lost_slider_drag_logging(cx: &mut TestAppContext) {
         .simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
     form.draw();
 
-    let lost = Trace::default();
-    tracing::subscriber::with_default(lost.clone(), || {
+    let captured = capture_trace(|| {
         form.visual
             .simulate_mouse_move(track.center(), None, Modifiers::default());
         form.visual.simulate_mouse_move(
@@ -639,27 +547,25 @@ fn assert_lost_slider_drag_logging(cx: &mut TestAppContext) {
         form.visual
             .simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
     });
-    let captured = lost.0.lock().unwrap();
     let ended: Vec<_> = captured
-        .events
+        .lines
         .iter()
         .filter(|event| {
             event.target.starts_with("yard_ui")
                 && event.level == Level::DEBUG
                 && event
-                    .fields
-                    .get("message")
-                    .is_some_and(|message| message.contains("slider drag ended without a release"))
+                    .message
+                    .contains("slider drag ended without a release")
         })
         .collect();
     assert_eq!(
         ended.len(),
         1,
         "expected one DEBUG 'slider drag ended without a release' event, got {:?}",
-        captured.events
+        captured.lines
     );
     let warnings: Vec<_> = captured
-        .events
+        .lines
         .iter()
         .filter(|event| event.target.starts_with("yard_ui") && event.level <= Level::WARN)
         .collect();

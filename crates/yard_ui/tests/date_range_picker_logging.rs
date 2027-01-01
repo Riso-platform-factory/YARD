@@ -1,260 +1,99 @@
-//! Lifecycle trace, diagnostic log, and privacy tests for `DateRangePicker`
-//! (`docs/src/development/date-pickers.md`, part C).
-//!
-//! Alone in this integration test binary because it installs a process-wide
-//! diagnostic logger and captures `tracing` callsites under one shared lock.
-//! Run 20 times to confirm zero flakiness.
+//! Lifecycle trace, diagnostic log, and privacy tests for `DateRangePicker`.
+
+yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
 #[path = "support/date_range_picker.rs"]
 mod support;
 
 use gpui::{TestAppContext, accesskit::Action};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
 use support::{Fixture, RangePickerConfig, active_day_matches, day_cell_for, range, ymd};
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_ui::DateConstraints;
 
-#[derive(Clone, Debug, Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    name: &'static str,
-    target: &'static str,
-    fields: Fields,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    group: Option<u64>,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    line: String,
-}
-
-#[derive(Default)]
 struct Capture {
-    spans: Vec<SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-    diagnostics: Vec<DiagnosticRecord>,
+    groups: Vec<TraceGroup>,
+    lines: Vec<TraceLine>,
+    records: Vec<DiagnosticRecord>,
 }
 
 impl Capture {
+    fn from_trace(trace: &Trace) -> Self {
+        Self {
+            groups: trace.groups(),
+            lines: trace.lines(),
+            records: trace.records(),
+        }
+    }
+
     fn has_group_with_debug(
         &self,
         span_name: &str,
         required_fields: &[(&str, &str)],
         require_non_empty_field: Option<&str>,
     ) -> bool {
-        self.spans.iter().any(|span| {
-            if span.name != span_name {
+        self.groups.iter().any(|group| {
+            if group.name != span_name {
                 return false;
             }
             let fields_match = required_fields.iter().all(|(key, expected)| {
-                span.fields
-                    .0
+                group
+                    .fields
                     .get(*key)
                     .is_some_and(|actual| actual.trim_matches('"') == *expected)
             });
             let extra_present = require_non_empty_field.is_none_or(|key| {
-                span.fields
-                    .0
+                group
+                    .fields
                     .get(key)
                     .is_some_and(|value| !value.trim_matches('"').is_empty())
             });
             fields_match
                 && extra_present
                 && self
-                    .events
+                    .lines
                     .iter()
-                    .any(|event| event.group == Some(span.id) && event.level == Level::DEBUG)
+                    .any(|line| line.group == Some(group.id) && line.level == Level::DEBUG)
         })
     }
 
     fn all_rendered_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        for span in &self.spans {
+        for group in &self.groups {
             lines.push(format!(
                 "SPAN {} {} {:?}",
-                span.target, span.name, span.fields.0
+                group.target, group.name, group.fields
             ));
         }
-        for event in &self.events {
+        for line in &self.lines {
             lines.push(format!(
-                "EVENT {} {:?} {:?}",
-                event.target, event.level, event.fields.0
+                "EVENT {} {:?} {} {:?}",
+                line.target, line.level, line.message, line.fields
             ));
         }
-        for diag in &self.diagnostics {
-            lines.push(format!("LOG {:?} {}", diag.level, diag.line));
+        for record in &self.records {
+            lines.push(format!(
+                "LOG {:?} {} {}",
+                record.level, record.target, record.message
+            ));
         }
         lines
     }
 }
 
-static LOGGING_LOCK: Mutex<()> = Mutex::new(());
-static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Capture>>>> = Mutex::new(None);
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        let line = format!("{} {}", record.target(), record.args());
-        if let Some(capture) = ACTIVE_CAPTURE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            capture
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .diagnostics
-                .push(DiagnosticRecord {
-                    level: record.level(),
-                    line,
-                });
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Capture>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let id = capture.spans.len() as u64 + 1;
-        capture.spans.push(SpanRecord {
-            id,
-            name: attributes.metadata().name(),
-            target: attributes.metadata().target(),
-            fields,
-        });
-        Id::from_u64(id)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        let mut capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = capture.spans.get_mut(span.into_u64() as usize - 1) {
-            values.record(&mut entry.fields);
-        }
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let group = event
-            .parent()
-            .map(Id::into_u64)
-            .or_else(|| capture.entered.last().copied());
-        capture.events.push(EventRecord {
-            group,
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            fields,
-        });
-    }
-
-    fn enter(&self, span: &Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(span.into_u64());
-    }
-
-    fn exit(&self, span: &Id) {
-        let popped = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .pop();
-        assert_eq!(popped, Some(span.into_u64()));
-    }
-}
-
-fn lock_logging() -> MutexGuard<'static, ()> {
-    let guard = LOGGING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    guard
-}
-
-fn capture_step<R>(body: impl FnOnce() -> R) -> (R, Capture) {
-    let trace = Trace::default();
-    *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(trace.0.clone());
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-        body()
-    });
-    *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let capture = Arc::try_unwrap(trace.0)
-        .ok()
-        .expect("sole capture handle")
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner());
-    (result, capture)
+fn capture_step<R>(forbidden: &[&str], step: &str, body: impl FnOnce() -> R) -> (R, Capture) {
+    yard_log_capture::capture_logs(|trace| {
+        let result = body();
+        trace.assert_absent(forbidden, step);
+        (result, Capture::from_trace(trace))
+    })
 }
 
 #[gpui::test]
 fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trace_and_leaks_no_data(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_logging();
-
     const PLANTED_ID: &str = "planted-range-picker-id-64289";
     const PLANTED_LABEL: &str = "Planted Secret Audit Window";
     const PLANTED_HELP: &str = "Planted Confidential Fiscal Period";
@@ -293,25 +132,20 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "۲۰۳۷",
     ];
 
-    let mut all_captured = Vec::new();
-    let mut record_step = |step: &str, capture: Capture| {
+    let check_step = |step: &str, capture: &Capture| {
         assert!(
-            capture.events.iter().all(|e| e.level != Level::ERROR),
+            capture.lines.iter().all(|e| e.level != Level::ERROR),
             "{step}: unexpected ERROR trace event: {:?}",
-            capture.events
+            capture.lines
         );
         assert!(
-            capture
-                .diagnostics
-                .iter()
-                .all(|d| d.level != log::Level::Error),
+            capture.records.iter().all(|d| d.level != log::Level::Error),
             "{step}: unexpected ERROR diagnostic log: {:?}",
-            capture.diagnostics
+            capture.records
         );
-        all_captured.extend(capture.all_rendered_lines());
     };
 
-    let (mut fixture, setup_capture) = capture_step(|| {
+    let (mut fixture, setup_capture) = capture_step(&forbidden, "setup", || {
         Fixture::open(
             cx,
             RangePickerConfig {
@@ -329,10 +163,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
             },
         )
     });
-    record_step("setup", setup_capture);
+    check_step("setup", &setup_capture);
 
     // 1. Open calendar: picker-open{kind = "range"} at DEBUG.
-    let ((), open_capture) = capture_step(|| {
+    let ((), open_capture) = capture_step(&forbidden, "open", || {
         fixture.open_calendar();
     });
     assert!(
@@ -340,10 +174,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "opening range calendar must emit picker-open{{kind=\"range\"}} with DEBUG event: {:?}",
         open_capture.all_rendered_lines()
     );
-    record_step("open", open_capture);
+    check_step("open", &open_capture);
 
     // 2. Navigation & hover preview only: TRACE only from yard_ui.
-    let ((), nav_capture) = capture_step(|| {
+    let ((), nav_capture) = capture_step(&forbidden, "navigation", || {
         fixture.key("right");
         fixture.key("down");
         fixture.key("left");
@@ -353,7 +187,7 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         fixture.leave_hover();
     });
     let ui_nav_events: Vec<_> = nav_capture
-        .events
+        .lines
         .iter()
         .filter(|event| event.target.starts_with("yard_ui"))
         .collect();
@@ -369,10 +203,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
             .all(|event| event.level == Level::TRACE),
         "pure range calendar navigation must log only at TRACE, never DEBUG/INFO/WARN/ERROR: {ui_nav_events:?}"
     );
-    record_step("navigation", nav_capture);
+    check_step("navigation", &nav_capture);
 
     // 3a. Refusal on disabled blackout day directly: picker-refuse{kind="range", reason="blackout"} at DEBUG.
-    let ((), blackout_day_capture) = capture_step(|| {
+    let ((), blackout_day_capture) = capture_step(&forbidden, "refuse-blackout-day", || {
         fixture.click_day(blackout);
         let tree = fixture.a11y_snapshot();
         if let Some((blackout_id, _)) = day_cell_for(&tree, "en", blackout) {
@@ -388,11 +222,11 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "refusing blackout day must emit picker-refuse{{kind=\"range\", reason=\"blackout\"}} at DEBUG: {:?}",
         blackout_day_capture.all_rendered_lines()
     );
-    record_step("refuse-blackout-day", blackout_day_capture);
+    check_step("refuse-blackout-day", &blackout_day_capture);
 
     // 3b. Refusal on span containing blackout day: picker-refuse{kind="range", reason="blackout"} at DEBUG.
     fixture.click_day(ymd(2037, 11, 17)); // Tuesday (valid start)
-    let ((), blackout_span_capture) = capture_step(|| {
+    let ((), blackout_span_capture) = capture_step(&forbidden, "refuse-blackout-span", || {
         fixture.click_day(ymd(2037, 11, 19)); // Thursday (crosses Wed Nov 18 blackout)
     });
     assert!(
@@ -404,12 +238,12 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "refusing span containing blackout day must emit picker-refuse{{kind=\"range\", reason=\"blackout\"}} at DEBUG: {:?}",
         blackout_span_capture.all_rendered_lines()
     );
-    record_step("refuse-blackout-span", blackout_span_capture);
+    check_step("refuse-blackout-span", &blackout_span_capture);
 
     // 4a. Refusal on excluded weekend day directly: picker-refuse{kind="range", reason="weekend"} at DEBUG.
     fixture.key("escape");
     fixture.open_calendar();
-    let ((), weekend_day_capture) = capture_step(|| {
+    let ((), weekend_day_capture) = capture_step(&forbidden, "refuse-weekend-day", || {
         fixture.click_day(weekend);
     });
     assert!(
@@ -421,11 +255,11 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "refusing weekend day must emit picker-refuse{{kind=\"range\", reason=\"weekend\"}} at DEBUG: {:?}",
         weekend_day_capture.all_rendered_lines()
     );
-    record_step("refuse-weekend-day", weekend_day_capture);
+    check_step("refuse-weekend-day", &weekend_day_capture);
 
     // 4b. Refusal on span containing excluded weekend: picker-refuse{kind="range", reason="weekend"} at DEBUG.
     fixture.click_day(ymd(2037, 11, 20)); // Friday (valid start)
-    let ((), weekend_refuse_capture) = capture_step(|| {
+    let ((), weekend_refuse_capture) = capture_step(&forbidden, "refuse-weekend-span", || {
         fixture.click_day(ymd(2037, 11, 23)); // Monday (crosses Sat/Sun weekend)
     });
     assert!(
@@ -437,14 +271,14 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "refusing span containing excluded weekend must emit picker-refuse{{kind=\"range\", reason=\"weekend\"}} at DEBUG: {:?}",
         weekend_refuse_capture.all_rendered_lines()
     );
-    record_step("refuse-weekend-span", weekend_refuse_capture);
+    check_step("refuse-weekend-span", &weekend_refuse_capture);
 
     // 5. Commit valid range via Apply: picker-commit{kind="range", via=...} at DEBUG.
     fixture.key("escape");
     fixture.open_calendar();
     fixture.click_day(chosen_start);
     fixture.click_day(chosen_end);
-    let ((), commit_capture) = capture_step(|| {
+    let ((), commit_capture) = capture_step(&forbidden, "commit-apply", || {
         fixture.click("calendar/apply");
     });
     assert_eq!(fixture.value(), Some(range(chosen_start, chosen_end)));
@@ -453,10 +287,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "applying a range must emit picker-commit{{kind=\"range\", via}} at DEBUG: {:?}",
         commit_capture.all_rendered_lines()
     );
-    record_step("commit-apply", commit_capture);
+    check_step("commit-apply", &commit_capture);
 
     // 6. Clear commits None at DEBUG: picker-commit{kind="range", via=...}.
-    let ((), clear_capture) = capture_step(|| {
+    let ((), clear_capture) = capture_step(&forbidden, "commit-clear", || {
         fixture.click("clear");
     });
     assert_eq!(fixture.value(), None);
@@ -465,10 +299,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "clearing a range must emit picker-commit{{kind=\"range\", via}} at DEBUG: {:?}",
         clear_capture.all_rendered_lines()
     );
-    record_step("commit-clear", clear_capture);
+    check_step("commit-clear", &clear_capture);
 
     // 7. Dismiss via Escape: picker-dismiss{kind="range", reason="escape"} at DEBUG.
-    let ((), escape_capture) = capture_step(|| {
+    let ((), escape_capture) = capture_step(&forbidden, "dismiss-escape", || {
         fixture.open_calendar();
         fixture.click_day(chosen_start);
         fixture.key("escape");
@@ -482,10 +316,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "dismissing range calendar with Escape must emit picker-dismiss{{kind=\"range\", reason=\"escape\"}} at DEBUG: {:?}",
         escape_capture.all_rendered_lines()
     );
-    record_step("dismiss-escape", escape_capture);
+    check_step("dismiss-escape", &escape_capture);
 
     // 8. Dismiss via Tab: picker-dismiss{kind="range", reason="tab"} at DEBUG.
-    let ((), tab_capture) = capture_step(|| {
+    let ((), tab_capture) = capture_step(&forbidden, "dismiss-tab", || {
         fixture.open_calendar();
         fixture.click_day(chosen_start);
         fixture.key("tab");
@@ -499,10 +333,10 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "dismissing range calendar with Tab must emit picker-dismiss{{kind=\"range\", reason=\"tab\"}} at DEBUG: {:?}",
         tab_capture.all_rendered_lines()
     );
-    record_step("dismiss-tab", tab_capture);
+    check_step("dismiss-tab", &tab_capture);
 
     // 9. Dismiss by clicking outside: picker-dismiss{kind="range", reason=...} at DEBUG.
-    let ((), outside_capture) = capture_step(|| {
+    let ((), outside_capture) = capture_step(&forbidden, "dismiss-outside", || {
         fixture.open_calendar();
         fixture.click_day(chosen_start);
         fixture.click_raw("outside");
@@ -516,25 +350,13 @@ fn date_range_picker_logs_open_commit_refuse_dismiss_at_debug_navigation_at_trac
         "dismissing range calendar by clicking outside must emit picker-dismiss{{kind=\"range\", reason}} at DEBUG: {:?}",
         outside_capture.all_rendered_lines()
     );
-    record_step("dismiss-outside", outside_capture);
-
-    // 10. Privacy check: no planted ID, label, help, date, year, or month name in any line.
-    for line in &all_captured {
-        for secret in forbidden {
-            assert!(
-                !line.contains(secret),
-                "planted sensitive token {secret:?} leaked into log/trace line: {line}"
-            );
-        }
-    }
+    check_step("dismiss-outside", &outside_capture);
 }
 
 #[gpui::test]
 fn date_range_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_logging();
-
     let initial = range(ymd(2037, 11, 12), ymd(2037, 11, 13));
     let today = ymd(2037, 11, 12);
     let blackout = ymd(2037, 11, 18);
@@ -579,29 +401,23 @@ fn date_range_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_n
         "2037",
     ];
 
-    let check_tooltip_hover = |fixture: &mut Fixture,
-                               selector: &str,
-                               shown_text: &str,
-                               name: &str| {
+    let check_tooltip_hover = |fixture: &mut Fixture, selector: &str, name: &str| {
         fixture.leave_hover();
-        let ((), capture) = capture_step(|| {
+        let ((), capture) = capture_step(&forbidden_texts, name, || {
             fixture.hover_past_tooltip_delay(selector);
         });
         assert!(
-            capture.events.iter().all(|e| e.level != Level::ERROR),
+            capture.lines.iter().all(|e| e.level != Level::ERROR),
             "{name}: unexpected ERROR trace event: {:?}",
-            capture.events
+            capture.lines
         );
         assert!(
-            capture
-                .diagnostics
-                .iter()
-                .all(|d| d.level != log::Level::Error),
+            capture.records.iter().all(|d| d.level != log::Level::Error),
             "{name}: unexpected ERROR diagnostic log: {:?}",
-            capture.diagnostics
+            capture.records
         );
         let tooltip_spans: Vec<_> = capture
-            .spans
+            .groups
             .iter()
             .filter(|span| span.name == "tooltip-show")
             .collect();
@@ -612,27 +428,14 @@ fn date_range_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_n
         );
         for span in &tooltip_spans {
             assert!(
-                !span.fields.0.contains_key("title"),
+                !span.fields.contains_key("title"),
                 "{name}: tooltip-show span must use private builder without title field: {span:?}"
             );
-        }
-        let lines = capture.all_rendered_lines();
-        for line in &lines {
-            assert!(
-                !line.contains(shown_text),
-                "{name}: tooltip display text {shown_text:?} leaked into captured line: {line}"
-            );
-            for forbidden in forbidden_texts {
-                assert!(
-                    !line.contains(forbidden),
-                    "{name}: forbidden picker/tooltip text {forbidden:?} leaked into captured line: {line}"
-                );
-            }
         }
     };
 
     let trigger_sel = fixture.selector("trigger");
-    check_tooltip_hover(&mut fixture, &trigger_sel, &trigger_tip, "trigger");
+    check_tooltip_hover(&mut fixture, &trigger_sel, "trigger");
 
     fixture.open_calendar();
     let prev_sel = fixture.selector("calendar/prev-month");
@@ -641,17 +444,15 @@ fn date_range_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_n
     let weekend_sel = fixture.day_selector(weekend);
     let today_sel = fixture.day_selector(today);
 
-    check_tooltip_hover(&mut fixture, &prev_sel, &prev_tip, "prev-month");
-    check_tooltip_hover(&mut fixture, &next_sel, &next_tip, "next-month");
-    check_tooltip_hover(&mut fixture, &blackout_sel, &blackout_tip, "blackout-day");
-    check_tooltip_hover(&mut fixture, &weekend_sel, &weekend_tip, "weekend-day");
-    check_tooltip_hover(&mut fixture, &today_sel, &today_tip, "today");
+    check_tooltip_hover(&mut fixture, &prev_sel, "prev-month");
+    check_tooltip_hover(&mut fixture, &next_sel, "next-month");
+    check_tooltip_hover(&mut fixture, &blackout_sel, "blackout-day");
+    check_tooltip_hover(&mut fixture, &weekend_sel, "weekend-day");
+    check_tooltip_hover(&mut fixture, &today_sel, "today");
 }
 
 #[gpui::test]
 fn choice_after_refused_end_emits_no_refusal_and_commits_new_range_once(cx: &mut TestAppContext) {
-    let _guard = lock_logging();
-
     let feb7 = ymd(2028, 2, 7);
     let feb10 = ymd(2028, 2, 10);
     let feb11 = ymd(2028, 2, 11);
@@ -671,7 +472,7 @@ fn choice_after_refused_end_emits_no_refusal_and_commits_new_range_once(cx: &mut
     fixture.open_calendar();
     fixture.click_day(feb7);
 
-    let ((), refuse_capture) = capture_step(|| {
+    let ((), refuse_capture) = capture_step(&[], "refuse-end", || {
         fixture.click_day(feb11);
     });
     assert!(
@@ -684,28 +485,28 @@ fn choice_after_refused_end_emits_no_refusal_and_commits_new_range_once(cx: &mut
         refuse_capture.all_rendered_lines()
     );
 
-    let ((), restart_capture) = capture_step(|| {
+    let ((), restart_capture) = capture_step(&[], "restart-range", || {
         fixture.click_day(feb15);
     });
     assert!(
         restart_capture
-            .spans
+            .groups
             .iter()
             .all(|span| span.name != "picker-refuse"),
         "choosing Feb 15 after a refused end must start a new range without emitting picker-refuse: {:?}",
-        restart_capture.spans
+        restart_capture.groups
     );
     assert!(
         restart_capture
-            .events
+            .lines
             .iter()
             .all(|event| event.level != Level::ERROR),
         "starting a new range on Feb 15 must not emit ERROR events: {:?}",
-        restart_capture.events
+        restart_capture.lines
     );
 
     fixture.click_day(feb17);
-    let ((), commit_capture) = capture_step(|| {
+    let ((), commit_capture) = capture_step(&[], "commit-new-range", || {
         fixture.click("calendar/apply");
     });
     assert!(
@@ -720,8 +521,6 @@ fn choice_after_refused_end_emits_no_refusal_and_commits_new_range_once(cx: &mut
 fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_dates(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_logging();
-
     const PLANTED_ID: &str = "planted-interior-refusal-id-91731";
     const PLANTED_LABEL: &str = "Planted Secret Interior Span";
     const PLANTED_HELP: &str = "Planted Confidential Refusal Help";
@@ -755,20 +554,16 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
         "Weekend dates are unavailable.",
     ];
 
-    let mut all_captured = Vec::new();
-    let mut check_capture = |step: &str, capture: Capture, expected_reason: Option<&str>| {
+    let check_capture = |step: &str, capture: &Capture, expected_reason: Option<&str>| {
         assert!(
-            capture.events.iter().all(|e| e.level != Level::ERROR),
+            capture.lines.iter().all(|e| e.level != Level::ERROR),
             "{step}: unexpected ERROR trace event: {:?}",
-            capture.events
+            capture.lines
         );
         assert!(
-            capture
-                .diagnostics
-                .iter()
-                .all(|d| d.level != log::Level::Error),
+            capture.records.iter().all(|d| d.level != log::Level::Error),
             "{step}: unexpected ERROR diagnostic log: {:?}",
-            capture.diagnostics
+            capture.records
         );
         if let Some(expected) = expected_reason {
             assert!(
@@ -780,18 +575,17 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                 "{step}: expected picker-refuse{{kind=\"range\", reason={expected:?}}} at DEBUG: {:?}",
                 capture.all_rendered_lines()
             );
-            for span in capture.spans.iter().filter(|s| s.name == "picker-refuse") {
+            for span in capture.groups.iter().filter(|s| s.name == "picker-refuse") {
                 assert_eq!(
-                    span.fields.0.get("reason").map(|v| v.trim_matches('"')),
+                    span.fields.get("reason").map(|v| v.trim_matches('"')),
                     Some(expected),
                     "{step}: picker-refuse must keep fixed reason kind {expected:?}, got {span:?}"
                 );
             }
         }
-        all_captured.extend(capture.all_rendered_lines());
     };
 
-    let (mut fixture, setup_capture) = capture_step(|| {
+    let (mut fixture, setup_capture) = capture_step(&forbidden, "setup", || {
         Fixture::open(
             cx,
             RangePickerConfig {
@@ -807,46 +601,53 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
             },
         )
     });
-    check_capture("setup", setup_capture, None);
+    check_capture("setup", &setup_capture, None);
 
     // 1. Interior blackout refusals (pointer, keys, a11y click) keep reason="blackout".
     for via in ["pointer", "keys", "a11y"] {
         fixture.open_calendar();
-        let ((), capture) = capture_step(|| match via {
-            "pointer" => {
-                fixture.click_day(start_blackout);
-                fixture.click_day(end_blackout);
-            }
-            "keys" => {
-                assert!(active_day_matches(
-                    &fixture.a11y_snapshot(),
-                    "en",
-                    start_blackout
-                ));
-                fixture.key("enter");
-                for _ in 0..3 {
-                    fixture.key("right");
-                }
-                assert!(active_day_matches(
-                    &fixture.a11y_snapshot(),
-                    "en",
-                    end_blackout
-                ));
-                fixture.key("enter");
-            }
-            "a11y" => {
-                let open_tree = fixture.a11y_snapshot();
-                let (start_id, _) = day_cell_for(&open_tree, "en", start_blackout).expect("start");
-                assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
-                let after_start = fixture.a11y_snapshot();
-                let (end_id, _) = day_cell_for(&after_start, "en", end_blackout).expect("end");
-                assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
-            }
-            _ => unreachable!(),
-        });
+        let ((), capture) =
+            capture_step(
+                &forbidden,
+                &format!("interior-blackout-{via}"),
+                || match via {
+                    "pointer" => {
+                        fixture.click_day(start_blackout);
+                        fixture.click_day(end_blackout);
+                    }
+                    "keys" => {
+                        assert!(active_day_matches(
+                            &fixture.a11y_snapshot(),
+                            "en",
+                            start_blackout
+                        ));
+                        fixture.key("enter");
+                        for _ in 0..3 {
+                            fixture.key("right");
+                        }
+                        assert!(active_day_matches(
+                            &fixture.a11y_snapshot(),
+                            "en",
+                            end_blackout
+                        ));
+                        fixture.key("enter");
+                    }
+                    "a11y" => {
+                        let open_tree = fixture.a11y_snapshot();
+                        let (start_id, _) =
+                            day_cell_for(&open_tree, "en", start_blackout).expect("start");
+                        assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
+                        let after_start = fixture.a11y_snapshot();
+                        let (end_id, _) =
+                            day_cell_for(&after_start, "en", end_blackout).expect("end");
+                        assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
+                    }
+                    _ => unreachable!(),
+                },
+            );
         check_capture(
             &format!("interior-blackout-{via}"),
-            capture,
+            &capture,
             Some("blackout"),
         );
 
@@ -854,11 +655,11 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
         if via == "pointer" {
             let end_sel = fixture.day_selector(end_blackout);
             fixture.leave_hover();
-            let ((), tip_capture) = capture_step(|| {
+            let ((), tip_capture) = capture_step(&forbidden, "interior-blackout-tooltip", || {
                 fixture.hover_past_tooltip_delay(&end_sel);
             });
             let tooltip_spans: Vec<_> = tip_capture
-                .spans
+                .groups
                 .iter()
                 .filter(|span| span.name == "tooltip-show")
                 .collect();
@@ -867,9 +668,9 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                 "hovering refused allowed end cell must show its private tooltip"
             );
             for span in tooltip_spans {
-                assert!(!span.fields.0.contains_key("title"));
+                assert!(!span.fields.contains_key("title"));
             }
-            check_capture("interior-blackout-tooltip", tip_capture, None);
+            check_capture("interior-blackout-tooltip", &tip_capture, None);
         }
 
         fixture.key("escape");
@@ -878,51 +679,62 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
     // 2. Interior weekend refusals (pointer, keys, a11y click) keep reason="weekend".
     for via in ["pointer", "keys", "a11y"] {
         fixture.open_calendar();
-        let ((), capture) = capture_step(|| match via {
-            "pointer" => {
-                fixture.click_day(start_weekend);
-                fixture.click_day(end_weekend);
-            }
-            "keys" => {
-                for _ in 0..4 {
-                    fixture.key("right");
-                }
-                assert!(active_day_matches(
-                    &fixture.a11y_snapshot(),
-                    "en",
-                    start_weekend
-                ));
-                fixture.key("enter");
-                for _ in 0..3 {
-                    fixture.key("right");
-                }
-                assert!(active_day_matches(
-                    &fixture.a11y_snapshot(),
-                    "en",
-                    end_weekend
-                ));
-                fixture.key("enter");
-            }
-            "a11y" => {
-                let open_tree = fixture.a11y_snapshot();
-                let (start_id, _) = day_cell_for(&open_tree, "en", start_weekend).expect("start");
-                assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
-                let after_start = fixture.a11y_snapshot();
-                let (end_id, _) = day_cell_for(&after_start, "en", end_weekend).expect("end");
-                assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
-            }
-            _ => unreachable!(),
-        });
-        check_capture(&format!("interior-weekend-{via}"), capture, Some("weekend"));
+        let ((), capture) =
+            capture_step(
+                &forbidden,
+                &format!("interior-weekend-{via}"),
+                || match via {
+                    "pointer" => {
+                        fixture.click_day(start_weekend);
+                        fixture.click_day(end_weekend);
+                    }
+                    "keys" => {
+                        for _ in 0..4 {
+                            fixture.key("right");
+                        }
+                        assert!(active_day_matches(
+                            &fixture.a11y_snapshot(),
+                            "en",
+                            start_weekend
+                        ));
+                        fixture.key("enter");
+                        for _ in 0..3 {
+                            fixture.key("right");
+                        }
+                        assert!(active_day_matches(
+                            &fixture.a11y_snapshot(),
+                            "en",
+                            end_weekend
+                        ));
+                        fixture.key("enter");
+                    }
+                    "a11y" => {
+                        let open_tree = fixture.a11y_snapshot();
+                        let (start_id, _) =
+                            day_cell_for(&open_tree, "en", start_weekend).expect("start");
+                        assert!(fixture.dispatch_a11y(start_id, Action::Click, None));
+                        let after_start = fixture.a11y_snapshot();
+                        let (end_id, _) =
+                            day_cell_for(&after_start, "en", end_weekend).expect("end");
+                        assert!(fixture.dispatch_a11y(end_id, Action::Click, None));
+                    }
+                    _ => unreachable!(),
+                },
+            );
+        check_capture(
+            &format!("interior-weekend-{via}"),
+            &capture,
+            Some("weekend"),
+        );
 
         if via == "pointer" {
             let end_sel = fixture.day_selector(end_weekend);
             fixture.leave_hover();
-            let ((), tip_capture) = capture_step(|| {
+            let ((), tip_capture) = capture_step(&forbidden, "interior-weekend-tooltip", || {
                 fixture.hover_past_tooltip_delay(&end_sel);
             });
             let tooltip_spans: Vec<_> = tip_capture
-                .spans
+                .groups
                 .iter()
                 .filter(|span| span.name == "tooltip-show")
                 .collect();
@@ -931,9 +743,9 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
                 "hovering refused weekday end cell must show its private tooltip"
             );
             for span in tooltip_spans {
-                assert!(!span.fields.0.contains_key("title"));
+                assert!(!span.fields.contains_key("title"));
             }
-            check_capture("interior-weekend-tooltip", tip_capture, None);
+            check_capture("interior-weekend-tooltip", &tip_capture, None);
         }
 
         fixture.key("escape");
@@ -942,27 +754,17 @@ fn interior_range_refusals_keep_fixed_blackout_and_weekend_reasons_and_leak_no_d
     // 3. Disabled blackout end and excluded weekend end also keep fixed reasons "blackout" / "weekend".
     fixture.open_calendar();
     fixture.click_day(start_blackout);
-    let ((), disabled_end_capture) = capture_step(|| {
+    let ((), disabled_end_capture) = capture_step(&forbidden, "disabled-end", || {
         fixture.click_day(blackout);
     });
-    check_capture("disabled-end", disabled_end_capture, Some("blackout"));
+    check_capture("disabled-end", &disabled_end_capture, Some("blackout"));
     fixture.key("escape");
 
     fixture.open_calendar();
     fixture.click_day(start_weekend);
-    let ((), weekend_end_capture) = capture_step(|| {
+    let ((), weekend_end_capture) = capture_step(&forbidden, "weekend-end", || {
         fixture.click_day(weekend_sat);
     });
-    check_capture("weekend-end", weekend_end_capture, Some("weekend"));
+    check_capture("weekend-end", &weekend_end_capture, Some("weekend"));
     fixture.key("escape");
-
-    // 4. Privacy check across all captured spans, events, and diagnostics.
-    for line in &all_captured {
-        for secret in forbidden {
-            assert!(
-                !line.contains(secret),
-                "sensitive token {secret:?} leaked into log/trace line: {line}"
-            );
-        }
-    }
 }

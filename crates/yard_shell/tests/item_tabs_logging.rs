@@ -1,137 +1,115 @@
 use gpui::{AppContext, IntoElement, ParentElement, SharedString, Styled, TestAppContext, px};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "item_tabs_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    // The groups each line was logged inside, parallel to `lines`: a line
-    // the contract places inside a group may sit under another group in it.
-    line_stacks: Vec<Vec<String>>,
-    span_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
+        let rendered = v.replace('"', "");
+        let rendered = match k.as_str() {
             "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
             _ => rendered,
         };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
+        write!(s, " {k}={rendered}").unwrap();
     }
+    s
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn stack_labels(groups: &[TraceGroup], group_id: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = group_id;
+    while let Some(id) = cur {
+        let Some(found) = groups.iter().find(|cand| cand.id == id) else {
+            break;
+        };
+        stack.push(group_label(found));
+        cur = found.parent;
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell") && target != PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let stack: Vec<String> = captured
-            .entered
-            .iter()
-            .map(|entered| captured.spans[entered].clone())
-            .collect();
-        let group = stack.last().map(|label| label.as_str()).unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-        captured.line_stacks.push(stack);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    stack.reverse();
+    stack
 }
 
-impl Trace {
-    // `(lines, span_stacks)` lengths: where a slice of what follows starts.
-    fn marks(&self) -> (usize, usize) {
-        let captured = self.0.lock().unwrap();
-        (captured.lines.len(), captured.span_stacks.len())
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = if line.message.is_empty() {
+        format!("{group}: {}", line.level)
+    } else {
+        format!("{group}: {} message={}", line.level, line.message)
+    };
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        let rendered = v.replace('"', "");
+        let rendered = match k.as_str() {
+            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
+            _ => rendered,
+        };
+        write!(s, " {k}={rendered}").unwrap();
     }
+    s
 }
 
-// The one process-wide diagnostic logger this file installs once; alone
-// here, it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+fn combined_since(
+    trace: &yard_log_capture::Trace,
+    marks: (usize, usize, usize),
+) -> (Vec<String>, Vec<Vec<String>>, Vec<Vec<String>>) {
+    let (lmark, rmark, gmark) = marks;
+    let groups = trace.groups();
+    let mut events = Vec::new();
+    for l in &trace.lines()[lmark..] {
+        if l.target.starts_with("yard_shell") && l.level != tracing::Level::TRACE {
+            events.push((
+                l.order,
+                line_label(&groups, l),
+                stack_labels(&groups, l.group),
+            ));
+        }
     }
+    for r in &trace.records()[rmark..] {
+        if r.target.starts_with("yard_shell") {
+            let stack = stack_labels(&groups, r.group);
+            let group = stack.last().map(String::as_str).unwrap_or("none");
+            let level = match r.level {
+                log::Level::Error => "ERROR",
+                log::Level::Warn => "WARN",
+                log::Level::Info => "INFO",
+                log::Level::Debug => "DEBUG",
+                log::Level::Trace => "TRACE",
+            };
+            events.push((
+                r.order,
+                format!("{group}: {level} message={}", r.message).replace('"', ""),
+                stack,
+            ));
+        }
+    }
+    events.sort_by_key(|(order, _, _)| *order);
+    let mut lines = Vec::with_capacity(events.len());
+    let mut line_stacks = Vec::with_capacity(events.len());
+    for (_, line, stack) in events {
+        lines.push(line);
+        line_stacks.push(stack);
+    }
+    let span_stacks = groups[gmark..]
+        .iter()
+        .filter(|g| g.target.starts_with("yard_shell"))
+        .map(|g| stack_labels(&groups, Some(g.id)))
+        .collect();
+    (lines, line_stacks, span_stacks)
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn marks(trace: &yard_log_capture::Trace) -> (usize, usize, usize) {
+    (
+        trace.lines().len(),
+        trace.records().len(),
+        trace.groups().len(),
+    )
 }
 
 // The model the item tabs are over: a list of names. `close_item` removes
@@ -256,134 +234,136 @@ fn held_by(
     })
 }
 
-// Alone in this binary: every call reaching these log lines shares this one
-// subscriber and logger. Each mark is `(lines, span_stacks)` lengths taken
-// just before the click or change whose logs it means to read.
 #[gpui::test]
 fn item_close_and_item_new_hold_what_the_models_notify_causes(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    let (close, kept, added, still) = tracing::subscriber::with_default(trace.clone(), || {
-        let mut app = cx.new_app();
-        let model = app.update(|cx| {
-            yard_ui::init(cx);
-            let host = shell::Extension::new(cx, "tour").unwrap();
-            let model = cx.new(|_| Names {
-                names: vec!["ada".into(), "bob".into(), "cy".into()],
-                still: false,
+    let (groups, lines, close_data, kept_data, added_data, still_data) =
+        yard_log_capture::capture_logs(|trace| {
+            let mut app = cx.new_app();
+            let model = app.update(|cx| {
+                yard_ui::init(cx);
+                let host = shell::Extension::new(cx, "tour").unwrap();
+                let model = cx.new(|_| Names {
+                    names: vec!["ada".into(), "bob".into(), "cy".into()],
+                    still: false,
+                });
+                host.provide_window(cx, model.clone());
+                host.register(cx, "tour.frame", &["children"], |_, slots, _, cx| {
+                    cx.new(|_| Frame(slots)).into()
+                });
+                host.register(cx, "tour.card", &[], |_, _, _, cx| cx.new(|_| Card).into());
+                host.place_root(cx, "root", "tour.frame");
+                host.place(cx, "tabs", "yard.tabs", "root", "children");
+                host.item_tabs::<Names>(cx, "tabs");
+                host.place(cx, "name", "tour.card", "tabs", "children");
+                // A node that is not a `yard.tabs`: an ERROR inside the
+                // declaration's own group.
+                host.place(cx, "row", "yard.row", "root", "children");
+                host.item_tabs::<Names>(cx, "row");
+                model
             });
-            host.provide_window(cx, model.clone());
-            host.register(cx, "tour.frame", &["children"], |_, slots, _, cx| {
-                cx.new(|_| Frame(slots)).into()
-            });
-            host.register(cx, "tour.card", &[], |_, _, _, cx| cx.new(|_| Card).into());
-            host.place_root(cx, "root", "tour.frame");
-            host.place(cx, "tabs", "yard.tabs", "root", "children");
-            host.item_tabs::<Names>(cx, "tabs");
-            host.place(cx, "name", "tour.card", "tabs", "children");
-            // A node that is not a `yard.tabs`: an ERROR inside the
-            // declaration's own group.
-            host.place(cx, "row", "yard.row", "root", "children");
-            host.item_tabs::<Names>(cx, "row");
-            model
+            let window = open_and_draw(&mut app);
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+
+            // `bob`'s close: `item-close{tabs, key}` holds the `items-changed`
+            // the model's notify causes and the dropped copy's `view dropped`.
+            let close = marks(trace);
+            let bob = visual
+                .debug_bounds("TAB-name@bob")
+                .expect("bob's tab draws")
+                .center();
+            visual.simulate_mouse_move(bob, None, gpui::Modifiers::default());
+            draw(window, &mut app);
+            let button = visual
+                .debug_bounds("CLOSE-name@bob")
+                .expect("bob's close button draws on hover")
+                .center();
+            visual.simulate_click(button, gpui::Modifiers::default());
+            draw(window, &mut app);
+
+            // `ada`, which the model keeps: `item-close` holds `items
+            // unchanged`.
+            let kept = marks(trace);
+            let ada = visual
+                .debug_bounds("TAB-name@ada")
+                .expect("ada's tab draws")
+                .center();
+            visual.simulate_mouse_move(ada, None, gpui::Modifiers::default());
+            draw(window, &mut app);
+            let button = visual
+                .debug_bounds("CLOSE-name@ada")
+                .expect("ada's close button draws on hover")
+                .center();
+            visual.simulate_click(button, gpui::Modifiers::default());
+            draw(window, &mut app);
+
+            // The new button, found as `NEW-<tabs>`: `item-new{tabs}` holds
+            // the `items-changed` with the new key's `item-copy`, and `tab
+            // selected` for the new item.
+            let added = marks(trace);
+            let button = visual
+                .debug_bounds("NEW-tabs")
+                .expect("the new button draws")
+                .center();
+            visual.simulate_click(button, gpui::Modifiers::default());
+            draw(window, &mut app);
+
+            // A model that adds nothing: `item-new` holds `items unchanged`.
+            app.update(|cx| model.update(cx, |names, _| names.still = true));
+            let still = marks(trace);
+            let button = visual
+                .debug_bounds("NEW-tabs")
+                .expect("the new button draws")
+                .center();
+            visual.simulate_click(button, gpui::Modifiers::default());
+            draw(window, &mut app);
+            let groups = trace.groups();
+            let (lines, _, _) = combined_since(trace, (0, 0, 0));
+            (
+                groups,
+                lines,
+                combined_since(trace, close),
+                combined_since(trace, kept),
+                combined_since(trace, added),
+                combined_since(trace, still),
+            )
         });
-        let window = open_and_draw(&mut app);
-        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-
-        // `bob`'s close: `item-close{tabs, key}` holds the `items-changed`
-        // the model's notify causes and the dropped copy's `view dropped`.
-        let close = trace.marks();
-        let bob = visual
-            .debug_bounds("TAB-name@bob")
-            .expect("bob's tab draws")
-            .center();
-        visual.simulate_mouse_move(bob, None, gpui::Modifiers::default());
-        draw(window, &mut app);
-        let button = visual
-            .debug_bounds("CLOSE-name@bob")
-            .expect("bob's close button draws on hover")
-            .center();
-        visual.simulate_click(button, gpui::Modifiers::default());
-        draw(window, &mut app);
-
-        // `ada`, which the model keeps: `item-close` holds `items
-        // unchanged`.
-        let kept = trace.marks();
-        let ada = visual
-            .debug_bounds("TAB-name@ada")
-            .expect("ada's tab draws")
-            .center();
-        visual.simulate_mouse_move(ada, None, gpui::Modifiers::default());
-        draw(window, &mut app);
-        let button = visual
-            .debug_bounds("CLOSE-name@ada")
-            .expect("ada's close button draws on hover")
-            .center();
-        visual.simulate_click(button, gpui::Modifiers::default());
-        draw(window, &mut app);
-
-        // The new button, found as `NEW-<tabs>`: `item-new{tabs}` holds
-        // the `items-changed` with the new key's `item-copy`, and `tab
-        // selected` for the new item.
-        let added = trace.marks();
-        let button = visual
-            .debug_bounds("NEW-tabs")
-            .expect("the new button draws")
-            .center();
-        visual.simulate_click(button, gpui::Modifiers::default());
-        draw(window, &mut app);
-
-        // A model that adds nothing: `item-new` holds `items unchanged`.
-        app.update(|cx| model.update(cx, |names, _| names.still = true));
-        let still = trace.marks();
-        let button = visual
-            .debug_bounds("NEW-tabs")
-            .expect("the new button draws")
-            .center();
-        visual.simulate_click(button, gpui::Modifiers::default());
-        draw(window, &mut app);
-        (close, kept, added, still)
-    });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let line_stacks: Vec<Vec<String>> = captured
-        .line_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|label| label.replace('"', "")).collect())
-        .collect();
-    let span_stacks: Vec<Vec<String>> = captured
-        .span_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|label| label.replace('"', "")).collect())
-        .collect();
-    drop(captured);
+    for g in groups.iter().filter(|g| {
+        matches!(
+            g.name.as_str(),
+            "item-slot-declare" | "item-close" | "item-new" | "items-changed" | "item-copy"
+        )
+    }) {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
 
     // Declaring item tabs opens `item-slot-declare{node, slot, model}` and
     // logs `item tabs`; a refused one logs its ERROR inside its own group.
     assert!(
-        lines.iter().any(|line| line
-            .starts_with("item-slot-declare node=tabs slot=children model=")
-            && line.contains("Names")
-            && line.contains("DEBUG")
-            && line.contains("item tabs")),
+        lines
+            .iter()
+            .any(|line| line.starts_with("item-slot-declare ")
+                && line.contains("node=tabs")
+                && line.contains("slot=children")
+                && line.contains("model=")
+                && line.contains("Names")
+                && line.contains("DEBUG")
+                && line.contains("item tabs")),
         "missing `item tabs` inside tabs's item-slot-declare: {lines:#?}"
     );
     assert!(
-        lines.iter().any(
-            |line| line.starts_with("item-slot-declare node=row slot=children")
-                && line.contains("ERROR")
-        ),
+        lines
+            .iter()
+            .any(|line| line.starts_with("item-slot-declare ")
+                && line.contains("node=row")
+                && line.contains("slot=children")
+                && line.contains("ERROR")),
         "missing the refused declaration's ERROR inside its group: {lines:#?}"
     );
 
     // bob's `item-close{tabs, key}` holds `items-changed` with bob removed,
     // and `view dropped` for its copy.
     assert!(
-        span_stacks[close.1..].iter().any(|stack| {
+        close_data.2.iter().any(|stack| {
             inside(stack, &["item-close", "items-changed"])
                 && stack.iter().any(|label| {
                     label.starts_with("item-close")
@@ -396,45 +376,49 @@ fn item_close_and_item_new_hold_what_the_models_notify_causes(cx: &mut TestAppCo
                         && label.contains("bob")
                 })
         }),
-        "missing items-changed{{removed=bob}} inside item-close{{tabs, key=bob}}: {span_stacks:#?}"
+        "missing items-changed{{removed=bob}} inside item-close{{tabs, key=bob}}: {:#?}",
+        close_data.2
     );
     assert!(
         held_by(
-            &lines[close.0..],
-            &line_stacks[close.0..],
+            &close_data.0,
+            &close_data.1,
             "item-close",
             "key=bob",
             &["DEBUG", "view dropped", "name@bob"]
         ),
-        "missing `view dropped` for name@bob inside item-close: {lines:#?}"
+        "missing `view dropped` for name@bob inside item-close: {:#?}",
+        close_data.0
     );
 
     // The kept item's `item-close` holds `items unchanged`, and no
     // `items-changed`.
     assert!(
         held_by(
-            &lines[kept.0..],
-            &line_stacks[kept.0..],
+            &kept_data.0,
+            &kept_data.1,
             "item-close",
             "key=ada",
             &["DEBUG", "items unchanged"]
         ),
-        "missing `items unchanged` inside item-close{{key=ada}}: {lines:#?}"
+        "missing `items unchanged` inside item-close{{key=ada}}: {:#?}",
+        kept_data.0
     );
     assert!(
-        !span_stacks[kept.1..].iter().any(|stack| {
+        !kept_data.2.iter().any(|stack| {
             inside(stack, &["item-close", "items-changed"])
                 && stack
                     .iter()
                     .any(|label| label.starts_with("item-close") && label.contains("key=ada"))
         }),
-        "a kept item has no items-changed inside item-close: {span_stacks:#?}"
+        "a kept item has no items-changed inside item-close: {:#?}",
+        kept_data.2
     );
 
     // `item-new{tabs}` holds `items-changed` with the new key's `item-copy`,
     // and `tab selected` for the new item.
     assert!(
-        span_stacks[added.1..].iter().any(|stack| {
+        added_data.2.iter().any(|stack| {
             inside(stack, &["item-new", "items-changed", "item-copy"])
                 && stack
                     .iter()
@@ -448,35 +432,40 @@ fn item_close_and_item_new_hold_what_the_models_notify_causes(cx: &mut TestAppCo
                     label.starts_with("item-copy") && label.contains("key=new-1")
                 })
         }),
-        "missing item-copy{{key=new-1}} inside items-changed inside item-new: {span_stacks:#?}"
+        "missing item-copy{{key=new-1}} inside items-changed inside item-new: {:#?}",
+        added_data.2
     );
     assert!(
         held_by(
-            &lines[added.0..],
-            &line_stacks[added.0..],
+            &added_data.0,
+            &added_data.1,
             "item-new",
             "tabs=tabs",
             &["DEBUG", "tab selected", "name@new-1"]
         ),
-        "missing `tab selected` for the new item inside item-new: {lines:#?}"
+        "missing `tab selected` for the new item inside item-new: {:#?}",
+        added_data.0
     );
 
     // The still model's `item-new` holds `items unchanged`, and no
     // `items-changed`.
     assert!(
         held_by(
-            &lines[still.0..],
-            &line_stacks[still.0..],
+            &still_data.0,
+            &still_data.1,
             "item-new",
             "tabs=tabs",
             &["DEBUG", "items unchanged"]
         ),
-        "missing `items unchanged` inside item-new: {lines:#?}"
+        "missing `items unchanged` inside item-new: {:#?}",
+        still_data.0
     );
     assert!(
-        !span_stacks[still.1..]
+        !still_data
+            .2
             .iter()
             .any(|stack| inside(stack, &["item-new", "items-changed"])),
-        "an unchanged model has no items-changed inside item-new: {span_stacks:#?}"
+        "an unchanged model has no items-changed inside item-new: {:#?}",
+        still_data.2
     );
 }

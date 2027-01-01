@@ -12,6 +12,7 @@ path = "src/yard_test.rs"
 default = ["dev"]
 dev = [
     "yard_app/dev",
+    "yard_log_capture/dev",
     "yard_paths/dev",
     "yard_product/dev",
     "yard_settings/dev",
@@ -20,20 +21,19 @@ dev = [
 ]
 
 [dependencies]
-ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-log.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
-tracing-core.workspace = true
 yard_app = { workspace = true, default-features = false, features = ["test-support"] }
+yard_log_capture = { workspace = true, default-features = false }
 yard_paths = { workspace = true, default-features = false }
 yard_product = { workspace = true, default-features = false }
 yard_shell = { workspace = true, default-features = false, features = ["test-support"] }
 yard_ui = { workspace = true, default-features = false }
 
 [dev-dependencies]
+log.workspace = true
 serde.workspace = true
 yard_settings = { workspace = true, default-features = false }
 

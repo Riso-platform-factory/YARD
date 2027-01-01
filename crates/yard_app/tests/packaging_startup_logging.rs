@@ -1,4 +1,4 @@
-//! Logging and privacy acceptance tests for `windows-msix` part C (YARD #38).
+//! Logging and privacy acceptance tests for packaging startup.
 //!
 //! Seams required in `yard_app` (same seams as `packaging_startup.rs`, plus
 //! startup logging):
@@ -19,30 +19,23 @@
 //!   logged; when `backends.autostart_backend` is `None`, `"set the system
 //!   autostart backend"` is not logged (whereas unpackaged logs it); no `ERROR`
 //!   in either tracing or diagnostic logs; planted URL/token never appears.
-//!
-//! Every test in this binary shares one diagnostic logger (`Once`) and one lock
-//! (`TEST_LOCK`) and uses a scoped tracing subscriber
-//! (`tracing::subscriber::with_default`), never a process-wide tracing subscriber,
-//! so the binary can be run 20 times without flakiness (AGENTS.md).
 
 use futures::FutureExt;
 use gpui::{App, Global, Menu, TestAppContext};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    thread::{self, ThreadId},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_app::{Application, Backends, Init, OpenUrls, set_package_identity_probe};
+use yard_log_capture::{Trace, TraceGroup, TraceLine};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{AutostartError, AutostartStatus, Extension, SecretStore, TrayBackend};
+
+yard_log_capture::install_before_main!();
 
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(5);
 const NEXT_UPDATE_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
@@ -108,199 +101,8 @@ fn capture_extension(cx: &mut App, extension: &Extension) {
     cx.set_global(CapturedExtension(extension.clone()));
 }
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: LazyLock<Mutex<Vec<(log::Level, String, String)>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push((
-                    record.level(),
-                    record.target().to_owned(),
-                    record.args().to_string(),
-                ));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn reset_diagnostics() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-}
-
-fn take_diagnostics() -> Vec<(log::Level, String, String)> {
-    std::mem::take(
-        &mut *DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()),
-    )
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    parent: Option<u64>,
-    target: String,
-    level: tracing::Level,
-    name: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    group: Option<u64>,
-    target: String,
-    level: tracing::Level,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct TraceState {
-    next_id: u64,
-    spans: Vec<SpanRecord>,
-    events: Vec<EventRecord>,
-    entered_by_thread: HashMap<ThreadId, Vec<u64>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(std::sync::Arc<Mutex<TraceState>>);
-
-#[derive(Default)]
-struct FieldCollector(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldCollector {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldCollector::default();
-        attributes.record(&mut fields);
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.next_id += 1;
-        let id = state.next_id;
-        let parent = state
-            .entered_by_thread
-            .get(&thread::current().id())
-            .and_then(|stack| stack.last().copied());
-        state.spans.push(SpanRecord {
-            id,
-            parent,
-            target: attributes.metadata().target().to_owned(),
-            level: *attributes.metadata().level(),
-            name: attributes.metadata().name().to_owned(),
-            fields: fields.0,
-        });
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldCollector::default();
-        values.record(&mut fields);
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(span) = state.spans.iter_mut().find(|span| span.id == id.into_u64()) {
-            span.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = FieldCollector::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let group = state
-            .entered_by_thread
-            .get(&thread::current().id())
-            .and_then(|stack| stack.last().copied());
-        state.events.push(EventRecord {
-            group,
-            target: event.metadata().target().to_owned(),
-            level: *event.metadata().level(),
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        state
-            .entered_by_thread
-            .entry(thread::current().id())
-            .or_default()
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let popped = state
-            .entered_by_thread
-            .entry(thread::current().id())
-            .or_default()
-            .pop();
-        assert_eq!(popped, Some(id.into_u64()), "spans must exit in LIFO order");
-    }
-}
-
-fn find_app_init(spans: &[SpanRecord]) -> &SpanRecord {
-    let matches: Vec<&SpanRecord> = spans
+fn find_app_init(spans: &[TraceGroup]) -> &TraceGroup {
+    let matches: Vec<&TraceGroup> = spans
         .iter()
         .filter(|span| span.name == "app-init" && span.target.starts_with("yard_app"))
         .collect();
@@ -323,12 +125,12 @@ fn find_app_init(spans: &[SpanRecord]) -> &SpanRecord {
 fn assert_packaging_event(
     label: &str,
     app_init_id: u64,
-    events: &[EventRecord],
+    events: &[TraceLine],
     expected_packaged: bool,
     expected_updates: &str,
     temp_root: &Path,
 ) {
-    let matches: Vec<&EventRecord> = events
+    let matches: Vec<&TraceLine> = events
         .iter()
         .filter(|event| {
             event.group == Some(app_init_id)
@@ -391,13 +193,9 @@ fn assert_packaging_event(
     }
 }
 
-fn assert_no_errors_or_planted_url(
-    label: &str,
-    spans: &[SpanRecord],
-    events: &[EventRecord],
-    diagnostics: &[(log::Level, String, String)],
-) {
-    let trace_errors: Vec<&EventRecord> = events
+fn assert_no_errors_or_planted_url(label: &str, trace: &Trace) {
+    let events = trace.lines();
+    let trace_errors: Vec<_> = events
         .iter()
         .filter(|event| event.level == tracing::Level::ERROR)
         .collect();
@@ -405,51 +203,26 @@ fn assert_no_errors_or_planted_url(
         trace_errors.is_empty(),
         "{label}: unexpected tracing ERRORs: {trace_errors:#?}"
     );
-    let diag_errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|(level, _, _)| matches!(level, log::Level::Error | log::Level::Warn))
+    let diag_errors: Vec<_> = trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard")
+                && matches!(record.level, log::Level::Error | log::Level::Warn)
+        })
         .collect();
     assert!(
         diag_errors.is_empty(),
         "{label}: unexpected diagnostic WARN/ERRORs: {diag_errors:#?}"
     );
-
-    for span in spans {
-        for value in span.fields.values() {
-            for forbidden in [PLANTED_FEED_URL, PLANTED_FEED_HOST, PLANTED_FEED_TOKEN] {
-                assert!(
-                    !value.contains(forbidden),
-                    "{label}: span {} leaked {forbidden:?}: {span:#?}",
-                    span.name
-                );
-            }
-        }
-    }
-    for event in events {
-        for text in
-            std::iter::once(event.message.as_str()).chain(event.fields.values().map(String::as_str))
-        {
-            for forbidden in [PLANTED_FEED_URL, PLANTED_FEED_HOST, PLANTED_FEED_TOKEN] {
-                assert!(
-                    !text.contains(forbidden),
-                    "{label}: event leaked {forbidden:?}: {event:#?}"
-                );
-            }
-        }
-    }
-    for (_, _, message) in diagnostics {
-        for forbidden in [PLANTED_FEED_URL, PLANTED_FEED_HOST, PLANTED_FEED_TOKEN] {
-            assert!(
-                !message.contains(forbidden),
-                "{label}: diagnostic log leaked {forbidden:?}: {message:?}"
-            );
-        }
-    }
+    trace.assert_absent(
+        &[PLANTED_FEED_URL, PLANTED_FEED_HOST, PLANTED_FEED_TOKEN],
+        label,
+    );
 }
 
 #[gpui::test]
 fn packaged_startup_logs_packaged_true_updates_off_and_redacts_url(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let extensions: &[(&'static str, Init)] = &[("probe", capture_extension)];
 
     for (label, marker, identity) in [
@@ -457,15 +230,13 @@ fn packaged_startup_logs_packaged_true_updates_off_and_redacts_url(cx: &mut Test
         ("identity-only", "", true),
         ("marker-and-identity", "msix", true),
     ] {
-        reset_diagnostics();
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         fs::create_dir_all(paths.settings_file().parent().unwrap()).unwrap();
         fs::write(paths.settings_file(), r#"{"updates":{"automatic":true}}"#).unwrap();
 
-        let trace = Trace::default();
         let app_cx = cx.new_app();
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_logs(|trace| {
             app_cx.update(|cx| {
                 set_package_identity_probe(cx, move || identity);
                 yard_app::init_with_backends(
@@ -507,58 +278,47 @@ fn packaged_startup_logs_packaged_true_updates_off_and_redacts_url(cx: &mut Test
                 set_task.now_or_never(),
                 Some(Err(AutostartError::NotSupported))
             );
+            app_cx.quit();
+            app_cx.run_until_parked();
+
+            let spans = trace.groups();
+            let events = trace.lines();
+            let app_init = find_app_init(&spans);
+            assert_packaging_event(label, app_init.id, &events, true, "off", temp.path());
+            assert_no_errors_or_planted_url(label, trace);
+
+            assert!(
+                !spans.iter().any(|span| span.name == "update-check"),
+                "{label}: packaged startup must never open `update-check`: {spans:#?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| e.target.starts_with("yard_app") && e.message == "app identity set"),
+                "{label}: packaged startup must not log `app identity set`: {events:#?}"
+            );
+            assert!(
+                !events.iter().any(|e| {
+                    e.target.starts_with("yard_app")
+                        && e.message == "set the system autostart backend"
+                }),
+                "{label}: packaged startup must not install or log the system autostart backend: {events:#?}"
+            );
         });
-        app_cx.quit();
-        app_cx.run_until_parked();
-
-        let diagnostics = take_diagnostics();
-        let state = trace.0.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(
-            state.entered_by_thread.values().all(Vec::is_empty),
-            "{label}: every span must exit cleanly"
-        );
-        let app_init = find_app_init(&state.spans);
-        assert_packaging_event(label, app_init.id, &state.events, true, "off", temp.path());
-        assert_no_errors_or_planted_url(label, &state.spans, &state.events, &diagnostics);
-
-        assert!(
-            !state.spans.iter().any(|span| span.name == "update-check"),
-            "{label}: packaged startup must never open `update-check`: {:#?}",
-            state.spans
-        );
-        assert!(
-            !state
-                .events
-                .iter()
-                .any(|e| e.target.starts_with("yard_app") && e.message == "app identity set"),
-            "{label}: packaged startup must not log `app identity set`: {:#?}",
-            state.events
-        );
-        assert!(
-            !state.events.iter().any(|e| {
-                e.target.starts_with("yard_app") && e.message == "set the system autostart backend"
-            }),
-            "{label}: packaged startup must not install or log the system autostart backend: {:#?}",
-            state.events
-        );
     }
 }
 
 #[gpui::test]
 fn unpackaged_startup_logs_packaged_false_and_feed_or_off(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     // 1. Unpackaged with update_url configured and automatic=true -> packaged=false, updates=feed.
     {
-        reset_diagnostics();
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         fs::create_dir_all(paths.settings_file().parent().unwrap()).unwrap();
         fs::write(paths.settings_file(), r#"{"updates":{"automatic":true}}"#).unwrap();
 
-        let trace = Trace::default();
         let app_cx = cx.new_app();
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_logs(|trace| {
             app_cx.update(|cx| {
                 set_package_identity_probe(cx, || false);
                 yard_app::init_with_backends(
@@ -576,52 +336,43 @@ fn unpackaged_startup_logs_packaged_false_and_feed_or_off(cx: &mut TestAppContex
                 );
             });
             app_cx.run_until_parked();
-        });
-        app_cx.quit();
-        app_cx.run_until_parked();
+            app_cx.quit();
+            app_cx.run_until_parked();
 
-        let diagnostics = take_diagnostics();
-        let state = trace.0.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(state.entered_by_thread.values().all(Vec::is_empty));
-        let app_init = find_app_init(&state.spans);
-        assert_packaging_event(
-            "unpackaged-feed",
-            app_init.id,
-            &state.events,
-            false,
-            "feed",
-            temp.path(),
-        );
-        assert_no_errors_or_planted_url(
-            "unpackaged-feed",
-            &state.spans,
-            &state.events,
-            &diagnostics,
-        );
-        assert!(
-            state.events.iter().any(|e| {
-                e.group == Some(app_init.id)
-                    && e.target.starts_with("yard_app")
-                    && e.message == "set the system autostart backend"
-            }),
-            "unpackaged startup with autostart_backend=None must install the system autostart backend"
-        );
-        #[cfg(not(target_os = "macos"))]
-        assert!(
-            state.spans.iter().any(|span| span.name == "update-check"),
-            "unpackaged startup with feed URL on non-macOS must reach yard_update::start (`update-check`): {:#?}",
-            state.spans
-        );
+            let spans = trace.groups();
+            let events = trace.lines();
+            let app_init = find_app_init(&spans);
+            assert_packaging_event(
+                "unpackaged-feed",
+                app_init.id,
+                &events,
+                false,
+                "feed",
+                temp.path(),
+            );
+            assert_no_errors_or_planted_url("unpackaged-feed", trace);
+            assert!(
+                events.iter().any(|e| {
+                    e.group == Some(app_init.id)
+                        && e.target.starts_with("yard_app")
+                        && e.message == "set the system autostart backend"
+                }),
+                "unpackaged startup with autostart_backend=None must install the system autostart backend"
+            );
+            #[cfg(not(target_os = "macos"))]
+            assert!(
+                spans.iter().any(|span| span.name == "update-check"),
+                "unpackaged startup with feed URL on non-macOS must reach yard_update::start (`update-check`): {spans:#?}"
+            );
+        });
     }
 
     // 2. Unpackaged with empty update_url -> packaged=false, updates=off.
     {
-        reset_diagnostics();
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
-        let trace = Trace::default();
         let app_cx = cx.new_app();
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_logs(|trace| {
             app_cx.update(|cx| {
                 set_package_identity_probe(cx, || false);
                 yard_app::init_with_backends(
@@ -639,41 +390,34 @@ fn unpackaged_startup_logs_packaged_false_and_feed_or_off(cx: &mut TestAppContex
                 );
             });
             app_cx.run_until_parked();
-        });
-        app_cx.quit();
-        app_cx.run_until_parked();
+            app_cx.quit();
+            app_cx.run_until_parked();
 
-        let diagnostics = take_diagnostics();
-        let state = trace.0.lock().unwrap_or_else(|e| e.into_inner());
-        let app_init = find_app_init(&state.spans);
-        assert_packaging_event(
-            "unpackaged-no-url",
-            app_init.id,
-            &state.events,
-            false,
-            "off",
-            temp.path(),
-        );
-        assert_no_errors_or_planted_url(
-            "unpackaged-no-url",
-            &state.spans,
-            &state.events,
-            &diagnostics,
-        );
-        assert!(!state.spans.iter().any(|span| span.name == "update-check"));
+            let spans = trace.groups();
+            let events = trace.lines();
+            let app_init = find_app_init(&spans);
+            assert_packaging_event(
+                "unpackaged-no-url",
+                app_init.id,
+                &events,
+                false,
+                "off",
+                temp.path(),
+            );
+            assert_no_errors_or_planted_url("unpackaged-no-url", trace);
+            assert!(!spans.iter().any(|span| span.name == "update-check"));
+        });
     }
 
     // 3. Unpackaged with update_url set but updates.automatic=false -> packaged=false, updates=off.
     {
-        reset_diagnostics();
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         fs::create_dir_all(paths.settings_file().parent().unwrap()).unwrap();
         fs::write(paths.settings_file(), r#"{"updates":{"automatic":false}}"#).unwrap();
 
-        let trace = Trace::default();
         let app_cx = cx.new_app();
-        tracing::subscriber::with_default(trace.clone(), || {
+        yard_log_capture::capture_logs(|trace| {
             app_cx.update(|cx| {
                 set_package_identity_probe(cx, || false);
                 yard_app::init_with_backends(
@@ -693,27 +437,22 @@ fn unpackaged_startup_logs_packaged_false_and_feed_or_off(cx: &mut TestAppContex
             app_cx.run_until_parked();
             app_cx.executor().advance_clock(FIRST_UPDATE_CHECK);
             app_cx.run_until_parked();
-        });
-        app_cx.quit();
-        app_cx.run_until_parked();
+            app_cx.quit();
+            app_cx.run_until_parked();
 
-        let diagnostics = take_diagnostics();
-        let state = trace.0.lock().unwrap_or_else(|e| e.into_inner());
-        let app_init = find_app_init(&state.spans);
-        assert_packaging_event(
-            "unpackaged-automatic-false",
-            app_init.id,
-            &state.events,
-            false,
-            "off",
-            temp.path(),
-        );
-        assert_no_errors_or_planted_url(
-            "unpackaged-automatic-false",
-            &state.spans,
-            &state.events,
-            &diagnostics,
-        );
-        assert!(!state.spans.iter().any(|span| span.name == "update-check"));
+            let spans = trace.groups();
+            let events = trace.lines();
+            let app_init = find_app_init(&spans);
+            assert_packaging_event(
+                "unpackaged-automatic-false",
+                app_init.id,
+                &events,
+                false,
+                "off",
+                temp.path(),
+            );
+            assert_no_errors_or_planted_url("unpackaged-automatic-false", trace);
+            assert!(!spans.iter().any(|span| span.name == "update-check"));
+        });
     }
 }

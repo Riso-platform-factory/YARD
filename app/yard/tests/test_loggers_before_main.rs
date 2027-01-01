@@ -1,9 +1,10 @@
 //! Source check for YARD#199: every file with `#[gpui::test]` that installs a `log`
-//! logger or calls `yard_test`'s capture helpers must install its logger before `main`.
+//! logger or calls `yard_test` / `yard_log_capture` capture helpers must install its logger before `main`.
 //!
 //! - Own-logger files call `log::set_logger` / `log::set_boxed_logger` only inside a
 //!   `#[ctor::ctor(...)]` function.
-//! - `yard_test` capture files contain `yard_test::install_before_main!();`.
+//! - Capture files contain `yard_test::install_before_main!();` or
+//!   `yard_log_capture::install_before_main!();`.
 
 use std::{
     collections::BTreeSet,
@@ -18,11 +19,11 @@ const ALLOW: &[(&str, &str)] = &[
         "unit test module in src/ that intentionally installs no process-wide log::set_logger per AGENTS.md",
     ),
     (
-        "crates/yard_test/tests/logs_capture_logs_subscriber_conflict.rs",
+        "crates/yard_log_capture/tests/logs_capture_logs_subscriber_conflict.rs",
         "intentionally installs a conflicting global tracing subscriber and log logger inside the test body",
     ),
     (
-        "crates/yard_test/tests/logs_logger_conflict.rs",
+        "crates/yard_log_capture/tests/logs_logger_conflict.rs",
         "intentionally installs a conflicting log logger inside the test body",
     ),
 ];
@@ -299,6 +300,7 @@ fn has_gpui_test(ns: &str) -> bool {
 fn has_install_before_main(ns: &str) -> bool {
     let compact: String = ns.chars().filter(|c| !c.is_whitespace()).collect();
     compact.contains("yard_test::install_before_main!();")
+        || compact.contains("yard_log_capture::install_before_main!();")
 }
 
 /// Finds byte ranges of function bodies annotated with `#[ctor]`, `#[ctor(...)]`,
@@ -430,11 +432,15 @@ fn contains_call(ns: &str, name: &str) -> bool {
     false
 }
 
-fn uses_yard_test_capture(ns: &str) -> bool {
+fn uses_log_capture(ns: &str) -> bool {
     for fn_name in CAPTURE_FNS {
-        let direct = format!("yard_test::{fn_name}");
+        let direct_test = format!("yard_test::{fn_name}");
         let logs_path = format!("yard_test::logs::{fn_name}");
-        if contains_call(ns, &direct) || contains_call(ns, &logs_path) {
+        let direct_capture = format!("yard_log_capture::{fn_name}");
+        if contains_call(ns, &direct_test)
+            || contains_call(ns, &logs_path)
+            || contains_call(ns, &direct_capture)
+        {
             return true;
         }
     }
@@ -453,7 +459,10 @@ fn uses_yard_test_capture(ns: &str) -> bool {
         };
         let stmt = &ns[use_pos + 3..use_pos + 3 + semi_rel];
         let compact: String = stmt.chars().filter(|c| !c.is_whitespace()).collect();
-        if let Some(rest) = compact.strip_prefix("yard_test::") {
+        let rest = compact
+            .strip_prefix("yard_test::")
+            .or_else(|| compact.strip_prefix("yard_log_capture::"));
+        if let Some(rest) = rest {
             if rest.contains('*') {
                 for &fn_name in CAPTURE_FNS {
                     imported.insert(fn_name);
@@ -567,7 +576,7 @@ fn check_file(repo: &Path, rel: &str) -> Vec<&'static str> {
 
     let mods = included_modules(repo, rel, &nc);
     let mut own_bad = has_non_ctor_set_logger(&ns);
-    let mut yt_cap = uses_yard_test_capture(&ns);
+    let mut uses_cap = uses_log_capture(&ns);
 
     for mpath in mods {
         if let Ok(mraw) = fs::read_to_string(&mpath) {
@@ -575,8 +584,8 @@ fn check_file(repo: &Path, rel: &str) -> Vec<&'static str> {
             if has_non_ctor_set_logger(&mns) {
                 own_bad = true;
             }
-            if uses_yard_test_capture(&mns) {
-                yt_cap = true;
+            if uses_log_capture(&mns) {
+                uses_cap = true;
             }
         }
     }
@@ -585,8 +594,8 @@ fn check_file(repo: &Path, rel: &str) -> Vec<&'static str> {
     if own_bad {
         reasons.push("calls log::set_logger / log::set_boxed_logger outside #[ctor::ctor(...)]");
     }
-    if yt_cap && !has_install_before_main(&ns) {
-        reasons.push("uses yard_test capture_* without yard_test::install_before_main!()");
+    if uses_cap && !has_install_before_main(&ns) {
+        reasons.push("uses yard_test or yard_log_capture capture_* without install_before_main!()");
     }
     reasons
 }
@@ -620,4 +629,35 @@ fn test_loggers_are_installed_before_main() {
         violations.len(),
         violations.join("\n")
     );
+}
+
+#[test]
+fn recognizes_yard_log_capture_and_install_before_main() {
+    let direct = strip_source("fn t() { yard_log_capture::capture_logs(|_| {}); }", false);
+    assert!(uses_log_capture(&direct));
+    assert!(!has_install_before_main(&direct));
+
+    let imported = strip_source(
+        "use yard_log_capture::capture_trace;\nfn t() { capture_trace(|_| {}); }",
+        false,
+    );
+    assert!(uses_log_capture(&imported));
+    assert!(!has_install_before_main(&imported));
+
+    let with_macro = strip_source(
+        "yard_log_capture::install_before_main!();\nfn t() { yard_log_capture::capture_logs_on_all_threads(|_| {}); }",
+        false,
+    );
+    assert!(uses_log_capture(&with_macro));
+    assert!(has_install_before_main(&with_macro));
+
+    let yard_test = strip_source(
+        "yard_test::install_before_main!();\nfn t() { yard_test::capture_logs(|_| {}); }",
+        false,
+    );
+    assert!(uses_log_capture(&yard_test));
+    assert!(has_install_before_main(&yard_test));
+
+    let plain = strip_source("fn t() { tracing::info!(\"ok\"); }", false);
+    assert!(!uses_log_capture(&plain));
 }

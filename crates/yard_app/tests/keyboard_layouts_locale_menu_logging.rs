@@ -4,16 +4,13 @@
 #[path = "support/keyboard_layouts.rs"]
 mod support;
 
-#[allow(dead_code)]
-#[path = "support/keyboard_layout_trace.rs"]
-mod trace;
-
 use gpui::{KeyBinding, TestAppContext};
 use std::{fs, time::Duration};
 use support::{TestPaths, assert_menu_installed, bindings, start};
-use trace::Trace;
 use yard_settings::WriteOutcome;
 use yard_shell::Quit;
+
+yard_log_capture::install_before_main!();
 
 #[gpui::test]
 fn locale_menu_install_updates_the_baseline_for_the_next_keymap_reload(cx: &mut TestAppContext) {
@@ -23,9 +20,8 @@ fn locale_menu_install_updates_the_baseline_for_the_next_keymap_reload(cx: &mut 
         r#"{"language":{"locale":"en"}}"#,
     )
     .unwrap();
-    let trace = Trace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             start(cx, &test.paths, &[]);
             assert_menu_installed(cx);
@@ -33,12 +29,16 @@ fn locale_menu_install_updates_the_baseline_for_the_next_keymap_reload(cx: &mut 
         });
         cx.run_until_parked();
 
-        let install_mark = trace.0.lock().unwrap().groups.len();
+        let install_mark = trace.groups().len();
         let with_shortcut = cx.update(|cx| {
             cx.bind_keys([KeyBinding::new("ctrl-alt-q", Quit, Some("Shell"))]);
             bindings(cx)
         });
-        assert_eq!(trace.0.lock().unwrap().menu_installs_since(install_mark), 0);
+        let installs = trace.groups()[install_mark..]
+            .iter()
+            .filter(|g| g.name == "menus-set")
+            .count();
+        assert_eq!(installs, 0);
 
         let task = cx.update(|cx| {
             yard_settings::write_value(cx, "language", "locale", serde_json::json!("vi"))
@@ -61,22 +61,40 @@ fn locale_menu_install_updates_the_baseline_for_the_next_keymap_reload(cx: &mut 
             assert_menu_installed(cx);
             assert_eq!(bindings(cx), with_shortcut);
         });
-        assert_eq!(trace.0.lock().unwrap().menu_installs_since(install_mark), 1);
+        let installs = trace.groups()[install_mark..]
+            .iter()
+            .filter(|g| g.name == "menus-set")
+            .count();
+        assert_eq!(installs, 1);
 
-        let (group_mark, line_mark) = {
-            let records = trace.0.lock().unwrap();
-            (records.groups.len(), records.lines.len())
-        };
-        // Change only the file bytes so the watcher actually reloads it.
+        let group_mark = trace.groups().len();
+        let line_mark = trace.lines().len();
         fs::write(test.paths.keymap_file(), "[]\n").unwrap();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         cx.read(|cx| assert_eq!(bindings(cx), with_shortcut));
 
-        let records = trace.0.lock().unwrap();
-        records.group_since(group_mark, "keymap-reload");
+        let groups = trace.groups();
+        let lines = trace.lines();
         assert_eq!(
-            records.work_since(group_mark, line_mark),
+            groups[group_mark..]
+                .iter()
+                .filter(|g| g.name == "keymap-reload")
+                .count(),
+            1
+        );
+        let rebuilds = lines[line_mark..]
+            .iter()
+            .filter(|line| {
+                line.level == tracing::Level::DEBUG && line.message == "bindings rebuilt"
+            })
+            .count();
+        let menu_installs = groups[group_mark..]
+            .iter()
+            .filter(|group| group.name == "menus-set")
+            .count();
+        assert_eq!(
+            (rebuilds, menu_installs),
             (1, 0),
             "keymap reload after locale menu install (rebuilds, menu installs)"
         );

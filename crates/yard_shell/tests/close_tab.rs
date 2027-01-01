@@ -5,10 +5,7 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{NodeId, Operation, decode};
@@ -42,48 +39,22 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's diagnostic records.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn records(trace: &yard_log_capture::Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|r| r.target.starts_with("yard_shell"))
+        .map(|r| (r.level, r.message))
+        .collect()
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
+fn errors(trace: &yard_log_capture::Trace) -> Vec<String> {
+    records(trace)
+        .into_iter()
         .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+        .map(|(_, message)| message)
         .collect()
 }
 
@@ -180,208 +151,29 @@ fn setup(app: &mut TestAppContext) -> (shell::Extension, Views) {
 fn clicking_a_tabs_close_button_removes_its_node_drops_its_view_and_selects_the_first_shown_tab(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (_host, views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // The first shown tab is selected from the start.
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("alpha"))
-    );
-    let beta = visual
-        .debug_bounds("TAB-beta")
-        .expect("beta's tab draws")
-        .center();
-    visual.simulate_click(beta, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("beta"))
-    );
-    // The button is drawn only while the pointer is over the tab, so the
-    // pointer goes over it first.
-    visual.simulate_mouse_move(beta, None, gpui::Modifiers::default());
-    draw(window, &mut app);
-    let button = visual
-        .debug_bounds("CLOSE-beta")
-        .expect("the selected tab's close button is drawn")
-        .center();
-    visual.simulate_click(button, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-beta").is_none(),
-        "the closed tab is gone"
-    );
-    assert!(
-        visual.debug_bounds("CARD-beta").is_none(),
-        "the closed node's card is gone"
-    );
-    assert!(
-        views.borrow()["beta"].upgrade().is_none(),
-        "the closed node's view is dropped"
-    );
-    assert!(visual.debug_bounds("TAB-alpha").is_some());
-    assert!(visual.debug_bounds("TAB-delta").is_some());
-    assert!(visual.debug_bounds("TAB-pinned").is_some());
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("alpha")),
-        "the first shown tab is selected"
-    );
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        1,
-        "one remove operation is recorded"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
-}
-
-// A middle click on a tab removes its node the same way.
-#[gpui::test]
-fn a_middle_click_on_a_tab_does_the_same(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (_host, views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // On a tab that is not selected: delta goes, the selection stays.
-    let delta = visual
-        .debug_bounds("TAB-delta")
-        .expect("delta's tab draws")
-        .center();
-    visual.simulate_mouse_down(delta, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    visual.simulate_mouse_up(delta, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-delta").is_none(),
-        "the closed tab is gone"
-    );
-    assert!(
-        views.borrow()["delta"].upgrade().is_none(),
-        "the closed node's view is dropped"
-    );
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("alpha")),
-        "closing an unselected tab does not move the selection"
-    );
-    // On the selected tab it does the same, and the first shown tab is
-    // selected.
-    let beta = visual
-        .debug_bounds("TAB-beta")
-        .expect("beta's tab draws")
-        .center();
-    visual.simulate_click(beta, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("beta"))
-    );
-    visual.simulate_mouse_down(beta, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    visual.simulate_mouse_up(beta, gpui::MouseButton::Middle, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-beta").is_none(),
-        "the closed tab is gone"
-    );
-    assert!(
-        visual.debug_bounds("CARD-beta").is_none(),
-        "the closed node's card is gone"
-    );
-    assert!(
-        views.borrow()["beta"].upgrade().is_none(),
-        "the closed node's view is dropped"
-    );
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("alpha")),
-        "the first shown tab is selected"
-    );
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        2,
-        "one remove operation per close"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
-}
-
-// `pinned` is a required node: its tab has no close button, and a middle
-// click on it changes nothing.
-#[gpui::test]
-fn a_required_nodes_tab_has_no_close_button_and_a_middle_click_on_it_changes_nothing(
-    cx: &mut TestAppContext,
-) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (_host, views) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    assert!(
-        visual.debug_bounds("CLOSE-alpha").is_some(),
-        "a plain tab records its close button's bounds"
-    );
-    assert!(
-        visual.debug_bounds("CLOSE-pinned").is_none(),
-        "the required node's tab has no close button"
-    );
-    let pinned = visual
-        .debug_bounds("TAB-pinned")
-        .expect("the required tab draws")
-        .center();
-    visual.simulate_mouse_down(
-        pinned,
-        gpui::MouseButton::Middle,
-        gpui::Modifiers::default(),
-    );
-    visual.simulate_mouse_up(
-        pinned,
-        gpui::MouseButton::Middle,
-        gpui::Modifiers::default(),
-    );
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-pinned").is_some(),
-        "the required tab stays"
-    );
-    assert!(
-        views.borrow()["pinned"].upgrade().is_some(),
-        "its view is not dropped"
-    );
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
-        Some(id("alpha")),
-        "the selection does not change"
-    );
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        0,
-        "nothing is recorded"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
-}
-
-// The close is recorded in the user layer, so it is saved and restored at the
-// next start, and a reset brings the tab back.
-#[gpui::test]
-fn a_closed_tab_stays_closed_when_the_layout_is_restored_and_comes_back_on_reset(
-    cx: &mut TestAppContext,
-) {
-    let _guard = lock();
-    let temp = TempDir::new();
-    let layout_path = temp.path().join("data").join("layout.json");
-    {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
-        app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
-        let (_host, _views) = setup(&mut app);
+        let (_host, views) = setup(&mut app);
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // The first shown tab is selected from the start.
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("alpha"))
+        );
         let beta = visual
             .debug_bounds("TAB-beta")
             .expect("beta's tab draws")
             .center();
         visual.simulate_click(beta, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("beta"))
+        );
+        // The button is drawn only while the pointer is over the tab, so the
+        // pointer goes over it first.
+        visual.simulate_mouse_move(beta, None, gpui::Modifiers::default());
         draw(window, &mut app);
         let button = visual
             .debug_bounds("CLOSE-beta")
@@ -393,48 +185,231 @@ fn a_closed_tab_stays_closed_when_the_layout_is_restored_and_comes_back_on_reset
             visual.debug_bounds("TAB-beta").is_none(),
             "the closed tab is gone"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        app.executor()
-            .advance_clock(std::time::Duration::from_millis(150));
-        let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
-        assert_eq!(
-            ops,
-            [Operation::Remove { node: id("beta") }],
-            "the close is saved as a remove"
-        );
-    }
-    {
-        let mut app = cx.new_app();
-        app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
-        let (host, views) = setup(&mut app);
-        let window = open_and_draw(&mut app);
-        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        // The close is restored: beta stays gone.
         assert!(
-            visual.debug_bounds("TAB-beta").is_none(),
-            "beta stays closed after the restore"
+            visual.debug_bounds("CARD-beta").is_none(),
+            "the closed node's card is gone"
+        );
+        assert!(
+            views.borrow()["beta"].upgrade().is_none(),
+            "the closed node's view is dropped"
         );
         assert!(visual.debug_bounds("TAB-alpha").is_some());
         assert!(visual.debug_bounds("TAB-delta").is_some());
         assert!(visual.debug_bounds("TAB-pinned").is_some());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        // A reset drops the user layer: the tab comes back.
-        gpui::AnyWindowHandle::from(window)
-            .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
-            .unwrap();
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("alpha")),
+            "the first shown tab is selected"
+        );
+        assert_eq!(
+            app.update(|cx| shell::user_layer_len(cx)),
+            1,
+            "one remove operation is recorded"
+        );
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
+}
+
+// A middle click on a tab removes its node the same way.
+#[gpui::test]
+fn a_middle_click_on_a_tab_does_the_same(cx: &mut TestAppContext) {
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (_host, views) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // On a tab that is not selected: delta goes, the selection stays.
+        let delta = visual
+            .debug_bounds("TAB-delta")
+            .expect("delta's tab draws")
+            .center();
+        visual.simulate_mouse_down(delta, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        visual.simulate_mouse_up(delta, gpui::MouseButton::Middle, gpui::Modifiers::default());
         draw(window, &mut app);
         assert!(
-            visual.debug_bounds("TAB-beta").is_some(),
-            "beta's tab is back after the reset"
+            visual.debug_bounds("TAB-delta").is_none(),
+            "the closed tab is gone"
         );
         assert!(
-            views
-                .borrow()
-                .get("beta")
-                .is_some_and(|view| view.upgrade().is_some()),
-            "beta's view is back"
+            views.borrow()["delta"].upgrade().is_none(),
+            "the closed node's view is dropped"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-    }
-    assert!(errors().is_empty(), "{:?}", errors());
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("alpha")),
+            "closing an unselected tab does not move the selection"
+        );
+        // On the selected tab it does the same, and the first shown tab is
+        // selected.
+        let beta = visual
+            .debug_bounds("TAB-beta")
+            .expect("beta's tab draws")
+            .center();
+        visual.simulate_click(beta, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("beta"))
+        );
+        visual.simulate_mouse_down(beta, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        visual.simulate_mouse_up(beta, gpui::MouseButton::Middle, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-beta").is_none(),
+            "the closed tab is gone"
+        );
+        assert!(
+            visual.debug_bounds("CARD-beta").is_none(),
+            "the closed node's card is gone"
+        );
+        assert!(
+            views.borrow()["beta"].upgrade().is_none(),
+            "the closed node's view is dropped"
+        );
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("alpha")),
+            "the first shown tab is selected"
+        );
+        assert_eq!(
+            app.update(|cx| shell::user_layer_len(cx)),
+            2,
+            "one remove operation per close"
+        );
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
+}
+
+// `pinned` is a required node: its tab has no close button, and a middle
+// click on it changes nothing.
+#[gpui::test]
+fn a_required_nodes_tab_has_no_close_button_and_a_middle_click_on_it_changes_nothing(
+    cx: &mut TestAppContext,
+) {
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (_host, views) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        assert!(
+            visual.debug_bounds("CLOSE-alpha").is_some(),
+            "a plain tab records its close button's bounds"
+        );
+        assert!(
+            visual.debug_bounds("CLOSE-pinned").is_none(),
+            "the required node's tab has no close button"
+        );
+        let pinned = visual
+            .debug_bounds("TAB-pinned")
+            .expect("the required tab draws")
+            .center();
+        visual.simulate_mouse_down(
+            pinned,
+            gpui::MouseButton::Middle,
+            gpui::Modifiers::default(),
+        );
+        visual.simulate_mouse_up(
+            pinned,
+            gpui::MouseButton::Middle,
+            gpui::Modifiers::default(),
+        );
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-pinned").is_some(),
+            "the required tab stays"
+        );
+        assert!(
+            views.borrow()["pinned"].upgrade().is_some(),
+            "its view is not dropped"
+        );
+        assert_eq!(
+            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            Some(id("alpha")),
+            "the selection does not change"
+        );
+        assert_eq!(
+            app.update(|cx| shell::user_layer_len(cx)),
+            0,
+            "nothing is recorded"
+        );
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
+}
+
+// The close is recorded in the user layer, so it is saved and restored at the
+// next start, and a reset brings the tab back.
+#[gpui::test]
+fn a_closed_tab_stays_closed_when_the_layout_is_restored_and_comes_back_on_reset(
+    cx: &mut TestAppContext,
+) {
+    yard_log_capture::capture_logs(|trace| {
+        let temp = TempDir::new();
+        let layout_path = temp.path().join("data").join("layout.json");
+        {
+            let mut app = cx.new_app();
+            app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
+            let (_host, _views) = setup(&mut app);
+            let window = open_and_draw(&mut app);
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+            let beta = visual
+                .debug_bounds("TAB-beta")
+                .expect("beta's tab draws")
+                .center();
+            visual.simulate_click(beta, gpui::Modifiers::default());
+            draw(window, &mut app);
+            let button = visual
+                .debug_bounds("CLOSE-beta")
+                .expect("the selected tab's close button is drawn")
+                .center();
+            visual.simulate_click(button, gpui::Modifiers::default());
+            draw(window, &mut app);
+            assert!(
+                visual.debug_bounds("TAB-beta").is_none(),
+                "the closed tab is gone"
+            );
+            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            app.executor()
+                .advance_clock(std::time::Duration::from_millis(150));
+            let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
+            assert_eq!(
+                ops,
+                [Operation::Remove { node: id("beta") }],
+                "the close is saved as a remove"
+            );
+        }
+        {
+            let mut app = cx.new_app();
+            app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
+            let (host, views) = setup(&mut app);
+            let window = open_and_draw(&mut app);
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+            // The close is restored: beta stays gone.
+            assert!(
+                visual.debug_bounds("TAB-beta").is_none(),
+                "beta stays closed after the restore"
+            );
+            assert!(visual.debug_bounds("TAB-alpha").is_some());
+            assert!(visual.debug_bounds("TAB-delta").is_some());
+            assert!(visual.debug_bounds("TAB-pinned").is_some());
+            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            // A reset drops the user layer: the tab comes back.
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
+                .unwrap();
+            draw(window, &mut app);
+            assert!(
+                visual.debug_bounds("TAB-beta").is_some(),
+                "beta's tab is back after the reset"
+            );
+            assert!(
+                views
+                    .borrow()
+                    .get("beta")
+                    .is_some_and(|view| view.upgrade().is_some()),
+                "beta's view is back"
+            );
+            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        }
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }

@@ -15,11 +15,10 @@ use gpui::{
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -38,12 +37,6 @@ const ALL_WINDOW_CONTROLS: WindowControls = WindowControls {
 };
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
-
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock() -> MutexGuard<'static, ()> {
-    TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 struct TempDir(PathBuf);
 
@@ -143,72 +136,16 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 }
 
-#[derive(Clone, Default)]
-struct LookupTrace(Arc<Mutex<Vec<String>>>);
-
-impl LookupTrace {
-    fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
-    fn snapshot(&self) -> Vec<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-}
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for LookupTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_i18n") {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        if fields.0.get("message").map(String::as_str) == Some("translated")
-            && let Some(key) = fields.0.get("key")
-        {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(key.clone());
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+fn translated_keys(trace: &yard_log_capture::Trace, from: usize) -> Vec<String> {
+    trace.lines()[from..]
+        .iter()
+        .filter(|line| line.target.starts_with("yard_i18n") && line.message == "translated")
+        .filter_map(|line| {
+            line.fields
+                .get("key")
+                .map(|key| key.trim_matches('"').to_owned())
+        })
+        .collect()
 }
 
 struct CatalogPair {
@@ -451,7 +388,6 @@ impl Render for DropdownAndListHost {
 
 #[test]
 fn dropdown_empty_label_and_list_empty_message_follow_language() {
-    let _guard = lock();
     let catalogs = CatalogPair::load();
     let select_entries = catalogs.entries_matching(&["Select…", "Select..."]);
     let empty_entries = catalogs.entries_matching(&["No items"]);
@@ -517,14 +453,11 @@ fn dropdown_empty_label_and_list_empty_message_follow_language() {
 
 #[test]
 fn modal_close_and_toast_dismiss_buttons_follow_language() {
-    let _guard = lock();
     let catalogs = CatalogPair::load();
     let close_entries = catalogs.entries_matching(&["Close"]);
     let dismiss_entries = catalogs.entries_matching(&["Dismiss"]);
 
-    let trace = LookupTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         let (mut cx, _recorder, _dir) = new_context();
 
         // Modal close button.
@@ -532,11 +465,11 @@ fn modal_close_and_toast_dismiss_buttons_follow_language() {
         let mut modal_visual = VisualTestContext::from_window(modal_window.into(), &cx);
         for locale in ["vi", "en"] {
             set_locale(&mut cx, locale);
-            trace.clear();
+            let cursor = trace.lines().len();
             draw_frame(&mut modal_visual);
             assert_lookup_matches(
                 &cx,
-                &trace.snapshot(),
+                &translated_keys(trace, cursor),
                 locale,
                 &close_entries,
                 "modal close button",
@@ -555,11 +488,11 @@ fn modal_close_and_toast_dismiss_buttons_follow_language() {
         let mut toast_visual = VisualTestContext::from_window(toast_window.into(), &cx);
         for locale in ["vi", "en"] {
             set_locale(&mut cx, locale);
-            trace.clear();
+            let cursor = trace.lines().len();
             draw_frame(&mut toast_visual);
             assert_lookup_matches(
                 &cx,
-                &trace.snapshot(),
+                &translated_keys(trace, cursor),
                 locale,
                 &dismiss_entries,
                 "toast dismiss button",
@@ -570,14 +503,11 @@ fn modal_close_and_toast_dismiss_buttons_follow_language() {
 
 #[test]
 fn tab_close_button_aria_label_and_tooltip_follow_language() {
-    let _guard = lock();
     let catalogs = CatalogPair::load();
     let close_tab_entries = catalogs.entries_matching(&["Close Tab"]);
     let close_named_entries = catalogs.template_matching("Notes", "Close Notes");
 
-    let trace = LookupTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         let (mut cx, recorder, _dir) = new_context();
         let window = cx.open_window(size(px(640.), px(480.)), |_, _| TabViewHost);
         let mut visual = VisualTestContext::from_window(window.into(), &cx);
@@ -588,10 +518,10 @@ fn tab_close_button_aria_label_and_tooltip_follow_language() {
             draw_frame(&mut visual);
 
             set_locale(&mut cx, locale);
-            trace.clear();
+            let cursor = trace.lines().len();
             draw_frame(&mut visual);
 
-            let lookups = trace.snapshot();
+            let lookups = translated_keys(trace, cursor);
             let matched = close_named_entries
                 .iter()
                 .find(|(full_key, _, _, _)| lookups.contains(full_key));
@@ -668,16 +598,13 @@ fn tab_close_button_aria_label_and_tooltip_follow_language() {
 
 #[test]
 fn linux_and_windows_window_buttons_follow_language() {
-    let _guard = lock();
     let catalogs = CatalogPair::load();
     let minimize_entries = catalogs.entries_matching(&["Minimize"]);
     let maximize_entries = catalogs.entries_matching(&["Maximize"]);
     let restore_entries = catalogs.entries_matching(&["Restore"]);
     let close_entries = catalogs.entries_matching(&["Close"]);
 
-    let trace = LookupTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         let (mut cx, _recorder, _dir) = new_context();
 
         for (layout_name, windows_layout) in [("linux", false), ("windows", true)] {
@@ -691,9 +618,9 @@ fn linux_and_windows_window_buttons_follow_language() {
 
                 for locale in ["vi", "en"] {
                     set_locale(&mut cx, locale);
-                    trace.clear();
+                    let cursor = trace.lines().len();
                     draw_frame(&mut visual);
-                    let lookups = trace.snapshot();
+                    let lookups = translated_keys(trace, cursor);
 
                     assert_lookup_matches(
                         &cx,
@@ -752,7 +679,6 @@ impl Render for OpenDropdownHost {
 
 #[test]
 fn open_dropdown_menu_closes_on_language_change() {
-    let _guard = lock();
     let (mut cx, _recorder, _dir) = new_context();
     cx.update(|cx| {
         yard_i18n::register(
@@ -829,7 +755,6 @@ fn open_dropdown_menu_closes_on_language_change() {
 
 #[test]
 fn shown_localized_toast_updates_message_and_action_live_on_language_change() {
-    let _guard = lock();
     let (mut cx, recorder, _dir) = new_context();
     cx.update(|cx| {
         yard_i18n::register(

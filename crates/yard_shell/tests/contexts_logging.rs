@@ -1,114 +1,31 @@
 use gpui::{AppContext, IntoElement, ParentElement, Styled, TestAppContext, px};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, rc::Rc};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
 
-// The one test in this binary installs the process-wide diagnostic logger.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
-        .collect()
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = group.name.clone();
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let group = line
+        .group
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+        .map(group_label)
+        .unwrap_or_else(|| "none".to_string());
+    let mut s = format!("{group}: {} message={}", line.level, line.message);
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        // `context` is asked at TRACE on every frame; this file keeps it.
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_layout")) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    s
 }
 
 // The model a `tour.counter` node gives to the nodes under it: a number.
@@ -221,11 +138,9 @@ fn has_context_line(lines: &[String], node: &str, model: &str, from: &str) -> bo
     })
 }
 
-// Alone in this binary: every call reaching captured lines uses this subscriber.
 #[gpui::test]
 fn contexts_log_declarations_creation_asks_and_the_refused_move(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, errors) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let shown = Shown::default();
         let host = app.update(|cx| {
@@ -276,9 +191,28 @@ fn contexts_log_declarations_creation_asks_and_the_refused_move(cx: &mut TestApp
         draw(window, &mut app, &shown);
         // A refused declaration logs an ERROR in its group.
         app.update(|cx| host.provide::<Count>(cx, "tour.counter", |_, cx| cx.new(|_| Count(0))));
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .filter(|l| l.target.starts_with("yard_shell") || l.target.starts_with("yard_layout"))
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        let errors = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
+            .map(|r| r.message)
+            .collect::<Vec<_>>();
+        (groups, lines, errors)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
+    for g in groups
+        .iter()
+        .filter(|g| g.target.starts_with("yard_shell") || g.target.starts_with("yard_layout"))
+    {
+        assert!(g.entered, "group {} must be entered: {g:#?}", g.name);
+    }
+    let spans: Vec<String> = groups.iter().map(group_label).collect();
     // Each declaration opens context-declare{component, model, kind} and logs
     // `declared` inside it.
     for (component, model, kind) in [
@@ -286,42 +220,36 @@ fn contexts_log_declarations_creation_asks_and_the_refused_move(cx: &mut TestApp
         (Some("tour.count_card"), "Count", "require"),
         (None, "Count", "window"),
     ] {
-        let declared = captured.spans.values().any(|label| {
+        let declared = spans.iter().any(|label| {
             label.starts_with("context-declare")
                 && label.contains(model)
                 && label.contains(kind)
                 && component.is_none_or(|component| label.contains(component))
-                && captured
-                    .lines
-                    .contains(&format!("{label}: DEBUG message=declared"))
+                && lines.contains(&format!("{label}: DEBUG message=declared"))
         });
         assert!(
             declared,
-            "missing context-declare for {component:?}/{model}/{kind} with `declared` in spans {:?} lines {:#?}",
-            captured.spans.values().collect::<Vec<_>>(),
-            captured.lines
+            "missing context-declare for {component:?}/{model}/{kind} with `declared` in spans {spans:?} lines {lines:#?}"
         );
     }
     // `context created {node, model}` inside `component-create`.
     assert!(
-        captured.lines.iter().any(|line| {
-            line.starts_with("component-create node=counter")
+        lines.iter().any(|line| {
+            line.starts_with("component-create ")
+                && line.contains("node=counter")
                 && line.contains("DEBUG")
                 && line.contains("context created")
-                && line.contains("counter")
                 && line.contains("Count")
         }),
-        "missing `context created` inside component-create in {:#?}",
-        captured.lines
+        "missing `context created` inside component-create in {lines:#?}"
     );
     // The refused move's INFO inside layout-op{op=move}.
     assert!(
-        captured.lines.iter().any(|line| {
-            line.starts_with(r#"layout-op op="move" node="left" extension="tour": INFO"#)
+        lines.iter().any(|line| {
+            line.starts_with("layout-op extension=tour node=left op=move: INFO")
                 && line.contains("left requires a Count model, and none is above root")
         }),
-        "missing the refused move's INFO in {:#?}",
-        captured.lines
+        "missing the refused move's INFO in {lines:#?}"
     );
     // Views ask on every frame: from the giving node, none, then the window.
     for (node, from) in [
@@ -330,14 +258,11 @@ fn contexts_log_declarations_creation_asks_and_the_refused_move(cx: &mut TestApp
         ("outside", "window"),
     ] {
         assert!(
-            has_context_line(&captured.lines, node, "Count", from),
-            "missing `context` line for {node} from {from} in {:#?}",
-            captured.lines
+            has_context_line(&lines, node, "Count", from),
+            "missing `context` line for {node} from {from} in {lines:#?}"
         );
     }
-    drop(captured);
     // The refused second provide of Count for tour.counter is an ERROR.
-    let errors = errors();
     assert!(
         errors
             .iter()

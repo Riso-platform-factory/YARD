@@ -1,215 +1,70 @@
 //! Lifecycle trace and diagnostic log tests for `yard_shell/autostart`.
-//!
-//! Alone in this binary: captures tracing output under one scoped subscriber
-//! and installs the process-wide diagnostic logger so no other test can race on
-//! tracing's callsite interest cache.
 
 use futures::FutureExt;
 use gpui::{Task, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_shell::{self as shell, AutostartBackend, AutostartError, AutostartStatus, Extension};
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+struct StepMarks {
+    groups: usize,
+    lines: usize,
+    records: usize,
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
+impl StepMarks {
+    fn now(trace: &Trace) -> Self {
+        Self {
+            groups: trace.groups().len(),
+            lines: trace.lines().len(),
+            records: trace.records().len(),
         }
     }
 
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    level: tracing::Level,
-    name: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    level: tracing::Level,
-    span_stack: Vec<u64>,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, SpanRecord>,
-    entered: Vec<u64>,
-    step_span_ids: Vec<u64>,
-    step_events: Vec<EventRecord>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_string(),
-            format!("{value:?}").trim_matches('"').to_string(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        let record = SpanRecord {
-            id,
-            level: *attributes.metadata().level(),
-            name: attributes.metadata().name().to_string(),
-            fields: fields.0,
-        };
-        if attributes.metadata().target().starts_with("yard_shell") {
-            captured.step_span_ids.push(id);
-        }
-        captured.spans.insert(id, record);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(span) = captured.spans.get_mut(&id.into_u64()) {
-            span.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell") {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").cloned().unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut span_stack = captured.entered.clone();
-        if let Some(parent) = event.parent() {
-            let parent_id = parent.into_u64();
-            if !span_stack.contains(&parent_id) {
-                span_stack.push(parent_id);
-            }
-        }
-        captured.step_events.push(EventRecord {
-            level: *event.metadata().level(),
-            span_stack,
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn take_step(&self) -> (Vec<SpanRecord>, Vec<EventRecord>, Vec<(log::Level, String)>) {
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let ids = std::mem::take(&mut captured.step_span_ids);
-        let spans = ids
-            .into_iter()
-            .filter_map(|id| captured.spans.get(&id).cloned())
-            .filter(|span| span.name.starts_with("autostart-"))
+    fn take(&mut self, trace: &Trace) -> (Vec<TraceGroup>, Vec<TraceLine>, Vec<DiagnosticRecord>) {
+        let all_groups = trace.groups();
+        let all_lines = trace.lines();
+        let all_records = trace.records();
+        let groups = all_groups[self.groups..]
+            .iter()
+            .filter(|group| {
+                group.target.starts_with("yard_shell") && group.name.starts_with("autostart-")
+            })
+            .cloned()
             .collect();
-        let events = std::mem::take(&mut captured.step_events);
-        let diagnostics =
-            std::mem::take(&mut *DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()));
-        (spans, events, diagnostics)
+        let lines = all_lines[self.lines..]
+            .iter()
+            .filter(|line| line.target.starts_with("yard_shell"))
+            .cloned()
+            .collect();
+        let records = all_records[self.records..]
+            .iter()
+            .filter(|record| record.target.starts_with("yard_shell"))
+            .cloned()
+            .collect();
+        self.groups = all_groups.len();
+        self.lines = all_lines.len();
+        self.records = all_records.len();
+        (groups, lines, records)
     }
 }
 
-fn events_in_span(events: &[EventRecord], span_id: u64) -> Vec<&EventRecord> {
-    events
+fn lines_in_group(trace: &Trace, lines: &[TraceLine], group: &TraceGroup) -> Vec<TraceLine> {
+    let ids = yard_log_capture::group_and_descendants(&trace.groups(), group.id);
+    lines
         .iter()
-        .filter(|event| event.span_stack.contains(&span_id))
+        .filter(|line| line.group.is_some_and(|id| ids.contains(&id)))
+        .cloned()
         .collect()
+}
+
+fn field_value<'a>(group: &'a TraceGroup, key: &str) -> Option<&'a str> {
+    group.fields.get(key).map(|value| value.trim_matches('"'))
+}
+
+fn line_field<'a>(line: &'a TraceLine, key: &str) -> Option<&'a str> {
+    line.fields.get(key).map(|value| value.trim_matches('"'))
 }
 
 fn run_task(
@@ -221,76 +76,51 @@ fn run_task(
         .expect("autostart task must complete once the executor parks")
 }
 
-fn assert_no_path(
-    spans: &[SpanRecord],
-    events: &[EventRecord],
-    diagnostics: &[(log::Level, String)],
-) {
-    for span in spans {
-        for value in span.fields.values() {
-            assert!(
-                !value.contains('/') && !value.contains('\\'),
-                "span field must never hold a path: {span:#?}"
-            );
-        }
-    }
-    for event in events {
-        for value in event.fields.values() {
-            assert!(
-                !value.contains('/') && !value.contains('\\'),
-                "event field must never hold a path: {event:#?}"
-            );
-        }
-    }
-    for (_, message) in diagnostics {
-        assert!(
-            !message.contains('/') && !message.contains('\\'),
-            "diagnostic log must never hold a path: {message:?}"
-        );
-    }
-}
-
-fn assert_no_warn_or_error(events: &[EventRecord], diagnostics: &[(log::Level, String)]) {
-    let bad_events: Vec<_> = events
+fn assert_no_warn_or_error(lines: &[TraceLine], records: &[DiagnosticRecord]) {
+    let bad_lines: Vec<_> = lines
         .iter()
-        .filter(|e| matches!(e.level, tracing::Level::WARN | tracing::Level::ERROR))
+        .filter(|line| matches!(line.level, tracing::Level::WARN | tracing::Level::ERROR))
         .collect();
     assert!(
-        bad_events.is_empty(),
-        "expected no WARN or ERROR tracing events, got {bad_events:#?}"
+        bad_lines.is_empty(),
+        "expected no WARN or ERROR tracing events, got {bad_lines:#?}"
     );
     assert!(
-        diagnostics.is_empty(),
-        "expected no diagnostic log records, got {diagnostics:#?}"
+        records.is_empty(),
+        "expected no diagnostic log records, got {records:#?}"
     );
 }
 
-fn assert_autostart_span(
-    spans: &[SpanRecord],
+fn assert_autostart_group(
+    groups: &[TraceGroup],
     expected_name: &str,
     expected_extension: &str,
-) -> SpanRecord {
+) -> TraceGroup {
     assert_eq!(
-        spans.len(),
+        groups.len(),
         1,
-        "expected exactly one `{expected_name}` span, got {spans:#?}"
+        "expected exactly one `{expected_name}` span, got {groups:#?}"
     );
-    let span = &spans[0];
+    let group = &groups[0];
     assert_eq!(
-        span.name, expected_name,
-        "expected `{expected_name}` span, got {span:#?}"
+        group.name, expected_name,
+        "expected `{expected_name}` span, got {group:#?}"
+    );
+    assert!(
+        group.entered,
+        "`{expected_name}` must be entered: {group:#?}"
     );
     assert_eq!(
-        span.level,
+        group.level,
         tracing::Level::INFO,
-        "`{expected_name}` must be an info_span: {span:#?}"
+        "`{expected_name}` must be an info_span: {group:#?}"
     );
     assert_eq!(
-        span.fields.get("extension").map(String::as_str),
+        field_value(group, "extension"),
         Some(expected_extension),
-        "expected extension={expected_extension:?} on `{expected_name}` span: {span:#?}"
+        "expected extension={expected_extension:?} on `{expected_name}` span: {group:#?}"
     );
-    span.clone()
+    group.clone()
 }
 
 #[gpui::test]
@@ -301,103 +131,92 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         Extension::new(cx, "notes").unwrap()
     });
 
-    let trace = Trace::default();
-    let _ = trace.take_step();
+    yard_log_capture::capture_logs(|trace| {
+        let mut marks = StepMarks::now(trace);
 
-    tracing::subscriber::with_default(trace.clone(), || {
         // 1. Read initial status: autostart-status{extension="notes"} with debug "checked" and status.
         assert_eq!(
             run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Ok(AutostartStatus::Disabled)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-status", "notes");
-        let in_span = events_in_span(&events, span.id);
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-status", "notes");
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::DEBUG
-                    && e.message == "checked"
-                    && e.fields
-                        .get("status")
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message == "checked"
+                    && line_field(line, "status")
                         .is_some_and(|s| s.eq_ignore_ascii_case("disabled"))
             }),
-            "expected DEBUG `checked` with status=`disabled`/`Disabled` inside autostart-status, got {in_span:#?}"
+            "expected DEBUG `checked` with status=`disabled`/`Disabled` inside autostart-status, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 2. Enable: autostart-set{extension="notes", enabled=true} with debug "updated" and status.
         assert_eq!(
             run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Ok(AutostartStatus::Enabled)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-set", "notes");
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-set", "notes");
         assert_eq!(
-            span.fields.get("enabled").map(String::as_str),
+            field_value(&group, "enabled"),
             Some("true"),
-            "expected enabled=true on autostart-set span: {span:#?}"
+            "expected enabled=true on autostart-set span: {group:#?}"
         );
-        let in_span = events_in_span(&events, span.id);
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::DEBUG
-                    && e.message == "updated"
-                    && e.fields
-                        .get("status")
-                        .is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message == "updated"
+                    && line_field(line, "status").is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
             }),
-            "expected DEBUG `updated` with status=`enabled`/`Enabled` inside autostart-set, got {in_span:#?}"
+            "expected DEBUG `updated` with status=`enabled`/`Enabled` inside autostart-set, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 3. Read enabled status: autostart-status{extension="notes"} with debug "checked" and status.
         assert_eq!(
             run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Ok(AutostartStatus::Enabled)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-status", "notes");
-        let in_span = events_in_span(&events, span.id);
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-status", "notes");
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::DEBUG
-                    && e.message == "checked"
-                    && e.fields
-                        .get("status")
-                        .is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message == "checked"
+                    && line_field(line, "status").is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
             }),
-            "expected DEBUG `checked` with status=`enabled`/`Enabled` inside autostart-status, got {in_span:#?}"
+            "expected DEBUG `checked` with status=`enabled`/`Enabled` inside autostart-status, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 4. Disable: autostart-set{extension="notes", enabled=false} with debug "updated".
         assert_eq!(
             run_task(cx, cx.read(|cx| notes.set_launch_at_login(false, cx))),
             Ok(AutostartStatus::Disabled)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-set", "notes");
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-set", "notes");
         assert_eq!(
-            span.fields.get("enabled").map(String::as_str),
+            field_value(&group, "enabled"),
             Some("false"),
-            "expected enabled=false on autostart-set span: {span:#?}"
+            "expected enabled=false on autostart-set span: {group:#?}"
         );
-        let in_span = events_in_span(&events, span.id);
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::DEBUG
-                    && e.message == "updated"
-                    && e.fields
-                        .get("status")
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message == "updated"
+                    && line_field(line, "status")
                         .is_some_and(|s| s.eq_ignore_ascii_case("disabled"))
             }),
-            "expected DEBUG `updated` with status=`disabled`/`Disabled` inside autostart-set, got {in_span:#?}"
+            "expected DEBUG `updated` with status=`disabled`/`Disabled` inside autostart-set, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 5. Refusal NotSupported: INFO "refused" with reason, no WARN/ERROR or diagnostic log.
         backend.set_status(AutostartStatus::NotSupported);
@@ -405,30 +224,29 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Err(AutostartError::NotSupported)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-set", "notes");
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-set", "notes");
         assert_eq!(
-            span.fields.get("enabled").map(String::as_str),
+            field_value(&group, "enabled"),
             Some("true"),
-            "expected enabled=true on autostart-set span: {span:#?}"
+            "expected enabled=true on autostart-set span: {group:#?}"
         );
-        let in_span = events_in_span(&events, span.id);
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::INFO
-                    && e.message == "refused"
-                    && e.fields.get("reason").is_some_and(|r| !r.is_empty())
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::INFO
+                    && line.message == "refused"
+                    && line_field(line, "reason").is_some_and(|r| !r.is_empty())
             }),
-            "expected INFO `refused` with reason on NotSupported, got {in_span:#?}"
+            "expected INFO `refused` with reason on NotSupported, got {in_group:#?}"
         );
         assert!(
-            !in_span
+            !in_group
                 .iter()
-                .any(|e| e.level == tracing::Level::DEBUG && e.message == "updated"),
-            "refused NotSupported must not log DEBUG `updated`, got {in_span:#?}"
+                .any(|line| line.level == tracing::Level::DEBUG && line.message == "updated"),
+            "refused NotSupported must not log DEBUG `updated`, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 6. Refusal NeedsApproval: INFO "refused" with reason, no WARN/ERROR or diagnostic log.
         backend.set_status(AutostartStatus::Disabled);
@@ -437,30 +255,29 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Err(AutostartError::NeedsApproval)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-set", "notes");
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-set", "notes");
         assert_eq!(
-            span.fields.get("enabled").map(String::as_str),
+            field_value(&group, "enabled"),
             Some("true"),
-            "expected enabled=true on autostart-set span: {span:#?}"
+            "expected enabled=true on autostart-set span: {group:#?}"
         );
-        let in_span = events_in_span(&events, span.id);
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::INFO
-                    && e.message == "refused"
-                    && e.fields.get("reason").is_some_and(|r| !r.is_empty())
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::INFO
+                    && line.message == "refused"
+                    && line_field(line, "reason").is_some_and(|r| !r.is_empty())
             }),
-            "expected INFO `refused` with reason on NeedsApproval, got {in_span:#?}"
+            "expected INFO `refused` with reason on NeedsApproval, got {in_group:#?}"
         );
         assert!(
-            !in_span
+            !in_group
                 .iter()
-                .any(|e| e.level == tracing::Level::DEBUG && e.message == "updated"),
-            "refused NeedsApproval must not log DEBUG `updated`, got {in_span:#?}"
+                .any(|line| line.level == tracing::Level::DEBUG && line.message == "updated"),
+            "refused NeedsApproval must not log DEBUG `updated`, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 7. Failed on set_launch_at_login: WARN inside autostart-set + one log::warn!, no ERROR.
         backend.fail_next(AutostartError::Failed);
@@ -468,35 +285,36 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Err(AutostartError::Failed)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-set", "notes");
-        let in_span = events_in_span(&events, span.id);
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-set", "notes");
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| e.level == tracing::Level::WARN),
-            "expected WARN inside autostart-set on Failed, got {in_span:#?}"
+            in_group
+                .iter()
+                .any(|line| line.level == tracing::Level::WARN),
+            "expected WARN inside autostart-set on Failed, got {in_group:#?}"
         );
         assert!(
-            !events.iter().any(|e| e.level == tracing::Level::ERROR),
-            "Failed must not emit tracing ERROR, got {events:#?}"
+            !lines.iter().any(|line| line.level == tracing::Level::ERROR),
+            "Failed must not emit tracing ERROR, got {lines:#?}"
         );
-        let diag_warns: Vec<_> = diagnostics
+        let diag_warns: Vec<_> = records
             .iter()
-            .filter(|(level, _)| *level == log::Level::Warn)
+            .filter(|record| record.level == log::Level::Warn)
             .collect();
-        let diag_errors: Vec<_> = diagnostics
+        let diag_errors: Vec<_> = records
             .iter()
-            .filter(|(level, _)| *level == log::Level::Error)
+            .filter(|record| record.level == log::Level::Error)
             .collect();
         assert_eq!(
             diag_warns.len(),
             1,
-            "Failed on set_launch_at_login must emit one log::warn!, got {diagnostics:#?}"
+            "Failed on set_launch_at_login must emit one log::warn!, got {records:#?}"
         );
         assert!(
             diag_errors.is_empty(),
-            "Failed on set_launch_at_login must not emit log::error!, got {diagnostics:#?}"
+            "Failed on set_launch_at_login must not emit log::error!, got {records:#?}"
         );
-        assert_no_path(&spans, &events, &diagnostics);
 
         // 8. Failed on launch_at_login: WARN inside autostart-status + one log::warn!, no ERROR.
         backend.fail_next(AutostartError::Failed);
@@ -504,35 +322,36 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Err(AutostartError::Failed)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-status", "notes");
-        let in_span = events_in_span(&events, span.id);
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-status", "notes");
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| e.level == tracing::Level::WARN),
-            "expected WARN inside autostart-status on Failed, got {in_span:#?}"
+            in_group
+                .iter()
+                .any(|line| line.level == tracing::Level::WARN),
+            "expected WARN inside autostart-status on Failed, got {in_group:#?}"
         );
         assert!(
-            !events.iter().any(|e| e.level == tracing::Level::ERROR),
-            "Failed on launch_at_login must not emit tracing ERROR, got {events:#?}"
+            !lines.iter().any(|line| line.level == tracing::Level::ERROR),
+            "Failed must not emit tracing ERROR, got {lines:#?}"
         );
-        let diag_warns: Vec<_> = diagnostics
+        let diag_warns: Vec<_> = records
             .iter()
-            .filter(|(level, _)| *level == log::Level::Warn)
+            .filter(|record| record.level == log::Level::Warn)
             .collect();
-        let diag_errors: Vec<_> = diagnostics
+        let diag_errors: Vec<_> = records
             .iter()
-            .filter(|(level, _)| *level == log::Level::Error)
+            .filter(|record| record.level == log::Level::Error)
             .collect();
         assert_eq!(
             diag_warns.len(),
             1,
-            "Failed on launch_at_login must emit one log::warn!, got {diagnostics:#?}"
+            "Failed on launch_at_login must emit one log::warn!, got {records:#?}"
         );
         assert!(
             diag_errors.is_empty(),
-            "Failed on launch_at_login must not emit log::error!, got {diagnostics:#?}"
+            "Failed on launch_at_login must not emit log::error!, got {records:#?}"
         );
-        assert_no_path(&spans, &events, &diagnostics);
 
         // 9. PathMismatch on read: usual DEBUG "checked" with status, not a warning.
         backend.set_status(AutostartStatus::PathMismatch);
@@ -540,52 +359,51 @@ fn autostart_operations_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             run_task(cx, cx.read(|cx| notes.launch_at_login(cx))),
             Ok(AutostartStatus::PathMismatch)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-status", "notes");
-        let in_span = events_in_span(&events, span.id);
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-status", "notes");
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::DEBUG
-                    && e.message == "checked"
-                    && e.fields
-                        .get("status")
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message == "checked"
+                    && line_field(line, "status")
                         .is_some_and(|s| s.eq_ignore_ascii_case("pathmismatch"))
             }),
-            "expected DEBUG `checked` with status=`PathMismatch` inside autostart-status, got {in_span:#?}"
+            "expected DEBUG `checked` with status=`PathMismatch` inside autostart-status, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
+        assert_no_warn_or_error(&lines, &records);
 
         // 10. Enable on PathMismatch: usual DEBUG "updated" with status=Enabled, not a warning.
         assert_eq!(
             run_task(cx, cx.read(|cx| notes.set_launch_at_login(true, cx))),
             Ok(AutostartStatus::Enabled)
         );
-        let (spans, events, diagnostics) = trace.take_step();
-        let span = assert_autostart_span(&spans, "autostart-set", "notes");
+        let (groups, lines, records) = marks.take(trace);
+        let group = assert_autostart_group(&groups, "autostart-set", "notes");
         assert_eq!(
-            span.fields.get("enabled").map(String::as_str),
+            field_value(&group, "enabled"),
             Some("true"),
-            "expected enabled=true on autostart-set span: {span:#?}"
+            "expected enabled=true on autostart-set span: {group:#?}"
         );
-        let in_span = events_in_span(&events, span.id);
+        let in_group = lines_in_group(trace, &lines, &group);
         assert!(
-            in_span.iter().any(|e| {
-                e.level == tracing::Level::DEBUG
-                    && e.message == "updated"
-                    && e.fields
-                        .get("status")
-                        .is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
+            in_group.iter().any(|line| {
+                line.level == tracing::Level::DEBUG
+                    && line.message == "updated"
+                    && line_field(line, "status").is_some_and(|s| s.eq_ignore_ascii_case("enabled"))
             }),
-            "expected DEBUG `updated` with status=`Enabled` inside autostart-set, got {in_span:#?}"
+            "expected DEBUG `updated` with status=`Enabled` inside autostart-set, got {in_group:#?}"
         );
-        assert_no_warn_or_error(&events, &diagnostics);
-        assert_no_path(&spans, &events, &diagnostics);
-    });
+        assert_no_warn_or_error(&lines, &records);
 
-    let captured = trace.0.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(
-        captured.entered.is_empty(),
-        "every entered span must exit cleanly"
-    );
+        trace.assert_absent(&["/", "\\"], "autostart logs must never hold a path");
+        assert!(
+            trace
+                .groups()
+                .iter()
+                .filter(|group| group.name.starts_with("autostart-"))
+                .all(|group| group.closed),
+            "every autostart group must close cleanly"
+        );
+    });
 }

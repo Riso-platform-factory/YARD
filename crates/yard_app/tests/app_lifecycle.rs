@@ -1,4 +1,4 @@
-//! Acceptance tests for `app-lifecycle` (#30), part A:
+//! Acceptance tests for `app-lifecycle`:
 //! last-window policy, extension keep-alive, close guard interaction,
 //! reopening (with and without a kept window, restoring layout/node state and
 //! main-window persistence), `NewWindow` when windowless, `state.json`
@@ -15,19 +15,124 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_app::{Application, Backends, Init, OpenUrls};
+use yard_log_capture::{Trace, group_and_descendants};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{
     AutostartBackend, CloseDecision, CloseIntent, Extension, LastWindowPolicy, NewWindow,
     NodeState, Quit, SecretStore, Tray, TrayBackend, TrayIcon,
 };
+
+yard_log_capture::install_before_main!();
+
+fn is_test_platform_stale_deactivation_noise(target: &str, message: &str) -> bool {
+    target == "gpui::window"
+        && message.starts_with("handling active status change for window ")
+        && message.ends_with(": window not found")
+}
+
+fn is_yard_target(target: &str) -> bool {
+    target.starts_with("yard_app") || target.starts_with("yard_shell")
+}
+
+fn diagnostic_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|r| {
+            r.level == log::Level::Error
+                && !is_test_platform_stale_deactivation_noise(&r.target, &r.message)
+        })
+        .map(|r| format!("[{}] {}", r.target, r.message))
+        .collect()
+}
+
+fn tracing_errors_since(trace: &Trace, line_mark: usize) -> Vec<String> {
+    trace.lines()[line_mark..]
+        .iter()
+        .filter(|l| l.level == tracing::Level::ERROR)
+        .map(|l| format!("[{}] {}", l.target, l.message))
+        .collect()
+}
+
+fn span_count_since(trace: &Trace, group_mark: usize, name: &str) -> usize {
+    trace.groups()[group_mark..]
+        .iter()
+        .filter(|g| g.name == name)
+        .count()
+}
+
+fn is_in_span_named(
+    groups: &[yard_log_capture::TraceGroup],
+    group_id: Option<u64>,
+    name: &str,
+) -> bool {
+    group_id.is_some_and(|id| {
+        groups
+            .iter()
+            .any(|g| g.name == name && group_and_descendants(groups, g.id).contains(&id))
+    })
+}
+
+fn debug_messages_in_span_since(trace: &Trace, line_mark: usize, span_name: &str) -> Vec<String> {
+    let groups = trace.groups();
+    trace.lines()[line_mark..]
+        .iter()
+        .filter(|l| {
+            is_yard_target(&l.target)
+                && l.level == tracing::Level::DEBUG
+                && is_in_span_named(&groups, l.group, span_name)
+        })
+        .map(|l| l.message.clone())
+        .collect()
+}
+
+fn trace_mark(trace: &Trace) -> (usize, usize) {
+    (trace.groups().len(), trace.lines().len())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TimelineEntry {
+    SpanEnter(String),
+    DebugEvent(String),
+}
+
+fn timeline_mark(trace: &Trace) -> u64 {
+    trace
+        .groups()
+        .last()
+        .map(|g| g.order)
+        .into_iter()
+        .chain(trace.lines().last().map(|l| l.order))
+        .max()
+        .unwrap_or(0)
+}
+
+fn timeline_since(trace: &Trace, after_order: u64) -> Vec<TimelineEntry> {
+    let mut entries: Vec<(u64, TimelineEntry)> = trace
+        .groups()
+        .into_iter()
+        .filter(|g| g.order > after_order)
+        .map(|g| (g.order, TimelineEntry::SpanEnter(g.name)))
+        .collect();
+    entries.extend(
+        trace
+            .lines()
+            .into_iter()
+            .filter(|l| {
+                l.order > after_order
+                    && is_yard_target(&l.target)
+                    && l.level == tracing::Level::DEBUG
+            })
+            .map(|l| (l.order, TimelineEntry::DebugEvent(l.message))),
+    );
+    entries.sort_by_key(|(order, _)| *order);
+    entries.into_iter().map(|(_, entry)| entry).collect()
+}
 
 // Minimal valid 1x1 RGBA PNG for memory tray tests (avoids needing the `image`
 // crate outside Linux/FreeBSD).
@@ -36,58 +141,6 @@ const ONE_PIXEL_PNG: &[u8] = &[
     0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96, 248, 15, 0, 1,
     4, 1, 0, 95, 229, 195, 75, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
-
-// Every test in this binary runs under one shared lock, one process-wide `log`
-// logger, and a scoped `tracing` subscriber so no thread reaches callsites
-// without a subscriber and any `ERROR` from YARD or GPUI is captured.
-static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-fn is_test_platform_stale_deactivation_noise(target: &str, message: &str) -> bool {
-    // GPUI's `TestPlatform::set_active_window` retains a removed `TestWindow`
-    // and later fires `simulate_active_status_change(false)` on it when a new
-    // window activates. That test-platform artifact is unrelated to action dispatch.
-    target == "gpui::window"
-        && message.starts_with("handling active status change for window ")
-        && message.ends_with(": window not found")
-}
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() == log::Level::Error
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if record.level() == log::Level::Error {
-            let message = record.args().to_string();
-            if is_test_platform_stale_deactivation_noise(record.target(), &message) {
-                return;
-            }
-            DIAGNOSTIC_ERRORS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!("[{}] {message}", record.target()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn diagnostic_errors() -> Vec<String> {
-    DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
 
 struct TempDir(PathBuf);
 
@@ -117,244 +170,20 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    name: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    target: String,
-    level: tracing::Level,
-    span_stack: Vec<u64>,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum TimelineEntry {
-    SpanEnter(String),
-    DebugEvent(String),
-}
-
-#[derive(Default)]
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
-    timeline: Vec<TimelineEntry>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        captured.spans.insert(
-            id,
-            SpanRecord {
-                name: attributes.metadata().name().to_owned(),
-                fields: fields.0,
-            },
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(record) = captured.spans.get_mut(&span.into_u64()) {
-            record.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        let level = *event.metadata().level();
-        let is_yard = target.starts_with("yard_app") || target.starts_with("yard_shell");
-        if !is_yard && level != tracing::Level::ERROR {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let span_stack = captured.entered.clone();
-        if is_yard && level == tracing::Level::DEBUG {
-            captured
-                .timeline
-                .push(TimelineEntry::DebugEvent(message.clone()));
-        }
-        captured.events.push(EventRecord {
-            target: target.to_owned(),
-            level,
-            span_stack,
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = id.into_u64();
-        captured.entered.push(raw);
-        if let Some(name) = captured.spans.get(&raw).map(|span| span.name.clone()) {
-            captured.timeline.push(TimelineEntry::SpanEnter(name));
-        }
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> (u64, usize) {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        (captured.next_id, captured.events.len())
-    }
-
-    fn timeline_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .timeline
-            .len()
-    }
-
-    fn timeline_since(&self, mark: usize) -> Vec<TimelineEntry> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).timeline[mark..].to_vec()
-    }
-
-    fn span_count_since(&self, span_mark: u64, name: &str) -> usize {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured
-            .spans
-            .range((span_mark + 1)..)
-            .filter(|(_, span)| span.name == name)
-            .count()
-    }
-
-    fn events_in_span_since(&self, event_mark: usize, span_name: &str) -> Vec<EventRecord> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.events[event_mark..]
-            .iter()
-            .filter(|event| {
-                event.span_stack.iter().any(|id| {
-                    captured
-                        .spans
-                        .get(id)
-                        .is_some_and(|span| span.name == span_name)
-                })
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn debug_messages_in_span_since(&self, event_mark: usize, span_name: &str) -> Vec<String> {
-        let captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.events[event_mark..]
-            .iter()
-            .filter(|event| {
-                event.level == tracing::Level::DEBUG
-                    && event.span_stack.iter().any(|id| {
-                        captured
-                            .spans
-                            .get(id)
-                            .is_some_and(|span| span.name == span_name)
-                    })
-            })
-            .map(|event| event.message.clone())
-            .collect()
-    }
-
-    fn tracing_errors_since(&self, event_mark: usize) -> Vec<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).events[event_mark..]
-            .iter()
-            .filter(|event| event.level == tracing::Level::ERROR)
-            .map(|event| format!("[{}] {}", event.target, event.message))
-            .collect()
-    }
-
-    fn tracing_errors(&self) -> Vec<String> {
-        self.tracing_errors_since(0)
-    }
-}
-
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    let trace = Trace::default();
-    let run = trace.clone();
-    let check = trace.clone();
-    tracing::subscriber::with_default(run, move || test(cx, &trace));
-    assert!(
-        check
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .is_empty(),
-        "every entered tracing span must be exited"
-    );
-    let trace_errors = check.tracing_errors();
-    assert!(
-        trace_errors.is_empty(),
-        "lifecycle operations must log no tracing ERRORs: {trace_errors:#?}",
-    );
-    let diag_errors = diagnostic_errors();
-    assert!(
-        diag_errors.is_empty(),
-        "lifecycle operations must log no diagnostic ERRORs: {diag_errors:#?}",
-    );
+    yard_log_capture::capture_logs(|trace| {
+        test(cx, trace);
+        let trace_errors = tracing_errors_since(trace, 0);
+        assert!(
+            trace_errors.is_empty(),
+            "lifecycle operations must log no tracing ERRORs: {trace_errors:#?}",
+        );
+        let diag_errors = diagnostic_errors(trace);
+        assert!(
+            diag_errors.is_empty(),
+            "lifecycle operations must log no diagnostic ERRORs: {diag_errors:#?}",
+        );
+    });
 }
 
 fn test_app() -> Application {
@@ -587,12 +416,12 @@ fn test_file_arg_and_path(name: &str) -> (String, PathBuf) {
 }
 
 fn assert_no_errors_since(trace: &Trace, event_mark: usize, diag_mark: usize, context: &str) {
-    let trace_errors = trace.tracing_errors_since(event_mark);
+    let trace_errors = tracing_errors_since(trace, event_mark);
     assert!(
         trace_errors.is_empty(),
         "{context}: expected no tracing ERRORs, got: {trace_errors:#?}",
     );
-    let diag_errors = diagnostic_errors();
+    let diag_errors = diagnostic_errors(trace);
     let new_diag = &diag_errors[diag_mark..];
     assert!(
         new_diag.is_empty(),
@@ -647,14 +476,14 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|err| panic!("parse {path:?}: {err}\n{text}"))
 }
 
-fn assert_last_window_decision(trace: &Trace, mark: (u64, usize), expected: &str) {
+fn assert_last_window_decision(trace: &Trace, mark: (usize, usize), expected: &str) {
     let (span_mark, event_mark) = mark;
     assert_eq!(
-        trace.span_count_since(span_mark, "last-window-closed"),
+        span_count_since(trace, span_mark, "last-window-closed"),
         1,
         "closing the last window must open `last-window-closed` once",
     );
-    let outcomes = trace.debug_messages_in_span_since(event_mark, "last-window-closed");
+    let outcomes = debug_messages_in_span_since(trace, event_mark, "last-window-closed");
     assert!(
         outcomes.iter().any(|msg| msg == expected),
         "expected `{expected}` inside `last-window-closed`, got: {outcomes:#?}",
@@ -695,17 +524,17 @@ fn platform_default_policy_is_initial_and_decides_by_system(cx: &mut TestAppCont
         draw(second, &mut app);
         assert_eq!(app.read(|cx| cx.windows().len()), 2);
 
-        let mark = trace.mark();
+        let mark = trace_mark(trace);
         request_close(first, &app);
         assert_eq!(app.read(|cx| cx.windows()), vec![second]);
         assert_eq!(
-            trace.span_count_since(mark.0, "last-window-closed"),
+            span_count_since(trace, mark.0, "last-window-closed"),
             0,
             "closing a non-last window must not open `last-window-closed`",
         );
 
         // Closing the remaining window runs the PlatformDefault decision for this OS.
-        let mark = trace.mark();
+        let mark = trace_mark(trace);
         request_close(second, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
 
@@ -740,7 +569,7 @@ fn explicit_quit_and_keep_alive_policies_override_platform_default(cx: &mut Test
                 "policy set during extension init must persist",
             );
 
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_last_window_decision(trace, mark, "quitting");
@@ -758,7 +587,7 @@ fn explicit_quit_and_keep_alive_policies_override_platform_default(cx: &mut Test
                 LastWindowPolicy::KeepAlive,
             );
 
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_last_window_decision(trace, mark, "staying alive");
@@ -782,7 +611,7 @@ fn keep_alive_from_one_extension_overrides_policy_until_cleared(cx: &mut TestApp
                 ext.set_keep_alive(true, cx);
             });
 
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_last_window_decision(trace, mark, "staying alive");
@@ -797,7 +626,7 @@ fn keep_alive_from_one_extension_overrides_policy_until_cleared(cx: &mut TestApp
             draw(reopened, &mut app);
 
             app.update(|cx| ext.set_keep_alive(false, cx));
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(reopened, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_last_window_decision(trace, mark, "quitting");
@@ -812,7 +641,7 @@ fn keep_alive_from_one_extension_overrides_policy_until_cleared(cx: &mut TestApp
             let ext = alpha(&app);
 
             app.update(|cx| ext.set_keep_alive(true, cx));
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_last_window_decision(trace, mark, "staying alive");
@@ -838,7 +667,7 @@ fn two_extensions_stay_alive_when_only_one_clears(cx: &mut TestAppContext) {
             first.set_keep_alive(false, cx);
         });
 
-        let mark = trace.mark();
+        let mark = trace_mark(trace);
         request_close(window, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
         assert_last_window_decision(trace, mark, "staying alive");
@@ -853,7 +682,7 @@ fn two_extensions_stay_alive_when_only_one_clears(cx: &mut TestAppContext) {
         draw(reopened, &mut app);
 
         app.update(|cx| second.set_keep_alive(false, cx));
-        let mark = trace.mark();
+        let mark = trace_mark(trace);
         request_close(reopened, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
         assert_last_window_decision(trace, mark, "quitting");
@@ -890,7 +719,7 @@ fn close_guard_refusing_prevents_close_and_allowing_runs_last_window_decision(
                 });
             });
 
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert_eq!(
                 app.read(|cx| cx.windows()),
@@ -899,13 +728,13 @@ fn close_guard_refusing_prevents_close_and_allowing_runs_last_window_decision(
             );
             assert_eq!(*intents.borrow(), [CloseIntent::CloseWindow]);
             assert_eq!(
-                trace.span_count_since(mark.0, "last-window-closed"),
+                span_count_since(trace, mark.0, "last-window-closed"),
                 0,
                 "a refused close must not enter `last-window-closed`",
             );
 
             allow.set(true);
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_eq!(
@@ -935,7 +764,7 @@ fn close_guard_refusing_prevents_close_and_allowing_runs_last_window_decision(
                 });
             });
 
-            let mark = trace.mark();
+            let mark = trace_mark(trace);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
             assert_eq!(guard_calls.get(), 1);
@@ -1280,8 +1109,8 @@ fn new_window_with_no_window_open_opens_one(cx: &mut TestAppContext) {
         request_close(initial, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
 
-        let (_, event_mark) = trace.mark();
-        let diag_mark = diagnostic_errors().len();
+        let (_, event_mark) = trace_mark(trace);
+        let diag_mark = diagnostic_errors(trace).len();
         app.update(|cx| yard_shell::dispatch_action(cx, &NewWindow));
         app.run_until_parked();
 
@@ -1339,8 +1168,8 @@ fn tray_new_window_with_no_window_open_opens_one(cx: &mut TestAppContext) {
         request_close(initial, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
 
-        let (_, event_mark) = trace.mark();
-        let diag_mark = diagnostic_errors().len();
+        let (_, event_mark) = trace_mark(trace);
+        let diag_mark = diagnostic_errors(trace).len();
         tray_backend.simulate_menu(&[0]);
         app.run_until_parked();
 
@@ -1367,14 +1196,19 @@ fn dispatch_quit_until_quitting(app: &mut TestAppContext, trace: &Trace, context
     const MAX_QUIT_ATTEMPTS: usize = 3;
     let mut last_detail = String::new();
     for attempt in 1..=MAX_QUIT_ATTEMPTS {
-        let (_, event_mark) = trace.mark();
-        let diag_mark = diagnostic_errors().len();
+        let (_, event_mark) = trace_mark(trace);
+        let diag_mark = diagnostic_errors(trace).len();
         app.update(|cx| yard_shell::dispatch_action(cx, &Quit));
         app.run_until_parked();
 
         assert_no_errors_since(trace, event_mark, diag_mark, context);
 
-        let events = trace.events_in_span_since(event_mark, "app-quit");
+        let groups = trace.groups();
+        let all_lines = trace.lines();
+        let events: Vec<_> = all_lines[event_mark..]
+            .iter()
+            .filter(|l| is_yard_target(&l.target) && is_in_span_named(&groups, l.group, "app-quit"))
+            .collect();
         let debug_messages: Vec<&str> = events
             .iter()
             .filter(|event| event.level == tracing::Level::DEBUG)
@@ -1835,7 +1669,7 @@ fn single_instance_relaunch_while_windowless_reopens_before_delivering_payload(
 
         let (file_arg, expected_path) = test_file_arg_and_path("relaunch.labnote");
         let url_arg = "northstar://tour/relaunch".to_owned();
-        let timeline_mark = trace.timeline_mark();
+        let m = timeline_mark(trace);
 
         requests
             .unbounded_send(yard_shell::encode_request(&[file_arg, url_arg.clone()]).unwrap())
@@ -1883,7 +1717,7 @@ fn single_instance_relaunch_while_windowless_reopens_before_delivering_payload(
             "URL handler must see an open window when it runs (window reopened first)",
         );
 
-        let timeline = trace.timeline_since(timeline_mark);
+        let timeline = timeline_since(trace, m);
         let reopen_pos = timeline
             .iter()
             .position(|entry| *entry == TimelineEntry::SpanEnter("app-reopen".into()))
@@ -1937,8 +1771,8 @@ fn single_instance_request_with_window_open_delivers_before_activating(cx: &mut 
 
         let (file_arg, expected_path) = test_file_arg_and_path("warm.labnote");
         let url_arg = "northstar://tour/warm".to_owned();
-        let (span_mark, _) = trace.mark();
-        let timeline_mark = trace.timeline_mark();
+        let (span_mark, _) = trace_mark(trace);
+        let m = timeline_mark(trace);
 
         requests
             .unbounded_send(yard_shell::encode_request(&[file_arg, url_arg.clone()]).unwrap())
@@ -1951,7 +1785,7 @@ fn single_instance_request_with_window_open_delivers_before_activating(cx: &mut 
             "request with a window already open must not open another window",
         );
         assert_eq!(
-            trace.span_count_since(span_mark, "app-reopen"),
+            span_count_since(trace, span_mark, "app-reopen"),
             0,
             "request with a window already open must not call reopen",
         );
@@ -1982,7 +1816,7 @@ fn single_instance_request_with_window_open_delivers_before_activating(cx: &mut 
             "the open window must be activated after payload delivery",
         );
 
-        let timeline = trace.timeline_since(timeline_mark);
+        let timeline = timeline_since(trace, m);
         let urls_pos = timeline
             .iter()
             .position(|entry| *entry == TimelineEntry::SpanEnter("urls-open".into()))
@@ -2027,7 +1861,7 @@ fn single_instance_relaunch_with_one_refusal_waits_for_retry_and_preserves_order
         let (second_file_arg, second_path) = test_file_arg_and_path("second.labnote");
         let first_url = "northstar://tour/first".to_owned();
         let second_url = "northstar://tour/second".to_owned();
-        let (span_mark, event_mark) = trace.mark();
+        let (span_mark, event_mark) = trace_mark(trace);
 
         app.update(yard_app::refuse_window_creation);
         requests
@@ -2074,15 +1908,16 @@ fn single_instance_relaunch_with_one_refusal_waits_for_retry_and_preserves_order
         );
 
         assert_eq!(
-            trace.span_count_since(span_mark, "instance-request"),
+            span_count_since(trace, span_mark, "instance-request"),
             2,
             "each request gets its own instance-request span",
         );
-        let captured = trace.0.lock().unwrap();
-        let instance_events: Vec<_> = captured.events[event_mark..]
+        let all_lines = trace.lines();
+        let instance_events: Vec<_> = all_lines[event_mark..]
             .iter()
             .filter(|event| {
-                event.level == tracing::Level::WARN
+                is_yard_target(&event.target)
+                    && event.level == tracing::Level::WARN
                     && event.message == "could not reopen a window for the instance request"
             })
             .collect();
@@ -2090,11 +1925,11 @@ fn single_instance_relaunch_with_one_refusal_waits_for_retry_and_preserves_order
             instance_events.is_empty(),
             "one refusal followed by retry success must not warn as failed: {instance_events:#?}",
         );
-        let delivery_spans: Vec<_> = captured.spans.range((span_mark + 1)..).collect();
+        let delivery_spans = &trace.groups()[span_mark..];
         assert!(
             delivery_spans
                 .iter()
-                .filter(|(_, span)| span.name == "files-open")
+                .filter(|span| span.name == "files-open")
                 .count()
                 == 2,
             "both file requests must enter files-open spans",
@@ -2116,7 +1951,7 @@ fn queued_launches_reopen_after_deferred_host_close(cx: &mut TestAppContext) {
                 yard_shell::handle_instance_requests(cx, received, "northstar");
             });
             request_close(window, &app);
-            let (mark, _) = trace.mark();
+            let (mark, _) = trace_mark(trace);
             let mut expected = Vec::new();
             for i in 0..count {
                 let (arg, path) = test_file_arg_and_path(&format!("launch-{i}.labnote"));
@@ -2132,7 +1967,7 @@ fn queued_launches_reopen_after_deferred_host_close(cx: &mut TestAppContext) {
                 assert!(harness.file_observations.iter().all(|(n, _, _)| *n == 1));
                 assert!(cx.windows().is_empty());
             });
-            assert_eq!(trace.span_count_since(mark, "window-open"), count);
+            assert_eq!(span_count_since(trace, mark, "window-open"), count);
         }
     });
 }
@@ -2149,7 +1984,7 @@ fn queued_launches_reopen_after_unrelated_extension_refusal(cx: &mut TestAppCont
             yard_shell::handle_instance_requests(cx, received, "northstar");
         });
         request_close(window, &app);
-        let (mark, _) = trace.mark();
+        let (mark, _) = trace_mark(trace);
         let ext = tour(&app);
         let mut expected = Vec::new();
         let pending = app.update(|cx| {
@@ -2173,7 +2008,7 @@ fn queued_launches_reopen_after_unrelated_extension_refusal(cx: &mut TestAppCont
             assert_eq!(cx.global::<Harness>().opened_files, expected);
             assert_eq!(cx.windows().len(), 1);
         });
-        assert_eq!(trace.span_count_since(mark, "window-open"), 2);
+        assert_eq!(span_count_since(trace, mark, "window-open"), 2);
     });
 }
 
@@ -2235,14 +2070,7 @@ fn check_pending_activation(cx: &mut TestAppContext, file_first: bool) {
 fn single_instance_relaunch_with_total_refusal_warns_inside_instance_request(
     cx: &mut TestAppContext,
 ) {
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         let mut app = cx.new_app();
@@ -2258,10 +2086,8 @@ fn single_instance_relaunch_with_total_refusal_warns_inside_instance_request(
         assert!(app.read(|cx| cx.windows().is_empty()));
 
         let (file_arg, _) = test_file_arg_and_path("refused.labnote");
-        let (_, event_mark) = trace.mark();
+        let (_, event_mark) = trace_mark(trace);
 
-        // Kept-session reopen attempts saved placement, unplaced session restore,
-        // and then the fresh-window fallback; refuse all three.
         app.update(|cx| yard_app::refuse_window_creations(cx, 3));
         let request = yard_shell::encode_request(&[file_arg]).unwrap();
         for _ in 0..3 {
@@ -2278,53 +2104,39 @@ fn single_instance_relaunch_with_total_refusal_warns_inside_instance_request(
             "total refusal must not deliver files without a window",
         );
 
-        let captured = trace.0.lock().unwrap();
-        let warnings: Vec<_> = captured.events[event_mark..]
+        let all_groups = trace.groups();
+        let lines = trace.lines();
+        let warnings: Vec<_> = lines[event_mark..]
             .iter()
             .filter(|event| {
-                event.level == tracing::Level::WARN
+                is_yard_target(&event.target)
+                    && event.level == tracing::Level::WARN
                     && event.message == "could not reopen a window for the instance request"
-                    && event.span_stack.iter().any(|id| {
-                        captured
-                            .spans
-                            .get(id)
-                            .is_some_and(|span| span.name == "instance-request")
-                    })
+                    && is_in_span_named(&all_groups, event.group, "instance-request")
             })
             .collect();
         assert_eq!(
             warnings.len(),
             3,
             "total refusal must warn inside instance-request: {:#?}",
-            &captured.events[event_mark..]
+            &lines[event_mark..]
         );
-        let groups: std::collections::BTreeSet<_> = warnings
-            .iter()
-            .map(|event| event.span_stack.last().unwrap())
-            .collect();
+        let groups: std::collections::BTreeSet<_> =
+            warnings.iter().map(|event| event.group.unwrap()).collect();
         assert_eq!(
             groups.len(),
             3,
             "each dropped request must warn in its own span"
         );
+        assert!(
+            tracing_errors_since(trace, 0).is_empty(),
+            "unexpected tracing ERRORs: {:#?}",
+            tracing_errors_since(trace, 0)
+        );
+        assert_eq!(
+            diagnostic_errors(trace),
+            vec!["[yard_app::startup] a new window could not be opened (platform)"],
+            "expected exactly the single platform-refusal diagnostic ERROR"
+        );
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .is_empty(),
-        "every entered tracing span must be exited"
-    );
-    assert!(
-        trace.tracing_errors().is_empty(),
-        "unexpected tracing ERRORs: {:#?}",
-        trace.tracing_errors()
-    );
-    assert_eq!(
-        diagnostic_errors(),
-        vec!["[yard_app::startup] a new window could not be opened (platform)"],
-        "expected exactly the single platform-refusal diagnostic ERROR"
-    );
 }

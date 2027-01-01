@@ -1,24 +1,20 @@
 //! `yard_app::init_with_backends` opens `app-init`, `extensions-load{count=1}`, and
 //! `extension-init{extension=…}` at `INFO`, and logs no `ERROR`.
-//!
-//! This test captures `tracing` output and installs a process-wide diagnostic
-//! logger, so it is alone in its file.
 
 use gpui::{App, Menu, MenuItem, TestAppContext};
 use std::{
     cell::RefCell,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_app::{Application, Init, OpenUrls};
 use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{Extension, Quit};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -48,131 +44,6 @@ impl Drop for TempDir {
     }
 }
 
-static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) && record.level() == log::Level::Error {
-            DIAGNOSTIC_ERRORS
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(format!("[{}] {}", record.target(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Debug)]
-enum Record {
-    Group {
-        id: tracing::span::Id,
-        parent: Option<tracing::span::Id>,
-        target: &'static str,
-        level: tracing::Level,
-        name: &'static str,
-        fields: Vec<(String, String)>,
-    },
-    Line {
-        group: Option<tracing::span::Id>,
-        target: &'static str,
-        level: tracing::Level,
-        fields: Vec<(String, String)>,
-    },
-}
-
-#[derive(Default)]
-struct Fields(Vec<(String, String)>);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().into(), value.into()));
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0.push((field.name().into(), value.into()));
-    }
-}
-
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
-    entered: Arc<Mutex<Vec<tracing::span::Id>>>,
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = self.open.lock().unwrap().last().cloned();
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            parent,
-            target: attributes.metadata().target(),
-            level: *attributes.metadata().level(),
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-        self.entered.lock().unwrap().push(id.clone());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
 fn probe_extension(_: &mut App, _: &Extension) {
     tracing::debug!(target: "startup_logging_probe", "probe extension initialized");
 }
@@ -186,11 +57,6 @@ fn test_menus(product: &Product, _: &gpui::App) -> Vec<Menu> {
 
 #[gpui::test]
 fn init_opens_startup_groups_at_info_and_logs_no_error(cx: &mut TestAppContext) {
-    DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
     let app = Application {
@@ -209,8 +75,7 @@ fn init_opens_startup_groups_at_info_and_logs_no_error(cx: &mut TestAppContext) 
     let extensions: &[(&'static str, Init)] = &[("probe", probe_extension)];
     let open_urls = RefCell::new(OpenUrls::default());
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             yard_app::init_with_backends(
                 cx,
@@ -226,161 +91,112 @@ fn init_opens_startup_groups_at_info_and_logs_no_error(cx: &mut TestAppContext) 
                 },
             );
         });
-    });
 
-    assert!(
-        trace.open.lock().unwrap().is_empty(),
-        "every opened group was exited"
-    );
+        let groups = trace.groups();
+        let lines = trace.lines();
 
-    let records = trace.records.lock().unwrap();
-    let entered = trace.entered.lock().unwrap();
-
-    let trace_errors: Vec<&Record> = records
-        .iter()
-        .filter(|record| {
-            matches!(
-                record,
-                Record::Line {
-                    level: tracing::Level::ERROR,
-                    ..
-                }
-            )
-        })
-        .collect();
-    assert!(
-        trace_errors.is_empty(),
-        "init logged tracing ERRORs: {trace_errors:#?}"
-    );
-
-    let diagnostic_errors = DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
-    assert!(
-        diagnostic_errors.is_empty(),
-        "init logged diagnostic ERRORs: {diagnostic_errors:#?}"
-    );
-
-    let find_startup_group = |expected_name: &str| {
-        let mut matches = records
+        let trace_errors: Vec<_> = lines
             .iter()
-            .enumerate()
-            .filter_map(|(index, record)| match record {
-                Record::Group {
-                    id,
-                    parent,
-                    target,
-                    level,
-                    name,
-                    fields,
-                } if *name == expected_name && target.starts_with("yard_app") => {
-                    Some((index, id.clone(), parent.clone(), *level, fields.as_slice()))
-                }
-                _ => None,
-            });
-        let found = matches
-            .next()
-            .unwrap_or_else(|| panic!("missing `{expected_name}` group in trace: {records:#?}"));
+            .filter(|line| line.level == tracing::Level::ERROR)
+            .collect();
         assert!(
-            matches.next().is_none(),
-            "expected exactly one `{expected_name}` group in trace: {records:#?}"
+            trace_errors.is_empty(),
+            "init logged tracing ERRORs: {trace_errors:#?}"
         );
-        found
-    };
 
-    let (app_init_index, app_init_id, app_init_parent, app_init_level, app_init_fields) =
-        find_startup_group("app-init");
-    assert_eq!(app_init_level, tracing::Level::INFO);
-    assert!(app_init_parent.is_none(), "`app-init` is a top-level group");
-    assert!(
-        app_init_fields.is_empty(),
-        "`app-init` has no fields: {app_init_fields:?}"
-    );
-    assert!(
-        entered.contains(&app_init_id),
-        "`app-init` was entered for the work"
-    );
-    assert!(
-        records.iter().any(|record| matches!(
-            record,
-            Record::Group { parent: Some(parent), .. } if *parent == app_init_id
-        )),
-        "`app-init` surrounded initialization work: {records:#?}"
-    );
+        let diagnostic_errors: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.target.starts_with("yard") && record.level == log::Level::Error)
+            .collect();
+        assert!(
+            diagnostic_errors.is_empty(),
+            "init logged diagnostic ERRORs: {diagnostic_errors:#?}"
+        );
 
-    fn fields_as_pairs(fields: &[(String, String)]) -> Vec<(&str, &str)> {
-        fields
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect()
-    }
+        let find_startup_group = |expected_name: &str| {
+            let mut matches = groups.iter().enumerate().filter(|(_, group)| {
+                group.name == expected_name && group.target.starts_with("yard_app")
+            });
+            let (index, found) = matches
+                .next()
+                .unwrap_or_else(|| panic!("missing `{expected_name}` group in trace: {groups:#?}"));
+            assert!(
+                matches.next().is_none(),
+                "expected exactly one `{expected_name}` group in trace: {groups:#?}"
+            );
+            (index, found)
+        };
 
-    let (
-        extensions_load_index,
-        extensions_load_id,
-        extensions_load_parent,
-        extensions_load_level,
-        extensions_load_fields,
-    ) = find_startup_group("extensions-load");
-    assert_eq!(extensions_load_level, tracing::Level::INFO);
-    assert!(
-        extensions_load_parent.is_none(),
-        "`extensions-load` is a top-level group"
-    );
-    assert_eq!(
-        fields_as_pairs(extensions_load_fields),
-        [("count", "1"), ("off", "0")],
-        "`extensions-load` records count=1 and off=0"
-    );
-    assert!(
-        extensions_load_index > app_init_index,
-        "`extensions-load` opens after `app-init`"
-    );
-    assert!(
-        entered.contains(&extensions_load_id),
-        "`extensions-load` was entered for the work"
-    );
+        let (app_init_index, app_init) = find_startup_group("app-init");
+        assert_eq!(app_init.level, tracing::Level::INFO);
+        assert!(app_init.entered, "`app-init` was entered for the work");
+        assert!(app_init.parent.is_none(), "`app-init` is a top-level group");
+        assert!(
+            app_init.fields.is_empty(),
+            "`app-init` has no fields: {:?}",
+            app_init.fields
+        );
+        assert!(
+            groups.iter().any(|group| group.parent == Some(app_init.id)),
+            "`app-init` surrounded initialization work: {groups:#?}"
+        );
 
-    let (
-        extension_init_index,
-        extension_init_id,
-        extension_init_parent,
-        extension_init_level,
-        extension_init_fields,
-    ) = find_startup_group("extension-init");
-    assert_eq!(extension_init_level, tracing::Level::INFO);
-    assert_eq!(
-        extension_init_parent.as_ref(),
-        Some(&extensions_load_id),
-        "`extension-init` is nested inside `extensions-load`"
-    );
-    assert_eq!(
-        fields_as_pairs(extension_init_fields),
-        [("extension", "probe")],
-        "`extension-init` records extension=probe"
-    );
-    assert!(
-        extension_init_index > extensions_load_index,
-        "`extension-init` opens inside `extensions-load`"
-    );
-    assert!(
-        entered.contains(&extension_init_id),
-        "`extension-init` was entered for the work"
-    );
-    assert!(
-        records.iter().any(|record| matches!(
-            record,
-            Record::Line {
-                group: Some(group),
-                target: "startup_logging_probe",
-                fields,
-                ..
-            } if *group == extension_init_id
-                && fields
-                    .iter()
-                    .any(|(key, value)| key == "message" && value == "probe extension initialized")
-        )),
-        "`extension-init` surrounded the probe extension's init: {records:#?}"
-    );
+        let (extensions_load_index, extensions_load) = find_startup_group("extensions-load");
+        assert_eq!(extensions_load.level, tracing::Level::INFO);
+        assert!(
+            extensions_load.entered,
+            "`extensions-load` was entered for the work"
+        );
+        assert!(
+            extensions_load.parent.is_none(),
+            "`extensions-load` is a top-level group"
+        );
+        assert_eq!(
+            extensions_load
+                .fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect::<Vec<_>>(),
+            [("count", "1"), ("off", "0")],
+            "`extensions-load` records count=1 and off=0"
+        );
+        assert!(
+            extensions_load_index > app_init_index,
+            "`extensions-load` opens after `app-init`"
+        );
+
+        let (extension_init_index, extension_init) = find_startup_group("extension-init");
+        assert_eq!(extension_init.level, tracing::Level::INFO);
+        assert!(
+            extension_init.entered,
+            "`extension-init` was entered for the work"
+        );
+        assert_eq!(
+            extension_init.parent,
+            Some(extensions_load.id),
+            "`extension-init` is nested inside `extensions-load`"
+        );
+        assert_eq!(
+            extension_init
+                .fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect::<Vec<_>>(),
+            [("extension", "probe")],
+            "`extension-init` records extension=probe"
+        );
+        assert!(
+            extension_init_index > extensions_load_index,
+            "`extension-init` opens inside `extensions-load`"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.group == Some(extension_init.id)
+                    && line.target == "startup_logging_probe"
+                    && line.message == "probe extension initialized"
+            }),
+            "`extension-init` surrounded the probe extension's init: {lines:#?}"
+        );
+    });
 }

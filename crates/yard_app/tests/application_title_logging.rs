@@ -1,14 +1,13 @@
 #[allow(dead_code)]
-#[path = "support/keyboard_layout_trace.rs"]
-mod capture;
-#[allow(dead_code)]
 #[path = "support/window_sizes.rs"]
 mod support;
 
 use futures::FutureExt as _;
 use gpui::{TestAppContext, VisualTestContext};
-use std::{fs, sync::Mutex};
+use std::fs;
 use support::{Fixture, application};
+
+yard_log_capture::install_before_main!();
 
 const STARTUP_TITLE: &str = "Private startup title J7K2XF";
 const CHANGED_TITLE: &str = "Private changed title M4R8WD";
@@ -20,38 +19,15 @@ const NUL_RENAMED_TOKEN: &str = "nul-rename-Q8T4";
 const NUL_RENAMED_TITLE: &str = "Private\0nul-rename-Q8T4";
 const NUL_APP_TOKEN: &str = "nul-app-W2H6";
 const NUL_APP_TITLE: &str = "Private\0nul-app-W2H6";
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Logger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Logger;
-
-impl log::Log for Logger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS.lock().unwrap().push(format!("{record:?}"));
-    }
-
-    fn flush(&self) {}
-}
 
 #[gpui::test(iterations = 20)]
 fn window_titles_stay_out_of_both_logs_and_the_saved_session(root: &mut TestAppContext) {
-    DIAGNOSTICS.lock().unwrap().clear();
     let fixture = Fixture::new();
     let cx = root.new_app();
     let app = application();
     let session_file = fixture.paths.session_file();
-    let trace = capture::Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+
+    yard_log_capture::capture_logs(|trace| {
         let extension = cx.update(|cx| {
             let extension = fixture.init(cx, app);
             yard_shell::set_window_title(cx, STARTUP_TITLE);
@@ -102,39 +78,18 @@ fn window_titles_stay_out_of_both_logs_and_the_saved_session(root: &mut TestAppC
         );
         cx.quit();
         cx.run_until_parked();
-    });
 
-    let trace = trace.0.lock().unwrap();
-    assert!(trace.groups.iter().any(|group| group.name == "app-init"));
-    assert!(
-        trace
-            .groups
-            .iter()
-            .any(|group| group.name == "window-title-set")
-    );
-    let (save, _) = trace.group_since(0, "session-save");
-    assert!(
-        trace.lines.iter().any(|line| {
-            line.group.as_ref() == Some(&save)
-                && line
-                    .fields
-                    .get("message")
-                    .is_some_and(|value| value == "saved")
-        }),
-        "missing the completed session save"
-    );
-    let lifecycle = format!("{:?}\n{:?}", trace.groups, trace.lines);
-    let diagnostics = DIAGNOSTICS.lock().unwrap().join("\n");
-    let session = fs::read_to_string(session_file).expect("completed save wrote the session");
-    let saved: serde_json::Value = serde_json::from_str(&session).unwrap();
-    assert_eq!(saved["windows"].as_array().unwrap().len(), 2);
-    let mut leaks = Vec::new();
-    for (log, captured) in [
-        ("lifecycle trace", lifecycle),
-        ("diagnostic log", diagnostics),
-        ("session file", session),
-    ] {
-        for title in [
+        assert!(trace.group("app-init").is_some());
+        assert!(trace.group("window-title-set").is_some());
+        let save = trace.group("session-save").expect("session-save group");
+        assert!(
+            trace
+                .lines_in(&save)
+                .iter()
+                .any(|line| line.message == "saved"),
+            "missing the completed session save"
+        );
+        let titles = [
             STARTUP_TITLE,
             CHANGED_TITLE,
             OPENED_TITLE,
@@ -145,11 +100,19 @@ fn window_titles_stay_out_of_both_logs_and_the_saved_session(root: &mut TestAppC
             NUL_RENAMED_TOKEN,
             NUL_APP_TITLE,
             NUL_APP_TOKEN,
-        ] {
-            if captured.contains(title) {
-                leaks.push((log, title));
-            }
-        }
-    }
-    assert!(leaks.is_empty(), "private titles leaked: {leaks:?}");
+        ];
+        trace.assert_absent(&titles, "private titles leaked in log or trace");
+
+        let session = fs::read_to_string(session_file).expect("completed save wrote the session");
+        let saved: serde_json::Value = serde_json::from_str(&session).unwrap();
+        assert_eq!(saved["windows"].as_array().unwrap().len(), 2);
+        let leaks: Vec<_> = titles
+            .into_iter()
+            .filter(|title| session.contains(title))
+            .collect();
+        assert!(
+            leaks.is_empty(),
+            "private titles leaked in session file: {leaks:?}"
+        );
+    });
 }

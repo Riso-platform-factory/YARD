@@ -1,5 +1,5 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use yard_test::capture_logs;
+use yard_log_capture::capture_logs;
 
 fn panic_text(payload: &Box<dyn std::any::Any + Send>) -> &str {
     payload

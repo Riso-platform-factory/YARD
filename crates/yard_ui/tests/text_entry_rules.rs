@@ -12,20 +12,14 @@
 //! - Selection inside a composed text maps through the rule in both components.
 //! - Maximum length counts what is left. Masked fields follow the same rule.
 //! - Removed characters are logged at `trace` by count, never by character.
-//!
-//! Every test in this binary holds `LOG_LOCK` so `tracing`'s per-callsite
-//! interest cache cannot race with the trace-capture test.
+
+yard_log_capture::install_before_main!();
 
 use gpui::{
     AccessibleAction, AppContext, ClipboardItem, Entity, EntityInputHandler, Focusable, Keystroke,
     ParentElement, Styled, TestAppContext, VisualTestContext, accesskit::ActionData, div, px, size,
 };
-use std::{
-    cell::Cell,
-    ops::Range,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, ops::Range, rc::Rc};
 use yard_ui::{
     CompletionItem, StaticCompletions, TextArea, TextInput, TextInputEvent, bind_text_area_keys,
     bind_text_input_keys, v_flex,
@@ -45,12 +39,6 @@ const UNDO: &str = "ctrl-z";
 const REDO: &str = "cmd-shift-z";
 #[cfg(not(target_os = "macos"))]
 const REDO: &str = "ctrl-shift-z";
-
-static LOG_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_binary() -> std::sync::MutexGuard<'static, ()> {
-    LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -327,7 +315,6 @@ fn all_classes_sample() -> String {
 
 #[gpui::test]
 fn every_character_class_follows_the_entry_rule_across_paths(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let raw = all_classes_sample();
 
     for kind in [Kind::Input, Kind::Area] {
@@ -421,7 +408,6 @@ fn every_character_class_follows_the_entry_rule_across_paths(cx: &mut TestAppCon
 
 #[gpui::test]
 fn only_removed_characters_paste_and_typing_are_no_edit_over_selection(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let only_removed = "\u{0000}\u{0007}\u{001b}\u{007f}\u{009f}\u{feff}";
 
     for kind in [Kind::Input, Kind::Area] {
@@ -477,7 +463,6 @@ fn only_removed_characters_paste_and_typing_are_no_edit_over_selection(cx: &mut 
 
 #[gpui::test]
 fn only_removed_characters_in_composition_behaves_like_empty_composition(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let only_removed = "\u{0000}\u{001b}\u{feff}";
 
     for kind in [Kind::Input, Kind::Area] {
@@ -525,7 +510,6 @@ fn only_removed_characters_in_composition_behaves_like_empty_composition(cx: &mu
 
 #[gpui::test]
 fn only_removed_characters_commit_while_marked_matches_empty_commit(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let only_removed = "\u{0000}\u{001b}\u{feff}";
 
     for kind in [Kind::Input, Kind::Area] {
@@ -575,7 +559,6 @@ fn only_removed_characters_commit_while_marked_matches_empty_commit(cx: &mut Tes
 
 #[gpui::test]
 fn only_removed_characters_set_text_and_a11y_set_value_empty_field(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let only_removed = "\u{0000}\u{0007}\u{001b}\u{007f}\u{009f}\u{feff}";
 
     for kind in [Kind::Input, Kind::Area] {
@@ -608,8 +591,6 @@ fn only_removed_characters_set_text_and_a11y_set_value_empty_field(cx: &mut Test
 
 #[gpui::test]
 fn composition_selection_maps_past_removed_characters_and_expansions(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
-
     for kind in [Kind::Input, Kind::Area] {
         let mut h = Harness::open(cx, kind);
 
@@ -658,7 +639,6 @@ fn composition_selection_maps_past_removed_characters_and_expansions(cx: &mut Te
 
 #[gpui::test]
 fn text_input_max_length_counts_what_is_left_after_removing_controls(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let mut h = Harness::open_with(cx, Kind::Input, Some(4), false, None);
 
     // 6 raw chars, 4 left after removing controls -> fits completely.
@@ -696,7 +676,6 @@ fn text_input_max_length_counts_what_is_left_after_removing_controls(cx: &mut Te
 
 #[gpui::test]
 fn text_input_masked_follows_the_same_entry_rule(cx: &mut TestAppContext) {
-    let _guard = lock_binary();
     let mut h = Harness::open_with(cx, Kind::Input, None, true, None);
     let raw = "\u{0000}a\r\nb\tc\u{001b}\u{000b}d\u{000c}e\u{007f}\u{009f}\u{feff}\u{200b}f";
     let expected = expected_for(Kind::Input, raw);
@@ -724,92 +703,10 @@ fn text_input_masked_follows_the_same_entry_rule(cx: &mut TestAppContext) {
     );
 }
 
-struct TraceRecord {
-    level: tracing::Level,
-    message: String,
-    fields: Vec<(String, String)>,
-}
-
-impl TraceRecord {
-    fn new(level: tracing::Level) -> Self {
-        Self {
-            level,
-            message: String::new(),
-            fields: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct CaptureSubscriber(Arc<Mutex<Vec<TraceRecord>>>);
-
-struct FieldCollector<'a>(&'a mut TraceRecord);
-
-impl tracing::field::Visit for FieldCollector<'_> {
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0
-            .fields
-            .push((field.name().to_owned(), value.to_string()));
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0
-            .fields
-            .push((field.name().to_owned(), value.to_string()));
-    }
-
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0.message.push_str(value);
-        }
-        self.0
-            .fields
-            .push((field.name().to_owned(), value.to_owned()));
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let formatted = format!("{value:?}");
-        if field.name() == "message" {
-            self.0.message.push_str(&formatted);
-        }
-        self.0.fields.push((field.name().to_owned(), formatted));
-    }
-}
-
-impl tracing::Subscriber for CaptureSubscriber {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut record = TraceRecord::new(*event.metadata().level());
-        event.record(&mut FieldCollector(&mut record));
-        self.0.lock().unwrap().push(record);
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[gpui::test]
 fn removed_characters_are_logged_at_trace_with_count_and_never_their_values(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_binary();
     let sample = "a\u{0007}\u{001b}\u{007f}\u{feff}b";
     let forbidden = [
         "\u{0007}",
@@ -825,38 +722,24 @@ fn removed_characters_are_logged_at_trace_with_count_and_never_their_values(
     ];
 
     for kind in [Kind::Input, Kind::Area] {
-        let captured = CaptureSubscriber::default();
-        let records = captured.0.clone();
-        tracing::subscriber::with_default(captured, || {
+        yard_log_capture::capture_trace(|trace| {
             let mut h = Harness::open(cx, kind);
             h.paste(sample);
             assert_eq!(h.text(), "ab", "{kind:?}");
-        });
 
-        let records = records.lock().unwrap();
-        let trace_with_count = records.iter().any(|record| {
-            record.level == tracing::Level::TRACE
-                && record
-                    .fields
-                    .iter()
-                    .any(|(name, value)| name == "removed" && value == "4")
+            let lines = trace.lines();
+            let trace_with_count = lines.iter().any(|record| {
+                record.level == tracing::Level::TRACE
+                    && record
+                        .fields
+                        .get("removed")
+                        .is_some_and(|value| value == "4")
+            });
+            assert!(
+                trace_with_count,
+                "{kind:?}: expected a TRACE event with removed=4, got: {lines:?}"
+            );
+            trace.assert_absent(&forbidden, &format!("{kind:?} removed chars"));
         });
-        assert!(
-            trace_with_count,
-            "{kind:?}: expected a TRACE event with removed=4, got: {:?}",
-            records
-                .iter()
-                .map(|r| (&r.level, &r.message, &r.fields))
-                .collect::<Vec<_>>()
-        );
-        for record in records.iter() {
-            let haystack = format!("{} {:?}", record.message, record.fields);
-            for needle in forbidden {
-                assert!(
-                    !haystack.contains(needle),
-                    "{kind:?}: log leaked removed character {needle:?}: {haystack}"
-                );
-            }
-        }
     }
 }

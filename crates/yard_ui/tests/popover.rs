@@ -1,3 +1,5 @@
+yard_log_capture::install_before_main!();
+
 #[allow(dead_code)]
 #[path = "support/menu.rs"]
 mod support;
@@ -9,77 +11,22 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex},
 };
 use support::{Card, Fixture, button, popover};
 use yard_ui::{Dropdown, Menu, MenuButton, Popover, PopoverTrigger};
 
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-struct OpenSpan {
-    name: &'static str,
-    id: Option<String>,
-}
-
-#[derive(Clone, Default)]
-struct OpenTrace {
-    spans: Arc<Mutex<Vec<OpenSpan>>>,
-}
-
-#[derive(Default)]
-struct IdVisitor(Option<String>);
-
-impl tracing::field::Visit for IdVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "id" {
-            self.0 = Some(value.to_owned());
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "id" {
-            self.0 = Some(format!("{value:?}").trim_matches('"').to_owned());
-        }
-    }
-}
-
-impl tracing::Subscriber for OpenTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let name = attributes.metadata().name();
-        if matches!(name, "popover-open" | "menu-open") {
-            let mut id = IdVisitor::default();
-            attributes.record(&mut id);
-            self.spans.lock().unwrap().push(OpenSpan { name, id: id.0 });
-        }
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
+struct OpenTrace(Vec<yard_log_capture::TraceGroup>);
 
 impl OpenTrace {
     fn opens(&self, name: &'static str) -> Vec<Option<String>> {
-        self.spans
-            .lock()
-            .unwrap()
+        self.0
             .iter()
             .filter(|span| span.name == name)
-            .map(|span| span.id.clone())
+            .map(|span| {
+                span.fields
+                    .get("id")
+                    .map(|id| id.trim_matches('"').to_owned())
+            })
             .collect()
     }
 }
@@ -121,11 +68,10 @@ fn mount_and_trace<E: IntoElement + 'static>(
         .root
         .read_with(&fixture.visual, |host, _| host.target.clone());
     assert_eq!(fixture.focused(), Some(initial_focus.clone()));
-    let trace = OpenTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let trace = yard_log_capture::capture_trace(|trace| {
         mounted.set(true);
         step_frames(&mut fixture, 4);
+        OpenTrace(trace.groups())
     });
     (fixture, initial_focus, trace)
 }
@@ -177,7 +123,6 @@ impl PopoverTrigger for ObservedTrigger {
 fn popover_anchors_focuses_and_dismisses_for_escape_outside_click_and_view_event(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
 
     let card = Rc::new(RefCell::new(None));
@@ -253,7 +198,6 @@ fn popover_anchors_focuses_and_dismisses_for_escape_outside_click_and_view_event
 
 #[gpui::test]
 fn opening_menu_and_popover_replaces_each_in_both_directions(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let card = Rc::new(RefCell::new(None));
     let mut fixture = Fixture::open(cx, move |host, _, _| {
         gpui::div()
@@ -275,7 +219,6 @@ fn opening_menu_and_popover_replaces_each_in_both_directions(cx: &mut TestAppCon
 
 #[gpui::test]
 fn tab_crosses_popover_trigger_in_one_stop(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let card = Rc::new(RefCell::new(None));
     let mut fixture = Fixture::open(cx, move |host, _, _| {
         gpui::div()
@@ -302,7 +245,6 @@ fn tab_crosses_popover_trigger_in_one_stop(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_popover_refocuses_the_drawn_trigger(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let card = Rc::new(RefCell::new(None));
     let mut fixture = Fixture::open(cx, move |_, _, _| popover(card.clone()).into_any_element());
     fixture.click("popover-trigger-host");
@@ -320,7 +262,6 @@ fn closing_popover_refocuses_the_drawn_trigger(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn popover_trigger_does_not_open_on_down(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let card = Rc::new(RefCell::new(None));
     let mut fixture = Fixture::open(cx, move |_, _, _| popover(card.clone()).into_any_element());
     fixture.click("popover-trigger-host");
@@ -356,7 +297,6 @@ impl gpui::Render for CardWithChild {
 
 #[gpui::test]
 fn popover_preserves_child_focus_chosen_by_view_builder(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
 
     let focused_child = Rc::new(RefCell::new(None));
@@ -428,13 +368,11 @@ fn assert_popover_id_released_on_window_close(cx: &mut TestAppContext, open: boo
 
 #[gpui::test]
 fn closing_window_releases_rendered_popover_trigger_ids(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     assert_popover_id_released_on_window_close(cx, false);
 }
 
 #[gpui::test]
 fn closing_window_releases_open_popover_trigger_ids(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     assert_popover_id_released_on_window_close(cx, true);
 }
 
@@ -442,7 +380,6 @@ fn closing_window_releases_open_popover_trigger_ids(cx: &mut TestAppContext) {
 fn right_clicking_context_target_while_popover_is_open_restores_live_focus_on_escape(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let card = Rc::new(RefCell::new(None));
     let mut fixture = Fixture::open(cx, move |host, _, _| {
         gpui::div()
@@ -558,7 +495,6 @@ fn open_input_popover(
 fn popover_surface_enforces_menu_minimum_width_for_narrow_content_and_inputs(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Normal viewport: minimum width matches Menu's 200px floor, and the input
     // inside gets at least that floor minus the card's 16px horizontal padding.
     let (mut fixture, input_bounds) = open_input_popover(cx, gpui::size(px(430.), px(260.)));
@@ -622,7 +558,6 @@ impl gpui::Render for WideCard {
 
 #[gpui::test]
 fn wide_popover_stays_within_right_margin_using_measured_width(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
 
     let mut fixture = Fixture::open_sized(cx, gpui::size(px(430.), px(260.)), |_, _, _| {
@@ -673,7 +608,6 @@ impl gpui::Render for MenuButtonCard {
 
 #[gpui::test]
 fn menu_button_inside_popover_restores_popover_origin_on_escape(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
 
     let mut fixture = Fixture::open(cx, |_, _, _| {
@@ -718,7 +652,6 @@ fn menu_button_inside_popover_restores_popover_origin_on_escape(cx: &mut TestApp
 
 #[gpui::test]
 fn unmounted_popover_trigger_releases_its_id_while_window_stays_open(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
     use std::{path::Path, sync::Arc};
 
@@ -775,7 +708,6 @@ fn unmounted_popover_trigger_releases_its_id_while_window_stays_open(cx: &mut Te
 
 #[gpui::test]
 fn tiny_or_zero_size_window_draws_no_popover_surface(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
 
     struct FocusTrigger {
@@ -870,7 +802,6 @@ fn tiny_or_zero_size_window_draws_no_popover_surface(cx: &mut TestAppContext) {
 fn popover_initially_open_skips_disabled_trigger_and_opens_enabled_trigger(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use gpui::AppContext;
 
     // Enabled trigger with `initially_open` still opens on mount, moves focus into
@@ -952,8 +883,6 @@ fn popover_initially_open_skips_disabled_trigger_and_opens_enabled_trigger(
 fn dropdown_initially_open_skips_disabled_trigger_and_opens_enabled_trigger(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     // Enabled dropdown (non-empty options and callback) opens on mount.
     let (mut enabled, initial_focus, enabled_trace) = mount_and_trace(cx, || {
         Dropdown::new(
@@ -1031,8 +960,6 @@ fn dropdown_initially_open_skips_disabled_trigger_and_opens_enabled_trigger(
 fn menu_button_initially_open_skips_trigger_without_menu_and_opens_with_menu(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     // MenuButton with a menu opens on mount, moves focus into the menu, and logs `menu-open`.
     let (mut enabled, initial_focus, enabled_trace) = mount_and_trace(cx, || {
         MenuButton::new("enabled-initial-menu-button", "Actions")

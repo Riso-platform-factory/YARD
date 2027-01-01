@@ -1,10 +1,11 @@
-//! Installs process-wide log capture; isolated from other logging test binaries.
+//! Tests for proxy URL credential refusal and leak prevention.
+
 use std::{
     future::Future,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -16,102 +17,7 @@ use yard_http::{
     http_client::{AsyncBody, HttpClient as _, HttpRequestExt as _, Request},
     read_limited,
 };
-const PROBE: &str = "yard_http_proxy_credentials_probe";
-
-type DiagnosticRecords = Vec<(log::Level, String)>;
-type TraceRecords = Vec<(tracing::Level, String)>;
-
-static DIAGNOSTICS: Mutex<DiagnosticRecords> = Mutex::new(Vec::new());
-static TRACE_EVENTS: Mutex<TraceRecords> = Mutex::new(Vec::new());
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}").replace('"', "");
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attrs.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap()
-            .push((*attrs.metadata().level(), fields.0));
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap()
-            .push((tracing::Level::TRACE, fields.0));
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_http") && target != PROBE {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((*event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
+use yard_log_capture::capture_logs_on_all_threads;
 
 fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWaker(thread::Thread);
@@ -220,66 +126,8 @@ impl Drop for TestServer {
     }
 }
 
-fn assert_refused(proxy: &str, expected_warning: &str) {
-    DIAGNOSTICS.lock().unwrap().clear();
-    TRACE_EVENTS.lock().unwrap().clear();
-    let target = TcpListener::bind("127.0.0.1:0").unwrap();
-    target.set_nonblocking(true).unwrap();
-    let url = format!("http://{}/must-not-go-direct", target.local_addr().unwrap());
-    let client = HttpClient::new(
-        "CredentialsTest/1.0",
-        &NetworkSettings {
-            proxy: Some(proxy.into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let request = Request::builder()
-        .uri(url)
-        .timeout(Duration::from_secs(2))
-        .body(AsyncBody::empty())
-        .unwrap();
-    let result = block_on(client.send(request));
-    assert!(
-        matches!(target.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-        "invalid proxy must never fall back to a direct connection"
-    );
-    let error = result
-        .err()
-        .expect("invalid proxy must refuse requests")
-        .to_string();
-    assert!(error.to_ascii_lowercase().contains("proxy"), "{error}");
-    let diagnostics = DIAGNOSTICS.lock().unwrap().clone();
-    let traces = TRACE_EVENTS.lock().unwrap().clone();
-    for secret in ["jane", "S3cret", "%6Aane", "S3%63ret"] {
-        assert!(!error.contains(secret));
-        assert!(
-            diagnostics.iter().all(|(_, text)| !text.contains(secret)),
-            "diagnostic log leaked {secret}"
-        );
-        assert!(
-            traces.iter().all(|(_, text)| !text.contains(secret)),
-            "trace leaked {secret}"
-        );
-    }
-    assert!(
-        diagnostics
-            .iter()
-            .any(|(level, text)| *level == log::Level::Warn && text.contains(expected_warning)),
-        "missing {expected_warning:?} warning: {diagnostics:?}"
-    );
-    if expected_warning == "invalid network.proxy URL" {
-        assert!(
-            diagnostics
-                .iter()
-                .all(|(_, text)| !text.contains("must not contain a username or password")),
-            "path/query @ must not be labeled as credentials: {diagnostics:?}"
-        );
-    }
-}
-
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOG_INIT: OnceLock<()> = OnceLock::new();
+
 fn credential_case(proxy: &str) {
     refusal_case(
         proxy,
@@ -289,12 +137,59 @@ fn credential_case(proxy: &str) {
 
 fn refusal_case(proxy: &str, expected_warning: &str) {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    LOG_INIT.get_or_init(|| {
-        log::set_logger(&Diagnostics).unwrap();
-        log::set_max_level(log::LevelFilter::Trace);
-        tracing::subscriber::set_global_default(Trace).unwrap();
+    capture_logs_on_all_threads(|trace| {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/must-not-go-direct", target.local_addr().unwrap());
+        let client = HttpClient::new(
+            "CredentialsTest/1.0",
+            &NetworkSettings {
+                proxy: Some(proxy.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let request = Request::builder()
+            .uri(url)
+            .timeout(Duration::from_secs(2))
+            .body(AsyncBody::empty())
+            .unwrap();
+        let result = block_on(client.send(request));
+        assert!(
+            matches!(target.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "invalid proxy must never fall back to a direct connection"
+        );
+        let error = result
+            .err()
+            .expect("invalid proxy must refuse requests")
+            .to_string();
+        assert!(error.to_ascii_lowercase().contains("proxy"), "{error}");
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_http"))
+            .map(|d| (d.level, d.message))
+            .collect();
+        let secrets = ["jane", "S3cret", "%6Aane", "S3%63ret"];
+        for secret in secrets {
+            assert!(!error.contains(secret));
+        }
+        trace.assert_absent(&secrets, "proxy credentials leaked");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|(level, text)| *level == log::Level::Warn && text.contains(expected_warning)),
+            "missing {expected_warning:?} warning: {diagnostics:?}"
+        );
+        if expected_warning == "invalid network.proxy URL" {
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|(_, text)| !text.contains("must not contain a username or password")),
+                "path/query @ must not be labeled as credentials: {diagnostics:?}"
+            );
+        }
     });
-    assert_refused(proxy, expected_warning);
 }
 
 #[test]

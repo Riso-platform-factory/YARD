@@ -1,10 +1,4 @@
-// Alone in this binary: captures tracing output and installs a diagnostic
-// logger, which would race with any other test reaching the same log lines.
-// Run this target in a fresh process for each repetition.
-// Note: `yard_ui` sits below `yard_test` in the workspace dependency graph
-// (`stages.rs` forbids cyclic workspace/dev features), so this test captures
-// tracing and diagnostics directly with `tracing::subscriber::with_default`
-// and a single serialized binary lock, matching `virtual_list_logging.rs`.
+yard_log_capture::install_before_main!();
 
 #[path = "support/virtual_list.rs"]
 mod base;
@@ -22,68 +16,17 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, Mutex},
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_ui::{Button, Label, Reveal, Space, VirtualList, VirtualListRow, h_flex, v_flex};
 
 gpui::actions!(virtual_list_row_controls_log_test, [NextStop, PreviousStop]);
 
 type RowIds = Rc<RefCell<Vec<u64>>>;
-type TraceArc = Arc<Mutex<Capture>>;
 type RenderCounter = Rc<Cell<usize>>;
 type SharedFlag = Rc<Cell<bool>>;
 type RecordedActions = Rc<RefCell<Vec<String>>>;
-
-#[derive(Debug, Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.record_str(field, &format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-}
-
-#[derive(Debug)]
-struct Group {
-    id: u64,
-    name: &'static str,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-}
-
-#[derive(Debug)]
-struct Line {
-    group: Option<u64>,
-    level: Level,
-    target: &'static str,
-    fields: Fields,
-}
-
-#[derive(Default, Debug)]
-struct Capture {
-    groups: Vec<Group>,
-    entered: Vec<u64>,
-    lines: Vec<Line>,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 struct ControlRecord {
@@ -93,181 +36,71 @@ struct ControlRecord {
     fields: BTreeMap<String, String>,
 }
 
-impl Capture {
-    /// Collects `virtual-list-control-focus` or `virtual-list-control-leave` records
-    /// emitted either as a tracing span (group) or as a tracing event.
-    fn control_records(&self, name: &str, detail_key: &str) -> Vec<ControlRecord> {
-        let mut out = Vec::new();
-        for group in &self.groups {
-            if group.name == name {
-                let has_warn_or_error = self.lines.iter().any(|line| {
-                    line.group == Some(group.id) && matches!(line.level, Level::WARN | Level::ERROR)
-                });
-                assert!(
-                    !has_warn_or_error,
-                    "group {name} must not emit WARN or ERROR: {group:?}"
-                );
-                let index = group
-                    .fields
-                    .0
-                    .get("index")
-                    .map(|value| value.trim_matches('"').to_owned());
-                let detail = group
-                    .fields
-                    .0
-                    .get(detail_key)
-                    .map(|value| value.trim_matches('"').to_owned());
-                out.push(ControlRecord {
-                    level: group.level,
-                    index,
-                    detail,
-                    fields: group.fields.0.clone(),
-                });
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-        for line in &self.lines {
-            if line
+fn control_records(
+    groups: &[TraceGroup],
+    lines: &[TraceLine],
+    name: &str,
+    detail_key: &str,
+) -> Vec<ControlRecord> {
+    let mut out = Vec::new();
+    for group in groups {
+        if group.name == name {
+            let has_warn_or_error = lines.iter().any(|line| {
+                line.group == Some(group.id) && matches!(line.level, Level::WARN | Level::ERROR)
+            });
+            assert!(
+                !has_warn_or_error,
+                "group {name} must not emit WARN or ERROR: {group:?}"
+            );
+            let index = group
                 .fields
-                .0
-                .get("message")
-                .is_some_and(|message| message.trim_matches('"') == name)
-            {
-                let mut fields = line.fields.0.clone();
-                fields.remove("message");
-                let index = fields
-                    .get("index")
-                    .map(|value| value.trim_matches('"').to_owned());
-                let detail = fields
-                    .get(detail_key)
-                    .map(|value| value.trim_matches('"').to_owned());
-                out.push(ControlRecord {
-                    level: line.level,
-                    index,
-                    detail,
-                    fields,
-                });
-            }
+                .get("index")
+                .map(|value| value.trim_matches('"').to_owned());
+            let detail = group
+                .fields
+                .get(detail_key)
+                .map(|value| value.trim_matches('"').to_owned());
+            out.push(ControlRecord {
+                level: group.level,
+                index,
+                detail,
+                fields: group.fields.clone(),
+            });
         }
-        out
     }
+    if !out.is_empty() {
+        return out;
+    }
+    for line in lines {
+        if line.message.trim_matches('"') == name {
+            let index = line
+                .fields
+                .get("index")
+                .map(|value| value.trim_matches('"').to_owned());
+            let detail = line
+                .fields
+                .get(detail_key)
+                .map(|value| value.trim_matches('"').to_owned());
+            out.push(ControlRecord {
+                level: line.level,
+                index,
+                detail,
+                fields: line.fields.clone(),
+            });
+        }
+    }
+    out
 }
 
-#[derive(Clone, Default)]
-struct Trace(TraceArc);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let mut capture = self.0.lock().unwrap();
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let id = capture.groups.len() as u64 + 1;
-        capture.groups.push(Group {
-            id,
-            name: attributes.metadata().name(),
-            target: attributes.metadata().target(),
-            level: *attributes.metadata().level(),
-            fields,
-        });
-        Id::from_u64(id)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        values.record(&mut self.0.lock().unwrap().groups[span.into_u64() as usize - 1].fields);
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut capture = self.0.lock().unwrap();
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = event
-            .parent()
-            .map(Id::into_u64)
-            .or_else(|| capture.entered.last().copied());
-        capture.lines.push(Line {
-            group,
-            level: *event.metadata().level(),
-            target: event.metadata().target(),
-            fields,
-        });
-    }
-
-    fn enter(&self, span: &Id) {
-        self.0.lock().unwrap().entered.push(span.into_u64());
-    }
-
-    fn exit(&self, span: &Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(span.into_u64()));
-    }
-}
-
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(format!(
-                "{} {} {}",
-                record.level(),
-                record.target(),
-                record.args()
-            ));
-    }
-
-    fn flush(&self) {}
-}
-
-fn init_diagnostics() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-fn snapshot_diagnostics() -> Vec<String> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
-
-fn count_diag_warns(records: &[String]) -> usize {
+fn count_diag_warns(records: &[DiagnosticRecord]) -> usize {
     records
         .iter()
-        .filter(|record| record.starts_with("WARN ") && record.contains("yard_ui"))
+        .filter(|record| record.level == log::Level::Warn && record.target.contains("yard_ui"))
         .count()
 }
 
 fn count_trace_warns_since(trace: &Trace, start: usize) -> usize {
-    trace.0.lock().unwrap().lines[start..]
+    trace.lines()[start..]
         .iter()
         .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
         .count()
@@ -335,7 +168,6 @@ fn open_host(
 
 #[gpui::test]
 fn virtual_list_row_controls_focus_and_leave_logging_with_no_leaks(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_LIST_ID: &str = "secret-vlist-ctrl-list-id";
     const SECRET_LIST_NAME: &str = "secret-vlist-ctrl-list-name";
     const SECRET_ROW_ID: &str = "secret-vlist-ctrl-row-id";
@@ -344,11 +176,7 @@ fn virtual_list_row_controls_focus_and_leave_logging_with_no_leaks(cx: &mut Test
     const SECRET_CTRL_ID: &str = "secret-vlist-ctrl-control-id";
     const SECRET_CTRL_LABEL: &str = "secret-vlist-ctrl-control-label";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let row_ids: RowIds = Rc::new(RefCell::new((0..120u64).collect()));
         let show_second = Rc::new(Cell::new(true));
         let list = cx.update(|cx| {
@@ -443,167 +271,115 @@ fn virtual_list_row_controls_focus_and_leave_logging_with_no_leaks(cx: &mut Test
         show_second.set(false);
         visual.update(|_, cx| list.update(cx, |list, cx| list.remeasure_item(0, cx)));
         draw(&mut visual);
+
+        let groups = trace.groups();
+        let lines = trace.lines();
+
+        // Verify virtual-list-control-focus{index, via} at DEBUG.
+        let focus_records = control_records(&groups, &lines, "virtual-list-control-focus", "via");
+        let expected_focus = [
+            ("0", "tab"),
+            ("0", "tab"),
+            ("0", "shift-tab"),
+            ("2", "click"),
+            ("3", "tab"),
+            ("2", "tab"),
+            ("0", "tab"),
+            ("0", "tab"),
+            ("0", "tab"),
+        ];
+        assert_eq!(
+            focus_records.len(),
+            expected_focus.len(),
+            "unexpected virtual-list-control-focus count: {focus_records:#?}"
+        );
+        for (record, (expected_index, expected_via)) in focus_records.iter().zip(expected_focus) {
+            assert_eq!(
+                record.level,
+                Level::DEBUG,
+                "virtual-list-control-focus must log at DEBUG: {record:?}"
+            );
+            assert_eq!(
+                record.index.as_deref(),
+                Some(expected_index),
+                "unexpected index in virtual-list-control-focus: {record:?}"
+            );
+            assert_eq!(
+                record.detail.as_deref(),
+                Some(expected_via),
+                "unexpected via in virtual-list-control-focus: {record:?}"
+            );
+            assert_eq!(
+                record.fields.len(),
+                2,
+                "virtual-list-control-focus must carry only index and via: {record:?}"
+            );
+        }
+
+        // Verify virtual-list-control-leave{index, reason} at DEBUG.
+        let leave_records =
+            control_records(&groups, &lines, "virtual-list-control-leave", "reason");
+        let expected_leave = [
+            ("0", "escape"),
+            ("2", "arrow"),
+            ("3", "arrow"),
+            ("2", "removed"),
+            ("0", "scrolled-away"),
+            ("0", "gone"),
+        ];
+        assert_eq!(
+            leave_records.len(),
+            expected_leave.len(),
+            "unexpected virtual-list-control-leave count: {leave_records:#?}"
+        );
+        for (record, (expected_index, expected_reason)) in leave_records.iter().zip(expected_leave)
+        {
+            assert_eq!(
+                record.level,
+                Level::DEBUG,
+                "virtual-list-control-leave must log at DEBUG: {record:?}"
+            );
+            assert_eq!(
+                record.index.as_deref(),
+                Some(expected_index),
+                "unexpected index in virtual-list-control-leave: {record:?}"
+            );
+            assert_eq!(
+                record.detail.as_deref(),
+                Some(expected_reason),
+                "unexpected reason in virtual-list-control-leave: {record:?}"
+            );
+            assert_eq!(
+                record.fields.len(),
+                2,
+                "virtual-list-control-leave must carry only index and reason: {record:?}"
+            );
+        }
+
+        assert_no_errors_or_leaks(
+            trace,
+            &[
+                SECRET_LIST_ID,
+                SECRET_LIST_NAME,
+                SECRET_ROW_ID,
+                SECRET_CTRL_ID,
+            ],
+            &[SECRET_ROW_LABEL, SECRET_ROW_TEXT, SECRET_CTRL_LABEL],
+            "virtual_list row controls focus and leave",
+        );
     });
-
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-
-    // Verify virtual-list-control-focus{index, via} at DEBUG.
-    let focus_records = capture.control_records("virtual-list-control-focus", "via");
-    let expected_focus = [
-        ("0", "tab"),
-        ("0", "tab"),
-        ("0", "shift-tab"),
-        ("2", "click"),
-        ("3", "tab"),
-        ("2", "tab"),
-        ("0", "tab"),
-        ("0", "tab"),
-        ("0", "tab"),
-    ];
-    assert_eq!(
-        focus_records.len(),
-        expected_focus.len(),
-        "unexpected virtual-list-control-focus count: {focus_records:#?}"
-    );
-    for (record, (expected_index, expected_via)) in focus_records.iter().zip(expected_focus) {
-        assert_eq!(
-            record.level,
-            Level::DEBUG,
-            "virtual-list-control-focus must log at DEBUG: {record:?}"
-        );
-        assert_eq!(
-            record.index.as_deref(),
-            Some(expected_index),
-            "unexpected index in virtual-list-control-focus: {record:?}"
-        );
-        assert_eq!(
-            record.detail.as_deref(),
-            Some(expected_via),
-            "unexpected via in virtual-list-control-focus: {record:?}"
-        );
-        assert_eq!(
-            record.fields.len(),
-            2,
-            "virtual-list-control-focus must carry only index and via: {record:?}"
-        );
-    }
-
-    // Verify virtual-list-control-leave{index, reason} at DEBUG.
-    let leave_records = capture.control_records("virtual-list-control-leave", "reason");
-    let expected_leave = [
-        ("0", "escape"),
-        ("2", "arrow"),
-        ("3", "arrow"),
-        ("2", "removed"),
-        ("0", "scrolled-away"),
-        ("0", "gone"),
-    ];
-    assert_eq!(
-        leave_records.len(),
-        expected_leave.len(),
-        "unexpected virtual-list-control-leave count: {leave_records:#?}"
-    );
-    for (record, (expected_index, expected_reason)) in leave_records.iter().zip(expected_leave) {
-        assert_eq!(
-            record.level,
-            Level::DEBUG,
-            "virtual-list-control-leave must log at DEBUG: {record:?}"
-        );
-        assert_eq!(
-            record.index.as_deref(),
-            Some(expected_index),
-            "unexpected index in virtual-list-control-leave: {record:?}"
-        );
-        assert_eq!(
-            record.detail.as_deref(),
-            Some(expected_reason),
-            "unexpected reason in virtual-list-control-leave: {record:?}"
-        );
-        assert_eq!(
-            record.fields.len(),
-            2,
-            "virtual-list-control-leave must carry only index and reason: {record:?}"
-        );
-    }
-
-    // No ERROR events in tracing or diagnostics.
-    let yard_errors: Vec<_> = capture
-        .lines
-        .iter()
-        .filter(|line| line.target.starts_with("yard_ui") && line.level == Level::ERROR)
-        .collect();
-    assert!(yard_errors.is_empty(), "unexpected ERRORs: {yard_errors:?}");
-    assert!(
-        diagnostics
-            .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "unexpected diagnostic ERRORs: {diagnostics:?}"
-    );
-
-    // No control id, label, row id, or row text in any virtual_list line or diagnostic record.
-    let vlist_serialized = format!(
-        "{:?}\n{:?}\n{:?}",
-        capture
-            .groups
-            .iter()
-            .filter(|group| {
-                group.target.contains("virtual_list") || group.name.starts_with("virtual-list")
-            })
-            .collect::<Vec<_>>(),
-        capture
-            .lines
-            .iter()
-            .filter(|line| line.target.contains("virtual_list"))
-            .collect::<Vec<_>>(),
-        diagnostics
-            .iter()
-            .filter(|record| record.contains("virtual_list"))
-            .collect::<Vec<_>>(),
-    );
-    for secret in [
-        SECRET_LIST_ID,
-        SECRET_LIST_NAME,
-        SECRET_ROW_ID,
-        SECRET_ROW_LABEL,
-        SECRET_ROW_TEXT,
-        SECRET_CTRL_ID,
-        SECRET_CTRL_LABEL,
-    ] {
-        assert!(
-            !vlist_serialized.contains(secret),
-            "virtual_list logs leaked {secret:?}: {vlist_serialized}"
-        );
-    }
-
-    // Row text, row labels, and control labels must not appear anywhere across any target.
-    let all_serialized = format!("{capture:?}\n{diagnostics:?}");
-    for secret in [SECRET_ROW_LABEL, SECRET_ROW_TEXT, SECRET_CTRL_LABEL] {
-        assert!(
-            !all_serialized.contains(secret),
-            "logs leaked {secret:?}: {all_serialized}"
-        );
-    }
 }
 
 #[gpui::test]
 fn duplicate_control_ids_log_one_diagnostic_warn_per_list_and_at_most_one_trace_warn_per_frame_without_id(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_DUP_SAME_ROW: &str = "secret-dup-ctrl-same-row-id";
     const SECRET_DUP_CROSS_ROW: &str = "secret-dup-ctrl-cross-row-id";
     const SECRET_CTRL_LABEL: &str = "Secret Duplicate Control Label";
     const SECRET_ROW_TEXT: &str = "Secret Duplicate Control Row Text";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let count_trace_warns_since = |start: usize| count_trace_warns_since(&trace, start);
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         // 1. List A: two controls in the same row share one id across multiple redraws.
         let mut app_a = cx.new_app();
         let list_a = app_a.update(|cx| {
@@ -649,17 +425,17 @@ fn duplicate_control_ids_log_one_diagnostic_warn_per_list_and_at_most_one_trace_
             })
         });
 
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         let mut visual_a = open_list(&mut app_a, list_a, 420., 220.);
-        let mut total_warns_a = count_trace_warns_since(start);
+        let mut total_warns_a = count_trace_warns_since(trace, start);
         assert!(
             total_warns_a <= 1,
             "opening frame with duplicate control ids must emit at most one trace WARN: got {total_warns_a}"
         );
         for frame in 1..=3 {
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
             draw_once(&mut visual_a);
-            let warns = count_trace_warns_since(start);
+            let warns = count_trace_warns_since(trace, start);
             assert!(
                 warns <= 1,
                 "redraw frame {frame} with duplicate control ids must emit at most one trace WARN: got {warns}"
@@ -675,7 +451,7 @@ fn duplicate_control_ids_log_one_diagnostic_warn_per_list_and_at_most_one_trace_
                 && visual_a.debug_bounds("DUP-SAME-2").is_some(),
             "list with same-row duplicate control ids must keep drawing both controls"
         );
-        let diag_a = snapshot_diagnostics();
+        let diag_a = trace.records();
         assert_eq!(
             count_diag_warns(&diag_a),
             1,
@@ -722,17 +498,17 @@ fn duplicate_control_ids_log_one_diagnostic_warn_per_list_and_at_most_one_trace_
             })
         });
 
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         let mut visual_b = open_list(&mut app_b, list_b, 420., 220.);
-        let mut total_warns_b = count_trace_warns_since(start);
+        let mut total_warns_b = count_trace_warns_since(trace, start);
         assert!(
             total_warns_b <= 1,
             "opening frame with cross-row duplicate control ids must emit at most one trace WARN: got {total_warns_b}"
         );
         for frame in 1..=3 {
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
             draw_once(&mut visual_b);
-            let warns = count_trace_warns_since(start);
+            let warns = count_trace_warns_since(trace, start);
             assert!(
                 warns <= 1,
                 "redraw frame {frame} with cross-row duplicate control ids must emit at most one trace WARN: got {warns}"
@@ -748,58 +524,20 @@ fn duplicate_control_ids_log_one_diagnostic_warn_per_list_and_at_most_one_trace_
                 && visual_b.debug_bounds("DUP-CROSS-2").is_some(),
             "list with cross-row duplicate control ids must keep drawing both controls"
         );
-        let diag_b = snapshot_diagnostics();
+        let diag_b = trace.records();
         assert_eq!(
             count_diag_warns(&diag_b),
             2,
             "second list with duplicate control ids must log its own single diagnostic WARN: {diag_b:?}"
         );
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-
-    assert!(
-        capture
-            .lines
-            .iter()
-            .all(|line| !(line.target.starts_with("yard_ui") && line.level == Level::ERROR)),
-        "duplicate control ids must not log trace ERRORs: {capture:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "duplicate control ids must not log diagnostic ERRORs: {diagnostics:?}"
-    );
-
-    let vlist_serialized = format!(
-        "{:?}\n{:?}\n{:?}",
-        capture
-            .groups
-            .iter()
-            .filter(|group| {
-                group.target.contains("virtual_list") || group.name.starts_with("virtual-list")
-            })
-            .collect::<Vec<_>>(),
-        capture
-            .lines
-            .iter()
-            .filter(|line| line.target.contains("virtual_list"))
-            .collect::<Vec<_>>(),
-        diagnostics,
-    );
-    for secret in [
-        SECRET_DUP_SAME_ROW,
-        SECRET_DUP_CROSS_ROW,
-        SECRET_CTRL_LABEL,
-        SECRET_ROW_TEXT,
-    ] {
-        assert!(
-            !vlist_serialized.contains(secret),
-            "duplicate control id WARN leaked {secret:?}: {vlist_serialized}"
+        assert_no_errors_or_leaks(
+            trace,
+            &[SECRET_DUP_SAME_ROW, SECRET_DUP_CROSS_ROW],
+            &[SECRET_CTRL_LABEL, SECRET_ROW_TEXT],
+            "duplicate control id WARN",
         );
-    }
+    });
 }
 
 struct CachedLogButtons {
@@ -844,12 +582,7 @@ impl Render for CachedLogHost {
 
 #[gpui::test]
 fn cached_child_view_replay_does_not_log_control_leave_gone(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let host_renders: RenderCounter = Rc::new(Cell::new(0));
         let row_renders: RenderCounter = Rc::new(Cell::new(0));
         let cached_renders: RenderCounter = Rc::new(Cell::new(0));
@@ -974,29 +707,24 @@ fn cached_child_view_replay_does_not_log_control_leave_gone(cx: &mut TestAppCont
         );
         let focused_after_replay = visual.update(|window, cx| window.focused(cx));
         let list_focused_after_replay = is_list_focused(&mut visual, &list);
-        (
-            cached_focus,
+        let groups = trace.groups();
+        let lines = trace.lines();
+        let leave_records =
+            control_records(&groups, &lines, "virtual-list-control-leave", "reason");
+        assert!(
+            leave_records.is_empty(),
+            "replaying a cached child view must not emit virtual-list-control-leave (e.g. reason=gone): {leave_records:#?}"
+        );
+        assert_eq!(
             focused_after_replay,
-            list_focused_after_replay,
-        )
+            Some(cached_focus),
+            "focused button inside cached child view must keep focus across replayed frame"
+        );
+        assert!(
+            !list_focused_after_replay,
+            "list must not reclaim focus when a cached child view is replayed"
+        );
     });
-
-    let (cached_focus, focused_after_replay, list_focused_after_replay) = result;
-    let capture = trace.0.lock().unwrap();
-    let leave_records = capture.control_records("virtual-list-control-leave", "reason");
-    assert!(
-        leave_records.is_empty(),
-        "replaying a cached child view must not emit virtual-list-control-leave (e.g. reason=gone): {leave_records:#?}"
-    );
-    assert_eq!(
-        focused_after_replay,
-        Some(cached_focus),
-        "focused button inside cached child view must keep focus across replayed frame"
-    );
-    assert!(
-        !list_focused_after_replay,
-        "list must not reclaim focus when a cached child view is replayed"
-    );
 }
 
 struct CachedDupButton {
@@ -1022,15 +750,10 @@ impl Render for CachedDupButton {
 
 #[gpui::test]
 fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_CACHED_DUP_ID: &str = "secret-dup-ctrl-cached-id";
     const SECRET_CACHED_DUP_LABEL: &str = "Secret Cached Duplicate Button";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let total_trace_warns = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let host_renders: RenderCounter = Rc::new(Cell::new(0));
         let row0_renders: RenderCounter = Rc::new(Cell::new(0));
         let row1_renders: RenderCounter = Rc::new(Cell::new(0));
@@ -1150,12 +873,12 @@ fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut Test
             "cached button must draw on the opening frame"
         );
         assert_eq!(
-            count_diag_warns(&snapshot_diagnostics()),
+            count_diag_warns(&trace.records()),
             0,
             "opening frame with a single cached control must not log a diagnostic WARN"
         );
         assert_eq!(
-            count_trace_warns_since(&trace, 0),
+            count_trace_warns_since(trace, 0),
             0,
             "opening frame with a single cached control must not log a trace WARN"
         );
@@ -1169,7 +892,7 @@ fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut Test
             let host_before = host_renders.get();
             let row0_before = row0_renders.get();
             let row1_before = row1_renders.get();
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
 
             visual.update(|_, cx| {
                 host_entity.update(cx, |host, cx| {
@@ -1194,70 +917,41 @@ fn duplicate_control_id_beside_replayed_cached_view_logs_warn_once(cx: &mut Test
                 visual.debug_bounds("CACHED-DUP-2").is_some(),
                 "replay frame {frame}: newly added duplicate button must draw"
             );
-            let warns = count_trace_warns_since(&trace, start);
+            let warns = count_trace_warns_since(trace, start);
             assert!(
                 warns <= 1,
                 "replay frame {frame}: duplicate control beside cached view must emit at most one trace WARN: got {warns}"
             );
             total_warns += warns;
         }
-        total_warns
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-    assert!(
-        total_trace_warns >= 1,
-        "adding a duplicate control beside a replayed cached control must emit a lifecycle trace WARN"
-    );
-    assert_eq!(
-        count_diag_warns(&diagnostics),
-        1,
-        "duplicate control beside a replayed cached control across redraws must log exactly one diagnostic WARN: {diagnostics:?}"
-    );
-    assert!(
-        capture
-            .lines
-            .iter()
-            .all(|line| !(line.target.starts_with("yard_ui") && line.level == Level::ERROR)),
-        "duplicate control beside cached view must not log trace ERRORs: {capture:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "duplicate control beside cached view must not log diagnostic ERRORs: {diagnostics:?}"
-    );
-    let vlist_serialized = format!(
-        "{:?}\n{:?}",
-        capture
-            .lines
-            .iter()
-            .filter(|line| line.target.contains("virtual_list"))
-            .collect::<Vec<_>>(),
-        diagnostics,
-    );
-    for secret in [SECRET_CACHED_DUP_ID, SECRET_CACHED_DUP_LABEL] {
+        let diagnostics = trace.records();
         assert!(
-            !vlist_serialized.contains(secret),
-            "duplicate control id WARN leaked {secret:?}: {vlist_serialized}"
+            total_warns >= 1,
+            "adding a duplicate control beside a replayed cached control must emit a lifecycle trace WARN"
         );
-    }
+        assert_eq!(
+            count_diag_warns(&diagnostics),
+            1,
+            "duplicate control beside a replayed cached control across redraws must log exactly one diagnostic WARN: {diagnostics:?}"
+        );
+        assert_no_errors_or_leaks(
+            trace,
+            &[SECRET_CACHED_DUP_ID],
+            &[SECRET_CACHED_DUP_LABEL],
+            "duplicate control id beside replayed cached view",
+        );
+    });
 }
 
 #[gpui::test]
 fn unique_last_row_control_measured_during_reveal_is_not_duplicate_and_tab_reaches_it_once(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const ROW_COUNT: usize = 60;
     const LAST_ROW: usize = ROW_COUNT - 1;
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let actions: RecordedActions = Rc::new(RefCell::new(Vec::new()));
         let last_row_builds: RenderCounter = Rc::new(Cell::new(0));
 
@@ -1328,12 +1022,12 @@ fn unique_last_row_control_measured_during_reveal_is_not_duplicate_and_tab_reach
             "last row must not be measured before pressing End"
         );
         assert_eq!(
-            count_diag_warns(&snapshot_diagnostics()),
+            count_diag_warns(&trace.records()),
             0,
             "opening frame before End must not log a diagnostic WARN"
         );
         assert_eq!(
-            count_trace_warns_since(&trace, 0),
+            count_trace_warns_since(trace, 0),
             0,
             "opening frame before End must not log a trace WARN"
         );
@@ -1382,81 +1076,71 @@ fn unique_last_row_control_measured_during_reveal_is_not_duplicate_and_tab_reach
                 .update(|window, _| host.after.is_focused(window)),
             "second Tab must leave the list after visiting the unique button once"
         );
-    });
 
-    let diagnostics = snapshot_diagnostics();
-    let diag_warns = count_diag_warns(&diagnostics);
-    let trace_warns = count_trace_warns_since(&trace, 0);
-    let capture = trace.0.lock().unwrap();
-    assert_eq!(
-        diag_warns, 0,
-        "measuring a unique last-row control during reveal must not log a diagnostic WARN: {diagnostics:?}"
-    );
-    assert_eq!(
-        trace_warns,
-        0,
-        "measuring a unique last-row control during reveal must not log a trace WARN: {:?}",
-        capture
-            .lines
-            .iter()
-            .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        capture
-            .lines
-            .iter()
-            .all(|line| !(line.target.starts_with("yard_ui") && line.level == Level::ERROR)),
-        "revealing a unique last-row control must not log trace ERRORs: {capture:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
-        "revealing a unique last-row control must not log diagnostic ERRORs: {diagnostics:?}"
-    );
+        let diagnostics = trace.records();
+        let diag_warns = count_diag_warns(&diagnostics);
+        let trace_warns = count_trace_warns_since(trace, 0);
+        let lines = trace.lines();
+        assert_eq!(
+            diag_warns, 0,
+            "measuring a unique last-row control during reveal must not log a diagnostic WARN: {diagnostics:?}"
+        );
+        assert_eq!(
+            trace_warns,
+            0,
+            "measuring a unique last-row control during reveal must not log a trace WARN: {:?}",
+            lines
+                .iter()
+                .filter(|line| line.target.contains("virtual_list") && line.level == Level::WARN)
+                .collect::<Vec<_>>()
+        );
+        assert_no_errors_or_leaks(trace, &[], &[], "revealing a unique last-row control");
+    });
 }
 
 fn assert_no_errors_or_leaks(
-    capture: &Capture,
-    diagnostics: &[String],
-    secrets: &[&str],
+    trace: &Trace,
+    vlist_secrets: &[&str],
+    all_target_secrets: &[&str],
     context: &str,
 ) {
+    let groups = trace.groups();
+    let lines = trace.lines();
+    let diagnostics = trace.records();
     assert!(
-        capture
-            .lines
+        lines
             .iter()
             .all(|line| !(line.target.starts_with("yard_ui") && line.level == Level::ERROR)),
-        "{context}: must not log trace ERRORs: {capture:?}"
+        "{context}: must not log trace ERRORs: {lines:?}"
     );
     assert!(
-        diagnostics
-            .iter()
-            .all(|record| !(record.starts_with("ERROR ") && record.contains("yard_ui"))),
+        diagnostics.iter().all(
+            |record| !(record.level == log::Level::Error && record.target.contains("yard_ui"))
+        ),
         "{context}: must not log diagnostic ERRORs: {diagnostics:?}"
     );
     let vlist_serialized = format!(
         "{:?}\n{:?}\n{:?}",
-        capture
-            .groups
+        groups
             .iter()
             .filter(|group| {
                 group.target.contains("virtual_list") || group.name.starts_with("virtual-list")
             })
             .collect::<Vec<_>>(),
-        capture
-            .lines
+        lines
             .iter()
             .filter(|line| line.target.contains("virtual_list"))
             .collect::<Vec<_>>(),
         diagnostics,
     );
-    for secret in secrets {
+    for secret in vlist_secrets {
         assert!(
             !vlist_serialized.contains(secret),
-            "{context}: duplicate control id WARN leaked {secret:?}: {vlist_serialized}"
+            "{context}: virtual_list logs leaked {secret:?}: {vlist_serialized}"
         );
+    }
+    if !all_target_secrets.is_empty() {
+        trace.assert_absent(all_target_secrets, context);
     }
 }
 
@@ -1464,16 +1148,11 @@ fn assert_no_errors_or_leaks(
 fn duplicate_control_ids_in_same_row_emit_trace_warn_in_every_frame_and_one_diagnostic_warn(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_DUP_ID: &str = "secret-dup-ctrl-every-frame-same-row-id";
     const SECRET_CTRL_LABEL: &str = "Secret Duplicate Every-Frame Label";
     const SECRET_ROW_TEXT: &str = "Secret Duplicate Every-Frame Row Text";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let per_frame_warns = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let row0_renders: RenderCounter = Rc::new(Cell::new(0));
         let render_row0 = row0_renders.clone();
 
@@ -1521,7 +1200,7 @@ fn duplicate_control_ids_in_same_row_emit_trace_warn_in_every_frame_and_one_diag
         });
 
         let mut per_frame_warns = Vec::with_capacity(4);
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         let mut visual = open_list(cx, list, 420., 220.);
         visual.run_until_parked();
         assert_eq!(
@@ -1534,11 +1213,11 @@ fn duplicate_control_ids_in_same_row_emit_trace_warn_in_every_frame_and_one_diag
                 && visual.debug_bounds("DUP-EVERY-2").is_some(),
             "opening frame must draw both duplicate controls"
         );
-        per_frame_warns.push(count_trace_warns_since(&trace, start));
+        per_frame_warns.push(count_trace_warns_since(trace, start));
 
         for frame in 1..=3 {
             let renders_before = row0_renders.get();
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
             draw_once(&mut visual);
             visual.run_until_parked();
             assert_eq!(
@@ -1551,44 +1230,37 @@ fn duplicate_control_ids_in_same_row_emit_trace_warn_in_every_frame_and_one_diag
                     && visual.debug_bounds("DUP-EVERY-2").is_some(),
                 "redraw frame {frame} must keep drawing both duplicate controls"
             );
-            per_frame_warns.push(count_trace_warns_since(&trace, start));
+            per_frame_warns.push(count_trace_warns_since(trace, start));
         }
-        per_frame_warns
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-    assert_no_errors_or_leaks(
-        &capture,
-        &diagnostics,
-        &[SECRET_DUP_ID, SECRET_CTRL_LABEL, SECRET_ROW_TEXT],
-        "same-row duplicate control ids every frame",
-    );
-    assert_eq!(
-        count_diag_warns(&diagnostics),
-        1,
-        "same-row duplicate control ids across 4 frames must log exactly one diagnostic WARN: {diagnostics:?}"
-    );
-    assert_eq!(
-        per_frame_warns,
-        vec![1, 1, 1, 1],
-        "opening frame and each of 3 subsequent frames must emit exactly one lifecycle trace WARN"
-    );
+        let diagnostics = trace.records();
+        assert_no_errors_or_leaks(
+            trace,
+            &[SECRET_DUP_ID],
+            &[SECRET_CTRL_LABEL, SECRET_ROW_TEXT],
+            "same-row duplicate control ids every frame",
+        );
+        assert_eq!(
+            count_diag_warns(&diagnostics),
+            1,
+            "same-row duplicate control ids across 4 frames must log exactly one diagnostic WARN: {diagnostics:?}"
+        );
+        assert_eq!(
+            per_frame_warns,
+            vec![1, 1, 1, 1],
+            "opening frame and each of 3 subsequent frames must emit exactly one lifecycle trace WARN"
+        );
+    });
 }
 
 #[gpui::test]
 fn duplicate_control_id_beside_replayed_cached_view_emits_trace_warn_in_every_frame(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_CACHED_DUP_ID: &str = "secret-dup-ctrl-cached-every-frame-id";
     const SECRET_CACHED_DUP_LABEL: &str = "Secret Cached Duplicate Every-Frame Button";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    let per_frame_warns = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let host_renders: RenderCounter = Rc::new(Cell::new(0));
         let row0_renders: RenderCounter = Rc::new(Cell::new(0));
         let row1_renders: RenderCounter = Rc::new(Cell::new(0));
@@ -1684,12 +1356,12 @@ fn duplicate_control_id_beside_replayed_cached_view_emits_trace_warn_in_every_fr
             "cached button must draw on the opening frame"
         );
         assert_eq!(
-            count_diag_warns(&snapshot_diagnostics()),
+            count_diag_warns(&trace.records()),
             0,
             "opening frame with a single cached control must not log a diagnostic WARN"
         );
         assert_eq!(
-            count_trace_warns_since(&trace, 0),
+            count_trace_warns_since(trace, 0),
             0,
             "opening frame with a single cached control must not log a trace WARN"
         );
@@ -1703,7 +1375,7 @@ fn duplicate_control_id_beside_replayed_cached_view_emits_trace_warn_in_every_fr
             let host_before = host_renders.get();
             let row0_before = row0_renders.get();
             let row1_before = row1_renders.get();
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
 
             visual.update(|_, cx| {
                 host_entity.update(cx, |host, cx| {
@@ -1738,45 +1410,38 @@ fn duplicate_control_id_beside_replayed_cached_view_emits_trace_warn_in_every_fr
                     && visual.debug_bounds("CACHED-DUP-2").is_some(),
                 "replay frame {frame}: both cached and non-cached duplicate buttons must draw"
             );
-            per_frame_warns.push(count_trace_warns_since(&trace, start));
+            per_frame_warns.push(count_trace_warns_since(trace, start));
         }
-        per_frame_warns
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-    assert_no_errors_or_leaks(
-        &capture,
-        &diagnostics,
-        &[SECRET_CACHED_DUP_ID, SECRET_CACHED_DUP_LABEL],
-        "duplicate control id beside replayed cached view every frame",
-    );
-    assert_eq!(
-        count_diag_warns(&diagnostics),
-        1,
-        "duplicate control id beside replayed cached view across 4 frames must log exactly one diagnostic WARN: {diagnostics:?}"
-    );
-    assert_eq!(
-        per_frame_warns,
-        vec![1, 1, 1, 1],
-        "duplicate appearing beside replayed cached view and each of 3 subsequent replayed frames must emit exactly one lifecycle trace WARN"
-    );
+        let diagnostics = trace.records();
+        assert_no_errors_or_leaks(
+            trace,
+            &[SECRET_CACHED_DUP_ID],
+            &[SECRET_CACHED_DUP_LABEL],
+            "duplicate control id beside replayed cached view every frame",
+        );
+        assert_eq!(
+            count_diag_warns(&diagnostics),
+            1,
+            "duplicate control id beside replayed cached view across 4 frames must log exactly one diagnostic WARN: {diagnostics:?}"
+        );
+        assert_eq!(
+            per_frame_warns,
+            vec![1, 1, 1, 1],
+            "duplicate appearing beside replayed cached view and each of 3 subsequent replayed frames must emit exactly one lifecycle trace WARN"
+        );
+    });
 }
 
 #[gpui::test]
 fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_extra_diagnostic(
     cx: &mut TestAppContext,
 ) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     const SECRET_DUP_ID: &str = "secret-dup-ctrl-cleared-restored-id";
     const SECRET_CTRL_LABEL: &str = "Secret Duplicate Cleared-Restored Label";
     const SECRET_ROW_TEXT: &str = "Secret Duplicate Cleared-Restored Row Text";
 
-    let trace = Trace::default();
-    init_diagnostics();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         let row0_renders: RenderCounter = Rc::new(Cell::new(0));
         let show_duplicate: SharedFlag = Rc::new(Cell::new(true));
         let render_row0 = row0_renders.clone();
@@ -1828,7 +1493,7 @@ fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_ext
         });
 
         // 1. Opening frame has the duplicate control id.
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         let mut visual = open_list(cx, list, 420., 220.);
         visual.run_until_parked();
         assert_eq!(
@@ -1842,12 +1507,12 @@ fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_ext
             "opening frame must draw both duplicate controls"
         );
         assert_eq!(
-            count_trace_warns_since(&trace, start),
+            count_trace_warns_since(trace, start),
             1,
             "opening frame with duplicate control id must emit exactly one trace WARN"
         );
         assert_eq!(
-            count_diag_warns(&snapshot_diagnostics()),
+            count_diag_warns(&trace.records()),
             1,
             "opening frame with duplicate control id must log one diagnostic WARN"
         );
@@ -1856,7 +1521,7 @@ fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_ext
         show_duplicate.set(false);
         for frame in 1..=2 {
             let renders_before = row0_renders.get();
-            let start = trace.0.lock().unwrap().lines.len();
+            let start = trace.lines().len();
             draw_once(&mut visual);
             visual.run_until_parked();
             assert_eq!(
@@ -1870,13 +1535,13 @@ fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_ext
                 "cleared frame {frame} must draw only the remaining control"
             );
             assert_eq!(
-                count_trace_warns_since(&trace, start),
+                count_trace_warns_since(trace, start),
                 0,
                 "cleared frame {frame} without duplicate control ids must emit no trace WARN"
             );
         }
         assert_eq!(
-            count_diag_warns(&snapshot_diagnostics()),
+            count_diag_warns(&trace.records()),
             1,
             "clearing the duplicate must keep diagnostic WARN count at one"
         );
@@ -1885,7 +1550,7 @@ fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_ext
         //    and the diagnostic WARN count remains one.
         show_duplicate.set(true);
         let renders_before = row0_renders.get();
-        let start = trace.0.lock().unwrap().lines.len();
+        let start = trace.lines().len();
         draw_once(&mut visual);
         visual.run_until_parked();
         assert_eq!(
@@ -1899,23 +1564,21 @@ fn duplicate_control_ids_cleared_then_restored_emit_trace_warn_again_without_ext
             "restored frame must draw both duplicate controls again"
         );
         assert_eq!(
-            count_trace_warns_since(&trace, start),
+            count_trace_warns_since(trace, start),
             1,
             "frame where duplicate control id returns must emit exactly one trace WARN"
         );
         assert_eq!(
-            count_diag_warns(&snapshot_diagnostics()),
+            count_diag_warns(&trace.records()),
             1,
             "returning duplicate control id in the same list must keep diagnostic WARN count at one"
         );
-    });
 
-    let capture = trace.0.lock().unwrap();
-    let diagnostics = snapshot_diagnostics();
-    assert_no_errors_or_leaks(
-        &capture,
-        &diagnostics,
-        &[SECRET_DUP_ID, SECRET_CTRL_LABEL, SECRET_ROW_TEXT],
-        "cleared then restored duplicate control ids",
-    );
+        assert_no_errors_or_leaks(
+            trace,
+            &[SECRET_DUP_ID],
+            &[SECRET_CTRL_LABEL, SECRET_ROW_TEXT],
+            "cleared then restored duplicate control ids",
+        );
+    });
 }

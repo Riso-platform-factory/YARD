@@ -4,19 +4,19 @@
 
 use gpui::TestAppContext;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_keymap::{
     BindingSource, BindingSpec, ChangeOutcome, ShortcutBinding, ShortcutChange, ShortcutError,
     change_shortcut, load_user_keymap, register_bindings, shortcuts,
 };
+use yard_log_capture::{TraceGroup, TraceLine};
+
+yard_log_capture::install_before_main!();
 
 gpui::actions!(keymap_test, [Ping, Pong]);
 
@@ -60,248 +60,6 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct Group {
-    id: u64,
-    level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Event {
-    group: Option<u64>,
-    level: tracing::Level,
-    message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Diagnostic {
-    level: log::Level,
-    target: String,
-    group: Option<u64>,
-    message: String,
-}
-
-struct Captured {
-    /// Unfiltered text of every span, event, and log diagnostic across all
-    /// targets, so nested calls (such as `yard_paths`) are checked for leaks.
-    raw: Vec<String>,
-    next_id: u64,
-    spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
-    entered_groups: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            raw: Vec::new(),
-            next_id: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            entered_groups: BTreeSet::new(),
-            groups: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn current_keymap_group(&self) -> Option<u64> {
-        self.entered
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| self.spans[id].starts_with("yard_keymap"))
-    }
-}
-
-struct Cursor {
-    raw: usize,
-    groups: usize,
-    events: usize,
-    diagnostics: usize,
-}
-
-impl Cursor {
-    fn now() -> Self {
-        let captured = CAPTURED.lock().unwrap();
-        Self {
-            raw: captured.raw.len(),
-            groups: captured.groups.len(),
-            events: captured.events.len(),
-            diagnostics: captured.diagnostics.len(),
-        }
-    }
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        let message = record.args().to_string();
-        let target = record.target().to_owned();
-        let mut captured = CAPTURED.lock().unwrap();
-        let group = captured.current_keymap_group();
-        captured
-            .raw
-            .push(format!("{} {target} {message}", record.level()));
-        captured.diagnostics.push(Diagnostic {
-            level: record.level(),
-            target,
-            group,
-            message,
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
-}
-
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let target = metadata.target();
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        captured.raw.push(format!(
-            "{} {target} span {} {:?}",
-            metadata.level(),
-            metadata.name(),
-            fields.values
-        ));
-        if target.starts_with("yard_keymap") {
-            captured.groups.push(Group {
-                id,
-                level: *metadata.level(),
-                name: metadata.name(),
-                fields: fields.values,
-            });
-        }
-        captured.spans.insert(id, target);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let target = captured.spans.get(&id.into_u64()).copied().unwrap_or("");
-        captured
-            .raw
-            .push(format!("record {target} {:?}", fields.values));
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        let target = metadata.target();
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        captured.raw.push(format!(
-            "{} {target} event {:?} {:?}",
-            metadata.level(),
-            fields.message,
-            fields.values
-        ));
-        if !target.starts_with("yard_keymap") {
-            return;
-        }
-        let group = captured.current_keymap_group();
-        captured.events.push(Event {
-            group,
-            level: *metadata.level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = CAPTURED.lock().unwrap();
-        if captured.spans[&id].starts_with("yard_keymap") {
-            captured.entered_groups.insert(id);
-        }
-        captured.entered.push(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(CAPTURED.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
 fn bound(cx: &TestAppContext, action: &str, keys: &str, context: Option<&str>) -> ShortcutBinding {
     cx.read(shortcuts)
         .into_iter()
@@ -315,28 +73,17 @@ fn bound(cx: &TestAppContext, action: &str, keys: &str, context: Option<&str>) -
         .unwrap_or_else(|| panic!("no binding {keys} in {context:?} for {action}"))
 }
 
-fn assert_no_leaks(raw: &[String], secrets: &[&str]) {
-    for line in raw {
-        for secret in secrets {
-            assert!(
-                !line.contains(secret),
-                "captured output leaked {secret:?} in {line:?}"
-            );
-        }
-    }
-}
-
-fn assert_change_group(group: &Group, entered: &BTreeSet<u64>, expected_kind: &str) {
-    assert!(
-        entered.contains(&group.id),
-        "group {} was opened but never entered",
-        group.id
-    );
+fn assert_change_group(group: &TraceGroup, expected_kind: &str) {
     assert_eq!(group.level, tracing::Level::INFO);
     assert_eq!(group.name, "shortcut-change");
+    assert!(
+        group.entered,
+        "group {} was opened but never entered",
+        group.name
+    );
     assert_eq!(
         group.fields,
-        BTreeMap::from([("kind", expected_kind.to_owned())]),
+        BTreeMap::from([("kind".to_owned(), expected_kind.to_owned())]),
         "unexpected shortcut-change fields: {:#?}",
         group.fields
     );
@@ -349,48 +96,53 @@ fn check_written(
     expected_kind: &str,
     secrets: &[&str],
 ) {
-    let cursor = Cursor::now();
-    let outcome = tracing::subscriber::with_default(Trace, || {
-        cx.update(|cx| change_shortcut(cx, path, change))
-    });
-    assert_eq!(outcome, Ok(ChangeOutcome::Written));
+    yard_log_capture::capture_logs(|trace| {
+        let outcome = cx.update(|cx| change_shortcut(cx, path, change));
+        assert_eq!(outcome, Ok(ChangeOutcome::Written));
 
-    let captured = CAPTURED.lock().unwrap();
-    let groups = &captured.groups[cursor.groups..];
-    let change_groups: Vec<&Group> = groups
-        .iter()
-        .filter(|group| group.name == "shortcut-change")
-        .collect();
-    assert_eq!(
-        change_groups.len(),
-        1,
-        "expected one shortcut-change group for {expected_kind}, got {groups:#?}"
-    );
-    let group = change_groups[0];
-    assert_change_group(group, &captured.entered_groups, expected_kind);
-
-    let events: Vec<&Event> = captured.events[cursor.events..]
-        .iter()
-        .filter(|event| event.level != tracing::Level::TRACE)
-        .collect();
-    assert!(
-        events.iter().any(|event| {
-            event.group == Some(group.id)
-                && event.level == tracing::Level::DEBUG
-                && event.message.as_deref() == Some("written")
-        }),
-        "expected debug `written` event in {group:#?}, got {events:#?}"
-    );
-
-    let diagnostics = &captured.diagnostics[cursor.diagnostics..];
-    assert!(
-        !diagnostics
+        let groups: Vec<TraceGroup> = trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_keymap"))
+            .collect();
+        let change_groups: Vec<&TraceGroup> = groups
             .iter()
-            .any(|diagnostic| diagnostic.level <= log::Level::Warn),
-        "unexpected warning or error for {expected_kind}: {diagnostics:#?}"
-    );
+            .filter(|group| group.name == "shortcut-change")
+            .collect();
+        assert_eq!(
+            change_groups.len(),
+            1,
+            "expected one shortcut-change group for {expected_kind}, got {groups:#?}"
+        );
+        let group = change_groups[0];
+        assert_change_group(group, expected_kind);
 
-    assert_no_leaks(&captured.raw[cursor.raw..], secrets);
+        let events: Vec<TraceLine> = trace
+            .lines()
+            .into_iter()
+            .filter(|event| {
+                event.target.starts_with("yard_keymap") && event.level != tracing::Level::TRACE
+            })
+            .collect();
+        assert!(
+            events.iter().any(|event| {
+                event.group == Some(group.id)
+                    && event.level == tracing::Level::DEBUG
+                    && event.message == "written"
+            }),
+            "expected debug `written` event in {group:#?}, got {events:#?}"
+        );
+
+        let diagnostics = trace.records();
+        assert!(
+            !diagnostics.iter().any(|diagnostic| {
+                diagnostic.target.starts_with("yard_keymap") && diagnostic.level <= log::Level::Warn
+            }),
+            "unexpected warning or error for {expected_kind}: {diagnostics:#?}"
+        );
+
+        trace.assert_absent(secrets, expected_kind);
+    });
 }
 
 fn check_refused(
@@ -400,65 +152,76 @@ fn check_refused(
     expected_kind: &str,
     secrets: &[&str],
 ) {
-    let cursor = Cursor::now();
-    let outcome = tracing::subscriber::with_default(Trace, || {
-        cx.update(|cx| change_shortcut(cx, path, change))
-    });
-    assert!(
-        matches!(outcome, Err(ShortcutError::Unreadable(_))),
-        "expected Unreadable for {expected_kind}, got {outcome:?}"
-    );
+    yard_log_capture::capture_logs(|trace| {
+        let outcome = cx.update(|cx| change_shortcut(cx, path, change));
+        assert!(
+            matches!(outcome, Err(ShortcutError::Unreadable(_))),
+            "expected Unreadable for {expected_kind}, got {outcome:?}"
+        );
 
-    let captured = CAPTURED.lock().unwrap();
-    let groups = &captured.groups[cursor.groups..];
-    let change_groups: Vec<&Group> = groups
-        .iter()
-        .filter(|group| group.name == "shortcut-change")
-        .collect();
-    assert_eq!(
-        change_groups.len(),
-        1,
-        "expected one shortcut-change group for {expected_kind}, got {groups:#?}"
-    );
-    let group = change_groups[0];
-    assert_change_group(group, &captured.entered_groups, expected_kind);
-
-    let events: Vec<&Event> = captured.events[cursor.events..]
-        .iter()
-        .filter(|event| event.level != tracing::Level::TRACE)
-        .collect();
-    let refused = events.iter().find(|event| {
-        event.group == Some(group.id)
-            && event.level == tracing::Level::DEBUG
-            && event.message.as_deref() == Some("refused")
-    });
-    let Some(refused) = refused else {
-        panic!("expected debug `refused` event in {group:#?}, got {events:#?}");
-    };
-    assert!(
-        refused
-            .fields
-            .get("reason")
-            .is_some_and(|reason| !reason.trim().is_empty()),
-        "expected non-empty `reason` field on `refused` event: {refused:#?}"
-    );
-
-    assert!(
-        captured.diagnostics[cursor.diagnostics..]
+        let groups: Vec<TraceGroup> = trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_keymap"))
+            .collect();
+        let change_groups: Vec<&TraceGroup> = groups
             .iter()
-            .filter(|diagnostic| diagnostic.target.starts_with("yard_keymap"))
-            .all(|diagnostic| {
-                diagnostic.group == Some(group.id) && !diagnostic.message.trim().is_empty()
-            }),
-        "unexpected diagnostic in {:#?}",
-        &captured.diagnostics[cursor.diagnostics..]
-    );
+            .filter(|group| group.name == "shortcut-change")
+            .collect();
+        assert_eq!(
+            change_groups.len(),
+            1,
+            "expected one shortcut-change group for {expected_kind}, got {groups:#?}"
+        );
+        let group = change_groups[0];
+        assert_change_group(group, expected_kind);
 
-    assert_no_leaks(&captured.raw[cursor.raw..], secrets);
+        let events: Vec<TraceLine> = trace
+            .lines()
+            .into_iter()
+            .filter(|event| {
+                event.target.starts_with("yard_keymap") && event.level != tracing::Level::TRACE
+            })
+            .collect();
+        let refused = events.iter().find(|event| {
+            event.group == Some(group.id)
+                && event.level == tracing::Level::DEBUG
+                && event.message == "refused"
+        });
+        let Some(refused) = refused else {
+            panic!("expected debug `refused` event in {group:#?}, got {events:#?}");
+        };
+        assert!(
+            refused
+                .fields
+                .get("reason")
+                .is_some_and(|reason| !reason.trim().is_empty()),
+            "expected non-empty `reason` field on `refused` event: {refused:#?}"
+        );
+
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|diagnostic| diagnostic.target.starts_with("yard_keymap"))
+            .collect();
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.group == Some(group.id)
+                    && !diagnostic.message.trim().is_empty()),
+            "unexpected diagnostic in {diagnostics:#?}"
+        );
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.level == log::Level::Error),
+            "unexpected error in {diagnostics:#?}"
+        );
+
+        trace.assert_absent(secrets, expected_kind);
+    });
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and
-// captures every span, event, and log line emitted by `change_shortcut`.
 #[gpui::test]
 fn change_shortcut_logs_every_contract_line_without_paths_or_content(cx: &mut TestAppContext) {
     let temp = TempDir::new();
@@ -467,7 +230,9 @@ fn change_shortcut_logs_every_contract_line_without_paths_or_content(cx: &mut Te
     let path_str = path.to_str().unwrap().to_owned();
     fs::write(
         &path,
-        format!(r#"[{{"context": "Shell", "note": "{SECRET_NOTE}", "bindings": {{"ctrl-b": "{PONG}"}}}}]"#),
+        format!(
+            r#"[{{"context": "Shell", "note": "{SECRET_NOTE}", "bindings": {{"ctrl-b": "{PONG}"}}}}]"#
+        ),
     )
     .unwrap();
 
@@ -631,8 +396,25 @@ fn change_shortcut_logs_every_contract_line_without_paths_or_content(cx: &mut Te
             )],
         );
     });
-    let cursor = Cursor::now();
-    let listed = tracing::subscriber::with_default(Trace, || cx.read(shortcuts));
+    let listed = yard_log_capture::capture_logs(|trace| {
+        let listed = cx.read(shortcuts);
+        assert!(
+            trace.groups().is_empty(),
+            "shortcuts(cx) opened groups: {:#?}",
+            trace.groups()
+        );
+        assert!(
+            trace.lines().is_empty(),
+            "shortcuts(cx) emitted events: {:#?}",
+            trace.lines()
+        );
+        assert!(
+            trace.records().is_empty(),
+            "shortcuts(cx) emitted diagnostics: {:#?}",
+            trace.records()
+        );
+        listed
+    });
     let ping = listed
         .iter()
         .find(|shortcut| shortcut.action == PING)
@@ -640,44 +422,5 @@ fn change_shortcut_logs_every_contract_line_without_paths_or_content(cx: &mut Te
     assert!(
         ping.bindings.iter().all(|binding| binding.keys != "ctrl-"),
         "unbuildable default should not be listed as active: {ping:#?}"
-    );
-    {
-        let captured = CAPTURED.lock().unwrap();
-        assert!(
-            captured.raw[cursor.raw..].is_empty(),
-            "shortcuts(cx) must log nothing, got {:#?}",
-            &captured.raw[cursor.raw..]
-        );
-        assert!(
-            captured.groups[cursor.groups..].is_empty(),
-            "shortcuts(cx) opened groups: {:#?}",
-            &captured.groups[cursor.groups..]
-        );
-        assert!(
-            captured.events[cursor.events..].is_empty(),
-            "shortcuts(cx) emitted events: {:#?}",
-            &captured.events[cursor.events..]
-        );
-        assert!(
-            captured.diagnostics[cursor.diagnostics..].is_empty(),
-            "shortcuts(cx) emitted diagnostics: {:#?}",
-            &captured.diagnostics[cursor.diagnostics..]
-        );
-    }
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        captured.entered.is_empty(),
-        "unclosed spans: {:?}",
-        captured.entered
-    );
-    assert!(
-        !captured
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.level == log::Level::Error
-                && diagnostic.target.starts_with("yard_keymap")),
-        "unexpected error in {:#?}",
-        captured.diagnostics
     );
 }

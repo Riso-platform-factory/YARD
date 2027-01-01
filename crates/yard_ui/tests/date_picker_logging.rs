@@ -1,68 +1,21 @@
 //! Lifecycle trace, diagnostic log, and privacy tests for `DatePicker`
-//! (`docs/src/development/date-pickers.md`, part A).
-//!
-//! Alone in this integration test binary because it installs a process-wide
-//! diagnostic logger and captures `tracing` callsites under one shared lock.
-//! Run 20 times to confirm zero flakiness.
+//! (`docs/src/development/date-pickers.md`).
+
+yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
 #[path = "support/date_picker.rs"]
 mod support;
 
 use gpui::{TestAppContext, accesskit::Action};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
 use support::{Fixture, PickerConfig, day_cell_for, ymd};
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{DiagnosticRecord, TraceGroup, TraceLine};
 use yard_ui::DateConstraints;
 
-#[derive(Clone, Debug, Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    name: &'static str,
-    target: &'static str,
-    fields: Fields,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    group: Option<u64>,
-    target: &'static str,
-    level: Level,
-    fields: Fields,
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    line: String,
-}
-
-#[derive(Default)]
 struct Capture {
-    spans: Vec<SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
+    groups: Vec<TraceGroup>,
+    lines: Vec<TraceLine>,
     diagnostics: Vec<DiagnosticRecord>,
 }
 
@@ -73,188 +26,69 @@ impl Capture {
         required_fields: &[(&str, &str)],
         require_non_empty_field: Option<&str>,
     ) -> bool {
-        self.spans.iter().any(|span| {
+        self.groups.iter().any(|span| {
             if span.name != span_name {
                 return false;
             }
             let fields_match = required_fields.iter().all(|(key, expected)| {
                 span.fields
-                    .0
                     .get(*key)
                     .is_some_and(|actual| actual.trim_matches('"') == *expected)
             });
             let extra_present = require_non_empty_field.is_none_or(|key| {
                 span.fields
-                    .0
                     .get(key)
                     .is_some_and(|value| !value.trim_matches('"').is_empty())
             });
             fields_match
                 && extra_present
                 && self
-                    .events
+                    .lines
                     .iter()
                     .any(|event| event.group == Some(span.id) && event.level == Level::DEBUG)
         })
     }
 
     fn all_rendered_lines(&self) -> Vec<String> {
-        let mut lines = Vec::new();
-        for span in &self.spans {
-            lines.push(format!(
+        let mut out = Vec::new();
+        for span in &self.groups {
+            out.push(format!(
                 "SPAN {} {} {:?}",
-                span.target, span.name, span.fields.0
+                span.target, span.name, span.fields
             ));
         }
-        for event in &self.events {
-            lines.push(format!(
-                "EVENT {} {:?} {:?}",
-                event.target, event.level, event.fields.0
+        for event in &self.lines {
+            out.push(format!(
+                "EVENT {} {:?} {} {:?}",
+                event.target, event.level, event.message, event.fields
             ));
         }
         for diag in &self.diagnostics {
-            lines.push(format!("LOG {:?} {}", diag.level, diag.line));
+            out.push(format!(
+                "LOG {:?} {} {}",
+                diag.level, diag.target, diag.message
+            ));
         }
-        lines
+        out
     }
-}
-
-static LOGGING_LOCK: Mutex<()> = Mutex::new(());
-static ACTIVE_CAPTURE: Mutex<Option<Arc<Mutex<Capture>>>> = Mutex::new(None);
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&DiagnosticLogger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct DiagnosticLogger;
-
-impl log::Log for DiagnosticLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        let line = format!("{} {}", record.target(), record.args());
-        if let Some(capture) = ACTIVE_CAPTURE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            capture
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .diagnostics
-                .push(DiagnosticRecord {
-                    level: record.level(),
-                    line,
-                });
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Capture>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let id = capture.spans.len() as u64 + 1;
-        capture.spans.push(SpanRecord {
-            id,
-            name: attributes.metadata().name(),
-            target: attributes.metadata().target(),
-            fields,
-        });
-        Id::from_u64(id)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        let mut capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = capture.spans.get_mut(span.into_u64() as usize - 1) {
-            values.record(&mut entry.fields);
-        }
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let group = event
-            .parent()
-            .map(Id::into_u64)
-            .or_else(|| capture.entered.last().copied());
-        capture.events.push(EventRecord {
-            group,
-            target: event.metadata().target(),
-            level: *event.metadata().level(),
-            fields,
-        });
-    }
-
-    fn enter(&self, span: &Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .push(span.into_u64());
-    }
-
-    fn exit(&self, span: &Id) {
-        let popped = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entered
-            .pop();
-        assert_eq!(popped, Some(span.into_u64()));
-    }
-}
-
-fn lock_logging() -> MutexGuard<'static, ()> {
-    let guard = LOGGING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    guard
 }
 
 fn capture_step<R>(body: impl FnOnce() -> R) -> (R, Capture) {
-    let trace = Trace::default();
-    *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(trace.0.clone());
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-        body()
-    });
-    *ACTIVE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let capture = Arc::try_unwrap(trace.0)
-        .ok()
-        .expect("sole capture handle")
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner());
-    (result, capture)
+    yard_log_capture::capture_logs(|trace| {
+        let result = body();
+        let capture = Capture {
+            groups: trace.groups(),
+            lines: trace.lines(),
+            diagnostics: trace.records(),
+        };
+        (result, capture)
+    })
 }
 
 #[gpui::test]
 fn date_picker_logs_open_commit_refuse_at_debug_navigation_at_trace_and_leaks_no_planted_data(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_logging();
-
     const PLANTED_ID: &str = "planted-picker-id-91827";
     const PLANTED_LABEL: &str = "Planted Secret Passport Expiry";
     const PLANTED_HELP: &str = "Planted Confidential Renewal Window";
@@ -288,9 +122,9 @@ fn date_picker_logs_open_commit_refuse_at_debug_navigation_at_trace_and_leaks_no
     let mut all_captured = Vec::new();
     let mut record_step = |step: &str, capture: Capture| {
         assert!(
-            capture.events.iter().all(|e| e.level != Level::ERROR),
+            capture.lines.iter().all(|e| e.level != Level::ERROR),
             "{step}: unexpected ERROR trace event: {:?}",
-            capture.events
+            capture.lines
         );
         assert!(
             capture
@@ -343,7 +177,7 @@ fn date_picker_logs_open_commit_refuse_at_debug_navigation_at_trace_and_leaks_no
         fixture.key("end");
     });
     let ui_nav_events: Vec<_> = nav_capture
-        .events
+        .lines
         .iter()
         .filter(|event| event.target.starts_with("yard_ui"))
         .collect();
@@ -429,8 +263,6 @@ fn date_picker_logs_open_commit_refuse_at_debug_navigation_at_trace_and_leaks_no
 fn date_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_logging();
-
     let initial = ymd(2037, 11, 19); // Thursday
     let today = ymd(2037, 11, 18); // Wednesday (described: Today)
     let blackout = ymd(2037, 11, 20); // Friday (described: blackout)
@@ -483,9 +315,9 @@ fn date_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text
             fixture.hover_past_tooltip_delay(selector);
         });
         assert!(
-            capture.events.iter().all(|e| e.level != Level::ERROR),
+            capture.lines.iter().all(|e| e.level != Level::ERROR),
             "{name}: unexpected ERROR trace event: {:?}",
-            capture.events
+            capture.lines
         );
         assert!(
             capture
@@ -496,7 +328,7 @@ fn date_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text
             capture.diagnostics
         );
         let tooltip_spans: Vec<_> = capture
-            .spans
+            .groups
             .iter()
             .filter(|span| span.name == "tooltip-show")
             .collect();
@@ -507,7 +339,7 @@ fn date_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text
         );
         for span in &tooltip_spans {
             assert!(
-                !span.fields.0.contains_key("title"),
+                !span.fields.contains_key("title"),
                 "{name}: tooltip-show span must use private builder without title field: {span:?}"
             );
         }
@@ -549,8 +381,6 @@ fn date_picker_tooltips_on_trigger_month_buttons_and_described_days_leak_no_text
 fn leaving_date_field_with_valid_draft_logs_picker_commit_via_blur_and_leaks_no_data(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock_logging();
-
     const PLANTED_ID: &str = "planted-blur-date-id-51904";
     const PLANTED_LABEL: &str = "Planted Secret Blur Date Label";
     const PLANTED_HELP: &str = "Planted Secret Blur Date Help";
@@ -590,12 +420,9 @@ fn leaving_date_field_with_valid_draft_logs_picker_commit_via_blur_and_leaks_no_
     assert_eq!(fixture.changes(), vec![Some(chosen)]);
     assert_eq!(fixture.value(), Some(chosen));
     assert!(
-        commit_capture
-            .events
-            .iter()
-            .all(|e| e.level != Level::ERROR),
+        commit_capture.lines.iter().all(|e| e.level != Level::ERROR),
         "unexpected ERROR trace event: {:?}",
-        commit_capture.events
+        commit_capture.lines
     );
     assert!(
         commit_capture

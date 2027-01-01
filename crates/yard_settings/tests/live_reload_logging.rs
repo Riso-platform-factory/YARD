@@ -1,17 +1,17 @@
 use gpui::TestAppContext;
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_settings::{Settings, get, init, load, observe, register, watch};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -41,201 +41,29 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Debug)]
-struct Group {
-    id: u64,
-    parent: Option<u64>,
-    level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Event {
-    group: Option<u64>,
-    level: tracing::Level,
-    message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
-}
-
-#[derive(Debug)]
-struct Diagnostic {
-    level: log::Level,
-    group: Option<u64>,
-    message: String,
-}
-
 struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
-    entered_groups: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-    diagnostics: Vec<Diagnostic>,
+    groups: Vec<TraceGroup>,
+    events: Vec<TraceLine>,
+    diagnostics: Vec<DiagnosticRecord>,
 }
 
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            entered_groups: BTreeSet::new(),
-            groups: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn current_settings_group(&self) -> Option<u64> {
-        self.entered
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| self.spans[id].starts_with("yard_settings"))
-    }
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_settings")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let mut captured = CAPTURED.lock().unwrap();
-        let group = captured.current_settings_group();
-        captured.diagnostics.push(Diagnostic {
-            level: record.level(),
-            group,
-            message,
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
-}
-
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let target = metadata.target();
-        let mut captured = CAPTURED.lock().unwrap();
-        let id = captured.next_id;
-        captured.next_id += 1;
-        if target.starts_with("yard_settings") {
-            let parent = captured.current_settings_group();
-            captured.groups.push(Group {
-                id,
-                parent,
-                level: *metadata.level(),
-                name: metadata.name(),
-                fields: fields.values,
-            });
-        }
-        captured.spans.insert(id, target);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        if !metadata.target().starts_with("yard_settings") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap();
-        let group = captured.current_settings_group();
-        captured.events.push(Event {
-            group,
-            level: *metadata.level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = CAPTURED.lock().unwrap();
-        if captured.spans[&id].starts_with("yard_settings") {
-            captured.entered_groups.insert(id);
-        }
-        captured.entered.push(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(CAPTURED.lock().unwrap().entered.pop(), Some(id.into_u64()));
+fn snapshot(trace: &Trace) -> Captured {
+    Captured {
+        groups: trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_settings"))
+            .collect(),
+        events: trace
+            .lines()
+            .into_iter()
+            .filter(|e| e.target.starts_with("yard_settings"))
+            .collect(),
+        diagnostics: trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_settings"))
+            .collect(),
     }
 }
 
@@ -281,9 +109,9 @@ impl Settings for Second {
     const KEY: &'static str = "second";
 }
 
-fn assert_init_group(group: &Group, entered: &BTreeSet<u64>) {
+fn assert_init_group(group: &TraceGroup) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
@@ -296,16 +124,16 @@ fn assert_init_group(group: &Group, entered: &BTreeSet<u64>) {
     );
 }
 
-fn assert_load_group(group: &Group, entered: &BTreeSet<u64>, expected_path: &Path) {
+fn assert_load_group(group: &TraceGroup, expected_path: &Path) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
     assert_eq!(group.level, tracing::Level::INFO);
     assert_eq!(group.name, "settings-load");
     assert_eq!(
-        group.fields.keys().copied().collect::<Vec<_>>(),
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["path"],
         "unexpected settings-load fields: {:#?}",
         group.fields
@@ -319,9 +147,9 @@ fn assert_load_group(group: &Group, entered: &BTreeSet<u64>, expected_path: &Pat
     );
 }
 
-fn assert_register_group(group: &Group, entered: &BTreeSet<u64>, expected_section: &str) {
+fn assert_register_group(group: &TraceGroup, expected_section: &str) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
@@ -329,13 +157,13 @@ fn assert_register_group(group: &Group, entered: &BTreeSet<u64>, expected_sectio
     assert_eq!(group.name, "settings-register");
     assert_eq!(
         group.fields,
-        BTreeMap::from([("section", expected_section.to_owned())])
+        BTreeMap::from([("section".to_owned(), expected_section.to_owned())])
     );
 }
 
-fn assert_watch_group(group: &Group, entered: &BTreeSet<u64>) {
+fn assert_watch_group(group: &TraceGroup) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
@@ -352,14 +180,9 @@ fn assert_watch_group(group: &Group, entered: &BTreeSet<u64>) {
     );
 }
 
-fn assert_reload_group(
-    group: &Group,
-    entered: &BTreeSet<u64>,
-    expected_path: &Path,
-    watch_group: u64,
-) {
+fn assert_reload_group(group: &TraceGroup, expected_path: &Path, watch_group: u64) {
     assert!(
-        entered.contains(&group.id),
+        group.entered,
         "group {} was opened but never entered",
         group.id
     );
@@ -371,7 +194,7 @@ fn assert_reload_group(
         "settings-reload must belong to settings-watch"
     );
     assert_eq!(
-        group.fields.keys().copied().collect::<Vec<_>>(),
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["path"],
         "unexpected settings-reload fields: {:#?}",
         group.fields
@@ -386,22 +209,22 @@ fn assert_reload_group(
 }
 
 fn assert_debug_event(
-    event: &Event,
+    event: &TraceLine,
     expected_group: u64,
     expected_message: &str,
-    expected_fields: &[(&'static str, &str)],
+    expected_fields: &[(&str, &str)],
 ) {
     assert_eq!(event.group, Some(expected_group));
     assert_eq!(event.level, tracing::Level::DEBUG);
-    assert_eq!(event.message.as_deref(), Some(expected_message));
-    let expected: BTreeMap<&'static str, String> = expected_fields
+    assert_eq!(event.message, expected_message);
+    let expected: BTreeMap<String, String> = expected_fields
         .iter()
-        .map(|(k, v)| (*k, (*v).to_owned()))
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
     assert_eq!(event.fields, expected);
 }
 
-fn groups_since(captured: &Captured, cursor: usize, expected: usize) -> &[Group] {
+fn groups_since(captured: &Captured, cursor: usize, expected: usize) -> &[TraceGroup] {
     let groups = &captured.groups[cursor..];
     assert_eq!(
         groups.len(),
@@ -411,9 +234,8 @@ fn groups_since(captured: &Captured, cursor: usize, expected: usize) -> &[Group]
     groups
 }
 
-fn events_since(captured: &Captured, cursor: usize, expected: usize) -> Vec<&Event> {
-    // The contract's `trace` lines are not asserted.
-    let events: Vec<&Event> = captured.events[cursor..]
+fn events_since(captured: &Captured, cursor: usize, expected: usize) -> Vec<&TraceLine> {
+    let events: Vec<&TraceLine> = captured.events[cursor..]
         .iter()
         .filter(|event| event.level != tracing::Level::TRACE)
         .collect();
@@ -425,7 +247,7 @@ fn events_since(captured: &Captured, cursor: usize, expected: usize) -> Vec<&Eve
     events
 }
 
-fn diagnostics_since(captured: &Captured, cursor: usize, expected: usize) -> &[Diagnostic] {
+fn diagnostics_since(captured: &Captured, cursor: usize, expected: usize) -> &[DiagnosticRecord] {
     let diagnostics = &captured.diagnostics[cursor..];
     assert_eq!(
         diagnostics.len(),
@@ -435,7 +257,7 @@ fn diagnostics_since(captured: &Captured, cursor: usize, expected: usize) -> &[D
     diagnostics
 }
 
-fn assert_file_warn(diagnostic: &Diagnostic, group: u64) {
+fn assert_file_warn(diagnostic: &DiagnosticRecord, group: u64) {
     assert_eq!(diagnostic.level, log::Level::Warn);
     assert_eq!(diagnostic.group, Some(group));
     let Some(reason) = diagnostic
@@ -447,7 +269,7 @@ fn assert_file_warn(diagnostic: &Diagnostic, group: u64) {
     assert!(!reason.trim().is_empty());
 }
 
-fn assert_section_warn(diagnostic: &Diagnostic, group: u64, section: &str) {
+fn assert_section_warn(diagnostic: &DiagnosticRecord, group: u64, section: &str) {
     assert_eq!(diagnostic.level, log::Level::Warn);
     assert_eq!(diagnostic.group, Some(group));
     let prefix = format!("section {section} cannot be read: ");
@@ -473,7 +295,7 @@ fn assert_only_reload_groups_inside_watch(captured: &Captured, watch_group: u64)
 fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestAppContext) {
     let temp = TempDir::new();
 
-    tracing::subscriber::with_default(Trace, || {
+    yard_log_capture::capture_logs(|trace| {
         let path = temp.path().join("settings.json");
         fs::write(
             &path,
@@ -499,7 +321,7 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
 
         // `watch` runs in `settings-watch` and logs `started` at DEBUG.
         let (watch_id, mut groups_cursor, mut events_cursor, mut diagnostics_cursor) = {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let [
                 init_group,
                 load_group,
@@ -510,11 +332,11 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
             else {
                 panic!("expected 5 groups, got {:#?}", captured.groups);
             };
-            assert_init_group(init_group, &captured.entered_groups);
-            assert_load_group(load_group, &captured.entered_groups, &path);
-            assert_register_group(first_group, &captured.entered_groups, "first");
-            assert_register_group(second_group, &captured.entered_groups, "second");
-            assert_watch_group(watch_group, &captured.entered_groups);
+            assert_init_group(init_group);
+            assert_load_group(load_group, &path);
+            assert_register_group(first_group, "first");
+            assert_register_group(second_group, "second");
+            assert_watch_group(watch_group);
 
             let [
                 store_created,
@@ -569,9 +391,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 1);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 2);
             assert_debug_event(events[0], reload.id, "changed", &[("section", "first")]);
             assert_debug_event(events[1], reload.id, "reloaded", &[("changed", "1")]);
@@ -595,9 +417,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 1);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 1);
             assert_debug_event(events[0], reload.id, "reloaded", &[("changed", "0")]);
             diagnostics_since(&captured, diagnostics_cursor, 0);
@@ -616,9 +438,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 1);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 1);
             assert_debug_event(events[0], reload.id, "reloaded", &[("changed", "0")]);
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
@@ -635,7 +457,7 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
             cx.run_until_parked();
         }
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             groups_since(&captured, groups_cursor, 0);
             events_since(&captured, events_cursor, 0);
             diagnostics_since(&captured, diagnostics_cursor, 0);
@@ -647,9 +469,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 1);
             assert_debug_event(events[0], reload.id, "reloaded", &[("changed", "0")]);
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
@@ -665,9 +487,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 1);
             assert_debug_event(events[0], reload.id, "reloaded", &[("changed", "0")]);
             let diagnostics = diagnostics_since(&captured, diagnostics_cursor, 1);
@@ -681,7 +503,7 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
             cx.run_until_parked();
         }
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             groups_since(&captured, groups_cursor, 0);
             events_since(&captured, events_cursor, 0);
             diagnostics_since(&captured, diagnostics_cursor, 0);
@@ -697,18 +519,18 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 2);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 3);
             let mut sections = events[..2]
                 .iter()
                 .map(|event| {
                     assert_eq!(event.group, Some(reload.id));
                     assert_eq!(event.level, tracing::Level::DEBUG);
-                    assert_eq!(event.message.as_deref(), Some("changed"));
+                    assert_eq!(event.message, "changed");
                     assert_eq!(
-                        event.fields.keys().copied().collect::<Vec<_>>(),
+                        event.fields.keys().map(String::as_str).collect::<Vec<_>>(),
                         ["section"]
                     );
                     event.fields["section"].as_str()
@@ -738,9 +560,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 2);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 2);
             assert_debug_event(events[0], reload.id, "changed", &[("section", "second")]);
             assert_debug_event(events[1], reload.id, "reloaded", &[("changed", "1")]);
@@ -767,9 +589,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
             });
             assert_eq!(calls.get(), 2);
             {
-                let captured = CAPTURED.lock().unwrap();
+                let captured = snapshot(trace);
                 let reload = &groups_since(&captured, groups_cursor, 1)[0];
-                assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+                assert_reload_group(reload, &path, watch_id);
                 let events = events_since(&captured, events_cursor, 2);
                 assert_debug_event(events[0], reload.id, "changed", &[("section", "second")]);
                 assert_debug_event(events[1], reload.id, "reloaded", &[("changed", "1")]);
@@ -782,7 +604,7 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
 
         // Across these reads, `section first cannot be read` was logged once.
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reports = captured
                 .diagnostics
                 .iter()
@@ -812,9 +634,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 3);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 2);
             assert_debug_event(events[0], reload.id, "changed", &[("section", "first")]);
             assert_debug_event(events[1], reload.id, "reloaded", &[("changed", "1")]);
@@ -834,9 +656,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 4);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 2);
             assert_debug_event(events[0], reload.id, "changed", &[("section", "first")]);
             assert_debug_event(events[1], reload.id, "reloaded", &[("changed", "1")]);
@@ -856,9 +678,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 4);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 2);
             assert_debug_event(events[0], reload.id, "changed", &[("section", "second")]);
             assert_debug_event(events[1], reload.id, "reloaded", &[("changed", "1")]);
@@ -871,9 +693,9 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         // A second `watch` does nothing but `already watching`.
         cx.update(watch);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let second_watch = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_watch_group(second_watch, &captured.entered_groups);
+            assert_watch_group(second_watch);
             let events = events_since(&captured, events_cursor, 1);
             assert_debug_event(events[0], second_watch.id, "already watching", &[]);
             diagnostics_since(&captured, diagnostics_cursor, 0);
@@ -896,18 +718,18 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
         });
         assert_eq!(calls.get(), 5);
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let reload = &groups_since(&captured, groups_cursor, 1)[0];
-            assert_reload_group(reload, &captured.entered_groups, &path, watch_id);
+            assert_reload_group(reload, &path, watch_id);
             let events = events_since(&captured, events_cursor, 3);
             let mut sections = events[..2]
                 .iter()
                 .map(|event| {
                     assert_eq!(event.group, Some(reload.id));
                     assert_eq!(event.level, tracing::Level::DEBUG);
-                    assert_eq!(event.message.as_deref(), Some("changed"));
+                    assert_eq!(event.message, "changed");
                     assert_eq!(
-                        event.fields.keys().copied().collect::<Vec<_>>(),
+                        event.fields.keys().map(String::as_str).collect::<Vec<_>>(),
                         ["section"]
                     );
                     event.fields["section"].as_str()
@@ -929,21 +751,14 @@ fn live_reload_operations_open_groups_and_log_every_contract_line(cx: &mut TestA
             watch(cx);
         });
         {
-            let captured = CAPTURED.lock().unwrap();
+            let captured = snapshot(trace);
             let groups = groups_since(&captured, groups_cursor, 2);
-            assert_init_group(&groups[0], &captured.entered_groups);
-            assert_watch_group(&groups[1], &captured.entered_groups);
+            assert_init_group(&groups[0]);
+            assert_watch_group(&groups[1]);
             let events = events_since(&captured, events_cursor, 2);
             assert_debug_event(events[0], groups[0].id, "store created", &[]);
             assert_debug_event(events[1], groups[1].id, "no settings file to watch", &[]);
             diagnostics_since(&captured, diagnostics_cursor, 0);
         }
     });
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        captured.entered.is_empty(),
-        "spans still entered: {:?}",
-        captured.entered
-    );
 }

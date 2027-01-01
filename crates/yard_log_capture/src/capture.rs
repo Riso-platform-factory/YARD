@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -17,6 +17,8 @@ use tracing::{
 use tracing_core::{span::Current, subscriber::NoSubscriber};
 
 static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+static GLOBAL_RECORDING: Mutex<Option<Recorder>> = Mutex::new(None);
+static GLOBAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static INSTALL_ROUTER: OnceLock<Result<(), tracing::dispatcher::SetGlobalDefaultError>> =
     OnceLock::new();
@@ -28,7 +30,7 @@ static INSTALLED_BEFORE_MAIN: AtomicBool = AtomicBool::new(false);
 #[doc(hidden)]
 pub use ctor as __ctor;
 
-/// Installs `yard_test`'s static diagnostic logger before `main`.
+/// Installs `yard_log_capture`'s static diagnostic logger before `main`.
 ///
 /// Must stay free of panics, thread spawning, TLS, heap allocation, and `std::env` access.
 /// The tracing router is still installed lazily on the first capture inside a test body.
@@ -42,20 +44,20 @@ pub fn __install_before_main() {
     }
 }
 
-/// Reports whether `yard_test`'s diagnostic logger was installed before `main`.
+/// Reports whether `yard_log_capture`'s diagnostic logger was installed before `main`.
 #[doc(hidden)]
 pub fn installed_before_main() -> bool {
     INSTALLED_BEFORE_MAIN.load(Ordering::Acquire)
 }
 
-/// Installs `yard_test`'s diagnostic logger before `main` runs so test harnesses
+/// Installs `yard_log_capture`'s diagnostic logger before `main` runs so test harnesses
 /// that call `try_init` before each test body cannot claim the global `log` slot.
 #[macro_export]
 macro_rules! install_before_main {
     () => {
         $crate::__ctor::declarative::ctor! {
             #[ctor(unsafe, anonymous, crate_path = $crate::__ctor)]
-            fn __yard_test_install_before_main() {
+            fn __yard_log_capture_install_before_main() {
                 $crate::__install_before_main();
             }
         }
@@ -87,7 +89,10 @@ pub fn capture_logs<R>(f: impl FnOnce(&Trace) -> R) -> R {
     capture(true, false, f)
 }
 
-/// Captures diagnostic logs from every thread and tracing only on the calling thread.
+/// Captures tracing and diagnostic logs from every thread.
+///
+/// Each thread keeps its own stack of entered groups, and any thread without its
+/// own capture records into this capture until it ends.
 ///
 /// Installs the process-wide `log` logger once per test binary and raises the
 /// process-wide maximum log level to [`log::LevelFilter::Trace`] during capture.
@@ -102,18 +107,18 @@ pub fn capture_logs_on_all_threads<R>(f: impl FnOnce(&Trace) -> R) -> R {
 fn capture<R>(diagnostics: bool, all_threads: bool, f: impl FnOnce(&Trace) -> R) -> R {
     assert!(
         RECORDING.with(|recording| recording.borrow().is_none()),
-        "yard_test captures cannot be nested on the same thread"
+        "yard_log_capture captures cannot be nested on the same thread"
     );
     install(diagnostics);
     assert!(
         tracing::dispatcher::get_default(|dispatch| dispatch.is::<Router>()),
-        "yard_test cannot capture inside another subscriber's with_default"
+        "yard_log_capture cannot capture inside another subscriber's with_default"
     );
     let _lock = lock(&CAPTURE_LOCK);
     let trace = Trace::default();
+    let _scope = TraceScope::new(&trace, all_threads);
+    // Declared after `_scope` so diagnostic capture stops before tracing capture on drop.
     let _diagnostics = diagnostics.then(|| DiagnosticScope::new(&trace, all_threads));
-    RECORDING.with(|recording| *recording.borrow_mut() = Some(Recorder(trace.spans.clone())));
-    let _scope = TraceScope;
     f(&trace)
 }
 
@@ -147,20 +152,45 @@ fn install(diagnostics: bool) {
         .expect("the binary already has a global tracing subscriber");
 }
 
-struct TraceScope;
+struct TraceScope {
+    all_threads: bool,
+}
+
+impl TraceScope {
+    fn new(trace: &Trace, all_threads: bool) -> Self {
+        let recorder = Recorder(trace.spans.clone());
+        if all_threads {
+            *lock(&GLOBAL_RECORDING) = Some(recorder.clone());
+            GLOBAL_ACTIVE.store(true, Ordering::Release);
+        }
+        RECORDING.with(|recording| *recording.borrow_mut() = Some(recorder));
+        Self { all_threads }
+    }
+}
 
 impl Drop for TraceScope {
     fn drop(&mut self) {
         RECORDING.with(|recording| *recording.borrow_mut() = None);
+        if self.all_threads {
+            GLOBAL_ACTIVE.store(false, Ordering::Release);
+            *lock(&GLOBAL_RECORDING) = None;
+        }
     }
 }
 
 fn with_recording<R>(f: impl FnOnce(Recorder) -> R) -> Option<R> {
-    RECORDING
+    let recorder = RECORDING
         .try_with(|recording| recording.borrow().clone())
         .ok()
         .flatten()
-        .map(f)
+        .or_else(|| {
+            if GLOBAL_ACTIVE.load(Ordering::Acquire) {
+                lock(&GLOBAL_RECORDING).clone()
+            } else {
+                None
+            }
+        });
+    recorder.map(f)
 }
 
 struct Router;
@@ -174,6 +204,7 @@ impl Subscriber for Router {
         RECORDING
             .try_with(|recording| recording.borrow().is_some())
             .unwrap_or(false)
+            || GLOBAL_ACTIVE.load(Ordering::Acquire)
     }
 
     fn new_span(&self, attributes: &Attributes<'_>) -> Id {
@@ -196,6 +227,15 @@ impl Subscriber for Router {
 
     fn exit(&self, span: &Id) {
         with_recording(|recording| recording.exit(span));
+    }
+
+    fn clone_span(&self, id: &Id) -> Id {
+        with_recording(|recording| recording.clone_span(id));
+        id.clone()
+    }
+
+    fn try_close(&self, id: Id) -> bool {
+        with_recording(|recording| recording.try_close(&id)).unwrap_or(true)
     }
 
     fn current_span(&self) -> Current {
@@ -224,7 +264,7 @@ impl Trace {
         lock(&self.spans)
             .groups
             .iter()
-            .map(|(group, _)| group.clone())
+            .map(|(group, _, _)| group.clone())
             .collect()
     }
 
@@ -240,8 +280,8 @@ impl Trace {
         lock(&self.spans)
             .groups
             .iter()
-            .find(|(group, _)| group.name == name)
-            .map(|(group, _)| group.clone())
+            .find(|(group, _, _)| group.name == name)
+            .map(|(group, _, _)| group.clone())
     }
 
     pub fn lines_in(&self, group: &TraceGroup) -> Vec<TraceLine> {
@@ -249,6 +289,14 @@ impl Trace {
             .lines
             .iter()
             .filter(|line| line.group == Some(group.id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn records_in(&self, group: &TraceGroup) -> Vec<DiagnosticRecord> {
+        lock(&self.diagnostics)
+            .iter()
+            .filter(|record| record.group == Some(group.id))
             .cloned()
             .collect()
     }
@@ -268,34 +316,79 @@ impl Trace {
         assert!(errors.is_empty(), "unexpected errors: {errors:#?}");
     }
 
+    pub fn assert_absent(&self, secrets: &[&str], context: &str) {
+        let check = |record: &str| {
+            for secret in secrets {
+                assert!(!record.contains(secret), "{context}: {record}");
+            }
+        };
+        for group in self.groups() {
+            check(&format!(
+                "{} {} {:?}",
+                group.target, group.name, group.fields
+            ));
+        }
+        for line in self.lines() {
+            check(&format!(
+                "{} {} {:?}",
+                line.target, line.message, line.fields
+            ));
+        }
+        for record in self.records() {
+            check(&format!("{} {}", record.target, record.message));
+        }
+    }
+
     fn messages(&self, trace_level: tracing::Level, log_level: log::Level) -> Vec<String> {
-        lock(&self.spans)
+        let mut messages: Vec<String> = lock(&self.spans)
             .lines
             .iter()
             .filter(|line| line.level == trace_level)
             .map(|line| line.message.clone())
-            .chain(
-                lock(&self.diagnostics)
-                    .iter()
-                    .filter(|record| record.level == log_level)
-                    .map(|record| record.message.clone()),
-            )
-            .collect()
+            .collect();
+        messages.extend(
+            lock(&self.diagnostics)
+                .iter()
+                .filter(|record| record.level == log_level)
+                .map(|record| record.message.clone()),
+        );
+        messages
+    }
+}
+
+pub fn group_and_descendants(groups: &[TraceGroup], root_id: u64) -> BTreeSet<u64> {
+    let mut ids = BTreeSet::from([root_id]);
+    loop {
+        let before = ids.len();
+        for group in groups {
+            if let Some(parent) = group.parent
+                && ids.contains(&parent)
+            {
+                ids.insert(group.id);
+            }
+        }
+        if ids.len() == before {
+            return ids;
+        }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct TraceGroup {
     pub id: u64,
+    pub order: u64,
     pub parent: Option<u64>,
     pub name: String,
     pub level: tracing::Level,
     pub target: String,
     pub fields: BTreeMap<String, String>,
+    pub entered: bool,
+    pub closed: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct TraceLine {
+    pub order: u64,
     pub group: Option<u64>,
     pub level: tracing::Level,
     pub target: String,
@@ -305,6 +398,8 @@ pub struct TraceLine {
 
 #[derive(Clone, Debug)]
 pub struct DiagnosticRecord {
+    pub order: u64,
+    pub group: Option<u64>,
     pub level: log::Level,
     pub target: String,
     pub message: String,
@@ -312,26 +407,38 @@ pub struct DiagnosticRecord {
 
 #[derive(Default)]
 struct RecordedTrace {
-    groups: Vec<(TraceGroup, &'static Metadata<'static>)>,
+    groups: Vec<(TraceGroup, &'static Metadata<'static>, usize)>,
     lines: Vec<TraceLine>,
-    entered: Vec<u64>,
+    entered: HashMap<ThreadId, Vec<u64>>,
+    next_order: u64,
 }
 
 impl RecordedTrace {
+    fn next_order(&mut self) -> u64 {
+        self.next_order += 1;
+        self.next_order
+    }
+
+    fn current_group(&self) -> Option<u64> {
+        self.entered
+            .get(&thread::current().id())
+            .and_then(|stack| stack.last().copied())
+    }
+
     fn parent(&self, explicit: Option<&Id>, contextual: bool) -> Option<u64> {
         if let Some(parent) = explicit {
             let id = parent.into_u64();
             return self.group_index(id).map(|_| id);
         }
         if contextual {
-            return self.entered.last().copied();
+            return self.current_group();
         }
         None
     }
 
     fn group_index(&self, id: u64) -> Option<usize> {
         self.groups
-            .binary_search_by_key(&id, |(group, _)| group.id)
+            .binary_search_by_key(&id, |(group, _, _)| group.id)
             .ok()
     }
 }
@@ -346,17 +453,23 @@ impl Recorder {
         attributes.record(&mut fields);
         let mut trace = lock(&self.0);
         let parent = trace.parent(attributes.parent(), attributes.is_contextual());
+        // Allocate id under the lock so `groups` stays sorted for binary search.
         let id = next_group_id();
+        let order = trace.next_order();
         trace.groups.push((
             TraceGroup {
                 id: id.into_u64(),
+                order,
                 parent,
                 name: metadata.name().to_owned(),
                 level: *metadata.level(),
                 target: metadata.target().to_owned(),
                 fields: fields.0,
+                entered: false,
+                closed: false,
             },
             metadata,
+            1,
         ));
         id
     }
@@ -377,7 +490,9 @@ impl Recorder {
         let message = fields.0.remove("message").unwrap_or_default();
         let mut trace = lock(&self.0);
         let group = trace.parent(event.parent(), event.is_contextual());
+        let order = trace.next_order();
         trace.lines.push(TraceLine {
+            order,
             group,
             level: *metadata.level(),
             target: metadata.target().to_owned(),
@@ -389,14 +504,41 @@ impl Recorder {
     fn enter(&self, span: &Id) {
         let mut trace = lock(&self.0);
         let id = span.into_u64();
-        if trace.group_index(id).is_some() {
-            trace.entered.push(id);
+        if let Some(index) = trace.group_index(id) {
+            trace.groups[index].0.entered = true;
+            trace
+                .entered
+                .entry(thread::current().id())
+                .or_default()
+                .push(id);
+        }
+    }
+
+    fn clone_span(&self, span: &Id) {
+        let mut trace = lock(&self.0);
+        if let Some(index) = trace.group_index(span.into_u64()) {
+            trace.groups[index].2 += 1;
+        }
+    }
+
+    fn try_close(&self, span: &Id) -> bool {
+        let mut trace = lock(&self.0);
+        let Some(index) = trace.group_index(span.into_u64()) else {
+            return true;
+        };
+        let entry = &mut trace.groups[index];
+        entry.2 = entry.2.saturating_sub(1);
+        if entry.2 == 0 {
+            entry.0.closed = true;
+            true
+        } else {
+            false
         }
     }
 
     fn current_span(&self) -> Current {
         let trace = lock(&self.0);
-        if let Some(&id) = trace.entered.last()
+        if let Some(id) = trace.current_group()
             && let Some(index) = trace.group_index(id)
         {
             return Current::new(Id::from_u64(id), trace.groups[index].1);
@@ -406,9 +548,18 @@ impl Recorder {
 
     fn exit(&self, span: &Id) {
         let mut trace = lock(&self.0);
-        if let Some(index) = trace.entered.iter().rposition(|&id| id == span.into_u64()) {
-            trace.entered.remove(index);
+        if let Some(stack) = trace.entered.get_mut(&thread::current().id())
+            && let Some(index) = stack.iter().rposition(|&id| id == span.into_u64())
+        {
+            stack.remove(index);
         }
+    }
+
+    fn diagnostic_meta(&self) -> (u64, Option<u64>) {
+        let mut trace = lock(&self.0);
+        let group = trace.current_group();
+        let order = trace.next_order();
+        (order, group)
     }
 }
 
@@ -443,7 +594,11 @@ impl log::Log for DiagnosticLogger {
             .map(|(_, records)| records.clone());
         if let Some(records) = records {
             let message = record.args().to_string();
+            let (order, group) =
+                with_recording(|recorder| recorder.diagnostic_meta()).unwrap_or((0, None));
             lock(&records).push(DiagnosticRecord {
+                order,
+                group,
                 level: record.level(),
                 target: record.target().to_owned(),
                 message,

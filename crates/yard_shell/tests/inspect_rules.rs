@@ -1,78 +1,61 @@
 use gpui::{AppContext, IntoElement, ParentElement, SharedString, Styled, TestAppContext};
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::Cell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup, TraceLine};
 use yard_shell as shell;
 
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-#[derive(Default)]
-struct Captured {
-    spans: std::collections::BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    groups: Vec<(String, Vec<String>)>,
-    events: Vec<(String, Vec<String>)>,
-    info_events: Vec<(String, Vec<String>)>,
+fn ancestors_of(by_id: &BTreeMap<u64, &TraceGroup>, parent: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = parent;
+    while let Some(id) = cur {
+        let Some(group) = by_id.get(&id) else {
+            break;
+        };
+        stack.push(group.name.clone());
+        cur = group.parent;
+    }
+    stack.reverse();
+    stack
 }
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+
+fn line_fields(line: &TraceLine) -> String {
+    let mut text = String::new();
+    if !line.message.is_empty() {
+        write!(text, " message={}", line.message).unwrap();
     }
+    for (key, value) in &line.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
-impl Captured {
-    fn ancestors(&self) -> Vec<String> {
-        self.entered
-            .iter()
-            .map(|id| self.spans[id].clone())
-            .collect()
-    }
+
+fn groups_since(trace: &Trace, from: usize) -> Vec<(String, Vec<String>)> {
+    let all = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all.iter().map(|g| (g.id, g)).collect();
+    all[from..]
+        .iter()
+        .map(|g| (g.name.clone(), ancestors_of(&by_id, g.parent)))
+        .collect()
 }
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let name = attributes.metadata().name().to_owned();
-        let ancestors = captured.ancestors();
-        captured.groups.push((name.clone(), ancestors));
-        captured.spans.insert(id, name);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let ancestors = captured.ancestors();
-        if *event.metadata().level() == tracing::Level::INFO {
-            captured
-                .info_events
-                .push((fields.0.clone(), ancestors.clone()));
-        }
-        captured.events.push((fields.0, ancestors));
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+
+fn events_since(trace: &Trace, from: usize) -> Vec<(String, Vec<String>)> {
+    let all = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all.iter().map(|g| (g.id, g)).collect();
+    trace.lines()[from..]
+        .iter()
+        .map(|line| (line_fields(line), ancestors_of(&by_id, line.group)))
+        .collect()
+}
+
+fn info_events_since(trace: &Trace, from: usize) -> Vec<(String, Vec<String>)> {
+    let all = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all.iter().map(|g| (g.id, g)).collect();
+    trace.lines()[from..]
+        .iter()
+        .filter(|line| line.level == tracing::Level::INFO)
+        .map(|line| (line_fields(line), ancestors_of(&by_id, line.group)))
+        .collect()
 }
 
 fn host(app: &mut TestAppContext) -> shell::Extension {
@@ -112,7 +95,6 @@ fn open(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
 
 #[gpui::test]
 fn moving_a_default_node_keeps_its_origin(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let host = host(&mut app);
     let _window = open(&mut app);
@@ -124,7 +106,6 @@ fn moving_a_default_node_keeps_its_origin(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_named_node_leaves_on_default_and_readded_ids_belong_to_their_layer(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let host = host(&mut app);
     app.update(|cx| {
@@ -190,7 +171,6 @@ impl gpui::Render for Container {
 
 #[gpui::test]
 fn copies_follow_the_templates_own_hidden_flag(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let host = app.update(|cx| {
         yard_ui::init(cx);
@@ -221,7 +201,6 @@ fn copies_follow_the_templates_own_hidden_flag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn subscriptions_for_two_windows_can_be_dropped_in_any_order(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1]] {
         let mut app = cx.new_app();
         let host = host(&mut app);
@@ -257,7 +236,6 @@ fn subscriptions_for_two_windows_can_be_dropped_in_any_order(cx: &mut TestAppCon
 
 #[gpui::test]
 fn registering_a_component_without_changing_the_tree_does_not_notify(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let host = host(&mut app);
     let _window = open(&mut app);
@@ -275,7 +253,6 @@ fn registering_a_component_without_changing_the_tree_does_not_notify(cx: &mut Te
 
 #[gpui::test]
 fn restore_notifies_once_with_the_final_item_copies(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let path = std::env::temp_dir().join(format!("yard-inspect-rules-{}.json", std::process::id()));
     std::fs::write(
@@ -357,9 +334,7 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
 
 #[gpui::test]
 fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         for rollback in [false, true] {
             let mut app = cx.new_app();
             app.update(|cx| {
@@ -410,10 +385,7 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
             } else {
                 gpui::point(target.center().x, target.top() + gpui::px(8.))
             };
-            let (before_events, before_info) = {
-                let captured = trace.0.lock().unwrap();
-                (captured.events.len(), captured.info_events.len())
-            };
+            let before_events = trace.lines().len();
             visual.simulate_mouse_move(start, None, Default::default());
             visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_move(
@@ -433,9 +405,8 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
             visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
             draw(window, &mut app);
             if rollback {
-                let captured = trace.0.lock().unwrap();
-                let events = &captured.events[before_events..];
-                let info_events = &captured.info_events[before_info..];
+                let events = events_since(trace, before_events);
+                let info_events = info_events_since(trace, before_events);
                 let refusals: Vec<_> = info_events
                     .iter()
                     .filter(|(fields, _)| fields.contains("cycle"))
@@ -482,7 +453,6 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
 
 #[gpui::test]
 fn focus_alone_does_not_notify(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let _host = host(&mut app);
     let window = open(&mut app);
@@ -503,7 +473,6 @@ fn focus_alone_does_not_notify(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn reset_removes_user_origins_and_preserves_named_origins(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let host = host(&mut app);
     app.update(|cx| {
@@ -558,9 +527,7 @@ impl shell::Items for ChangingNames {
 
 #[gpui::test]
 fn one_notify_changes_two_sibling_item_groups_and_notifies_once(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let model = app.update(|cx| {
             yard_ui::init(cx);
@@ -594,8 +561,8 @@ fn one_notify_changes_two_sibling_item_groups_and_notifies_once(cx: &mut TestApp
                 }
             })
         });
-        trace.0.lock().unwrap().groups.clear();
-        trace.0.lock().unwrap().events.clear();
+        let gmark = trace.groups().len();
+        let emark = trace.lines().len();
         app.update(|cx| {
             model.update(cx, |model, cx| {
                 model.0.push("bea".into());
@@ -603,9 +570,8 @@ fn one_notify_changes_two_sibling_item_groups_and_notifies_once(cx: &mut TestApp
             })
         });
         assert_eq!(calls.get(), 1);
-        let captured = trace.0.lock().unwrap();
-        let groups = captured
-            .groups
+        let recorded_groups = groups_since(trace, gmark);
+        let groups = recorded_groups
             .iter()
             .filter(|(name, _)| name == "items-changed")
             .collect::<Vec<_>>();
@@ -616,8 +582,8 @@ fn one_notify_changes_two_sibling_item_groups_and_notifies_once(cx: &mut TestApp
                 "{ancestors:?}"
             );
         }
-        let lines = captured
-            .events
+        let recorded_events = events_since(trace, emark);
+        let lines = recorded_events
             .iter()
             .filter(|(fields, _)| fields.contains("layout observers"))
             .collect::<Vec<_>>();
@@ -628,9 +594,7 @@ fn one_notify_changes_two_sibling_item_groups_and_notifies_once(cx: &mut TestApp
 
 #[gpui::test]
 fn startup_components_have_the_same_restore_ancestry_as_production(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let path =
             std::env::temp_dir().join(format!("yard-inspect-ancestry-{}.json", std::process::id()));
         std::fs::write(
@@ -664,14 +628,9 @@ fn startup_components_have_the_same_restore_ancestry_as_production(cx: &mut Test
             .take()
             .expect("window open task completed")
             .unwrap();
-        let expected = trace
-            .0
-            .lock()
-            .unwrap()
-            .groups
-            .iter()
+        let expected = groups_since(trace, 0)
+            .into_iter()
             .filter(|(name, _)| name == "component-create")
-            .cloned()
             .collect::<Vec<_>>();
         assert!(!expected.is_empty());
         assert!(
@@ -679,21 +638,16 @@ fn startup_components_have_the_same_restore_ancestry_as_production(cx: &mut Test
                 .iter()
                 .all(|(_, ancestors)| !ancestors.iter().any(|name| name == "layout-restore"))
         );
-        trace.0.lock().unwrap().groups.clear();
+        let gmark = trace.groups().len();
         let mut app = cx.new_app();
         host(&mut app);
         app.update(|cx| shell::set_layout_file(cx, path.clone()));
         let _window = open(&mut app);
         let nodes = app.update(|cx| shell::inspect(cx));
         assert!(nodes.iter().find(|node| node.id == "a").unwrap().hidden);
-        let actual = trace
-            .0
-            .lock()
-            .unwrap()
-            .groups
-            .iter()
+        let actual = groups_since(trace, gmark)
+            .into_iter()
             .filter(|(name, _)| name == "component-create")
-            .cloned()
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
         std::fs::remove_file(path).unwrap();
@@ -716,7 +670,6 @@ impl gpui::Render for ObservedPanel {
 fn closing_a_window_or_removing_a_panel_releases_its_view_and_subscription(
     cx: &mut TestAppContext,
 ) {
-    let _lock = LOCK.lock().unwrap();
     for close_window in [false, true] {
         let mut app = cx.new_app();
         let host = host(&mut app);
@@ -760,7 +713,6 @@ fn closing_a_window_or_removing_a_panel_releases_its_view_and_subscription(
 fn shared_and_dynamically_added_panels_live_until_the_last_window_closes_in_either_order(
     cx: &mut TestAppContext,
 ) {
-    let _lock = LOCK.lock().unwrap();
     for (close_first, dynamic) in [(0, false), (1, false), (0, true), (1, true)] {
         let mut app = cx.new_app();
         let host = host(&mut app);

@@ -1,4 +1,4 @@
-//! Startup tests for `global_shortcuts` (#77 part B) through `yard_app::init_with_backends`.
+//! Startup tests for `global_shortcuts` through `yard_app::init_with_backends`.
 //!
 //! Verifies that:
 //! - an ordinary launch (`cx.is_test() == false`) installs the system backend before
@@ -17,7 +17,6 @@ use futures::FutureExt as _;
 use gpui::{App, Global, Menu, TestAppContext};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -33,6 +32,8 @@ use yard_shell::{
     self as shell, AutostartBackend, Extension, GlobalShortcutBackend, GlobalShortcutChord,
     GlobalShortcutError, GlobalShortcutRegistration, SecretStore, TrayBackend,
 };
+
+yard_log_capture::install_before_main!();
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -84,58 +85,6 @@ fn empty_menus(_: &Product, _: &App) -> Vec<Menu> {
     Vec::new()
 }
 
-type StartupSpan = (String, BTreeMap<String, String>);
-
-#[derive(Clone, Default)]
-struct StartupTrace(Arc<Mutex<Vec<StartupSpan>>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_owned(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
-}
-
-impl tracing::Subscriber for StartupTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut spans = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        spans.push((attributes.metadata().name().to_owned(), fields.0));
-        tracing::span::Id::from_u64(spans.len() as u64)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[derive(Default)]
 struct Probe {
     backend_present: bool,
@@ -180,13 +129,11 @@ fn ordinary_launch_installs_system_backend_before_extensions_run() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
-    let trace = StartupTrace::default();
     let observed_present = Arc::new(Mutex::new(false));
     let observed_err = Arc::new(Mutex::new(None));
     let observed_present_in_app = observed_present.clone();
     let observed_err_in_app = observed_err.clone();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    let spans = yard_log_capture::capture_trace(|trace| {
         platform::run_with_real_worker(None, false, move |cx, control| {
             assert!(
                 !cx.is_test(),
@@ -221,6 +168,7 @@ fn ordinary_launch_installs_system_backend_before_extensions_run() {
                 .map(|res| res.as_ref().err().copied());
             control.finish();
         });
+        trace.groups()
     });
 
     assert!(
@@ -233,20 +181,19 @@ fn ordinary_launch_installs_system_backend_before_extensions_run() {
         "invalid-chord probe must be refused before registering anything with the OS"
     );
 
-    let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
     let register_span = spans
         .iter()
-        .find(|(name, _)| name == "global-shortcut-register")
+        .find(|group| group.name == "global-shortcut-register")
         .unwrap_or_else(|| {
             panic!("expected global-shortcut-register span during extension init: {spans:#?}")
         });
     assert_eq!(
-        register_span.1.get("extension").map(String::as_str),
+        register_span.fields.get("extension").map(String::as_str),
         Some("probe"),
         "unexpected extension field on global-shortcut-register: {register_span:#?}"
     );
     let backend = register_span
-        .1
+        .fields
         .get("backend")
         .map(String::as_str)
         .expect("global-shortcut-register must carry a backend field");
@@ -266,9 +213,7 @@ fn init_in_test_context_installs_memory_backend_before_extensions(cx: &mut TestA
     let app = test_app_config();
     let extensions: &[(&'static str, Init)] = &[("probe", probe_memory_register)];
     let open_urls = RefCell::new(OpenUrls::default());
-    let trace = StartupTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    let spans = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_app::init_with_backends(
                 cx,
@@ -285,6 +230,7 @@ fn init_in_test_context_installs_memory_backend_before_extensions(cx: &mut TestA
             );
         });
         cx.run_until_parked();
+        trace.groups()
     });
 
     assert!(
@@ -305,15 +251,14 @@ fn init_in_test_context_installs_memory_backend_before_extensions(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| cx.global::<Probe>().hits), 1);
 
-    let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
     let register_span = spans
         .iter()
-        .find(|(name, _)| name == "global-shortcut-register")
+        .find(|group| group.name == "global-shortcut-register")
         .unwrap_or_else(|| {
             panic!("expected global-shortcut-register span during extension init: {spans:#?}")
         });
     assert_eq!(
-        register_span.1.get("backend").map(String::as_str),
+        register_span.fields.get("backend").map(String::as_str),
         Some("memory"),
         "test-context startup must install the memory fake rather than touching the host: {register_span:#?}"
     );
@@ -326,15 +271,13 @@ fn preinstalled_memory_backend_is_preserved_on_non_test_launch() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = TempDir::new();
     let paths = Paths::under(temp.path());
-    let trace = StartupTrace::default();
     let backend = GlobalShortcutBackend::memory();
     let backend_in_app = backend.clone();
     let observed_active = Arc::new(Mutex::new(Vec::new()));
     let observed_active_in_app = observed_active.clone();
     let observed_hits = Arc::new(Mutex::new(0usize));
     let observed_hits_in_app = observed_hits.clone();
-
-    tracing::subscriber::with_default(trace.clone(), || {
+    let spans = yard_log_capture::capture_trace(|trace| {
         platform::run_with_real_worker(None, false, move |cx, control| {
             assert!(!cx.is_test());
             shell::set_global_shortcuts_backend(cx, backend_in_app.clone());
@@ -374,6 +317,7 @@ fn preinstalled_memory_backend_is_preserved_on_non_test_launch() {
             })
             .detach();
         });
+        trace.groups()
     });
 
     assert_eq!(
@@ -391,15 +335,14 @@ fn preinstalled_memory_backend_is_preserved_on_non_test_launch() {
         "pressing through the pre-installed memory backend must reach the callback"
     );
 
-    let spans = trace.0.lock().unwrap_or_else(|e| e.into_inner());
     let register_span = spans
         .iter()
-        .find(|(name, _)| name == "global-shortcut-register")
+        .find(|group| group.name == "global-shortcut-register")
         .unwrap_or_else(|| {
             panic!("expected global-shortcut-register span during extension init: {spans:#?}")
         });
     assert_eq!(
-        register_span.1.get("backend").map(String::as_str),
+        register_span.fields.get("backend").map(String::as_str),
         Some("memory"),
         "pre-installed memory backend must remain active even on non-test launch: {register_span:#?}"
     );

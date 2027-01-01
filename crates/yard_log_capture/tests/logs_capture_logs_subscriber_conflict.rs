@@ -1,5 +1,5 @@
 use std::{any::Any, panic::catch_unwind, sync::Mutex};
-use yard_test::capture_logs;
+use yard_log_capture::capture_logs;
 
 static OWN_LOG_MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWN_LOGGER: OwnLogger = OwnLogger;

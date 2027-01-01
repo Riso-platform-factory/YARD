@@ -4,15 +4,13 @@
 //! - invalid proxy -> `WARN`, NOT `ERROR`;
 //! - refused scheme -> `info`, NOT `WARN` or `ERROR`;
 //! - size limit exceeded (`read_limited`) -> `WARN`, NOT `ERROR`.
-//!
-//! Installs a process-wide `log` logger and a process-wide `tracing` subscriber; alone in its binary.
 
 use std::{
     future::Future,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -24,112 +22,38 @@ use yard_http::{
     http_client::{AsyncBody, HttpClient as _, Request, Response, StatusCode},
     read_limited,
 };
+use yard_log_capture::{Trace, capture_logs_on_all_threads};
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static TRACE_EVENTS: Mutex<Vec<(tracing::Level, String)>> = Mutex::new(Vec::new());
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_http")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
+fn diagnostics(trace: &Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|d| d.target.starts_with("yard_http"))
+        .map(|d| (d.level, d.message))
+        .collect()
 }
 
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}").replace('"', "");
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
+fn trace_events(
+    trace: &Trace,
+) -> Vec<(tracing::Level, std::collections::BTreeMap<String, String>)> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|e| e.target.starts_with("yard_http"))
+        .map(|e| (e.level, e.fields))
+        .collect()
 }
 
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_http") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        TRACE_EVENTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((*event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-fn clear() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-fn diagnostics() -> Vec<(log::Level, String)> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
-
-fn trace_events() -> Vec<(tracing::Level, String)> {
-    TRACE_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
-
-fn diag_warnings() -> Vec<String> {
-    diagnostics()
+fn diag_warnings(trace: &Trace) -> Vec<String> {
+    diagnostics(trace)
         .into_iter()
         .filter(|(level, _)| *level == log::Level::Warn)
         .map(|(_, msg)| msg)
         .collect()
 }
 
-fn diag_errors() -> Vec<String> {
-    diagnostics()
+fn diag_errors(trace: &Trace) -> Vec<String> {
+    diagnostics(trace)
         .into_iter()
         .filter(|(level, _)| *level == log::Level::Error)
         .map(|(_, msg)| msg)
@@ -225,36 +149,31 @@ impl Drop for NotFoundServer {
 
 #[test]
 fn logging_levels_match_contract() {
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    tracing::subscriber::set_global_default(Trace).unwrap();
-
     let server = NotFoundServer::start();
     let client = HttpClient::new("LevelsTest/1.0", &NetworkSettings::default()).unwrap();
 
     // 1. A 404 is `debug`, NOT `WARN` or `ERROR`.
-    {
-        clear();
+    capture_logs_on_all_threads(|trace| {
         let url = format!("http://{}/missing", server.addr);
         let response = block_on(client.get(&url, AsyncBody::empty(), true)).unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
         assert!(
-            diag_warnings().is_empty(),
+            diag_warnings(trace).is_empty(),
             "404 must not log diagnostic WARN: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "404 must not log diagnostic ERROR: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
-        let events = trace_events();
+        let events = trace_events(trace);
         assert!(
-            events
-                .iter()
-                .any(|(level, fields)| *level == tracing::Level::DEBUG
-                    && fields.contains("status=404")),
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::DEBUG
+                    && fields.get("status").map(|v| v.trim_matches('"')) == Some("404")
+            }),
             "404 must log status=404 at debug: {events:#?}"
         );
         assert!(
@@ -263,42 +182,40 @@ fn logging_levels_match_contract() {
                 .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
             "404 must not emit WARN or ERROR in trace: {events:#?}"
         );
-    }
+    });
 
     // 2. A refused connection is `WARN`, NOT `ERROR`.
-    {
+    capture_logs_on_all_threads(|trace| {
         let unused = TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_addr = unused.local_addr().unwrap();
         drop(unused);
 
-        clear();
         let url = format!("http://{closed_addr}/unreachable");
         let result = block_on(client.get(&url, AsyncBody::empty(), true));
         assert!(result.is_err(), "refused connection must return Err");
 
         assert!(
-            !diag_warnings().is_empty(),
+            !diag_warnings(trace).is_empty(),
             "refused connection must log diagnostic WARN: {:?} (trace: {:?})",
-            diagnostics(),
-            trace_events()
+            diagnostics(trace),
+            trace_events(trace)
         );
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "refused connection must not log diagnostic ERROR: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
         assert!(
-            trace_events()
+            trace_events(trace)
                 .iter()
                 .all(|(level, _)| *level != tracing::Level::ERROR),
             "refused connection must not log ERROR in trace: {:?}",
-            trace_events()
+            trace_events(trace)
         );
-    }
+    });
 
     // 3. An invalid proxy (`"not a url"`) fails closed with a `WARN`, NOT `ERROR`.
-    {
-        clear();
+    capture_logs_on_all_threads(|trace| {
         let bad = HttpClient::new(
             "InvalidProxyLevel/1.0",
             &NetworkSettings {
@@ -312,28 +229,27 @@ fn logging_levels_match_contract() {
         assert!(result.is_err(), "invalid proxy must refuse requests");
 
         assert!(
-            !diag_warnings().is_empty(),
+            !diag_warnings(trace).is_empty(),
             "invalid proxy must log diagnostic WARN: {:?} (trace: {:?})",
-            diagnostics(),
-            trace_events()
+            diagnostics(trace),
+            trace_events(trace)
         );
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "invalid proxy must not log diagnostic ERROR: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
         assert!(
-            trace_events()
+            trace_events(trace)
                 .iter()
                 .all(|(level, _)| *level != tracing::Level::ERROR),
             "invalid proxy must not log ERROR in trace: {:?}",
-            trace_events()
+            trace_events(trace)
         );
-    }
+    });
 
     // 4. A refused scheme is `info`, NOT `WARN` or `ERROR`.
-    {
-        clear();
+    capture_logs_on_all_threads(|trace| {
         let req = Request::builder()
             .uri("ftp://127.0.0.1/file")
             .body(AsyncBody::empty())
@@ -342,16 +258,16 @@ fn logging_levels_match_contract() {
         assert!(result.is_err(), "ftp:// must be refused");
 
         assert!(
-            diag_warnings().is_empty(),
+            diag_warnings(trace).is_empty(),
             "refused scheme must not log diagnostic WARN: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "refused scheme must not log diagnostic ERROR: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
-        let events = trace_events();
+        let events = trace_events(trace);
         assert!(
             events
                 .iter()
@@ -364,11 +280,10 @@ fn logging_levels_match_contract() {
                 .all(|(level, _)| *level != tracing::Level::WARN && *level != tracing::Level::ERROR),
             "refused scheme must not log WARN or ERROR in trace: {events:#?}"
         );
-    }
+    });
 
     // 5. A body over the `read_limited` limit logs `WARN`, NOT `ERROR`.
-    {
-        clear();
+    capture_logs_on_all_threads(|trace| {
         let big = Response::builder()
             .status(StatusCode::OK)
             .body(AsyncBody::from(vec![b'z'; 32]))
@@ -377,15 +292,15 @@ fn logging_levels_match_contract() {
         assert!(result.is_err(), "body over limit must be refused");
 
         assert!(
-            !diag_warnings().is_empty(),
+            !diag_warnings(trace).is_empty(),
             "size failure must log diagnostic WARN: {:?} (trace: {:?})",
-            diagnostics(),
-            trace_events()
+            diagnostics(trace),
+            trace_events(trace)
         );
         assert!(
-            diag_errors().is_empty(),
+            diag_errors(trace).is_empty(),
             "size failure must not log diagnostic ERROR: {:?}",
-            diagnostics()
+            diagnostics(trace)
         );
-    }
+    });
 }

@@ -2,127 +2,65 @@ use gpui::{
     AppContext, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     TestAppContext, px,
 };
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-static TRACES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+yard_log_capture::install_before_main!();
+
+fn warn_or_error_messages(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell")
+                && matches!(record.level, log::Level::Warn | log::Level::Error)
+        })
+        .map(|record| record.message)
+        .collect()
 }
 
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
     }
-    fn log(&self, record: &log::Record) {
-        if record.target().starts_with("yard_shell")
-            && matches!(record.level(), log::Level::Warn | log::Level::Error)
-        {
-            LOGS.lock().unwrap().push(record.args().to_string());
-        }
-    }
-    fn flush(&self) {}
-}
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    LOGS.lock().unwrap().clear();
-    TRACES.lock().unwrap().clear();
-    guard
+    text
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn trace_lines(trace: &Trace) -> Vec<String> {
+    let groups: BTreeMap<u64, String> = trace
+        .groups()
+        .into_iter()
+        .map(|group| (group.id, format_group(&group)))
+        .collect();
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| {
+            (line.target.starts_with("yard_shell") || line.target.starts_with("yard_layout"))
+                && line.level != tracing::Level::TRACE
+        })
+        .map(|line| {
+            let group = line
+                .group
+                .and_then(|id| groups.get(&id))
+                .map(String::as_str)
+                .unwrap_or("none");
+            let mut text = format!("{group}: {}", line.level);
+            if !line.message.is_empty() {
+                write!(text, " message={}", line.message).unwrap();
+            }
+            for (key, value) in &line.fields {
+                write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+            }
+            text
+        })
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_layout"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        TRACES.lock().unwrap().push(line.clone());
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx));
+fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 struct Names(Vec<SharedString>);
@@ -259,7 +197,7 @@ fn card(f: &Fixture, name: &str) -> gpui::Entity<Card> {
 
 #[gpui::test]
 fn tabs_show_one_tab_per_item_and_use_component_titles(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, true, false, false);
         let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
         assert!(visual.debug_bounds("TAB-name@ada").is_some());
@@ -280,7 +218,7 @@ fn tabs_show_one_tab_per_item_and_use_component_titles(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn hidden_templates_create_nothing_until_shown_and_keep_copy_state(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, true, false);
         assert!(f.views.borrow().is_empty());
         cx.update(|cx| f.host.set_hidden(cx, "name", false));
@@ -301,7 +239,7 @@ fn hidden_templates_create_nothing_until_shown_and_keep_copy_state(cx: &mut Test
 
 #[gpui::test]
 fn moving_a_template_changes_its_slot_and_preserves_copy_identity(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let ada = card(&f, "name@ada");
         cx.update(|cx| f.host.item_slot::<Names>(cx, "right", "children"));
@@ -326,7 +264,7 @@ fn moving_a_template_changes_its_slot_and_preserves_copy_identity(cx: &mut TestA
 
 #[gpui::test]
 fn two_templates_are_ordered_within_each_item(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, true);
         let nodes = ["name@ada", "other@ada", "name@bob", "other@bob"];
         let bounds = cx.update(|cx| nodes.map(|node| shell::node_bounds(cx, node).unwrap()));
@@ -343,7 +281,7 @@ fn two_templates_are_ordered_within_each_item(cx: &mut TestAppContext) {
 fn a_key_that_leaves_and_returns_gets_a_new_view_even_without_a_draw_between(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let ada = card(&f, "name@ada");
         let id = ada.entity_id();
@@ -375,7 +313,7 @@ fn a_key_that_leaves_and_returns_gets_a_new_view_even_without_a_draw_between(
 
 #[gpui::test]
 fn invalid_and_repeated_keys_warn_once_per_key_and_are_skipped(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let f = setup(cx, false, false, false);
         for _ in 0..3 {
             cx.update(|cx| {
@@ -395,7 +333,7 @@ fn invalid_and_repeated_keys_warn_once_per_key_and_are_skipped(cx: &mut TestAppC
         assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_some());
         assert!(cx.update(|cx| shell::item(cx, "name@Ada")).is_none());
         assert_eq!(
-            LOGS.lock().unwrap().len(),
+            warn_or_error_messages(trace).len(),
             3,
             "one item slot warns once for three bad keys"
         );
@@ -405,7 +343,7 @@ fn invalid_and_repeated_keys_warn_once_per_key_and_are_skipped(cx: &mut TestAppC
 
 #[gpui::test]
 fn owner_model_takes_precedence_over_window_model(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         cx.update(|cx| {
             yard_ui::init(cx);
             let host = shell::Extension::new(cx, "tour").unwrap();
@@ -459,17 +397,17 @@ fn owner_model_takes_precedence_over_window_model(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn copies_named_as_operation_parents_or_position_anchors_are_refused(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let f = setup(cx, false, false, false);
         let copy =
             yard_layout::NodeId::copy(&yard_layout::NodeId::parse("name").unwrap(), "ada").unwrap();
         gpui::AnyWindowHandle::from(f.window)
             .update(cx, |_, window, cx| {
-                let mark = TRACES.lock().unwrap().len();
+                let mark = trace_lines(trace).len();
                 f.host
                     .add(window, cx, "new", "tour.card", "name@ada", "children");
-                assert_copy_info(mark, "name@ada");
-                let mark = TRACES.lock().unwrap().len();
+                assert_copy_info(trace, mark, "name@ada");
+                let mark = trace_lines(trace).len();
                 f.host.add_at(
                     window,
                     cx,
@@ -479,11 +417,11 @@ fn copies_named_as_operation_parents_or_position_anchors_are_refused(cx: &mut Te
                     "children",
                     yard_layout::Position::Before(copy.clone()),
                 );
-                assert_copy_info(mark, "name@ada");
-                let mark = TRACES.lock().unwrap().len();
+                assert_copy_info(trace, mark, "name@ada");
+                let mark = trace_lines(trace).len();
                 f.host.move_node(cx, "name", "name@ada", "children", 0);
-                assert_copy_info(mark, "name@ada");
-                let mark = TRACES.lock().unwrap().len();
+                assert_copy_info(trace, mark, "name@ada");
+                let mark = trace_lines(trace).len();
                 f.host.move_to(
                     cx,
                     "name",
@@ -491,7 +429,7 @@ fn copies_named_as_operation_parents_or_position_anchors_are_refused(cx: &mut Te
                     "children",
                     yard_layout::Position::After(copy),
                 );
-                assert_copy_info(mark, "name@ada");
+                assert_copy_info(trace, mark, "name@ada");
             })
             .unwrap();
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
@@ -503,7 +441,7 @@ fn copies_named_as_operation_parents_or_position_anchors_are_refused(cx: &mut Te
 fn moving_an_existing_container_into_an_item_slot_drops_original_descendant_views(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         gpui::AnyWindowHandle::from(f.window)
             .update(cx, |_, window, cx| {
@@ -526,7 +464,7 @@ fn moving_an_existing_container_into_an_item_slot_drops_original_descendant_view
 
 #[gpui::test]
 fn removing_a_template_drops_its_copies_before_another_draw(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let ada = card(&f, "name@ada").downgrade();
         let bob = card(&f, "name@bob").downgrade();
@@ -538,8 +476,8 @@ fn removing_a_template_drops_its_copies_before_another_draw(cx: &mut TestAppCont
     });
 }
 
-fn assert_copy_info(since: usize, node: &str) {
-    let traces = TRACES.lock().unwrap();
+fn assert_copy_info(trace: &Trace, since: usize, node: &str) {
+    let traces = trace_lines(trace);
     assert!(
         traces[since..].iter().any(|line| line.contains(": INFO")
             && line.contains(&format!("{node} is a copy of an item slot"))),
@@ -550,7 +488,7 @@ fn assert_copy_info(since: usize, node: &str) {
 
 #[gpui::test]
 fn focused_copy_actions_refuse_with_info(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let f = setup(cx, false, false, false);
         let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
         let position = visual.debug_bounds("CARD-name@ada").unwrap().center();
@@ -563,24 +501,24 @@ fn focused_copy_actions_refuse_with_info(cx: &mut TestAppContext) {
             Box::new(shell::ToggleZoom) as Box<dyn gpui::Action>,
             Box::new(shell::Hide),
         ] {
-            let mark = TRACES.lock().unwrap().len();
+            let mark = trace_lines(trace).len();
             visual.update(|window, cx| window.dispatch_action(action, cx));
-            assert_copy_info(mark, "name@ada");
+            assert_copy_info(trace, mark, "name@ada");
         }
-        let mark = TRACES.lock().unwrap().len();
+        let mark = trace_lines(trace).len();
         cx.update(|cx| f.host.set_zoomed(cx, "name@ada"));
-        assert_copy_info(mark, "name@ada");
+        assert_copy_info(trace, mark, "name@ada");
         assert!(cx.update(|cx| shell::zoomed(cx)).is_none());
         assert!(!cx.update(|cx| shell::is_hidden(cx, "name@ada")));
         cx.update(|cx| f.host.set_hidden(cx, "name", true));
         assert!(cx.update(|cx| shell::is_hidden(cx, "name@ada")));
-        assert!(LOGS.lock().unwrap().is_empty());
+        assert!(warn_or_error_messages(trace).is_empty());
     });
 }
 
 #[gpui::test]
 fn focused_copy_can_toggle_out_of_its_zoomed_row(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         cx.update(|cx| f.host.set_zoomed(cx, "left"));
         draw(f.window, cx);
@@ -602,9 +540,9 @@ fn focused_copy_can_toggle_out_of_its_zoomed_row(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn malformed_at_ids_log_errors_instead_of_copy_refusals(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let f = setup(cx, false, false, false);
-        let mark = TRACES.lock().unwrap().len();
+        let mark = trace_lines(trace).len();
         cx.update(|cx| {
             f.host.set_zoomed(cx, "x@Bad");
             f.host.set_hidden(cx, "x@Bad", true);
@@ -619,7 +557,7 @@ fn malformed_at_ids_log_errors_instead_of_copy_refusals(cx: &mut TestAppContext)
         // Position anchors are NodeIds: malformed IDs are refused before a
         // Before or After position can be constructed.
         assert!(yard_layout::NodeId::parse("x@Bad").is_err());
-        let logs = LOGS.lock().unwrap();
+        let logs = warn_or_error_messages(trace);
         assert_eq!(logs.len(), 4, "{logs:?}");
         assert!(
             logs[..2]
@@ -632,7 +570,7 @@ fn malformed_at_ids_log_errors_instead_of_copy_refusals(cx: &mut TestAppContext)
                 .all(|line| line.contains("invalid parent ID") && line.contains("x@Bad"))
         );
         assert!(
-            !TRACES.lock().unwrap()[mark..]
+            !trace_lines(trace)[mark..]
                 .iter()
                 .any(|line| line.contains("is a copy of an item slot"))
         );
@@ -641,7 +579,7 @@ fn malformed_at_ids_log_errors_instead_of_copy_refusals(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn observer_creates_and_drops_copies_without_drawing(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let ada = card(&f, "name@ada").downgrade();
         cx.update(|cx| {
@@ -662,7 +600,7 @@ fn observer_creates_and_drops_copies_without_drawing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn reset_reconciles_copies_and_items_before_drawing(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         cx.update(|cx| f.host.move_node(cx, "name", "right", "children", 0));
         assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_none());
@@ -687,7 +625,7 @@ fn reset_reconciles_copies_and_items_before_drawing(cx: &mut TestAppContext) {
 fn removing_an_owner_then_resetting_restores_copies_and_observer_without_drawing(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let old = card(&f, "name@ada").downgrade();
         cx.update(|cx| f.host.remove(cx, "left"));
@@ -717,7 +655,7 @@ fn removing_an_owner_then_resetting_restores_copies_and_observer_without_drawing
 
 #[gpui::test]
 fn column_item_slot_orders_its_copies_vertically(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         gpui::AnyWindowHandle::from(f.window)
             .update(cx, |_, window, cx| {
@@ -761,7 +699,7 @@ impl shell::PropsView<CardProps> for PropCard {
 
 #[gpui::test]
 fn template_props_reach_kept_copies_without_drawing(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let props = Rc::new(RefCell::new(
             BTreeMap::<String, gpui::WeakEntity<PropCard>>::new(),
@@ -804,7 +742,7 @@ fn template_props_reach_kept_copies_without_drawing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn items_leave_the_layout_file_unchanged(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let path =
             std::env::temp_dir().join(format!("yard-items-rules-{}.json", std::process::id()));
@@ -829,7 +767,7 @@ fn items_leave_the_layout_file_unchanged(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         cx.update(|cx| f.host.move_node(cx, "left", "right", "children", 0));
         let path =
@@ -900,7 +838,7 @@ fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContex
 
 #[gpui::test]
 fn failed_view_creation_logs_once_across_frames_and_notifications(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let (host, model) = cx.update(|cx| {
             yard_ui::init(cx);
             let host = shell::Extension::new(cx, "tour").unwrap();
@@ -931,9 +869,8 @@ fn failed_view_creation_logs_once_across_frames_and_notifications(cx: &mut TestA
                 .unwrap()
         };
         let errors = || {
-            LOGS.lock()
-                .unwrap()
-                .iter()
+            warn_or_error_messages(trace)
+                .into_iter()
                 .filter(|line| line.contains("unregistered component tour.unregistered"))
                 .count()
         };
@@ -974,7 +911,7 @@ fn failed_view_creation_logs_once_across_frames_and_notifications(cx: &mut TestA
 
 #[gpui::test]
 fn moving_a_container_retries_failed_descendant_views(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let host = cx.update(|cx| {
             yard_ui::init(cx);
             let host = shell::Extension::new(cx, "tour").unwrap();
@@ -1008,9 +945,8 @@ fn moving_a_container_retries_failed_descendant_views(cx: &mut TestAppContext) {
                 .unwrap()
         };
         let errors = || {
-            LOGS.lock()
-                .unwrap()
-                .iter()
+            warn_or_error_messages(trace)
+                .into_iter()
                 .filter(|line| line.contains("unregistered component tour.unregistered"))
                 .count()
         };
@@ -1027,13 +963,13 @@ fn moving_a_container_retries_failed_descendant_views(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn dragging_a_copy_refuses_the_move_with_info(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let f = setup(cx, true, false, false);
         let ada = card(&f, "name@ada");
         let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
         let start = visual.debug_bounds("TAB-name@ada").unwrap().center();
         let to = visual.debug_bounds("TAB-name@bob").unwrap().center();
-        let mark = TRACES.lock().unwrap().len();
+        let mark = trace_lines(trace).len();
         visual.simulate_mouse_move(start, None, Default::default());
         visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(
@@ -1045,7 +981,7 @@ fn dragging_a_copy_refuses_the_move_with_info(cx: &mut TestAppContext) {
         visual.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
         draw(f.window, cx);
         visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
-        assert_copy_info(mark, "name@ada");
+        assert_copy_info(trace, mark, "name@ada");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
         assert_eq!(card(&f, "name@ada").entity_id(), ada.entity_id());
         assert_eq!(
@@ -1067,7 +1003,7 @@ impl shell::Items for CountedNames {
 
 #[gpui::test]
 fn observers_belong_to_each_window_and_drop_with_the_window_or_slot(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         for close_first in [true, false] {
             let mut app = cx.new_app();
             let reads = Rc::new(std::cell::Cell::new(0));
@@ -1166,7 +1102,7 @@ impl gpui::Render for OrderedFrame {
 
 #[gpui::test]
 fn drawn_walk_uses_tree_slot_order_instead_of_sorting_slot_names(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         cx.update(|cx| {
             yard_ui::init(cx);
             let host = shell::Extension::new(cx, "tour").unwrap();
@@ -1229,7 +1165,7 @@ fn drawn_walk_uses_tree_slot_order_instead_of_sorting_slot_names(cx: &mut TestAp
 fn late_owner_registration_resolves_its_newly_created_model_without_a_draw(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let views = Views::default();
         let host = cx.update(|cx| {
             yard_ui::init(cx);

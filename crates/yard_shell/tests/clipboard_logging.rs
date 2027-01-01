@@ -2,154 +2,19 @@ mod clipboard_support;
 
 use clipboard_support::{TestClipboard, grayscale_png, local_path};
 use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
-use tracing::{Event, Level, Metadata, Subscriber, field, span};
+use tracing::Level;
 use yard_shell::{ClipboardKind, ClipboardRefusal, ClipboardValue, Extension};
+
+yard_log_capture::install_before_main!();
 
 const TEXT: &str = "private-clipboard-text-9c531";
 const FILE_NAME: &str = "private-clipboard-path-66f20.png";
 const IMAGE_BYTES: &[u8] = b"private-clipboard-image-728b1";
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS.lock().unwrap().push((
-            record.level(),
-            format!("{} {}", record.target(), record.args()),
-        ));
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default, Debug)]
-struct Fields(BTreeMap<String, String>);
-
-impl field::Visit for Fields {
-    fn record_str(&mut self, field: &field::Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-
-    fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
-        self.record_str(field, &format!("{value:?}"));
-    }
-}
-
-#[derive(Debug)]
-struct Group {
-    name: String,
-    target: String,
-    level: Level,
-    fields: Fields,
-}
-
-#[derive(Debug)]
-struct Line {
-    group: Option<span::Id>,
-    target: String,
-    level: Level,
-    fields: Fields,
-}
-
-#[derive(Default)]
-struct Captured {
-    groups: Vec<Group>,
-    entered: Vec<span::Id>,
-    lines: Vec<Line>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-impl Subscriber for Trace {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attrs: &span::Attributes<'_>) -> span::Id {
-        let mut fields = Fields::default();
-        attrs.record(&mut fields);
-        let mut trace = self.0.lock().unwrap();
-        let metadata = attrs.metadata();
-        trace.groups.push(Group {
-            name: metadata.name().into(),
-            target: metadata.target().into(),
-            level: *metadata.level(),
-            fields,
-        });
-        span::Id::from_u64(trace.groups.len() as u64)
-    }
-
-    // The lifecycle trace snapshots fields when a group opens.
-    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut trace = self.0.lock().unwrap();
-        let group = event.parent().cloned().or_else(|| {
-            if event.is_contextual() {
-                trace.entered.last().cloned()
-            } else {
-                None
-            }
-        });
-        trace.lines.push(Line {
-            group,
-            target: event.metadata().target().into(),
-            level: *event.metadata().level(),
-            fields,
-        });
-    }
-
-    fn enter(&self, id: &span::Id) {
-        self.0.lock().unwrap().entered.push(id.clone());
-    }
-
-    fn exit(&self, id: &span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop().as_ref(), Some(id));
-    }
-}
-
-fn assert_private_data_absent(record: &str, png: &[u8]) {
-    let image_text = std::str::from_utf8(IMAGE_BYTES).unwrap();
-    let image_numbers = format!("{IMAGE_BYTES:?}");
-    let png_numbers = format!("{png:?}");
-    for secret in [TEXT, FILE_NAME, image_text, &image_numbers, &png_numbers] {
-        assert!(
-            !record.contains(secret),
-            "clipboard data leaked into a log record"
-        );
-    }
-}
-
-// The scoped trace subscriber and process-wide diagnostic logger have this test binary to themselves.
 #[gpui::test]
 fn clipboard_logs_typed_results_and_fixed_refusals_without_payloads(cx: &mut TestAppContext) {
-    // Discard pre-test startup diagnostics (e.g. TestAppContext's fake HTTP client notice)
-    // so only records emitted during the test body are checked, matching the old install point.
-    DIAGNOSTICS.lock().unwrap().clear();
-    let trace = Trace::default();
     let png = grayscale_png(2, 3);
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             let ext = Extension::new(cx, "clipboard-logging-test").unwrap();
             TestClipboard::install(cx, true, true);
@@ -192,73 +57,72 @@ fn clipboard_logs_typed_results_and_fixed_refusals_without_payloads(cx: &mut Tes
                 Err(ClipboardRefusal::Unavailable)
             );
         });
-    });
 
-    let captured = trace.0.lock().unwrap();
-    let groups: Vec<_> = captured
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| matches!(group.name.as_str(), "clipboard-read" | "clipboard-write"))
-        .collect();
-    let expected = [
-        ("clipboard-write", "text", "ok", None),
-        ("clipboard-read", "text", "ok", None),
-        ("clipboard-write", "files", "ok", None),
-        ("clipboard-read", "files", "ok", None),
-        ("clipboard-write", "image", "ok", None),
-        ("clipboard-read", "image", "ok", None),
-        ("clipboard-read", "text", "empty", None),
-        ("clipboard-write", "image", "refused", Some("invalid")),
-        ("clipboard-read", "image", "refused", Some("invalid")),
-        ("clipboard-write", "files", "refused", Some("unavailable")),
-    ];
-    assert_eq!(groups.len(), expected.len());
-    for ((index, group), (operation, kind, result, reason)) in groups.into_iter().zip(expected) {
-        assert_eq!(group.name, operation);
-        assert_eq!(group.level, Level::INFO);
-        assert_eq!(group.fields.0.get("kind").map(String::as_str), Some(kind));
-        let group_id = span::Id::from_u64(index as u64 + 1);
-        let mut lines = captured
-            .lines
+        let all_groups = trace.groups();
+        let all_lines = trace.lines();
+        let groups: Vec<_> = all_groups
             .iter()
-            .filter(|line| line.group.as_ref() == Some(&group_id));
-        let final_line = lines
-            .next_back()
-            .unwrap_or_else(|| panic!("{operation} {kind} has no result event"));
-        assert_eq!(final_line.level, Level::DEBUG, "{operation} {kind}");
-        assert_eq!(
-            final_line.fields.0.get("result").map(String::as_str),
-            Some(result),
-            "{operation} {kind}"
-        );
-
-        if let Some(reason) = reason {
-            assert!(
-                lines.clone().any(|line| {
-                    line.level == Level::INFO
-                        && line.fields.0.get("reason").map(String::as_str) == Some(reason)
-                }),
-                "missing info refusal event with reason {reason}"
+            .filter(|group| matches!(group.name.as_str(), "clipboard-read" | "clipboard-write"))
+            .collect();
+        let expected = [
+            ("clipboard-write", "text", "ok", None),
+            ("clipboard-read", "text", "ok", None),
+            ("clipboard-write", "files", "ok", None),
+            ("clipboard-read", "files", "ok", None),
+            ("clipboard-write", "image", "ok", None),
+            ("clipboard-read", "image", "ok", None),
+            ("clipboard-read", "text", "empty", None),
+            ("clipboard-write", "image", "refused", Some("invalid")),
+            ("clipboard-read", "image", "refused", Some("invalid")),
+            ("clipboard-write", "files", "refused", Some("unavailable")),
+        ];
+        assert_eq!(groups.len(), expected.len());
+        for (group, (operation, kind, result, reason)) in groups.into_iter().zip(expected) {
+            assert_eq!(group.name, operation);
+            assert_eq!(group.level, Level::INFO);
+            assert!(group.entered, "{operation} {kind} must be entered");
+            assert_eq!(
+                group.fields.get("kind").map(|v| v.trim_matches('"')),
+                Some(kind)
             );
-            assert!(lines.all(|line| !matches!(line.level, Level::WARN | Level::ERROR)));
-        }
-    }
+            let mut lines = all_lines.iter().filter(|line| line.group == Some(group.id));
+            let final_line = lines
+                .next_back()
+                .unwrap_or_else(|| panic!("{operation} {kind} has no result event"));
+            assert_eq!(final_line.level, Level::DEBUG, "{operation} {kind}");
+            assert_eq!(
+                final_line.fields.get("result").map(|v| v.trim_matches('"')),
+                Some(result),
+                "{operation} {kind}"
+            );
 
-    for group in &captured.groups {
-        assert_private_data_absent(
-            &format!("{} {} {:?}", group.target, group.name, group.fields),
-            &png,
+            if let Some(reason) = reason {
+                assert!(
+                    lines.clone().any(|line| {
+                        line.level == Level::INFO
+                            && line.fields.get("reason").map(|v| v.trim_matches('"'))
+                                == Some(reason)
+                    }),
+                    "missing info refusal event with reason {reason}"
+                );
+                assert!(lines.all(|line| !matches!(line.level, Level::WARN | Level::ERROR)));
+            }
+        }
+
+        let image_text = std::str::from_utf8(IMAGE_BYTES).unwrap();
+        let image_numbers = format!("{IMAGE_BYTES:?}");
+        let png_numbers = format!("{png:?}");
+        trace.assert_absent(
+            &[TEXT, FILE_NAME, image_text, &image_numbers, &png_numbers],
+            "clipboard data leaked into a log record",
         );
-    }
-    for line in &captured.lines {
-        assert_private_data_absent(&format!("{} {:?}", line.target, line.fields), &png);
-    }
-    for (level, record) in DIAGNOSTICS.lock().unwrap().iter() {
-        assert_private_data_absent(record, &png);
-        assert!(
-            !matches!(level, log::Level::Warn | log::Level::Error),
-            "unexpected diagnostic {level:?}: {record}"
-        );
-    }
+        for record in trace.records() {
+            assert!(
+                !matches!(record.level, log::Level::Warn | log::Level::Error),
+                "unexpected diagnostic {:?}: {}",
+                record.level,
+                record.message
+            );
+        }
+    });
 }

@@ -1,106 +1,46 @@
 use gpui::TestAppContext;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+fn group_label(group: &TraceGroup) -> String {
+    let mut s = format!("{} {}", group.level, group.name);
+    for (k, v) in &group.fields {
         use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+        write!(s, " {k}={v}").unwrap();
     }
+    s.replace('"', "")
 }
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && event.metadata().target() != "app_menu_diagnostic"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        // Every enclosing group, outermost first.
-        let group = if captured.entered.is_empty() {
-            String::from("none")
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
+
+fn stack_label(groups: &[TraceGroup], group_id: Option<u64>) -> String {
+    let mut parts = Vec::new();
+    let mut cur = group_id;
+    while let Some(id) = cur {
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
         };
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
+        parts.push(group_label(g));
+        cur = g.parent;
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+    if parts.is_empty() {
+        return String::from("none");
     }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    parts.reverse();
+    parts.join(" > ")
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {
+    let mut s = format!(
+        "{}: {} message={}",
+        stack_label(groups, line.group),
+        line.level,
+        line.message
+    );
+    for (k, v) in &line.fields {
+        use std::fmt::Write;
+        write!(s, " {k}={v}").unwrap();
     }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "app_menu_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+    s.replace('"', "")
 }
 
 /// The innermost group enclosing `line`, or "" when no group is open.
@@ -116,14 +56,11 @@ fn stack_of(line: &str) -> &str {
 }
 
 /// The spans ever created whose name starts with `prefix`, quotes stripped.
-fn spans_named(trace: &Trace, prefix: &str) -> Vec<String> {
+fn spans_named(trace: &yard_log_capture::Trace, prefix: &str) -> Vec<String> {
     trace
-        .0
-        .lock()
-        .unwrap()
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
+        .groups()
+        .iter()
+        .map(group_label)
         .filter(|span| span.starts_with(prefix))
         .collect()
 }
@@ -154,19 +91,12 @@ const QUIT_KEY: &str = "cmd-q";
 #[cfg(not(target_os = "macos"))]
 const QUIT_KEY: &str = "ctrl-q";
 
-// Alone in this binary: all calls reaching the captured lines use one subscriber.
 #[gpui::test]
 fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
-    // Until a `tracing` dispatcher has been set in the process, `tracing`'s
-    // `log` feature (which GPUI's Linux platform turns on, through calloop)
-    // sends every trace line to the `log` crate too; one set here keeps the
-    // trace out of the diagnostic log on every system, as in the app.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let mut bound_keys = 0;
     let prior_bindings = cx.read(|cx| yard_keymap::binding_specs(cx).len());
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines, records) = yard_log_capture::capture_logs(|trace| {
         {
             // The startup binds the default keys and handles `Quit` in
             // `app-init`, and sets the menus after the extensions run, inside
@@ -187,7 +117,7 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
         }
         cx.update(|cx| cx.dispatch_action(&yard_shell::Quit));
         assert_eq!(
-            spans_named(&trace, "INFO app-quit").len(),
+            spans_named(trace, "INFO app-quit").len(),
             1,
             "`Quit` with no window opens `app-quit` once"
         );
@@ -226,23 +156,31 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
             })
             .unwrap();
         assert_eq!(
-            spans_named(&trace, "INFO app-quit").len(),
+            spans_named(trace, "INFO app-quit").len(),
             2,
             "`Quit` with a window open opens `app-quit` once more"
         );
+        let groups = trace.groups();
+        let lines = trace
+            .lines()
+            .into_iter()
+            .filter(|l| l.target.starts_with("yard_shell") && l.level != tracing::Level::TRACE)
+            .map(|l| line_label(&groups, &l))
+            .collect::<Vec<_>>();
+        let records = trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard"))
+            .collect::<Vec<_>>();
+        (groups, lines, records)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let spans: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
-    let lines: Vec<String> = captured
-        .lines
+    let spans: Vec<String> = groups.iter().map(group_label).collect();
+    for g in groups
         .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
+        .filter(|g| matches!(g.name.as_str(), "menus-set" | "keys-bind" | "app-quit"))
+    {
+        assert!(g.entered, "`{}` must be entered: {g:#?}", g.name);
+    }
     // `menus-set{count}` opens once inside `app-startup`, after
     // `extensions-load`, with one `menu` line per menu: `index` and `items`,
     // the number of its items, separators included.
@@ -328,5 +266,9 @@ fn the_shell_logs_menus_set_keys_bind_and_app_quit(cx: &mut TestAppContext) {
             .iter()
             .any(|line| line.contains(": ERROR") || line.contains(": WARN")),
         "nothing at ERROR or WARN in {lines:#?}"
+    );
+    assert!(
+        records.is_empty(),
+        "unexpected diagnostic record in {records:#?}"
     );
 }

@@ -1,10 +1,7 @@
-//! Contract tests for YARD#199 slice 3: async `yard_app::open_window` /
-//! `try_open_window`, single-flight window opening across concurrent reopens,
-//! saved `window.json` restore, and the fatal-error (`already_running`) window.
+//! Contract tests for async `yard_app::open_window` / `try_open_window`,
+//! single-flight window opening across concurrent reopens, saved `window.json`
+//! restore, and the fatal-error (`already_running`) window.
 
-#[allow(dead_code)]
-#[path = "support/keyboard_layout_trace.rs"]
-mod capture;
 #[allow(dead_code)]
 #[path = "support/window_sizes.rs"]
 mod support;
@@ -16,17 +13,15 @@ use std::{
     rc::Rc,
 };
 use support::{Fixture, application, bounds, dimensions, rect, save_window, saved_rect};
+use yard_log_capture::group_and_descendants;
 
-// Every test reaches the same tracing callsites, including those without a capture.
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+yard_log_capture::install_before_main!();
 
 #[gpui::test]
 fn second_reopen_while_first_window_open_is_pending_opens_one_window(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let cx = root.new_app();
     let app = application();
-    let trace = capture::Trace::default();
     let opened = Rc::new(Cell::new(0usize));
     cx.update(|cx| {
         fixture.init(cx, app);
@@ -35,48 +30,42 @@ fn second_reopen_while_first_window_open_is_pending_opens_one_window(root: &mut 
             count.set(count.get() + 1);
         });
     });
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             assert!(cx.windows().is_empty());
             yard_shell::reopen(cx);
             yard_shell::reopen(cx);
         });
         cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "only one window should open");
+        assert_eq!(
+            opened.get(),
+            1,
+            "only one platform window creation should run"
+        );
+        let groups = trace.groups();
+        let lines = trace.lines();
+        let reopen_groups: Vec<_> = groups
+            .iter()
+            .filter(|group| group.name == "app-reopen")
+            .collect();
+        assert_eq!(reopen_groups.len(), 2, "{reopen_groups:#?}");
+        let second_id = reopen_groups[1].id;
+        assert!(
+            lines.iter().any(|line| {
+                line.group == Some(second_id)
+                    && line.level == tracing::Level::DEBUG
+                    && line.message == "window open pending"
+            }),
+            "expected debug!(\"window open pending\") in the second app-reopen group: {lines:#?}"
+        );
     });
-    assert_eq!(cx.windows().len(), 1, "only one window should open");
-    assert_eq!(
-        opened.get(),
-        1,
-        "only one platform window creation should run"
-    );
-    let captured = trace.0.lock().unwrap();
-    let reopen_groups: Vec<_> = captured
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| group.name == "app-reopen")
-        .collect();
-    assert_eq!(reopen_groups.len(), 2, "{reopen_groups:#?}");
-    let second_id = tracing::span::Id::from_u64(reopen_groups[1].0 as u64 + 1);
-    assert!(
-        captured.lines.iter().any(|line| {
-            line.group.as_ref() == Some(&second_id)
-                && line.level == tracing::Level::DEBUG
-                && line
-                    .fields
-                    .get("message")
-                    .is_some_and(|message| message == "window open pending")
-        }),
-        "expected debug!(\"window open pending\") in the second app-reopen group: {:#?}",
-        captured.lines
-    );
 }
 
 #[gpui::test]
 fn saved_window_json_restores_into_one_window_at_saved_bounds_after_task_resolves(
     root: &mut TestAppContext,
 ) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let app = application();
@@ -98,7 +87,6 @@ fn saved_window_json_restores_into_one_window_at_saved_bounds_after_task_resolve
 
 #[gpui::test]
 fn fatal_error_window_opens_prompt_and_exits_one_when_dismissed(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut cx = root.new_app();
     let app = application();
     let observed_sizes = Rc::new(RefCell::new(Vec::new()));
@@ -142,7 +130,6 @@ fn fatal_error_window_opens_prompt_and_exits_one_when_dismissed(root: &mut TestA
 
 #[gpui::test]
 fn fatal_error_window_exits_one_when_gpui_refuses_the_window(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let cx = root.new_app();
     let app = application();
     let exit_code = Rc::new(Cell::new(None));
@@ -166,11 +153,9 @@ fn fatal_error_window_exits_one_when_gpui_refuses_the_window(root: &mut TestAppC
 fn last_window_close_waits_for_pending_extension_open_and_quits_when_refused(
     root: &mut TestAppContext,
 ) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let app = application();
-    let trace = capture::Trace::default();
     let ext = cx.update(|cx| {
         fixture.init(cx, app);
         let ext = yard_shell::Extension::new(cx, "replace-test").unwrap();
@@ -204,77 +189,63 @@ fn last_window_close_waits_for_pending_extension_open_and_quits_when_refused(
         })
         .unwrap();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         handle
             .update(&mut cx, |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
+
+        assert!(released.get(), "observe_release ran");
+        assert!(
+            matches!(
+                open_result.borrow().as_ref(),
+                Some(Err(yard_shell::WindowOpenError::Platform))
+            ),
+            "expected platform refusal, got {:?}",
+            open_result.borrow()
+        );
+        assert!(cx.windows().is_empty());
+        assert!(
+            !cx.update(|cx| yard_shell::has_pending_window_open(cx)),
+            "pending open counter settled to zero"
+        );
+
+        let groups = trace.groups();
+        let lines = trace.lines();
+        let last_window_groups: Vec<_> = groups
+            .iter()
+            .filter(|group| group.name == "last-window-closed")
+            .collect();
+        assert_eq!(
+            last_window_groups.len(),
+            2,
+            "expected initial waiting group plus retry quit group: {last_window_groups:#?}"
+        );
+        let first_id = last_window_groups[0].id;
+        let second_id = last_window_groups[1].id;
+        let has_debug = |id: u64, msg: &str| {
+            lines.iter().any(|line| {
+                line.group == Some(id) && line.level == tracing::Level::DEBUG && line.message == msg
+            })
+        };
+        assert!(
+            has_debug(first_id, "quit waits for a window being opened"),
+            "expected wait log in first last-window-closed group: {lines:#?}"
+        );
+        assert!(
+            !has_debug(first_id, "quitting"),
+            "must not quit while pending open is in flight: {lines:#?}"
+        );
+        let quit_count = lines
+            .iter()
+            .filter(|line| line.level == tracing::Level::DEBUG && line.message == "quitting")
+            .count();
+        assert_eq!(quit_count, 1, "expected exactly one quit: {lines:#?}");
+        assert!(
+            has_debug(second_id, "quitting"),
+            "expected quitting in second last-window-closed group: {lines:#?}"
+        );
     });
-
-    assert!(released.get(), "observe_release ran");
-    assert!(
-        matches!(
-            open_result.borrow().as_ref(),
-            Some(Err(yard_shell::WindowOpenError::Platform))
-        ),
-        "expected platform refusal, got {:?}",
-        open_result.borrow()
-    );
-    assert!(cx.windows().is_empty());
-    assert!(
-        !cx.update(|cx| yard_shell::has_pending_window_open(cx)),
-        "pending open counter settled to zero"
-    );
-
-    let captured = trace.0.lock().unwrap();
-    let last_window_groups: Vec<_> = captured
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| group.name == "last-window-closed")
-        .collect();
-    assert_eq!(
-        last_window_groups.len(),
-        2,
-        "expected initial waiting group plus retry quit group: {last_window_groups:#?}"
-    );
-    let first_id = tracing::span::Id::from_u64(last_window_groups[0].0 as u64 + 1);
-    let second_id = tracing::span::Id::from_u64(last_window_groups[1].0 as u64 + 1);
-    let has_debug = |id: &tracing::span::Id, msg: &str| {
-        captured.lines.iter().any(|line| {
-            line.group.as_ref() == Some(id)
-                && line.level == tracing::Level::DEBUG
-                && line.fields.get("message").is_some_and(|m| m == msg)
-        })
-    };
-    assert!(
-        has_debug(&first_id, "quit waits for a window being opened"),
-        "expected wait log in first last-window-closed group: {:#?}",
-        captured.lines
-    );
-    assert!(
-        !has_debug(&first_id, "quitting"),
-        "must not quit while pending open is in flight: {:#?}",
-        captured.lines
-    );
-    let quit_count = captured
-        .lines
-        .iter()
-        .filter(|line| {
-            line.level == tracing::Level::DEBUG
-                && line.fields.get("message").is_some_and(|m| m == "quitting")
-        })
-        .count();
-    assert_eq!(
-        quit_count, 1,
-        "expected exactly one quit: {:#?}",
-        captured.lines
-    );
-    assert!(
-        has_debug(&second_id, "quitting"),
-        "expected quitting in second last-window-closed group: {:#?}",
-        captured.lines
-    );
 }
 
 #[gpui::test]
@@ -282,7 +253,6 @@ fn removing_the_last_window_waits_for_sqlite_before_quitting(root: &mut TestAppC
     use std::time::{Duration, Instant};
     use yard_shell::rusqlite::Connection;
 
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     cx.executor().allow_parking();
@@ -314,26 +284,18 @@ fn removing_the_last_window_waits_for_sqlite_before_quitting(root: &mut TestAppC
         }
     });
 
-    let trace = capture::Trace::default();
     let started = Instant::now();
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(350));
         locker.execute_batch("ROLLBACK").unwrap();
     });
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         window
             .update(&mut cx, |_, window, _| window.remove_window())
             .unwrap();
         loop {
             cx.run_until_parked();
-            if trace
-                .0
-                .lock()
-                .unwrap()
-                .lines
-                .iter()
-                .any(|line| line.fields.get("message").is_some_and(|m| m == "quitting"))
-            {
+            if trace.lines().iter().any(|line| line.message == "quitting") {
                 break;
             }
             assert!(
@@ -361,13 +323,11 @@ fn removing_the_last_window_waits_for_sqlite_before_quitting(root: &mut TestAppC
 fn open_recent_with_one_refusal_retries_and_total_refusal_reports_unavailable(
     root: &mut TestAppContext,
 ) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for refuse_count in [1usize, 3] {
         let fixture = Fixture::new();
         let cx = root.new_app();
         cx.executor().allow_parking();
         let app = application();
-        let trace = capture::Trace::default();
         let delivered = Rc::new(RefCell::new(Vec::new()));
         let delivered_cb = delivered.clone();
         let note_path = fixture.paths.data_dir().join("retry.note");
@@ -406,28 +366,21 @@ fn open_recent_with_one_refusal_retries_and_total_refusal_reports_unavailable(
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
 
-        tracing::subscriber::with_default(trace.clone(), || {
+        let results = yard_log_capture::capture_logs(|trace| {
             cx.update(|cx| {
                 yard_app::refuse_window_creations(cx, refuse_count);
                 yard_shell::open_recent_document(cx, id);
             });
             cx.run_until_parked();
+            trace
+                .lines()
+                .into_iter()
+                .filter(|line| {
+                    line.level == tracing::Level::DEBUG && line.message == "recent open finished"
+                })
+                .filter_map(|line| line.fields.get("result").cloned())
+                .collect::<Vec<_>>()
         });
-
-        let captured = trace.0.lock().unwrap();
-        let results: Vec<_> = captured
-            .lines
-            .iter()
-            .filter(|line| {
-                line.level == tracing::Level::DEBUG
-                    && line
-                        .fields
-                        .get("message")
-                        .is_some_and(|m| m == "recent open finished")
-            })
-            .filter_map(|line| line.fields.get("result").cloned())
-            .collect();
-        drop(captured);
 
         if refuse_count == 1 {
             assert_eq!(
@@ -460,7 +413,6 @@ fn open_recent_with_one_refusal_retries_and_total_refusal_reports_unavailable(
 
 #[gpui::test]
 fn running_job_with_pending_extension_open_handles_success_and_refusal(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for refuse in [false, true] {
         let fixture = Fixture::new();
         let cx = root.new_app();
@@ -562,7 +514,6 @@ fn running_job_with_pending_extension_open_handles_success_and_refusal(root: &mu
 
 #[gpui::test]
 fn two_same_turn_extension_opens_preserve_main_window_json(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let app = application();
@@ -648,7 +599,6 @@ fn two_same_turn_extension_opens_preserve_main_window_json(root: &mut TestAppCon
 fn first_same_turn_extension_open_refusal_transfers_window_json_ownership(
     root: &mut TestAppContext,
 ) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let cx = root.new_app();
     let app = application();
@@ -659,8 +609,7 @@ fn first_same_turn_extension_open_refusal_transfers_window_json_ownership(
         ext
     });
 
-    let trace = capture::Trace::default();
-    let (first, second) = tracing::subscriber::with_default(trace.clone(), || {
+    let (first, second) = yard_log_capture::capture_logs(|trace| {
         let tasks = cx.update(|cx| {
             yard_app::refuse_next_window_creation_async(cx);
             let first = ext.open_window(cx, Default::default()).unwrap();
@@ -668,22 +617,10 @@ fn first_same_turn_extension_open_refusal_transfers_window_json_ownership(
             (first, second)
         });
         cx.run_until_parked();
-        tasks
-    });
-    assert!(matches!(
-        first.now_or_never(),
-        Some(Err(yard_shell::WindowOpenError::Platform))
-    ));
-    let second = second
-        .now_or_never()
-        .unwrap()
-        .expect("second window opened after first failed");
-    {
-        let records = trace.0.lock().unwrap();
-        let messages: Vec<_> = records
-            .lines
+        let lines = trace.lines();
+        let messages: Vec<_> = lines
             .iter()
-            .filter_map(|line| line.fields.get("message").map(String::as_str))
+            .map(|line| line.message.as_str())
             .filter(|message| {
                 matches!(
                     *message,
@@ -700,7 +637,16 @@ fn first_same_turn_extension_open_refusal_transfers_window_json_ownership(
             ],
             "second open must wait for the first async refusal"
         );
-    }
+        tasks
+    });
+    assert!(matches!(
+        first.now_or_never(),
+        Some(Err(yard_shell::WindowOpenError::Platform))
+    ));
+    let second = second
+        .now_or_never()
+        .unwrap()
+        .expect("second window opened after first failed");
 
     cx.simulate_window_resize(second, dimensions(777., 555.));
     cx.run_until_parked();
@@ -717,7 +663,6 @@ fn first_same_turn_extension_open_refusal_transfers_window_json_ownership(
 
 #[gpui::test]
 fn kept_reopen_and_extension_open_track_only_main_bounds(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for refusals in 0..=2 {
         let fixture = Fixture::new();
         let cx = root.new_app();
@@ -777,13 +722,11 @@ fn kept_reopen_and_extension_open_track_only_main_bounds(root: &mut TestAppConte
 fn startup_restore_deferred_close_of_first_window_keeps_second_window_state(
     root: &mut TestAppContext,
 ) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     restore_two_windows(root, false);
 }
 
 #[gpui::test]
 fn startup_restore_and_extension_open_keep_both_saved_states(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     restore_two_windows(root, true);
 }
 
@@ -990,11 +933,9 @@ fn restore_two_windows(root: &mut TestAppContext, open_extension: bool) {
 
 #[gpui::test]
 fn open_initial_windows_runs_completion_after_restore_and_files_ready(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let cx = root.new_app();
     let app = application();
-    let trace = capture::Trace::default();
     let order = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let file_order = order.clone();
     let done_order = order.clone();
@@ -1010,7 +951,7 @@ fn open_initial_windows_runs_completion_after_restore_and_files_ready(root: &mut
         });
         yard_shell::open_files(cx, vec![note]);
     });
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             yard_app::open_initial_windows_with_completion(cx, app, &fixture.paths, move |cx| {
                 assert_eq!(
@@ -1022,25 +963,27 @@ fn open_initial_windows_runs_completion_after_restore_and_files_ready(root: &mut
             });
         });
         cx.run_until_parked();
+        assert_eq!(
+            *order.borrow(),
+            vec!["files_ready_delivered", "on_complete"],
+            "completion callback must run after files_ready delivery"
+        );
+        assert!(
+            trace.group("window-open").is_some(),
+            "window-open span recorded"
+        );
+        assert!(
+            trace.group("shell-create").is_some(),
+            "shell-create span recorded"
+        );
     });
-    assert_eq!(
-        *order.borrow(),
-        vec!["files_ready_delivered", "on_complete"],
-        "completion callback must run after files_ready delivery"
-    );
-    let captured = trace.0.lock().unwrap();
-    let has_group = |name: &str| captured.groups.iter().any(|g| g.name == name);
-    assert!(has_group("window-open"), "window-open span recorded");
-    assert!(has_group("shell-create"), "shell-create span recorded");
 }
 
 #[gpui::test]
 fn async_window_open_failure_logs_inside_window_open_and_window_new(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let app = application();
-    let trace = capture::Trace::default();
     cx.update(|cx| {
         fixture.init(cx, app);
     });
@@ -1048,57 +991,45 @@ fn async_window_open_failure_logs_inside_window_open_and_window_new(root: &mut T
     cx.run_until_parked();
     let first = pending.now_or_never().expect("first window opened");
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(yard_app::refuse_next_window_creation_async);
         cx.dispatch_action(first, yard_shell::NewWindow);
         cx.run_until_parked();
-    });
 
-    assert_eq!(cx.windows(), vec![first]);
-    let captured = trace.0.lock().unwrap();
-    let has_parent_named = |id: &tracing::span::Id, name: &str| {
-        let mut cursor = Some(id.clone());
-        while let Some(current) = cursor {
-            let group = &captured.groups[current.into_u64() as usize - 1];
-            if group.name == name {
-                return true;
-            }
-            cursor = group.parent.clone();
-        }
-        false
-    };
-    let refused_line = captured
-        .lines
-        .iter()
-        .find(|line| {
-            line.level == tracing::Level::WARN
-                && line
-                    .fields
-                    .get("message")
-                    .is_some_and(|m| m == "could not open the requested window")
-        })
-        .unwrap_or_else(|| panic!("expected async refusal warning: {:#?}", captured.lines));
-    let refused_group = refused_line
-        .group
-        .as_ref()
-        .expect("refusal warning must be inside a span");
-    assert!(
-        has_parent_named(refused_group, "window-open"),
-        "async refusal must log inside window-open: {refused_line:#?}"
-    );
-    assert!(
-        has_parent_named(refused_group, "window-new"),
-        "window-open must descend from window-new: {refused_line:#?}"
-    );
+        assert_eq!(cx.windows(), vec![first]);
+        let groups = trace.groups();
+        let lines = trace.lines();
+        let has_parent_named = |id: u64, name: &str| {
+            groups
+                .iter()
+                .any(|g| g.name == name && group_and_descendants(&groups, g.id).contains(&id))
+        };
+        let refused_line = lines
+            .iter()
+            .find(|line| {
+                line.level == tracing::Level::WARN
+                    && line.message == "could not open the requested window"
+            })
+            .unwrap_or_else(|| panic!("expected async refusal warning: {lines:#?}"));
+        let refused_group = refused_line
+            .group
+            .expect("refusal warning must be inside a span");
+        assert!(
+            has_parent_named(refused_group, "window-open"),
+            "async refusal must log inside window-open: {refused_line:#?}"
+        );
+        assert!(
+            has_parent_named(refused_group, "window-new"),
+            "window-open must descend from window-new: {refused_line:#?}"
+        );
+    });
 }
 
 #[gpui::test]
 fn new_window_action_records_real_parentage_through_yard_app_opener(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let app = application();
-    let trace = capture::Trace::default();
     cx.update(|cx| {
         fixture.init(cx, app);
     });
@@ -1106,83 +1037,61 @@ fn new_window_action_records_real_parentage_through_yard_app_opener(root: &mut T
     cx.run_until_parked();
     let first = pending.now_or_never().expect("first window opened");
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.dispatch_action(first, yard_shell::NewWindow);
         cx.run_until_parked();
-    });
 
-    assert_eq!(cx.windows().len(), 2);
-    let second_id = cx.windows()[1].window_id().as_u64();
-    let captured = trace.0.lock().unwrap();
-    let group_id = |pred: &dyn Fn(&capture::Group) -> bool| -> tracing::span::Id {
-        let (idx, _) = captured
-            .groups
-            .iter()
-            .enumerate()
-            .find(|(_, g)| pred(g))
-            .unwrap_or_else(|| panic!("missing span in {:#?}", captured.groups));
-        tracing::span::Id::from_u64(idx as u64 + 1)
-    };
-    let is_ancestor = |child: &tracing::span::Id, ancestor: &tracing::span::Id| -> bool {
-        let mut cursor = captured.groups[child.into_u64() as usize - 1]
-            .parent
-            .clone();
-        while let Some(current) = cursor {
-            if &current == ancestor {
-                return true;
-            }
-            cursor = captured.groups[current.into_u64() as usize - 1]
-                .parent
-                .clone();
-        }
-        false
-    };
-    let window_new = group_id(&|g| g.name == "window-new");
-    let window_open = group_id(&|g| g.name == "window-open");
-    let window_span = group_id(&|g| {
-        g.name == "window"
-            && g.fields
-                .get("id")
-                .is_some_and(|v| v == &second_id.to_string())
+        assert_eq!(cx.windows().len(), 2);
+        let second_id = cx.windows()[1].window_id().as_u64();
+        let groups = trace.groups();
+        let find_id = |pred: &dyn Fn(&yard_log_capture::TraceGroup) -> bool| -> u64 {
+            groups
+                .iter()
+                .find(|g| pred(g))
+                .unwrap_or_else(|| panic!("missing span in {groups:#?}"))
+                .id
+        };
+        let is_ancestor = |child: u64, ancestor: u64| -> bool {
+            child != ancestor && group_and_descendants(&groups, ancestor).contains(&child)
+        };
+        let window_new = find_id(&|g| g.name == "window-new");
+        let window_open = find_id(&|g| g.name == "window-open");
+        let window_span = find_id(&|g| {
+            g.name == "window"
+                && g.fields
+                    .get("id")
+                    .is_some_and(|v| v == &second_id.to_string())
+        });
+        let shell_create = find_id(&|g| {
+            g.name == "shell-create"
+                && g.fields
+                    .get("window")
+                    .is_some_and(|v| v == &second_id.to_string())
+        });
+        assert!(
+            is_ancestor(window_open, window_new),
+            "window-open must have real parent window-new: {groups:#?}"
+        );
+        assert!(
+            is_ancestor(window_span, window_open),
+            "window{{id}} must descend from window-open: {groups:#?}"
+        );
+        assert!(
+            is_ancestor(shell_create, window_open),
+            "shell-create must descend from window-open: {groups:#?}"
+        );
+        assert!(
+            is_ancestor(shell_create, window_new),
+            "shell-create must descend from window-new: {groups:#?}"
+        );
     });
-    let shell_create = group_id(&|g| {
-        g.name == "shell-create"
-            && g.fields
-                .get("window")
-                .is_some_and(|v| v == &second_id.to_string())
-    });
-    assert!(
-        is_ancestor(&window_open, &window_new),
-        "window-open must have real parent window-new: {:#?}",
-        captured.groups
-    );
-    assert!(
-        is_ancestor(&window_span, &window_open),
-        "window{{id}} must descend from window-open: {:#?}",
-        captured.groups
-    );
-    assert!(
-        is_ancestor(&shell_create, &window_open),
-        "shell-create must descend from window-open: {:#?}",
-        captured.groups
-    );
-    assert!(
-        is_ancestor(&shell_create, &window_new),
-        "shell-create must descend from window-new: {:#?}",
-        captured.groups
-    );
 }
 
-// 10. A window whose open is still pending when the last window closes is settled first,
-// and the last-window rule is checked again after it (staying alive on success, then
-// quitting via `prepare_to_quit` once that replacement window also closes).
 #[gpui::test]
 fn last_window_close_settles_pending_open_and_rechecks_last_window_rule(root: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let mut cx = root.new_app();
     let app = application();
-    let trace = capture::Trace::default();
     let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
 
     let ext = cx.update(|cx| {
@@ -1206,90 +1115,71 @@ fn last_window_close_settles_pending_open_and_rechecks_last_window_rule(root: &m
     cx.run_until_parked();
     let old = initial.now_or_never().expect("initial window opened");
 
-    let replacement_task = tracing::subscriber::with_default(trace.clone(), || {
-        // Start a replacement window open that stays pending across the last-window close.
-        let replacement = cx.update(|cx| ext.open_window(cx, Default::default()).unwrap());
+    yard_log_capture::capture_logs(|trace| {
+        let replacement_task = cx.update(|cx| ext.open_window(cx, Default::default()).unwrap());
         cx.run_until_parked();
         assert!(cx.read(yard_shell::has_pending_window_open));
 
         old.update(&mut cx, |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
-        replacement
-    });
 
-    assert!(
-        cx.windows().is_empty(),
-        "old window is closed while replacement is pending"
-    );
-    assert!(
-        cx.read(yard_shell::has_pending_window_open),
-        "replacement open is still pending"
-    );
-    {
-        let captured = trace.0.lock().unwrap();
         assert!(
-            captured
-                .groups
-                .iter()
-                .any(|g| g.name == "last-window-closed"),
+            cx.windows().is_empty(),
+            "old window is closed while replacement is pending"
+        );
+        assert!(
+            cx.read(yard_shell::has_pending_window_open),
+            "replacement open is still pending"
+        );
+        assert!(
+            trace.group("last-window-closed").is_some(),
             "last-window-closed must run and wait for the pending open"
         );
         assert!(
-            !captured.groups.iter().any(|g| g.name == "app-quit"),
+            trace.group("app-quit").is_none(),
             "must not start app-quit while a window open is still pending: {:#?}",
-            captured.groups
+            trace.groups()
         );
-    }
 
-    // Settle the pending open: it succeeds, so the last-window rule must re-evaluate and stay alive.
-    let replacement = tracing::subscriber::with_default(trace.clone(), || {
         release_tx.send(()).unwrap();
         cx.run_until_parked();
-        replacement_task
+        let replacement = replacement_task
             .now_or_never()
             .expect("replacement settled")
-            .expect("replacement window opened")
-    });
-    assert_eq!(cx.windows(), vec![replacement]);
-    assert!(!cx.read(yard_shell::has_pending_window_open));
-    {
-        let captured = trace.0.lock().unwrap();
+            .expect("replacement window opened");
+        assert_eq!(cx.windows(), vec![replacement]);
+        assert!(!cx.read(yard_shell::has_pending_window_open));
         assert!(
-            !captured.groups.iter().any(|g| g.name == "app-quit"),
+            trace.group("app-quit").is_none(),
             "when the settled open succeeds, the app must stay alive and not quit: {:#?}",
-            captured.groups
+            trace.groups()
         );
-    }
 
-    // Closing the replacement with no pending opens drains in the close request.
-    tracing::subscriber::with_default(trace.clone(), || {
         let mut visual = gpui::VisualTestContext::from_window(replacement, &cx);
         assert!(!visual.simulate_close());
         cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+
+        let groups = trace.groups();
+        let lines = trace.lines();
+        let close_request_ids: Vec<_> = groups
+            .iter()
+            .filter(|group| group.name == "window-close-request")
+            .map(|group| group.id)
+            .collect();
+        assert_eq!(
+            close_request_ids.len(),
+            1,
+            "closing the replacement must drain in one window-close-request group: {groups:#?}"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.group == Some(close_request_ids[0])
+                    && line.level == tracing::Level::DEBUG
+                    && line.fields.get("result").is_some_and(|r| r == "ok")
+            }),
+            "expected debug!(result = \"ok\") in window-close-request: {lines:#?}"
+        );
     });
-    assert!(cx.windows().is_empty());
-    let captured = trace.0.lock().unwrap();
-    let close_request_ids: Vec<_> = captured
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| group.name == "window-close-request")
-        .map(|(idx, _)| tracing::span::Id::from_u64(idx as u64 + 1))
-        .collect();
-    assert_eq!(
-        close_request_ids.len(),
-        1,
-        "closing the replacement must drain in one window-close-request group: {:#?}",
-        captured.groups
-    );
-    assert!(
-        captured.lines.iter().any(|line| {
-            line.group.as_ref() == Some(&close_request_ids[0])
-                && line.level == tracing::Level::DEBUG
-                && line.fields.get("result").is_some_and(|r| r == "ok")
-        }),
-        "expected debug!(result = \"ok\") in window-close-request: {:#?}",
-        captured.lines
-    );
 }

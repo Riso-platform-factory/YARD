@@ -5,7 +5,7 @@ use std::{
     thread,
     time::Duration,
 };
-use yard_test::{capture_logs, capture_trace};
+use yard_log_capture::{capture_logs, capture_trace};
 
 const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(2);
 

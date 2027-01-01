@@ -1,5 +1,4 @@
-// Alone in this binary: captures tracing output and diagnostic logs under one
-// shared lock so tests never race on tracing's callsite interest cache.
+yard_log_capture::install_before_main!();
 
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
@@ -7,23 +6,13 @@ use gpui::{
     Point, Render, Styled, TestAppContext, VisualTestContext, Window, accesskit::Role, div, point,
     px, size,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
-use tracing::{
-    Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span,
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_ui::{
     Menu, NumberField, TextArea, TextField, TextInput, bind_number_field_keys, bind_text_area_keys,
     bind_text_input_keys,
 };
 
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const MENU_ROW_SELECTORS: [&str; 16] = [
     "menu-row-0",
     "menu-row-1",
@@ -43,149 +32,26 @@ const MENU_ROW_SELECTORS: [&str; 16] = [
     "menu-row-15",
 ];
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn field<'a>(fields: &'a std::collections::BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    fields.get(key).map(|value| value.trim_matches('"'))
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(record.args().to_string());
-    }
-
-    fn flush(&self) {}
-}
-
-fn init_diagnostics() {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-#[derive(Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.0.insert(field.name().into(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.0.insert(field.name().into(), value.to_string());
-    }
-}
-
-#[derive(Debug)]
-struct Record {
-    name: &'static str,
-    level: Level,
-    fields: BTreeMap<String, String>,
-    spans: Vec<&'static str>,
-}
-
-impl Record {
-    fn new(metadata: &Metadata<'static>, fields: Fields, spans: Vec<&'static str>) -> Self {
-        Self {
-            name: metadata.name(),
-            level: *metadata.level(),
-            fields: fields.0,
-            spans,
+fn is_inside_group(groups: &[TraceGroup], group_id: Option<u64>, ancestor_name: &str) -> bool {
+    let mut current = group_id;
+    while let Some(id) = current {
+        let Some(group) = groups.iter().find(|group| group.id == id) else {
+            return false;
+        };
+        if group.name == ancestor_name {
+            return true;
         }
+        current = group.parent;
     }
-
-    fn field(&self, key: &str) -> Option<&str> {
-        self.fields.get(key).map(|value| value.trim_matches('"'))
-    }
+    false
 }
 
-#[derive(Default)]
-struct Capture {
-    spans: Vec<Record>,
-    events: Vec<Record>,
-    entered: Vec<span::Id>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Capture>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut capture = self.0.lock().unwrap();
-        let active: Vec<_> = capture
-            .entered
-            .iter()
-            .map(|id| capture.spans[id.into_u64() as usize - 1].name)
-            .collect();
-        capture
-            .spans
-            .push(Record::new(attributes.metadata(), fields, active));
-        span::Id::from_u64(capture.spans.len() as u64)
-    }
-
-    fn record(&self, span: &span::Id, record: &span::Record<'_>) {
-        let mut fields = Fields::default();
-        record.record(&mut fields);
-        self.0.lock().unwrap().spans[span.into_u64() as usize - 1]
-            .fields
-            .extend(fields.0);
-    }
-
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-
-    fn enter(&self, span: &span::Id) {
-        self.0.lock().unwrap().entered.push(span.clone());
-    }
-
-    fn exit(&self, span: &span::Id) {
-        let mut capture = self.0.lock().unwrap();
-        if let Some(pos) = capture.entered.iter().rposition(|id| id == span) {
-            capture.entered.remove(pos);
-        }
-    }
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = self.0.lock().unwrap();
-        let active: Vec<_> = capture
-            .entered
-            .iter()
-            .map(|id| capture.spans[id.into_u64() as usize - 1].name)
-            .collect();
-        capture
-            .events
-            .push(Record::new(event.metadata(), fields, active));
-    }
+fn line_inside_group(groups: &[TraceGroup], line: &TraceLine, ancestor_name: &str) -> bool {
+    is_inside_group(groups, line.group, ancestor_name)
 }
 
 struct AppInitialized;
@@ -338,9 +204,6 @@ impl<E: Render + Focusable> Harness<E> {
 
 #[gpui::test]
 fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_diagnostics();
-
     // 1. TextInput: pointer, keyboard, accessibility open + Copy/Cut/Paste run by index
     {
         let mut h = Harness::open(cx, TextInput::new);
@@ -355,9 +218,8 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
             .expect("selection bounds")
             .center();
 
-        let trace = Trace::default();
-        let (copy_index, cut_index, paste_index) =
-            tracing::subscriber::with_default(trace.clone(), || {
+        let ((copy_index, cut_index, paste_index), groups, lines) =
+            yard_log_capture::capture_logs(|trace| {
                 h.right_click(inside);
                 let copy_index = h.click_menu_item("Copy");
 
@@ -373,12 +235,14 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
                 });
                 h.draw();
                 let paste_index = h.click_menu_item("Paste");
-                (copy_index, cut_index, paste_index)
+                (
+                    (copy_index, cut_index, paste_index),
+                    trace.groups(),
+                    trace.lines(),
+                )
             });
 
-        let capture = trace.0.lock().unwrap();
-        let opens: Vec<_> = capture
-            .spans
+        let opens: Vec<_> = groups
             .iter()
             .filter(|span| span.name == "menu-open")
             .collect();
@@ -386,16 +250,15 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
             assert!(
                 opens.iter().any(|span| {
                     span.level == Level::INFO
-                        && span.field("via") == Some(via)
-                        && span.field("id").is_some_and(|id| !id.is_empty())
+                        && field(&span.fields, "via") == Some(via)
+                        && field(&span.fields, "id").is_some_and(|id| !id.is_empty())
                 }),
                 "TextInput missing INFO menu-open{{id, via={via:?}}} in {opens:?}"
             );
         }
-        let open_id = opens[0].field("id").expect("menu-open carries id");
+        let open_id = field(&opens[0].fields, "id").expect("menu-open carries id");
 
-        let runs: Vec<_> = capture
-            .spans
+        let runs: Vec<_> = groups
             .iter()
             .filter(|span| span.name == "menu-run")
             .collect();
@@ -404,8 +267,8 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
             assert!(
                 runs.iter().any(|span| {
                     span.level == Level::INFO
-                        && span.field("id") == Some(open_id)
-                        && span.field("item") == Some(expected.as_str())
+                        && field(&span.fields, "id") == Some(open_id)
+                        && field(&span.fields, "item") == Some(expected.as_str())
                 }),
                 "TextInput missing INFO menu-run{{id={open_id:?}, item={index}}} in {runs:?}"
             );
@@ -413,8 +276,8 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
         // The input's own action handlers run and log inside `menu-run`.
         for action_msg in ["copied", "cut", "pasted"] {
             assert!(
-                capture.events.iter().any(|event| {
-                    event.field("message") == Some(action_msg) && event.spans.contains(&"menu-run")
+                lines.iter().any(|event| {
+                    event.message == action_msg && line_inside_group(&groups, event, "menu-run")
                 }),
                 "expected TextInput action log {action_msg:?} inside menu-run"
             );
@@ -430,20 +293,18 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
         h.draw();
         let center = h.bounds("yard-text-area-viewport").center();
 
-        let trace = Trace::default();
-        let cut_index = tracing::subscriber::with_default(trace.clone(), || {
+        let (cut_index, groups) = yard_log_capture::capture_logs(|trace| {
             h.right_click(center);
             h.key("escape");
             h.focus_editor();
             h.update(|area, window, cx| area.set_selected_text_range(0..5, window, cx));
             h.draw();
             h.key("shift-f10");
-            h.click_menu_item("Cut")
+            let cut_index = h.click_menu_item("Cut");
+            (cut_index, trace.groups())
         });
 
-        let capture = trace.0.lock().unwrap();
-        let opens: Vec<_> = capture
-            .spans
+        let opens: Vec<_> = groups
             .iter()
             .filter(|span| span.name == "menu-open")
             .collect();
@@ -451,29 +312,29 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
             assert!(
                 opens.iter().any(|span| {
                     span.level == Level::INFO
-                        && span.field("via") == Some(via)
-                        && span.field("id").is_some_and(|id| !id.is_empty())
+                        && field(&span.fields, "via") == Some(via)
+                        && field(&span.fields, "id").is_some_and(|id| !id.is_empty())
                 }),
                 "TextArea missing menu-open via {via:?} in {opens:?}"
             );
         }
-        let open_id = opens[0].field("id").expect("TextArea menu-open id");
+        let open_id = field(&opens[0].fields, "id").expect("TextArea menu-open id");
         let expected = cut_index.to_string();
         assert!(
-            capture.spans.iter().any(|span| {
+            groups.iter().any(|span| {
                 span.name == "menu-run"
                     && span.level == Level::INFO
-                    && span.field("id") == Some(open_id)
-                    && span.field("item") == Some(expected.as_str())
+                    && field(&span.fields, "id") == Some(open_id)
+                    && field(&span.fields, "item") == Some(expected.as_str())
             }),
             "TextArea missing menu-run by index {cut_index}"
         );
         assert!(
-            capture.spans.iter().any(|span| {
+            groups.iter().any(|span| {
                 span.name == "text-area-edit"
                     && span.level == Level::TRACE
-                    && span.field("kind") == Some("cut")
-                    && span.spans.contains(&"menu-run")
+                    && field(&span.fields, "kind") == Some("cut")
+                    && is_inside_group(&groups, span.parent, "menu-run")
             }),
             "expected TextArea TRACE text-area-edit(kind=cut) inside menu-run"
         );
@@ -488,24 +349,22 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
         let box_bounds = h.bounds("text-field-box");
         let padding = point(box_bounds.left() + px(3.), box_bounds.center().y);
 
-        let trace = Trace::default();
-        let select_all_index = tracing::subscriber::with_default(trace.clone(), || {
+        let (select_all_index, groups) = yard_log_capture::capture_logs(|trace| {
             h.right_click(padding);
-            h.click_menu_item("Select All")
+            let select_all_index = h.click_menu_item("Select All");
+            (select_all_index, trace.groups())
         });
-        let capture = trace.0.lock().unwrap();
-        let open = capture
-            .spans
+        let open = groups
             .iter()
-            .find(|span| span.name == "menu-open" && span.field("via") == Some("pointer"))
+            .find(|span| span.name == "menu-open" && field(&span.fields, "via") == Some("pointer"))
             .expect("TextField padding right-click opens with menu-open{via=pointer}");
-        let open_id = open.field("id").expect("TextField menu-open id");
+        let open_id = field(&open.fields, "id").expect("TextField menu-open id");
         let expected = select_all_index.to_string();
         assert!(
-            capture.spans.iter().any(|span| {
+            groups.iter().any(|span| {
                 span.name == "menu-run"
-                    && span.field("id") == Some(open_id)
-                    && span.field("item") == Some(expected.as_str())
+                    && field(&span.fields, "id") == Some(open_id)
+                    && field(&span.fields, "item") == Some(expected.as_str())
             }),
             "TextField missing menu-run for Select All at index {select_all_index}"
         );
@@ -514,24 +373,22 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
     {
         let mut h = Harness::open(cx, |window, cx| NumberField::new(window, cx).value(42.));
         h.focus_editor();
-        let trace = Trace::default();
-        let select_all_index = tracing::subscriber::with_default(trace.clone(), || {
+        let (select_all_index, groups) = yard_log_capture::capture_logs(|trace| {
             h.key("shift-f10");
-            h.click_menu_item("Select All")
+            let select_all_index = h.click_menu_item("Select All");
+            (select_all_index, trace.groups())
         });
-        let capture = trace.0.lock().unwrap();
-        let open = capture
-            .spans
+        let open = groups
             .iter()
-            .find(|span| span.name == "menu-open" && span.field("via") == Some("keyboard"))
+            .find(|span| span.name == "menu-open" && field(&span.fields, "via") == Some("keyboard"))
             .expect("NumberField shift-f10 opens with menu-open{via=keyboard}");
-        let open_id = open.field("id").expect("NumberField menu-open id");
+        let open_id = field(&open.fields, "id").expect("NumberField menu-open id");
         let expected = select_all_index.to_string();
         assert!(
-            capture.spans.iter().any(|span| {
+            groups.iter().any(|span| {
                 span.name == "menu-run"
-                    && span.field("id") == Some(open_id)
-                    && span.field("item") == Some(expected.as_str())
+                    && field(&span.fields, "id") == Some(open_id)
+                    && field(&span.fields, "item") == Some(expected.as_str())
             }),
             "NumberField missing menu-run for Select All at index {select_all_index}"
         );
@@ -540,9 +397,6 @@ fn text_inputs_log_menu_open_via_and_menu_run_by_index_with_action_logs(cx: &mut
 
 #[gpui::test]
 fn text_input_menus_never_log_plain_or_masked_values_or_clipboard(cx: &mut TestAppContext) {
-    let _serial = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init_diagnostics();
-
     const PLAIN_INPUT_SECRET: &str = "secretPlainInput849201";
     const MASKED_INPUT_SECRET: &str = "secretPassword918273";
     const AREA_LINE1_SECRET: &str = "secretAreaLineOne736152";
@@ -563,8 +417,7 @@ fn text_input_menus_never_log_plain_or_masked_values_or_clipboard(cx: &mut TestA
         CLIPBOARD_SECRET,
     ];
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         // Plain TextInput
         {
             let mut h = Harness::open(cx, TextInput::new);
@@ -684,49 +537,26 @@ fn text_input_menus_never_log_plain_or_masked_values_or_clipboard(cx: &mut TestA
             h.key("shift-f10");
             h.click_menu_item("Copy");
         }
-    });
 
-    let capture = trace.0.lock().unwrap();
-    assert!(
-        capture.spans.iter().any(|span| span.name == "menu-open"),
-        "expected menu-open spans to be recorded"
-    );
-    assert!(
-        capture.spans.iter().any(|span| span.name == "menu-run"),
-        "expected menu-run spans to be recorded"
-    );
-
-    // Every menu-run item field must be an integer index, never a label or text value.
-    for span in capture.spans.iter().filter(|span| span.name == "menu-run") {
-        let item = span
-            .field("item")
-            .expect("menu-run must record an item field");
+        let groups = trace.groups();
         assert!(
-            item.parse::<usize>().is_ok(),
-            "menu-run item must be a numeric index, got {item:?}"
+            groups.iter().any(|span| span.name == "menu-open"),
+            "expected menu-open spans to be recorded"
         );
-    }
+        assert!(
+            groups.iter().any(|span| span.name == "menu-run"),
+            "expected menu-run spans to be recorded"
+        );
 
-    for secret in secrets {
-        for record in capture.spans.iter().chain(&capture.events) {
+        // Every menu-run item field must be an integer index, never a label or text value.
+        for span in groups.iter().filter(|span| span.name == "menu-run") {
+            let item = field(&span.fields, "item").expect("menu-run must record an item field");
             assert!(
-                !record.name.contains(secret),
-                "secret {secret:?} leaked in record name {:?}",
-                record.name
-            );
-            for (key, value) in &record.fields {
-                assert!(
-                    !key.contains(secret) && !value.contains(secret),
-                    "secret {secret:?} leaked in tracing field {key}={value:?} of {:?}",
-                    record.name
-                );
-            }
-        }
-        for line in DIAGNOSTICS.lock().unwrap().iter() {
-            assert!(
-                !line.contains(secret),
-                "secret {secret:?} leaked in diagnostic log {line:?}"
+                item.parse::<usize>().is_ok(),
+                "menu-run item must be a numeric index, got {item:?}"
             );
         }
-    }
+
+        trace.assert_absent(&secrets, "text input menus");
+    });
 }

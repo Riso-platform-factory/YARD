@@ -1,52 +1,23 @@
 use gpui::TestAppContext;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tracing::{Event, Metadata, Subscriber, span};
+use std::{fs, path::Path, time::Duration};
 use yard_shell as shell;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Saves(Arc<Mutex<Vec<&'static str>>>);
+struct Saves<'a>(&'a yard_log_capture::Trace);
 
-impl Saves {
+impl Saves<'_> {
     fn count(&self, name: &str) -> usize {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|&&saved| saved == name)
-            .count()
+        self.0.groups().iter().filter(|g| g.name == name).count()
     }
 }
 
-impl Subscriber for Saves {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.is_span() && matches!(metadata.name(), "store-save" | "state-save" | "file-write")
-    }
-
-    fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
-        let mut saves = self.0.lock().unwrap();
-        saves.push(attributes.metadata().name());
-        span::Id::from_u64(saves.len() as u64)
-    }
-
-    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-    fn event(&self, _: &Event<'_>) {}
-    fn enter(&self, _: &span::Id) {}
-    fn exit(&self, _: &span::Id) {}
-}
-
-fn with_saves(test: impl FnOnce(&Saves)) {
-    let _lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let saves = Saves::default();
-    tracing::subscriber::with_default(saves.clone(), || test(&saves));
+fn with_saves(test: impl FnOnce(&Saves<'_>)) {
+    yard_log_capture::capture_logs(|trace| {
+        let saves = Saves(trace);
+        test(&saves);
+    });
 }
 
 fn extension(app: &TestAppContext, dir: &Path) -> shell::Extension {

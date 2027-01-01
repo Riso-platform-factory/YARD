@@ -1,9 +1,8 @@
 use gpui::{Action, AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell::Extension;
+
+yard_log_capture::install_before_main!();
 
 /// The palette's key, per the contract: `cmd-shift-p` on macOS and
 /// `ctrl-shift-p` elsewhere.
@@ -16,109 +15,14 @@ const TOGGLE_KEY: &str = "ctrl-shift-p";
 gpui::actions!(palette_test, [Banquet, Bequest, Quest, Quiet]);
 
 /// The target of the card handlers' own lines, so they land inside the
-/// `command-run` group, and of the bridged diagnostic log.
+/// `command-run` group.
 const PROBE: &str = "palette_logging_probe";
 
-/// YARD#142: a query no log line may hold. It has capitals, accents and `_`,
+/// A query no log line may hold. It has capitals, accents and `_`,
 /// so the text as typed, its lowercase, and its folded form all differ. Its
 /// words, `banquet` and `test`, find `palette test: banquet` alone, a command
 /// this test never runs, so no line names it for another reason.
 const PRIVATE_QUERY: &str = "BÀNQUÉT_tést";
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        // Every enclosing group, outermost first.
-        let group = if captured.entered.is_empty() {
-            String::from("none")
-        } else {
-            captured
-                .entered
-                .iter()
-                .map(|id| captured.spans[id].as_str())
-                .collect::<Vec<_>>()
-                .join(" > ")
-        };
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-/// The shell's and the palette's diagnostic records, bridged into the trace
-/// at ERROR: anything they log is a bug or a failure by definition.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard") || metadata.target().starts_with("command_palette")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: PROBE, "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
-}
 
 struct Card {
     node: String,
@@ -161,23 +65,26 @@ fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
 }
 
-/// The innermost group enclosing `line`, or "" when no group is open.
-fn group_of(line: &str) -> &str {
-    line.split_once(": ")
-        .and_then(|(stack, _)| stack.rsplit(" > ").next())
-        .unwrap_or("")
+fn val(value: &str) -> &str {
+    value.trim_matches('"')
 }
 
-/// Every group enclosing `line`, outermost first, joined by " > ".
-fn stack_of(line: &str) -> &str {
-    line.split_once(": ").map(|(stack, _)| stack).unwrap_or("")
+fn ancestor_names(groups: &[TraceGroup], group_id: Option<u64>) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut current = group_id;
+    while let Some(id) = current {
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
+        };
+        names.push(g.name.as_str());
+        current = g.parent;
+    }
+    names.reverse();
+    names
 }
 
-/// The level and fields of `line`, without the enclosing groups.
-fn event_of(line: &str) -> &str {
-    line.split_once(": ")
-        .map(|(_, event)| event)
-        .unwrap_or(line)
+fn line_field<'a>(line: &'a TraceLine, key: &str) -> Option<&'a str> {
+    line.fields.get(key).map(|v| val(v))
 }
 
 /// The commands the palette must list for the current focus: every available
@@ -201,17 +108,10 @@ fn expected_commands(visual: &mut gpui::VisualTestContext) -> Vec<String> {
     })
 }
 
-// Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut TestAppContext) {
-    // Until a `tracing` dispatcher has been set in the process, `tracing`'s
-    // `log` feature (which GPUI's Linux platform turns on, through calloop)
-    // sends every trace line to the `log` crate too; one set here keeps the
-    // trace out of the diagnostic log on every system, as in the app.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
     cx.update(yard_ui::init);
-    let trace = Trace::default();
-    let (expected, typed_from) = tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             // The startup binds the default keys in `app-init`, before extensions run.
             let _group = tracing::info_span!("app-init").entered();
@@ -276,7 +176,7 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
         // Back on the card, these are the commands the palette listed.
         let expected = expected_commands(&mut visual);
         // The private query is typed into a second palette, then dismissed.
-        let typed_from = trace.0.lock().unwrap().lines.len();
+        let typed_from = trace.lines().len();
         visual.simulate_keystrokes(TOGGLE_KEY);
         draw(window, cx);
         visual.simulate_input(PRIVATE_QUERY);
@@ -284,174 +184,180 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
         visual.simulate_keystrokes("escape");
         draw(window, cx);
         visual.run_until_parked();
-        (expected, typed_from)
-    });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let spans: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
-    let all_lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    // The lines before the private query was typed, and the lines from then on.
-    let (lines, typed_lines) = all_lines.split_at(typed_from);
-    for name in [
-        "palette_test::Banquet",
-        "palette_test::Bequest",
-        "palette_test::Quest",
-        "palette_test::Quiet",
-        "yard::FocusDown",
-        "yard::FocusLeft",
-        "yard::FocusRight",
-        "yard::FocusUp",
-        "yard::Hide",
-        "yard::SelectNextTab",
-        "yard::SelectPreviousTab",
-        "yard::ToggleZoom",
-    ] {
+
+        let groups = trace.groups();
+        let all_lines = trace.lines();
+        let all_records = trace.records();
+        // The lines before the private query was typed, and the lines from then on.
+        let (lines, typed_lines) = all_lines.split_at(typed_from);
+        for name in [
+            "palette_test::Banquet",
+            "palette_test::Bequest",
+            "palette_test::Quest",
+            "palette_test::Quiet",
+            "yard::FocusDown",
+            "yard::FocusLeft",
+            "yard::FocusRight",
+            "yard::FocusUp",
+            "yard::Hide",
+            "yard::SelectNextTab",
+            "yard::SelectPreviousTab",
+            "yard::ToggleZoom",
+        ] {
+            assert!(
+                expected.iter().any(|candidate| candidate == name),
+                "{name} is available where the focus is"
+            );
+        }
+        // The key is bound: inside the extension's `keys-bind` group, inside its
+        // `extension-init`, one DEBUG line names the key, the action, and `Shell`.
         assert!(
-            expected.iter().any(|candidate| candidate == name),
-            "{name} is available where the focus is"
+            lines.iter().any(|line| {
+                let chain = ancestor_names(&groups, line.group);
+                let in_palette_ext = line
+                    .group
+                    .and_then(|id| groups.iter().find(|g| g.id == id))
+                    .and_then(|g| g.parent)
+                    .and_then(|pid| groups.iter().find(|g| g.id == pid))
+                    .is_some_and(|pg| {
+                        pg.name == "extension-init"
+                            && pg.fields.get("extension").map(|v| val(v)) == Some("command_palette")
+                    });
+                chain.ends_with(&["extension-init", "keys-bind"])
+                    && in_palette_ext
+                    && line.level == tracing::Level::DEBUG
+                    && line_field(line, "keys") == Some(TOGGLE_KEY)
+                    && line_field(line, "action") == Some("command_palette::Toggle")
+                    && line_field(line, "context") == Some("Shell")
+            }),
+            "one `bound` line for `{TOGGLE_KEY}`/`command_palette::Toggle`/`Shell` inside the extension's `keys-bind` in {lines:#?}"
         );
-    }
-    // The key is bound: inside the extension's `keys-bind` group, inside its
-    // `extension-init`, one DEBUG line names the key, the action, and `Shell`.
-    let keys_bind = "INFO extension-init extension=command_palette > INFO keys-bind";
-    assert!(
-        lines.iter().any(|line| {
-            stack_of(line).starts_with(keys_bind)
-                && event_of(line).starts_with("DEBUG")
-                && event_of(line).contains(&format!("keys={TOGGLE_KEY}"))
-                && event_of(line).contains("action=command_palette::Toggle")
-                && event_of(line).contains("context=Shell")
-        }),
-        "one `bound` line for `{TOGGLE_KEY}`/`command_palette::Toggle`/`Shell` inside the extension's `keys-bind` in {lines:#?}"
-    );
-    // `commands listed` at DEBUG with `count`, inside the modal layer's
-    // `modal-show` group.
-    let modal_show = spans
-        .iter()
-        .find(|span| span.starts_with("INFO modal-show"))
-        .expect("the palette opens inside a `modal-show` group");
-    assert_eq!(
-        lines
+        // `commands listed` at DEBUG with `count`, inside the modal layer's
+        // `modal-show` group.
+        let modal_show = groups
+            .iter()
+            .find(|g| g.name == "modal-show" && g.level == tracing::Level::INFO)
+            .expect("the palette opens inside a `modal-show` group");
+        assert!(modal_show.entered, "`modal-show` must be entered");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| {
+                    line.group == Some(modal_show.id)
+                        && line.level == tracing::Level::DEBUG
+                        && line.message.contains("commands listed")
+                        && line_field(line, "count") == Some(expected.len().to_string().as_str())
+                })
+                .count(),
+            1,
+            "one `commands listed` at DEBUG with `count={}` inside `{modal_show:?}` in {lines:#?}",
+            expected.len()
+        );
+        // `commands matched` at TRACE with `query_length` and `count`, one per
+        // keystroke: `q` matches the four `qe` commands, `e` keeps them, a third
+        // `q` empties the list, and `backspace` brings them back.
+        let matched: Vec<&TraceLine> = lines
             .iter()
             .filter(|line| {
-                group_of(line) == modal_show.as_str()
-                    && event_of(line).starts_with("DEBUG")
-                    && event_of(line).contains("commands listed")
-                    && event_of(line).contains(&format!("count={}", expected.len()))
-            })
-            .count(),
-        1,
-        "one `commands listed` at DEBUG with `count={}` inside `{modal_show}` in {lines:#?}",
-        expected.len()
-    );
-    // `commands matched` at TRACE with `query_length` and `count`, one per
-    // keystroke: `q` matches the four `qe` commands, `e` keeps them, a third
-    // `q` empties the list, and `backspace` brings them back.
-    let matched: Vec<&String> = lines
-        .iter()
-        .filter(|line| {
-            event_of(line).starts_with("TRACE") && event_of(line).contains("commands matched")
-        })
-        .collect();
-    assert_eq!(
-        matched.len(),
-        4,
-        "one `commands matched` line per keystroke in {lines:#?}"
-    );
-    for (line, (query_length, count)) in matched.iter().zip([(1, 4), (2, 4), (3, 0), (2, 4)]) {
-        assert!(
-            event_of(line).contains(&format!("query_length={query_length}"))
-                && event_of(line).contains(&format!("count={count}")),
-            "`commands matched` with query_length={query_length} and count={count}: {line}"
-        );
-    }
-    // A `command-run{action}` group wraps the dispatch: the action's own line
-    // is inside it.
-    let command_run = {
-        let groups: Vec<&String> = spans
-            .iter()
-            .filter(|span| {
-                span.starts_with("INFO command-run") && span.contains("action=palette_test::Quest")
+                line.level == tracing::Level::TRACE && line.message.contains("commands matched")
             })
             .collect();
         assert_eq!(
-            groups.len(),
-            1,
-            "one `command-run` group for `palette_test::Quest` in {spans:#?}"
+            matched.len(),
+            4,
+            "one `commands matched` line per keystroke in {lines:#?}"
         );
-        groups[0]
-    };
-    assert!(
-        lines.iter().any(|line| {
-            group_of(line) == command_run.as_str() && event_of(line) == "INFO message=quest ran"
-        }),
-        "the action's own `quest ran` line is inside `{command_run}` in {lines:#?}"
-    );
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| event_of(line).starts_with("ERROR"))
-            .count(),
-        0,
-        "nothing at ERROR in {lines:#?}"
-    );
-    // YARD#142: the private query is matched with its accents, case and `_`
-    // folded, one `commands matched` line per keystroke, and the last one
-    // counts the one command it finds.
-    let typed_matched: Vec<&String> = typed_lines
-        .iter()
-        .filter(|line| {
-            event_of(line).starts_with("TRACE") && event_of(line).contains("commands matched")
-        })
-        .collect();
-    assert_eq!(
-        typed_matched.len(),
-        PRIVATE_QUERY.chars().count(),
-        "one `commands matched` line per keystroke of the private query in {typed_lines:#?}"
-    );
-    let last = typed_matched.last().expect("a last `commands matched`");
-    assert!(
-        event_of(last).contains(&format!("query_length={}", PRIVATE_QUERY.len()))
-            && event_of(last).contains("count=1"),
-        "the whole private query finds `palette test: banquet` alone: {last}"
-    );
-    // The query text is never logged: not as typed, not in lowercase, and not
-    // folded, whole or word by word. Lengths and counts are all a line holds.
-    let folded = yard_i18n::search_key(PRIVATE_QUERY);
-    assert_eq!(folded, "banquet_test");
-    let forbidden = [
-        PRIVATE_QUERY.to_owned(),
-        PRIVATE_QUERY.to_lowercase(),
-        String::from("BÀNQUÉT"),
-        String::from("bànquét"),
-        String::from("tést"),
-        folded.clone(),
-        folded.replace('_', " "),
-        String::from("banquet"),
-    ];
-    for text in all_lines.iter().chain(&spans) {
-        for secret in &forbidden {
+        for (line, (query_length, count)) in matched.iter().zip([(1, 4), (2, 4), (3, 0), (2, 4)]) {
             assert!(
-                !text.contains(secret.as_str()),
-                "the query text {secret:?} is logged in {text:?}"
+                line_field(line, "query_length") == Some(query_length.to_string().as_str())
+                    && line_field(line, "count") == Some(count.to_string().as_str()),
+                "`commands matched` with query_length={query_length} and count={count}: {line:?}"
             );
         }
-    }
-    assert_eq!(
-        typed_lines
+        // A `command-run{action}` group wraps the dispatch: the action's own line
+        // is inside it.
+        let command_run = {
+            let found: Vec<&TraceGroup> = groups
+                .iter()
+                .filter(|g| {
+                    g.name == "command-run"
+                        && g.level == tracing::Level::INFO
+                        && g.fields.get("action").map(|v| val(v)) == Some("palette_test::Quest")
+                })
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "one `command-run` group for `palette_test::Quest` in {groups:#?}"
+            );
+            assert!(found[0].entered, "`command-run` must be entered");
+            found[0]
+        };
+        assert!(
+            lines.iter().any(|line| {
+                line.group == Some(command_run.id)
+                    && line.level == tracing::Level::INFO
+                    && line.message == "quest ran"
+            }),
+            "the action's own `quest ran` line is inside `{command_run:?}` in {lines:#?}"
+        );
+        let yard_errors: Vec<_> = all_lines
             .iter()
-            .filter(|line| event_of(line).starts_with("ERROR")
-                || event_of(line).starts_with("WARN"))
-            .count(),
-        0,
-        "nothing at ERROR or WARN while the private query is typed in {typed_lines:#?}"
-    );
+            .filter(|line| line.level == tracing::Level::ERROR)
+            .collect();
+        let diag_errors: Vec<_> = all_records
+            .iter()
+            .filter(|r| {
+                (r.target.starts_with("yard") || r.target.starts_with("command_palette"))
+                    && r.level == log::Level::Error
+            })
+            .collect();
+        assert!(
+            yard_errors.is_empty() && diag_errors.is_empty(),
+            "nothing at ERROR: trace={yard_errors:#?} diag={diag_errors:#?}"
+        );
+        // The private query is matched with its accents, case and `_`
+        // folded, one `commands matched` line per keystroke, and the last one
+        // counts the one command it finds.
+        let typed_matched: Vec<&TraceLine> = typed_lines
+            .iter()
+            .filter(|line| {
+                line.level == tracing::Level::TRACE && line.message.contains("commands matched")
+            })
+            .collect();
+        assert_eq!(
+            typed_matched.len(),
+            PRIVATE_QUERY.chars().count(),
+            "one `commands matched` line per keystroke of the private query in {typed_lines:#?}"
+        );
+        let last = typed_matched.last().expect("a last `commands matched`");
+        assert!(
+            line_field(last, "query_length") == Some(PRIVATE_QUERY.len().to_string().as_str())
+                && line_field(last, "count") == Some("1"),
+            "the whole private query finds `palette test: banquet` alone: {last:?}"
+        );
+        // The query text is never logged: not as typed, not in lowercase, and not
+        // folded, whole or word by word. Lengths and counts are all a line holds.
+        let folded = yard_i18n::search_key(PRIVATE_QUERY);
+        assert_eq!(folded, "banquet_test");
+        let lower_query = PRIVATE_QUERY.to_lowercase();
+        let folded_words = folded.replace('_', " ");
+        let forbidden = [
+            PRIVATE_QUERY,
+            lower_query.as_str(),
+            "BÀNQUÉT",
+            "bànquét",
+            "tést",
+            folded.as_str(),
+            folded_words.as_str(),
+            "banquet",
+        ];
+        trace.assert_absent(&forbidden, "the query text is logged");
+        assert!(
+            typed_lines
+                .iter()
+                .all(|line| !matches!(line.level, tracing::Level::ERROR | tracing::Level::WARN)),
+            "nothing at ERROR or WARN while the private query is typed in {typed_lines:#?}"
+        );
+    });
 }

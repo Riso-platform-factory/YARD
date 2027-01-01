@@ -1,3 +1,5 @@
+yard_log_capture::install_before_main!();
+
 #[allow(dead_code)]
 #[path = "support/a11y.rs"]
 mod a11y;
@@ -18,14 +20,8 @@ use interaction::{click_selector, draw, focus_list, is_list_focused, press_key};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex},
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
 use yard_ui::{
     Button, CheckState, Checkbox, IconButton, IconName, Label, RadioGroup, Space, Switch,
     VirtualList, VirtualListEvent, VirtualListRow, h_flex, v_flex,
@@ -37,19 +33,10 @@ type ScaleConfig = (&'static str, f32);
 type RecordedEvents = Rc<RefCell<Vec<VirtualListEvent>>>;
 type RecordedActions = Rc<RefCell<Vec<String>>>;
 type RowStates = Rc<RefCell<Vec<RowModel>>>;
-type CapturedLines = Arc<Mutex<Vec<(Level, String, String)>>>;
 
 const DENSITIES: [ScaleConfig; 2] = [("compact", 16.), ("comfortable", 16.)];
 const GEOMETRY_SCALES: [ScaleConfig; 3] =
     [("compact", 16.), ("comfortable", 16.), ("comfortable", 24.)];
-
-// Serialize this binary so `duplicate_control_ids_keep_drawing_and_log_warn_without_id`
-// never races with non-capturing tests over `tracing` callsite interest caching.
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_test() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 #[derive(Clone)]
 struct RowModel {
@@ -282,59 +269,10 @@ fn focus_has_ancestor(tree: &ConsumerTree, role: Role, label: &str) -> bool {
     false
 }
 
-#[derive(Default)]
-struct WarnFields(String);
-
-impl Visit for WarnFields {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let _ = write!(self.0, " {}={value:?}", field.name());
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        use std::fmt::Write;
-        let _ = write!(self.0, " {}={value}", field.name());
-    }
-}
-
-#[derive(Clone, Default)]
-struct WarnCapture(CapturedLines);
-
-impl Subscriber for WarnCapture {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = WarnFields::default();
-        event.record(&mut fields);
-        self.0.lock().unwrap().push((
-            *event.metadata().level(),
-            event.metadata().target().to_owned(),
-            fields.0,
-        ));
-    }
-
-    fn enter(&self, _: &Id) {}
-    fn exit(&self, _: &Id) {}
-}
-
 #[gpui::test]
 fn tab_traversal_enters_active_row_skips_disabled_leaves_list_and_shift_tab_returns_to_list(
     cx: &mut TestAppContext,
 ) {
-    let _serial = lock_test();
     for (density, font) in DENSITIES {
         let mut app = cx.new_app();
         let rows: RowStates = Rc::new(RefCell::new((0..5).map(RowModel::new).collect()));
@@ -699,7 +637,6 @@ fn tab_traversal_enters_active_row_skips_disabled_leaves_list_and_shift_tab_retu
 
 #[gpui::test]
 fn escape_arrows_radio_group_and_activation_keys_in_row_controls(cx: &mut TestAppContext) {
-    let _serial = lock_test();
     for (density, font) in DENSITIES {
         let mut app = cx.new_app();
         let rows: RowStates = Rc::new(RefCell::new((0..3).map(RowModel::new).collect()));
@@ -1005,7 +942,6 @@ fn escape_arrows_radio_group_and_activation_keys_in_row_controls(cx: &mut TestAp
 fn mouse_click_on_control_acts_without_activating_row_and_click_elsewhere_activates(
     cx: &mut TestAppContext,
 ) {
-    let _serial = lock_test();
     for (density, font) in DENSITIES {
         let mut app = cx.new_app();
         let rows: RowStates = Rc::new(RefCell::new((0..5).map(RowModel::new).collect()));
@@ -1276,7 +1212,6 @@ fn mouse_click_on_control_acts_without_activating_row_and_click_elsewhere_activa
 fn focused_control_scrolls_into_view_including_tall_row_and_stops_following(
     cx: &mut TestAppContext,
 ) {
-    let _serial = lock_test();
     for (density, font) in GEOMETRY_SCALES {
         // 1. A row taller than the viewport: Tab to bottom control scrolls it into view;
         //    Shift-Tab back to top control scrolls top control back into view.
@@ -1541,7 +1476,6 @@ fn focused_control_scrolls_into_view_including_tall_row_and_stops_following(
 
 #[gpui::test]
 fn row_removed_scrolled_away_rebuilt_and_control_gone_handle_focus(cx: &mut TestAppContext) {
-    let _serial = lock_test();
     for (density, font) in DENSITIES {
         // 1. Row removed (middle, last, only) via splice while its control is focused.
         {
@@ -1921,14 +1855,11 @@ fn row_removed_scrolled_away_rebuilt_and_control_gone_handle_focus(cx: &mut Test
 
 #[gpui::test]
 fn duplicate_control_ids_keep_drawing_and_log_warn_without_id(cx: &mut TestAppContext) {
-    let _serial = lock_test();
     const SECRET_DUP_CTRL_ID: &str = "secret-duplicate-row-control-id";
     const SECRET_DUP_CTRL_LABEL: &str = "Secret Duplicate Button Label";
     const SECRET_DUP_ROW_TEXT: &str = "Secret Duplicate Row Body";
 
-    let capture = WarnCapture::default();
-    tracing::subscriber::with_default(capture.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         let (scale, list) = cx.update(|cx| {
             let scale = init_scale_settings(cx);
             let list = cx.new(|cx| {
@@ -1987,46 +1918,62 @@ fn duplicate_control_ids_keep_drawing_and_log_warn_without_id(cx: &mut TestAppCo
                 "list with duplicate control ids must keep drawing {selector}"
             );
         }
-    });
 
-    let lines = capture.0.lock().unwrap();
-    let vlist_warns: Vec<_> = lines
-        .iter()
-        .filter(|(level, target, _)| *level == Level::WARN && target.contains("virtual_list"))
-        .collect();
-    assert!(
-        !vlist_warns.is_empty(),
-        "two controls with the same id in one frame must log a WARN from virtual_list; lines={lines:?}"
-    );
-    let vlist_errors: Vec<_> = lines
-        .iter()
-        .filter(|(level, target, _)| *level == Level::ERROR && target.contains("virtual_list"))
-        .collect();
-    assert!(
-        vlist_errors.is_empty(),
-        "duplicate control ids must be WARN, not ERROR: {vlist_errors:?}"
-    );
-    for (_, target, fields) in lines.iter() {
-        if target.contains("virtual_list") {
-            for secret in [
-                SECRET_DUP_CTRL_ID,
-                SECRET_DUP_CTRL_LABEL,
-                SECRET_DUP_ROW_TEXT,
-            ] {
+        let lines = trace.lines();
+        let vlist_warns: Vec<_> = lines
+            .iter()
+            .filter(|line| line.level == Level::WARN && line.target.contains("virtual_list"))
+            .collect();
+        assert!(
+            !vlist_warns.is_empty(),
+            "two controls with the same id in one frame must log a WARN from virtual_list; lines={lines:?}"
+        );
+        let vlist_errors: Vec<_> = lines
+            .iter()
+            .filter(|line| line.level == Level::ERROR && line.target.contains("virtual_list"))
+            .collect();
+        assert!(
+            vlist_errors.is_empty(),
+            "duplicate control ids must be WARN, not ERROR: {vlist_errors:?}"
+        );
+        trace.assert_absent(
+            &[SECRET_DUP_CTRL_LABEL, SECRET_DUP_ROW_TEXT],
+            "duplicate control ids",
+        );
+        for group in trace.groups() {
+            if group.target.contains("virtual_list") || group.name.starts_with("virtual-list") {
+                let text = format!("{} {} {:?}", group.target, group.name, group.fields);
                 assert!(
-                    !fields.contains(secret),
-                    "virtual_list log leaked {secret:?}: {fields}"
+                    !text.contains(SECRET_DUP_CTRL_ID),
+                    "virtual_list log leaked {SECRET_DUP_CTRL_ID:?}: {text}"
                 );
             }
         }
-    }
+        for line in &lines {
+            if line.target.contains("virtual_list") {
+                let text = format!("{} {} {:?}", line.target, line.message, line.fields);
+                assert!(
+                    !text.contains(SECRET_DUP_CTRL_ID),
+                    "virtual_list log leaked {SECRET_DUP_CTRL_ID:?}: {text}"
+                );
+            }
+        }
+        for record in trace.records() {
+            if record.target.contains("virtual_list") {
+                let text = format!("{} {}", record.target, record.message);
+                assert!(
+                    !text.contains(SECRET_DUP_CTRL_ID),
+                    "virtual_list diagnostic leaked {SECRET_DUP_CTRL_ID:?}: {text}"
+                );
+            }
+        }
+    });
 }
 
 #[gpui::test]
 fn accessibility_exposes_row_controls_focuses_control_and_restores_active_descendant(
     cx: &mut TestAppContext,
 ) {
-    let _serial = lock_test();
     let rows: RowStates = Rc::new(RefCell::new((0..4).map(RowModel::new).collect()));
     let (scale, list) = cx.update(|cx| {
         let scale = init_scale_settings(cx);

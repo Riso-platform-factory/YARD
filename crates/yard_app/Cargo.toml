@@ -21,6 +21,7 @@ dev = [
     "yard_keymap/dev",
     "yard_shell/dev",
     "yard_update/dev",
+    "yard_log_capture/dev",
 ]
 
 [dependencies]
@@ -57,6 +58,7 @@ gpui = { workspace = true, features = ["test-support"] }
 raw-window-handle = "0.6.2"
 yard_app = { workspace = true, default-features = false, features = ["test-support"] }
 yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
+yard_log_capture = { workspace = true, default-features = false }
 
 [[test]]
 name = "spellcheck_startup"

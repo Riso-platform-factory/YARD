@@ -1,5 +1,4 @@
-//! Alone in this binary: installs the process-wide diagnostic logger and runs
-//! `FileDropTarget`'s default chooser against a stub `Platform` whose
+//! Runs `FileDropTarget`'s default chooser against a stub `Platform` whose
 //! `prompt_for_paths` returns real GPUI errors (GPUI's `TestPlatform` only
 //! supports `Option<Vec<PathBuf>>`, not `Err`).
 
@@ -41,96 +40,6 @@ const UNAVAILABLE_EN: &str = "No file chooser is available. On Linux, install xd
 const FAILED_EN: &str = "The file chooser could not be opened.";
 const CANCELLED_EN: &str = "File selection cancelled";
 const LOG_MSG: &str = "could not show file drop chooser";
-
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Debug)]
-struct TracedEvent {
-    message: String,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Vec<TracedEvent>>>);
-
-#[derive(Default)]
-struct MessageVisitor(String);
-
-impl tracing::field::Visit for MessageVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0 = value.to_string();
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}").trim_matches('"').to_string();
-        }
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_ui")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut visitor = MessageVisitor::default();
-        event.record(&mut visitor);
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(TracedEvent { message: visitor.0 });
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
 
 #[derive(Debug)]
 struct WrappedError(std::io::Error);
@@ -579,10 +488,22 @@ fn default_drop_chooser_distinguishes_portal_unavailable_from_failed_and_logs_wi
 
     let failures: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let failures_out = failures.clone();
-    let trace = Trace::default();
-    let trace_for_app = trace.clone();
+    type CaseOutcome = (&'static str, Option<log::Level>, String);
+    let case_outcomes: Arc<Mutex<Vec<CaseOutcome>>> = Arc::new(Mutex::new(Vec::new()));
+    let case_outcomes_run = case_outcomes.clone();
 
-    tracing::subscriber::with_default(trace, move || {
+    let all_cases: Vec<(&'static str, Option<log::Level>)> = vec![
+        ("direct-portal", Some(log::Level::Warn)),
+        ("wrapped-portal", Some(log::Level::Warn)),
+        ("dbus-service-unknown", Some(log::Level::Warn)),
+        ("resembles-portal", Some(log::Level::Error)),
+        ("generic-error", Some(log::Level::Error)),
+        ("cancelled", None),
+        ("no-answer", None),
+        ("accepted-after-failure", None),
+    ];
+
+    yard_log_capture::capture_logs(|trace| {
         Application::with_platform(platform).run(move |cx| {
             yard_settings::init(cx);
             yard_i18n::init(cx);
@@ -738,8 +659,8 @@ fn default_drop_chooser_distinguishes_portal_unavailable_from_failed_and_logs_wi
                 for (index, (name, answer, expected_status, expected_level, expected_batches)) in
                     cases.into_iter().enumerate()
                 {
-                    DIAGNOSTICS.lock().unwrap().clear();
-                    trace_for_app.0.lock().unwrap().clear();
+                    log::info!(target: "test_marker", "start:{name}");
+                    tracing::info!(target: "test_marker", "start:{name}");
                     prompts.lock().unwrap().push_back(answer);
                     {
                         let guard = a11y_callbacks.lock().unwrap_or_else(|e| e.into_inner());
@@ -754,6 +675,8 @@ fn default_drop_chooser_distinguishes_portal_unavailable_from_failed_and_logs_wi
                     settle(cx).await;
                     draw(cx);
                     settle(cx).await;
+                    log::info!(target: "test_marker", "end:{name}");
+                    tracing::info!(target: "test_marker", "end:{name}");
 
                     let calls = *prompt_calls.lock().unwrap();
                     if calls != index + 1 {
@@ -775,62 +698,146 @@ fn default_drop_chooser_distinguishes_portal_unavailable_from_failed_and_logs_wi
                             *batches.borrow()
                         ));
                     }
-                    let diagnostics = DIAGNOSTICS.lock().unwrap().clone();
-                    let traced = trace_for_app.0.lock().unwrap().clone();
-                    match expected_level {
-                        Some(level) => {
-                            let matching: Vec<_> = diagnostics
-                                .iter()
-                                .filter(|(lvl, msg)| *lvl == level && msg.contains(LOG_MSG))
-                                .collect();
-                            if matching.len() != 1 {
-                                failures_out.lock().unwrap().push(format!(
-                                    "{name}: expected one {level} {LOG_MSG:?}, got diagnostics={diagnostics:?}"
-                                ));
-                            }
-                        }
-                        None => {
-                            if diagnostics
-                                .iter()
-                                .any(|(lvl, _)| matches!(lvl, log::Level::Warn | log::Level::Error))
-                            {
-                                failures_out.lock().unwrap().push(format!(
-                                    "{name}: expected no WARN/ERROR diagnostics, got {diagnostics:?}"
-                                ));
-                            }
-                        }
-                    }
-                    for needle in [
-                        "native-drop-detail-99",
-                        "yard-private-drop-99",
-                        "drop-outer-wrap",
-                        "yard-private-drop-wrap",
-                        "secret.png",
-                        "Couldn't open file picker",
-                        "org.freedesktop.DBus.Error",
-                        "ZBus Error",
-                    ] {
-                        if actual_status.contains(needle) {
-                            failures_out.lock().unwrap().push(format!(
-                                "{name}: status leaked {needle:?}: {actual_status:?}"
-                            ));
-                        }
-                        if diagnostics.iter().any(|(_, msg)| msg.contains(needle)) {
-                            failures_out.lock().unwrap().push(format!(
-                                "{name}: diagnostic log leaked {needle:?}: {diagnostics:?}"
-                            ));
-                        }
-                        if traced.iter().any(|event| event.message.contains(needle)) {
-                            failures_out.lock().unwrap().push(format!(
-                                "{name}: tracing event leaked {needle:?}: {traced:?}"
-                            ));
-                        }
-                    }
+                    case_outcomes_run
+                        .lock()
+                        .unwrap()
+                        .push((name, expected_level, actual_status));
                 }
                 done_for_task.store(true, Ordering::Release);
             })
             .detach();
         });
+
+        let records = trace.records();
+        let lines = trace.lines();
+        let groups = trace.groups();
+        let outcomes = case_outcomes.lock().unwrap();
+        let needles = [
+            "native-drop-detail-99",
+            "yard-private-drop-99",
+            "drop-outer-wrap",
+            "yard-private-drop-wrap",
+            "secret.png",
+            "Couldn't open file picker",
+            "org.freedesktop.DBus.Error",
+            "ZBus Error",
+        ];
+
+        for (name, expected_level) in all_cases {
+            let Some((_, expected_lvl, actual_status)) =
+                outcomes.iter().find(|(n, _, _)| *n == name)
+            else {
+                continue;
+            };
+            assert_eq!(*expected_lvl, expected_level);
+
+            let start_msg = format!("start:{name}");
+            let end_msg = format!("end:{name}");
+
+            let diag_start = records
+                .iter()
+                .position(|r| r.target == "test_marker" && r.message == start_msg)
+                .unwrap_or_else(|| panic!("missing diagnostic start marker for {name}"));
+            let diag_end = records[diag_start + 1..]
+                .iter()
+                .position(|r| r.target == "test_marker" && r.message == end_msg)
+                .map(|rel| diag_start + 1 + rel)
+                .unwrap_or_else(|| panic!("missing diagnostic end marker for {name}"));
+            let diagnostics: Vec<_> = records[diag_start + 1..diag_end]
+                .iter()
+                .filter(|r| r.target.starts_with("yard"))
+                .collect();
+
+            let line_start = lines
+                .iter()
+                .position(|l| l.target == "test_marker" && l.message == start_msg)
+                .unwrap_or_else(|| panic!("missing trace start marker for {name}"));
+            let line_end = lines[line_start + 1..]
+                .iter()
+                .position(|l| l.target == "test_marker" && l.message == end_msg)
+                .map(|rel| line_start + 1 + rel)
+                .unwrap_or_else(|| panic!("missing trace end marker for {name}"));
+            let traced: Vec<_> = lines[line_start + 1..line_end]
+                .iter()
+                .filter(|l| l.target.starts_with("yard_ui") && l.level != tracing::Level::TRACE)
+                .collect();
+
+            match expected_level {
+                Some(level) => {
+                    let matching: Vec<_> = diagnostics
+                        .iter()
+                        .filter(|r| r.level == level && r.message.contains(LOG_MSG))
+                        .collect();
+                    if matching.len() != 1 {
+                        failures.lock().unwrap().push(format!(
+                            "{name}: expected one {level} {LOG_MSG:?}, got diagnostics={diagnostics:?}"
+                        ));
+                    }
+                }
+                None => {
+                    if diagnostics
+                        .iter()
+                        .any(|r| matches!(r.level, log::Level::Warn | log::Level::Error))
+                    {
+                        failures.lock().unwrap().push(format!(
+                            "{name}: expected no WARN/ERROR diagnostics, got diagnostics={diagnostics:?}"
+                        ));
+                    }
+                }
+            }
+            for needle in needles {
+                if actual_status.contains(needle) {
+                    failures.lock().unwrap().push(format!(
+                        "{name}: status leaked {needle:?}: {actual_status:?}"
+                    ));
+                }
+                if diagnostics.iter().any(|r| r.message.contains(needle)) {
+                    failures.lock().unwrap().push(format!(
+                        "{name}: diagnostic log leaked {needle:?}: {diagnostics:?}"
+                    ));
+                }
+                if traced.iter().any(|line| {
+                    line.message.contains(needle) || format!("{:?}", line.fields).contains(needle)
+                }) {
+                    failures.lock().unwrap().push(format!(
+                        "{name}: tracing event leaked {needle:?}: {traced:?}"
+                    ));
+                }
+            }
+        }
+        for needle in needles {
+            for group in &groups {
+                let text = format!("{} {} {:?}", group.target, group.name, group.fields);
+                if text.contains(needle) {
+                    failures
+                        .lock()
+                        .unwrap()
+                        .push(format!("tracing group leaked {needle:?}: {text}"));
+                }
+            }
+            for line in &lines {
+                if line.target != "test_marker" {
+                    let text = format!("{} {} {:?}", line.target, line.message, line.fields);
+                    if text.contains(needle) {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("tracing line leaked {needle:?}: {text}"));
+                    }
+                }
+            }
+            for record in &records {
+                if record.target != "test_marker" {
+                    let text = format!("{} {}", record.target, record.message);
+                    if text.contains(needle) {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("diagnostic record leaked {needle:?}: {text}"));
+                    }
+                }
+            }
+        }
     });
 
     let failures = failures.lock().unwrap();

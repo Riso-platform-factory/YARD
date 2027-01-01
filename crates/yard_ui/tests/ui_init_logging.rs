@@ -1,96 +1,16 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    records: Vec<String>,
-    bundled_events: Vec<String>,
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-}
-
-#[derive(Clone, Default)]
-struct TraceCapture(Arc<Mutex<Captured>>);
-struct TraceFields(String);
-impl tracing::field::Visit for TraceFields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(&mut self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
 fn watched(target: &str) -> bool {
     target.starts_with("yard_ui")
         && target != "yard_ui::colors"
         && !target.starts_with("yard_ui::colors::")
 }
 
-impl tracing::Subscriber for TraceCapture {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        captured
-            .spans
-            .insert(id, attributes.metadata().name().into());
-        if watched(attributes.metadata().target()) {
-            captured.records.push(format!(
-                "{} {}",
-                attributes.metadata().level(),
-                attributes.metadata().name()
-            ));
-        }
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !watched(event.metadata().target()) {
-            return;
-        }
-        let mut fields = TraceFields(event.metadata().level().to_string());
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        assert!(
-            captured
-                .entered
-                .iter()
-                .any(|id| captured.spans[id] == "ui-init"),
-            "event outside ui-init: {}",
-            fields.0
-        );
-        if captured
-            .entered
-            .iter()
-            .any(|id| captured.spans[id] == "theme-load")
-        {
-            captured.bundled_events.push(fields.0);
-        } else if !fields.0.contains("message=bundled themes loaded") {
-            captured.records.push(fields.0);
-        }
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
 #[gpui::test]
 fn init_logs_fonts_and_themes_inside_ui_init(cx: &mut gpui::TestAppContext) {
-    let trace = TraceCapture::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (groups, lines) = yard_log_capture::capture_trace(|trace| {
         cx.update(yard_ui::init);
+        (trace.groups(), trace.lines())
     });
     cx.update(|cx| {
         let rgba = gpui::Rgba::from(yard_ui::palette(cx).background);
@@ -103,25 +23,71 @@ fn init_logs_fonts_and_themes_inside_ui_init(cx: &mut gpui::TestAppContext) {
             (0x3b, 0x41, 0x4d)
         );
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    // The test text system knows no font names, so whether the font was found is seen in the running application, not here.
-    assert!(captured.records[1].starts_with("DEBUG message=bundled fonts loaded ibm_plex_sans="));
+
+    let ui_init = groups
+        .iter()
+        .find(|group| group.name == "ui-init" && watched(&group.target))
+        .expect("ui-init group");
+    assert_eq!(ui_init.level, tracing::Level::INFO);
+    let theme_load = groups
+        .iter()
+        .find(|group| group.name == "theme-load" && watched(&group.target))
+        .expect("theme-load group");
+    assert_eq!(theme_load.level, tracing::Level::INFO);
+    assert_eq!(theme_load.parent, Some(ui_init.id));
+
+    let watched_groups: Vec<_> = groups.iter().filter(|g| watched(&g.target)).collect();
+    assert_eq!(watched_groups.len(), 2, "{watched_groups:?}");
+
+    let watched_lines: Vec<_> = lines.iter().filter(|l| watched(&l.target)).collect();
+    for line in &watched_lines {
+        assert!(
+            line.group == Some(ui_init.id) || line.group == Some(theme_load.id),
+            "event outside ui-init: {line:?}"
+        );
+    }
+
+    let bundled_events: Vec<_> = watched_lines
+        .iter()
+        .filter(|line| line.group == Some(theme_load.id))
+        .collect();
     assert!(
-        captured.bundled_events.iter().any(|line| {
-            line.starts_with("DEBUG ") && line.split_whitespace().any(|field| field == "count=2")
+        bundled_events.iter().any(|line| {
+            line.level == tracing::Level::DEBUG
+                && line.fields.get("count").map(String::as_str) == Some("2")
         }),
-        "expected a DEBUG count=2 inside the bundled theme-load group, got {:?}",
-        captured.bundled_events
+        "expected a DEBUG count=2 inside the bundled theme-load group, got {bundled_events:?}"
     );
-    assert_eq!(
-        captured.records,
-        [
-            "INFO ui-init",
-            captured.records[1].as_str(),
-            "INFO theme-load",
-            "DEBUG message=theme active theme=One Dark",
-            "DEBUG message=theme settings provider installed",
-        ]
+
+    let init_lines: Vec<_> = watched_lines
+        .iter()
+        .filter(|line| {
+            line.group == Some(ui_init.id) && !line.message.contains("bundled themes loaded")
+        })
+        .collect();
+    assert_eq!(init_lines.len(), 3, "{init_lines:?}");
+    // The test text system knows no font names, so whether the font was found is seen in the running application, not here.
+    assert!(
+        init_lines.iter().any(|line| {
+            line.level == tracing::Level::DEBUG
+                && line.message == "bundled fonts loaded"
+                && line.fields.contains_key("ibm_plex_sans")
+        }),
+        "{init_lines:?}"
+    );
+    assert!(
+        init_lines.iter().any(|line| {
+            line.level == tracing::Level::DEBUG
+                && line.message == "theme active"
+                && line.fields.get("theme").map(String::as_str) == Some("One Dark")
+        }),
+        "{init_lines:?}"
+    );
+    assert!(
+        init_lines.iter().any(|line| {
+            line.level == tracing::Level::DEBUG
+                && line.message == "theme settings provider installed"
+        }),
+        "{init_lines:?}"
     );
 }

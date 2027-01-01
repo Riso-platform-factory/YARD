@@ -1,81 +1,49 @@
 use gpui::{AppContext, Bounds, IntoElement, Pixels, Point, Styled, TestAppContext, px};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    trace_zones: usize,
+yard_log_capture::install_before_main!();
+
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn line_mark(trace: &Trace) -> usize {
+    trace.lines().len()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        if *event.metadata().level() == tracing::Level::TRACE {
-            if fields.0.contains("drop zone") {
-                captured.trace_zones += 1;
+fn lines_since(trace: &Trace, mark: usize) -> Vec<String> {
+    let groups: BTreeMap<u64, String> = trace
+        .groups()
+        .into_iter()
+        .map(|group| (group.id, format_group(&group)))
+        .collect();
+    trace.lines()[mark..]
+        .iter()
+        .filter(|line| {
+            (line.target.starts_with("yard_shell") || line.target.starts_with("yard_layout"))
+                && line.level != tracing::Level::TRACE
+        })
+        .map(|line| {
+            let group = line
+                .group
+                .and_then(|id| groups.get(&id))
+                .map(String::as_str)
+                .unwrap_or("none");
+            let mut text = format!("{group}: {}", line.level);
+            if !line.message.is_empty() {
+                write!(text, " message={}", line.message).unwrap();
             }
-            return;
-        }
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+            for (key, value) in &line.fields {
+                write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+            }
+            text
+        })
+        .collect()
 }
 
 type Shown = Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>;
@@ -194,27 +162,35 @@ fn drag_tab(
     assert_no_overlays(visual);
 }
 
-// Alone in this binary: all captured log lines run under one subscriber.
 #[gpui::test]
 fn drags_move_tabs_onto_bars_and_edges_and_log_as_yard(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tab_bars_row_edges_own_position_and_ignored_drops(cx, &trace);
-        column_edges_and_cross_axis_drop(cx, &trace);
-        cycle_drop_is_refused(cx, &trace);
-        escape_cancel_logs_once_at_debug(cx, &trace);
-        center_drop_on_row_child_logs_drop_ignored(cx, &trace);
+    yard_log_capture::capture_logs(|trace| {
+        tab_bars_row_edges_own_position_and_ignored_drops(cx, trace);
+        column_edges_and_cross_axis_drop(cx, trace);
+        cycle_drop_is_refused(cx, trace);
+        escape_cancel_logs_once_at_debug(cx, trace);
+        center_drop_on_row_child_logs_drop_ignored(cx, trace);
+
+        let trace_zones = trace
+            .lines()
+            .into_iter()
+            .filter(|line| {
+                (line.target.starts_with("yard_shell") || line.target.starts_with("yard_layout"))
+                    && line.level == tracing::Level::TRACE
+                    && line.message.contains("drop zone")
+            })
+            .count();
+        assert!(trace_zones > 0, "zone computation must log at trace level");
+        let non_trace_zones = trace.lines().into_iter().any(|line| {
+            (line.target.starts_with("yard_shell") || line.target.starts_with("yard_layout"))
+                && line.level != tracing::Level::TRACE
+                && line.message.contains("drop zone")
+        });
+        assert!(
+            !non_trace_zones,
+            "zone computation must never log above trace"
+        );
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    assert!(
-        captured.trace_zones > 0,
-        "zone computation must log at trace level"
-    );
-    assert!(
-        !captured.lines.iter().any(|line| line.contains("drop zone")),
-        "zone computation must never log above trace"
-    );
 }
 
 fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, trace: &Trace) {
@@ -277,7 +253,7 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
 
     // 1. Dropping a tab on its own current position (onto itself, and last tab onto its own bar)
     // logs `drop ignored` without calling move.
-    let before_own = trace.0.lock().unwrap().lines.len();
+    let before_own = line_mark(trace);
     let tab_a_center = visual.debug_bounds("TAB-a").unwrap().center();
     drag_tab(
         window,
@@ -301,24 +277,21 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
         left_bar_end,
         None,
     );
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before_own..],
-            [
-                "focus-change node=left: DEBUG message=focused",
-                "none: DEBUG message=drag started node=a",
-                "window id=4294967297: DEBUG message=drop ignored node=a",
-                "none: DEBUG message=drag started node=b",
-                "window id=4294967297: DEBUG message=drop ignored node=b",
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before_own),
+        [
+            "focus-change node=left: DEBUG message=focused",
+            "none: DEBUG message=drag started node=a",
+            "window id=4294967297: DEBUG message=drop ignored node=a",
+            "none: DEBUG message=drag started node=b",
+            "window id=4294967297: DEBUG message=drop ignored node=b",
+        ]
+    );
     assert_eq!(shown_nodes(&shown), ["a", "c"]);
 
     // 2. Drop `a` onto the empty part of `right`'s tab bar (near the right edge of `right` so we
     // also confirm `root`'s split-edge overlay does not claim the tab bar).
-    let before_bar_end = trace.0.lock().unwrap().lines.len();
+    let before_bar_end = line_mark(trace);
     let right_bar_end = {
         let bar = visual.debug_bounds("TABBAR-right").unwrap();
         gpui::point(bar.right() - px(10.), bar.center().y)
@@ -332,17 +305,14 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
         right_bar_end,
         None,
     );
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before_bar_end..],
-            [
-                "none: DEBUG message=drag started node=a",
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=node moved node=a parent=right slot=children index=2"#,
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=recorded user_layer=1"#,
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before_bar_end),
+        [
+            "none: DEBUG message=drag started node=a",
+            "layout-op extension=yard node=a op=move: DEBUG message=node moved index=2 node=a parent=right slot=children",
+            "layout-op extension=yard node=a op=move: DEBUG message=recorded user_layer=1",
+        ]
+    );
     assert_eq!(shown_nodes(&shown), ["b", "c"]);
     assert!(
         visual.debug_bounds("TAB-d").unwrap().origin.x
@@ -358,7 +328,7 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
     assert_eq!(app.update(|cx| entities.borrow()["a"].read(cx).marker), 42);
 
     // 3. Drop `a` onto tab `c` (index 0 in `right`), and `b` onto tab `c` (index 1 in `right`).
-    let before_tab_idx = trace.0.lock().unwrap().lines.len();
+    let before_tab_idx = line_mark(trace);
     let tab_c = visual.debug_bounds("TAB-c").unwrap().center();
     drag_tab(window, &mut app, &mut visual, &shown, "TAB-a", tab_c, None);
     assert!(
@@ -367,21 +337,18 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
     );
     let tab_c = visual.debug_bounds("TAB-c").unwrap().center();
     drag_tab(window, &mut app, &mut visual, &shown, "TAB-b", tab_c, None);
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before_tab_idx..],
-            [
-                "none: DEBUG message=drag started node=a",
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=node moved node=a parent=right slot=children index=0"#,
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=recorded user_layer=2"#,
-                "focus-change node=left: DEBUG message=focused",
-                "none: DEBUG message=drag started node=b",
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=node moved node=b parent=right slot=children index=1"#,
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=recorded user_layer=3"#,
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before_tab_idx),
+        [
+            "none: DEBUG message=drag started node=a",
+            "layout-op extension=yard node=a op=move: DEBUG message=node moved index=0 node=a parent=right slot=children",
+            "layout-op extension=yard node=a op=move: DEBUG message=recorded user_layer=2",
+            "focus-change node=left: DEBUG message=focused",
+            "none: DEBUG message=drag started node=b",
+            "layout-op extension=yard node=b op=move: DEBUG message=node moved index=1 node=b parent=right slot=children",
+            "layout-op extension=yard node=b op=move: DEBUG message=recorded user_layer=3",
+        ]
+    );
     assert!(
         visual.debug_bounds("TAB-a").unwrap().origin.x
             < visual.debug_bounds("TAB-b").unwrap().origin.x
@@ -408,7 +375,7 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
     // zone highlights the whole card), re-enter `d`'s right edge, and drop:
     // `d` is shown in `left`, a tabs container, so any of its edges splits a
     // `yard.row` around `left` with `c` in a new `yard.tabs` beside it.
-    let before_after_edge = trace.0.lock().unwrap().lines.len();
+    let before_after_edge = line_mark(trace);
     let d_rect = card_bounds(&shown, "d");
     let start_c = visual.debug_bounds("TAB-c").unwrap().center();
     visual.simulate_mouse_move(start_c, None, Default::default());
@@ -455,33 +422,30 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
     );
     draw(window, &mut app, &shown);
     assert_no_overlays(&mut visual);
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before_after_edge..],
-            [
-                "none: DEBUG message=drag started node=c",
-                r#"layout-op op="add" node="split-1" extension="yard": DEBUG message=node added node=split-1 component=yard.row extension=yard parent=root slot=children index=0"#,
-                r#"layout-op op="add" node="split-1" extension="yard": DEBUG message=recorded user_layer=5"#,
-                r#"props-read node="split-1" component="yard.row": DEBUG message=props read keys="shares""#,
-                r#"component-create node=split-1 component=yard.row extension=yard: DEBUG message=split created axis="row" children=0"#,
-                r#"layout-op op="move" node="left" extension="yard": DEBUG message=node moved node=left parent=split-1 slot=children index=0"#,
-                r#"layout-op op="move" node="left" extension="yard": DEBUG message=recorded user_layer=6"#,
-                r#"layout-op op="add" node="tabs-1" extension="yard": DEBUG message=node added node=tabs-1 component=yard.tabs extension=yard parent=split-1 slot=children"#,
-                r#"layout-op op="add" node="tabs-1" extension="yard": DEBUG message=recorded user_layer=7"#,
-                r#"component-create node=tabs-1 component=yard.tabs extension=yard: DEBUG message=tabs created tabs=0"#,
-                r#"layout-op op="move" node="c" extension="yard": DEBUG message=node moved node=c parent=tabs-1 slot=children index=0"#,
-                r#"layout-op op="move" node="c" extension="yard": DEBUG message=recorded user_layer=8"#,
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before_after_edge),
+        [
+            "none: DEBUG message=drag started node=c",
+            "layout-op extension=yard node=split-1 op=add: DEBUG message=node added component=yard.row extension=yard index=0 node=split-1 parent=root slot=children",
+            "layout-op extension=yard node=split-1 op=add: DEBUG message=recorded user_layer=5",
+            "props-read component=yard.row node=split-1: DEBUG message=props read keys=shares",
+            "component-create component=yard.row extension=yard node=split-1: DEBUG message=split created axis=row children=0",
+            "layout-op extension=yard node=left op=move: DEBUG message=node moved index=0 node=left parent=split-1 slot=children",
+            "layout-op extension=yard node=left op=move: DEBUG message=recorded user_layer=6",
+            "layout-op extension=yard node=tabs-1 op=add: DEBUG message=node added component=yard.tabs extension=yard node=tabs-1 parent=split-1 slot=children",
+            "layout-op extension=yard node=tabs-1 op=add: DEBUG message=recorded user_layer=7",
+            "component-create component=yard.tabs extension=yard node=tabs-1: DEBUG message=tabs created tabs=0",
+            "layout-op extension=yard node=c op=move: DEBUG message=node moved index=0 node=c parent=tabs-1 slot=children",
+            "layout-op extension=yard node=c op=move: DEBUG message=recorded user_layer=8",
+        ]
+    );
     assert_eq!(shown_nodes(&shown), ["d", "c", "a"]);
     assert_eq!(entities.borrow()["c"].entity_id(), c_id);
     assert_eq!(card_bounds(&shown, "c").size.width, px(300.));
 
     // 5. Drop `b` onto `d`'s left edge: another split around `left`, with `b`'s
     // new tabs container before it (`left` is 300px wide inside `split-1`).
-    let before_left_edge = trace.0.lock().unwrap().lines.len();
+    let before_left_edge = line_mark(trace);
     let d_rect = card_bounds(&shown, "d");
     drag_tab(
         window,
@@ -498,33 +462,30 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
             },
         )),
     );
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before_left_edge..],
-            [
-                "none: DEBUG message=drag started node=b",
-                r#"layout-op op="add" node="split-2" extension="yard": DEBUG message=node added node=split-2 component=yard.row extension=yard parent=split-1 slot=children index=0"#,
-                r#"layout-op op="add" node="split-2" extension="yard": DEBUG message=recorded user_layer=9"#,
-                r#"props-read node="split-2" component="yard.row": DEBUG message=props read keys="shares""#,
-                r#"component-create node=split-2 component=yard.row extension=yard: DEBUG message=split created axis="row" children=0"#,
-                r#"layout-op op="move" node="left" extension="yard": DEBUG message=node moved node=left parent=split-2 slot=children index=0"#,
-                r#"layout-op op="move" node="left" extension="yard": DEBUG message=recorded user_layer=10"#,
-                r#"layout-op op="add" node="tabs-2" extension="yard": DEBUG message=node added node=tabs-2 component=yard.tabs extension=yard parent=split-2 slot=children index=0"#,
-                r#"layout-op op="add" node="tabs-2" extension="yard": DEBUG message=recorded user_layer=11"#,
-                r#"component-create node=tabs-2 component=yard.tabs extension=yard: DEBUG message=tabs created tabs=0"#,
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=node moved node=b parent=tabs-2 slot=children index=0"#,
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=recorded user_layer=12"#,
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before_left_edge),
+        [
+            "none: DEBUG message=drag started node=b",
+            "layout-op extension=yard node=split-2 op=add: DEBUG message=node added component=yard.row extension=yard index=0 node=split-2 parent=split-1 slot=children",
+            "layout-op extension=yard node=split-2 op=add: DEBUG message=recorded user_layer=9",
+            "props-read component=yard.row node=split-2: DEBUG message=props read keys=shares",
+            "component-create component=yard.row extension=yard node=split-2: DEBUG message=split created axis=row children=0",
+            "layout-op extension=yard node=left op=move: DEBUG message=node moved index=0 node=left parent=split-2 slot=children",
+            "layout-op extension=yard node=left op=move: DEBUG message=recorded user_layer=10",
+            "layout-op extension=yard node=tabs-2 op=add: DEBUG message=node added component=yard.tabs extension=yard index=0 node=tabs-2 parent=split-2 slot=children",
+            "layout-op extension=yard node=tabs-2 op=add: DEBUG message=recorded user_layer=11",
+            "component-create component=yard.tabs extension=yard node=tabs-2: DEBUG message=tabs created tabs=0",
+            "layout-op extension=yard node=b op=move: DEBUG message=node moved index=0 node=b parent=tabs-2 slot=children",
+            "layout-op extension=yard node=b op=move: DEBUG message=recorded user_layer=12",
+        ]
+    );
     assert_eq!(shown_nodes(&shown), ["b", "d", "c", "a"]);
     assert_eq!(card_bounds(&shown, "b").size.width, px(150.));
 
     // 6. The center of a tabs container's content moves the node into it and
     // selects it; dropping the selected tab on an edge of its own container
     // splits it out when another shown tab remains (`c` stays in `tabs-1`).
-    let before_split = trace.0.lock().unwrap().lines.len();
+    let before_split = line_mark(trace);
     let c_rect = card_bounds(&shown, "c");
     drag_tab(
         window,
@@ -553,15 +514,14 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
         )),
     );
     {
-        let captured = trace.0.lock().unwrap();
-        let lines = &captured.lines[before_split..];
+        let lines = lines_since(trace, before_split);
         assert_eq!(
             &lines[..6],
             [
                 "none: DEBUG message=drag started node=a",
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=node moved node=a parent=tabs-1 slot=children index=1"#,
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=recorded user_layer=13"#,
-                "window id=4294967297: DEBUG message=tab selected tabs=tabs-1 tab=a",
+                "layout-op extension=yard node=a op=move: DEBUG message=node moved index=1 node=a parent=tabs-1 slot=children",
+                "layout-op extension=yard node=a op=move: DEBUG message=recorded user_layer=13",
+                "window id=4294967297: DEBUG message=tab selected tab=a tabs=tabs-1",
                 "focus-change node=tabs-1: DEBUG message=focused",
                 "none: DEBUG message=drag started node=a",
             ]
@@ -572,13 +532,15 @@ fn tab_bars_row_edges_own_position_and_ignored_drops(cx: &mut TestAppContext, tr
             "unexpected refusal on splitting selected tab out: {tail:#?}"
         );
         for expected in [
-            "node added node=split-3 component=yard.column extension=yard parent=split-1",
+            "node added component=yard.column extension=yard node=split-3 parent=split-1",
             "node moved node=tabs-1 parent=split-3 slot=children",
-            "node added node=tabs-3 component=yard.tabs extension=yard parent=split-3",
+            "node added component=yard.tabs extension=yard node=tabs-3 parent=split-3",
             "node moved node=a parent=tabs-3 slot=children",
         ] {
+            let parts: Vec<&str> = expected.split_whitespace().collect();
             assert!(
-                tail.iter().any(|line| line.contains(expected)),
+                tail.iter()
+                    .any(|line| parts.iter().all(|part| line.contains(part))),
                 "missing {expected:?} in self-edge split: {tail:#?}"
             );
         }
@@ -641,7 +603,7 @@ fn column_edges_and_cross_axis_drop(cx: &mut TestAppContext, trace: &Trace) {
     let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
     // Drop `b` onto `d`'s top edge (`Edge::Before` on shown index 1 `d`, slot index 2).
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = line_mark(trace);
     drag_tab(
         window,
         &mut app,
@@ -704,33 +666,30 @@ fn column_edges_and_cross_axis_drop(cx: &mut TestAppContext, trace: &Trace) {
             },
         )),
     );
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before..],
-            [
-                "focus-change node=tabs: DEBUG message=focused",
-                "none: DEBUG message=drag started node=b",
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=node moved node=b parent=root slot=children index=2"#,
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=recorded user_layer=1"#,
-                "none: DEBUG message=drag started node=c",
-                r#"layout-op op="move" node="c" extension="yard": DEBUG message=node moved node=c parent=root slot=children index=4"#,
-                r#"layout-op op="move" node="c" extension="yard": DEBUG message=recorded user_layer=2"#,
-                "none: DEBUG message=drag started node=a",
-                r#"layout-op op="add" node="split-1" extension="yard": DEBUG message=node added node=split-1 component=yard.row extension=yard parent=root slot=children index=2"#,
-                r#"layout-op op="add" node="split-1" extension="yard": DEBUG message=recorded user_layer=3"#,
-                r#"props-read node="split-1" component="yard.row": DEBUG message=props read keys="shares""#,
-                r#"component-create node=split-1 component=yard.row extension=yard: DEBUG message=split created axis="row" children=0"#,
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=node moved node=b parent=split-1 slot=children index=0"#,
-                r#"layout-op op="move" node="b" extension="yard": DEBUG message=recorded user_layer=4"#,
-                r#"layout-op op="add" node="tabs-1" extension="yard": DEBUG message=node added node=tabs-1 component=yard.tabs extension=yard parent=split-1 slot=children index=0"#,
-                r#"layout-op op="add" node="tabs-1" extension="yard": DEBUG message=recorded user_layer=5"#,
-                r#"component-create node=tabs-1 component=yard.tabs extension=yard: DEBUG message=tabs created tabs=0"#,
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=node moved node=a parent=tabs-1 slot=children index=0"#,
-                r#"layout-op op="move" node="a" extension="yard": DEBUG message=recorded user_layer=6"#,
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before),
+        [
+            "focus-change node=tabs: DEBUG message=focused",
+            "none: DEBUG message=drag started node=b",
+            "layout-op extension=yard node=b op=move: DEBUG message=node moved index=2 node=b parent=root slot=children",
+            "layout-op extension=yard node=b op=move: DEBUG message=recorded user_layer=1",
+            "none: DEBUG message=drag started node=c",
+            "layout-op extension=yard node=c op=move: DEBUG message=node moved index=4 node=c parent=root slot=children",
+            "layout-op extension=yard node=c op=move: DEBUG message=recorded user_layer=2",
+            "none: DEBUG message=drag started node=a",
+            "layout-op extension=yard node=split-1 op=add: DEBUG message=node added component=yard.row extension=yard index=2 node=split-1 parent=root slot=children",
+            "layout-op extension=yard node=split-1 op=add: DEBUG message=recorded user_layer=3",
+            "props-read component=yard.row node=split-1: DEBUG message=props read keys=shares",
+            "component-create component=yard.row extension=yard node=split-1: DEBUG message=split created axis=row children=0",
+            "layout-op extension=yard node=b op=move: DEBUG message=node moved index=0 node=b parent=split-1 slot=children",
+            "layout-op extension=yard node=b op=move: DEBUG message=recorded user_layer=4",
+            "layout-op extension=yard node=tabs-1 op=add: DEBUG message=node added component=yard.tabs extension=yard index=0 node=tabs-1 parent=split-1 slot=children",
+            "layout-op extension=yard node=tabs-1 op=add: DEBUG message=recorded user_layer=5",
+            "component-create component=yard.tabs extension=yard node=tabs-1: DEBUG message=tabs created tabs=0",
+            "layout-op extension=yard node=a op=move: DEBUG message=node moved index=0 node=a parent=tabs-1 slot=children",
+            "layout-op extension=yard node=a op=move: DEBUG message=recorded user_layer=6",
+        ]
+    );
 
     // Showing `hidden` confirms `b`'s split landed between `hidden` and `d`,
     // and `c` landed after `d`.
@@ -788,7 +747,7 @@ fn cycle_drop_is_refused(cx: &mut TestAppContext, trace: &Trace) {
 
     let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
     let leaf_rect = card_bounds(&shown, "leaf");
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = line_mark(trace);
     drag_tab(
         window,
         &mut app,
@@ -804,17 +763,14 @@ fn cycle_drop_is_refused(cx: &mut TestAppContext, trace: &Trace) {
             },
         )),
     );
-    {
-        let captured = trace.0.lock().unwrap();
-        assert_eq!(
-            &captured.lines[before..],
-            [
-                "focus-change node=root: DEBUG message=focused",
-                "none: DEBUG message=drag started node=branch",
-                r#"layout-op op="move" node="branch" extension="yard": INFO message=moving a node into itself or its subtree would make a cycle node=branch parent=inner slot=children index=0"#,
-            ]
-        );
-    }
+    assert_eq!(
+        lines_since(trace, before),
+        [
+            "focus-change node=root: DEBUG message=focused",
+            "none: DEBUG message=drag started node=branch",
+            "layout-op extension=yard node=branch op=move: INFO message=moving a node into itself or its subtree would make a cycle index=0 node=branch parent=inner slot=children",
+        ]
+    );
     assert_eq!(shown_nodes(&shown), ["branch", "leaf"]);
 }
 
@@ -870,7 +826,7 @@ fn escape_cancel_logs_once_at_debug(cx: &mut TestAppContext, trace: &Trace) {
     let start = visual.debug_bounds("TAB-a").unwrap().center();
     let c_rect = card_bounds(&shown, "c");
     let target = gpui::point(c_rect.right() - px(10.), c_rect.center().y);
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = line_mark(trace);
     visual.simulate_mouse_move(start, None, Default::default());
     visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
     visual.simulate_mouse_move(
@@ -886,8 +842,7 @@ fn escape_cancel_logs_once_at_debug(cx: &mut TestAppContext, trace: &Trace) {
     visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
     draw(window, &mut app, &shown);
 
-    let captured = trace.0.lock().unwrap();
-    let lines = &captured.lines[before..];
+    let lines = lines_since(trace, before);
     let cancelled = lines
         .iter()
         .filter(|line| line.contains("DEBUG") && line.contains("drag cancelled"))
@@ -961,7 +916,7 @@ fn center_drop_on_row_child_logs_drop_ignored(cx: &mut TestAppContext, trace: &T
     let a_rect = card_bounds(&shown, "a");
     let b_rect = card_bounds(&shown, "b");
     let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = line_mark(trace);
 
     drag_tab(
         window,
@@ -976,25 +931,22 @@ fn center_drop_on_row_child_logs_drop_ignored(cx: &mut TestAppContext, trace: &T
         .advance_clock(std::time::Duration::from_millis(150));
     app.run_until_parked();
 
-    {
-        let captured = trace.0.lock().unwrap();
-        let lines = &captured.lines[before..];
-        let ignored = lines
-            .iter()
-            .filter(|line| {
-                line.contains("DEBUG") && line.contains("drop ignored") && line.contains("node=b")
-            })
-            .count();
-        assert_eq!(
-            ignored, 1,
-            "expected one `drop ignored` for b on center of row child a, got {lines:#?}"
+    let lines = lines_since(trace, before);
+    let ignored = lines
+        .iter()
+        .filter(|line| {
+            line.contains("DEBUG") && line.contains("drop ignored") && line.contains("node=b")
+        })
+        .count();
+    assert_eq!(
+        ignored, 1,
+        "expected one `drop ignored` for b on center of row child a, got {lines:#?}"
+    );
+    for forbidden in ["node moved", "node added", "node removed", "saved"] {
+        assert!(
+            !lines.iter().any(|line| line.contains(forbidden)),
+            "unexpected {forbidden:?} for ignored center drop: {lines:#?}"
         );
-        for forbidden in ["node moved", "node added", "node removed", "saved"] {
-            assert!(
-                !lines.iter().any(|line| line.contains(forbidden)),
-                "unexpected {forbidden:?} for ignored center drop: {lines:#?}"
-            );
-        }
     }
     assert_eq!(shown_nodes(&shown), shown_before);
     assert_eq!(card_bounds(&shown, "a"), a_rect);

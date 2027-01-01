@@ -1,12 +1,7 @@
-// Alone in this binary: captures tracing output, which would race with any
-// other test reaching the same log lines.
+yard_log_capture::install_before_main!();
 
 use gpui::{
     AppContext, ClipboardItem, Entity, Focusable, ParentElement, Styled, TestAppContext, div, px,
-};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
 };
 use yard_ui::{TextInput, bind_text_input_keys, v_flex};
 
@@ -114,105 +109,6 @@ const CLIPBOARD_KEYS: (&str, &str, &str, &str) = ("cmd-a", "cmd-c", "cmd-x", "cm
 #[cfg(not(target_os = "macos"))]
 const CLIPBOARD_KEYS: (&str, &str, &str, &str) = ("ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v");
 
-#[derive(Default)]
-struct Captured {
-    // Every span by id, as `LEVEL name fields`, with the id of the span it was
-    // entered under, if any.
-    spans: BTreeMap<u64, (String, Option<u64>)>,
-    entered: Vec<u64>,
-    // Every event, as `innermost span: LEVEL target fields`.
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value}", field.name()).unwrap();
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = captured.entered.last().copied();
-        captured.spans.insert(
-            id,
-            (
-                format!(
-                    "{} {}{}",
-                    attributes.metadata().level(),
-                    attributes.metadata().name(),
-                    fields.0
-                ),
-                parent,
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .and_then(|id| captured.spans.get(id))
-            .map_or_else(|| "none".to_string(), |(span, _)| span.clone());
-        captured.lines.push(format!(
-            "{group}: {} {}{}",
-            event.metadata().level(),
-            event.metadata().target(),
-            fields.0
-        ));
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-fn lines_at_level(captured: &Captured, level: &str, message: &str) -> Vec<String> {
-    captured
-        .lines
-        .iter()
-        .filter(|line| line.contains(level) && line.contains(message))
-        .cloned()
-        .collect()
-}
-
 #[gpui::test]
 fn the_input_logs_its_bindings_each_change_the_confirm_and_the_clipboard(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
@@ -221,126 +117,143 @@ fn the_input_logs_its_bindings_each_change_the_confirm_and_the_clipboard(cx: &mu
     });
     let input = host.read_with(cx, |host, _| host.input.clone());
     cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
-    let trace = Trace::default();
 
     // The keys are bound inside `app-init`: one group carrying the count, with
     // one debug line per binding.
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let app_init = tracing::info_span!("app-init");
         let _entered = app_init.entered();
         cx.update(|_, cx| bind_text_input_keys(cx));
-    });
-    {
-        let captured = trace.0.lock().unwrap();
-        let (_, (group, parent)) = captured
-            .spans
-            .iter()
-            .find(|(_, (name, _))| name.contains("text-input-keys"))
+        drop(_entered);
+
+        let app_init_group = trace.group("app-init").expect("app-init group");
+        let group = trace
+            .group("text-input-keys")
             .expect("binding the keys opens the text-input-keys group");
-        assert!(
-            group.contains(&format!("count={BINDINGS}")),
-            "the group carries the number of bindings: {group}"
+        assert_eq!(
+            group.fields.get("count").map(String::as_str),
+            Some(BINDINGS.to_string().as_str()),
+            "the group carries the number of bindings: {group:?}"
         );
-        assert!(
-            parent
-                .and_then(|id| captured.spans.get(&id))
-                .is_some_and(|(name, _)| name.contains("app-init")),
-            "the group is inside app-init: {group} under {parent:?}"
+        assert_eq!(
+            group.parent,
+            Some(app_init_group.id),
+            "the group is inside app-init: {group:?}"
         );
-        let inside: Vec<_> = captured
-            .lines
-            .iter()
-            .filter(|line| line.starts_with(&format!("{group}: ")))
-            .collect();
+        let inside = trace.lines_in(&group);
         assert_eq!(
             inside.len(),
             BINDINGS,
             "one debug line per binding inside the group: {inside:?}"
         );
         assert!(
-            inside.iter().all(|line| line.contains(": DEBUG ")),
+            inside
+                .iter()
+                .all(|line| line.level == tracing::Level::DEBUG),
             "each binding line is a debug line: {inside:?}"
         );
         for key in KEYS {
             assert!(
-                inside.iter().any(|line| line.contains(key)),
+                inside.iter().any(|line| {
+                    line.message.contains(key)
+                        || line.fields.values().any(|value| value.contains(key))
+                }),
                 "a binding line names {key}: {inside:?}"
             );
         }
-    }
-    trace.0.lock().unwrap().lines.clear();
+    });
 
     // Each change logs `text changed` at trace with the text's length; moves
     // log none.
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         cx.simulate_input("hi");
-    });
-    {
-        let captured = trace.0.lock().unwrap();
-        let changed = lines_at_level(&captured, ": TRACE ", "text changed");
+        let changed: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|line| {
+                line.level == tracing::Level::TRACE && line.message.contains("text changed")
+            })
+            .collect();
         assert_eq!(
             changed.len(),
             2,
             "one 'text changed' per typed character: {changed:?}"
         );
-        assert!(changed[0].contains("length=1"), "{changed:?}");
-        assert!(changed[1].contains("length=2"), "{changed:?}");
-    }
-    trace.0.lock().unwrap().lines.clear();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        cx.simulate_keystrokes("left right backspace");
+        assert_eq!(
+            changed[0].fields.get("length").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            changed[1].fields.get("length").map(String::as_str),
+            Some("2")
+        );
     });
-    {
-        let captured = trace.0.lock().unwrap();
-        let changed = lines_at_level(&captured, ": TRACE ", "text changed");
+
+    yard_log_capture::capture_trace(|trace| {
+        cx.simulate_keystrokes("left right backspace");
+        let changed: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|line| {
+                line.level == tracing::Level::TRACE && line.message.contains("text changed")
+            })
+            .collect();
         assert_eq!(
             changed.len(),
             1,
             "the moves log nothing; the backspace changes once: {changed:?}"
         );
-        assert!(changed[0].contains("length=1"), "{changed:?}");
-    }
-    trace.0.lock().unwrap().lines.clear();
+        assert_eq!(
+            changed[0].fields.get("length").map(String::as_str),
+            Some("1")
+        );
+    });
 
     // Enter logs `text confirmed` at debug with the text's length.
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         cx.simulate_keystrokes("enter");
-    });
-    {
-        let captured = trace.0.lock().unwrap();
-        let confirmed = lines_at_level(&captured, ": DEBUG ", "text confirmed");
+        let lines = trace.lines();
+        let confirmed: Vec<_> = lines
+            .iter()
+            .filter(|line| {
+                line.level == tracing::Level::DEBUG && line.message.contains("text confirmed")
+            })
+            .collect();
         assert_eq!(
             confirmed.len(),
             1,
-            "enter logs 'text confirmed' once: {:?}",
-            captured.lines
+            "enter logs 'text confirmed' once: {lines:?}"
         );
-        assert!(confirmed[0].contains("length=1"), "{confirmed:?}");
-    }
-    trace.0.lock().unwrap().lines.clear();
+        assert_eq!(
+            confirmed[0].fields.get("length").map(String::as_str),
+            Some("1")
+        );
+    });
 
     // Copy, cut, and paste each log at debug with the length. The clipboard is
     // seeded after the cut so the paste has a length of its own.
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let (all, copy, cut, paste) = CLIPBOARD_KEYS;
         cx.simulate_keystrokes(all);
         cx.simulate_keystrokes(copy);
         cx.simulate_keystrokes(cut);
         cx.write_to_clipboard(ClipboardItem::new_string("pq".into()));
         cx.simulate_keystrokes(paste);
-    });
-    {
-        let captured = trace.0.lock().unwrap();
-        for (message, length) in [("copied", 1), ("cut", 1), ("pasted", 2)] {
-            let lines = lines_at_level(&captured, ": DEBUG ", message);
+
+        let all_lines = trace.lines();
+        for (message, length) in [("copied", "1"), ("cut", "1"), ("pasted", "2")] {
+            let lines: Vec<_> = all_lines
+                .iter()
+                .filter(|line| {
+                    line.level == tracing::Level::DEBUG && line.message.contains(message)
+                })
+                .collect();
+            assert_eq!(lines.len(), 1, "one '{message}' debug line: {all_lines:?}");
             assert_eq!(
-                lines.len(),
-                1,
-                "one '{message}' debug line: {:?}",
-                captured.lines
+                lines[0].fields.get("length").map(String::as_str),
+                Some(length),
+                "{lines:?}"
             );
-            assert!(lines[0].contains(&format!("length={length}")), "{lines:?}");
         }
-    }
+    });
 }

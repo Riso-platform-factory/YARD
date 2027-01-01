@@ -2,240 +2,120 @@
 mod support;
 
 use gpui::TestAppContext;
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
-};
 use support::ThemeHome;
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-};
+use tracing::Level;
+use yard_log_capture::{TraceGroup, group_and_descendants};
 
-#[derive(Debug, Default)]
-struct Fields(BTreeMap<String, String>);
+yard_log_capture::install_before_main!();
 
-impl Visit for Fields {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
+fn in_theme_load(groups: &[TraceGroup], group_id: Option<u64>) -> bool {
+    let Some(group_id) = group_id else {
+        return false;
+    };
+    groups.iter().any(|group| {
+        group.target.starts_with("yard_ui::")
+            && group.name == "theme-load"
+            && group_and_descendants(groups, group.id).contains(&group_id)
+    })
 }
 
-#[derive(Default)]
-struct Capture {
-    spans: BTreeMap<u64, Fields>,
-    snapshots: usize,
-    events: Vec<(Level, Fields, bool)>,
-    entered: Vec<u64>,
-    diagnostics: Vec<(log::Level, String, bool)>,
-}
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
-
-fn lock() -> MutexGuard<'static, ()> {
-    let guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    *CAPTURE.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    guard
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Logger).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
-}
-
-struct Logger;
-
-impl log::Log for Logger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_ui::")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata())
-            && let Some(capture) = CAPTURE.lock().unwrap().as_mut()
-        {
-            let in_load = !capture.entered.is_empty();
-            capture
-                .diagnostics
-                .push((record.level(), record.args().to_string(), in_load));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-struct Trace(AtomicU64);
-
-impl Subscriber for Trace {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_ui::")
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let id = self.0.fetch_add(1, Ordering::Relaxed);
-        if attributes.metadata().name() == "color-snapshot" {
-            CAPTURE.lock().unwrap().as_mut().unwrap().snapshots += 1;
-        }
-        if attributes.metadata().name() == "theme-load" {
-            let mut fields = Fields::default();
-            attributes.record(&mut fields);
-            CAPTURE
-                .lock()
-                .unwrap()
-                .as_mut()
-                .unwrap()
-                .spans
-                .insert(id, fields);
-        }
-        Id::from_u64(id)
-    }
-
-    fn record(&self, id: &Id, values: &Record<'_>) {
-        let mut capture = CAPTURE.lock().unwrap();
-        if let Some(fields) = capture.as_mut().unwrap().spans.get_mut(&id.into_u64()) {
-            values.record(fields);
-        }
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = CAPTURE.lock().unwrap();
-        let capture = capture.as_mut().unwrap();
-        let in_load = !capture.entered.is_empty();
-        capture
-            .events
-            .push((*event.metadata().level(), fields, in_load));
-    }
-
-    fn enter(&self, id: &Id) {
-        let mut capture = CAPTURE.lock().unwrap();
-        let capture = capture.as_mut().unwrap();
-        if capture.spans.contains_key(&id.into_u64()) {
-            capture.entered.push(id.into_u64());
-        }
-    }
-
-    fn exit(&self, id: &Id) {
-        let mut capture = CAPTURE.lock().unwrap();
-        let capture = capture.as_mut().unwrap();
-        if capture.spans.contains_key(&id.into_u64()) {
-            assert_eq!(capture.entered.pop(), Some(id.into_u64()));
-        }
-    }
-}
-
-// Kept alone in this integration binary because the diagnostic logger is process-wide.
 #[gpui::test]
 fn user_load_groups_counts_and_warns_once_without_logging_color_values(cx: &mut TestAppContext) {
-    let _guard = lock();
     let home = ThemeHome::new();
     home.add_refused_themes();
     home.add("invalid.json", include_str!("fixtures/vscode/invalid.json"));
     home.add("broken.json", include_str!("fixtures/vscode/broken.json"));
     cx.update(yard_ui::init);
-    *CAPTURE.lock().unwrap() = Some(Capture::default());
-    let count = cx.update(|cx| {
-        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
-            yard_ui::load_user_themes(cx, &home.themes())
-        })
-    });
-    let capture = CAPTURE.lock().unwrap().take().unwrap();
 
-    assert_eq!(capture.spans.len(), 1, "{:?}", capture.spans);
-    let group = &capture.spans.values().next().unwrap().0;
-    assert!(
-        group.get("source").is_some_and(|source| !source.is_empty()),
-        "{group:?}"
-    );
-    assert!(
-        group
-            .get("count")
-            .is_some_and(|value| value.parse::<usize>() == Ok(count)),
-        "{group:?}"
-    );
+    yard_log_capture::capture_logs(|trace| {
+        let count = cx.update(|cx| yard_ui::load_user_themes(cx, &home.themes()));
 
-    let warnings = [
-        ("invalid.json", "foreground"),
-        ("broken.json", ""),
-        ("cycle.json", "cycl"),
-        ("escaping.json", ""),
-        ("depth.json", ""),
-        ("absolute.json", "relative"),
-        #[cfg(unix)]
-        ("symlink-include.json", "escape"),
-    ];
-    for (file, reason) in warnings {
-        let matching: Vec<_> = capture
-            .diagnostics
+        let all_groups = trace.groups();
+        let spans: Vec<_> = all_groups
             .iter()
-            .filter(|(_, message, _)| message.contains(file))
+            .filter(|g| g.target.starts_with("yard_ui::") && g.name == "theme-load")
             .collect();
-        assert_eq!(matching.len(), 1, "{file}: {:?}", capture.diagnostics);
-        let (level, message, in_load) = matching[0];
-        assert_eq!(*level, log::Level::Warn, "{message}");
-        assert!(*in_load, "{message} must be logged within theme-load");
-        assert!(message.to_lowercase().contains(reason), "{message}");
-    }
-    assert_eq!(
-        capture.diagnostics.len(),
-        warnings.len(),
-        "{:?}",
-        capture.diagnostics
-    );
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let group = &spans[0].fields;
+        assert!(
+            group.get("source").is_some_and(|source| !source.is_empty()),
+            "{group:?}"
+        );
+        assert!(
+            group
+                .get("count")
+                .is_some_and(|value| value.parse::<usize>() == Ok(count)),
+            "{group:?}"
+        );
 
-    let ignored: Vec<_> = capture
-        .events
-        .iter()
-        .filter(|(_, fields, _)| {
-            fields.0.keys().any(|key| key.contains("ignored"))
-                || fields
-                    .0
-                    .get("message")
-                    .is_some_and(|message| message.contains("ignor"))
-        })
-        .collect();
-    assert_eq!(ignored.len(), 1, "{:?}", capture.events);
-    let (level, fields, in_load) = ignored[0];
-    assert_eq!(*level, Level::DEBUG);
-    assert!(*in_load);
-    assert!(
-        fields
-            .0
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_ui::"))
+            .collect();
+        let warnings = [
+            ("invalid.json", "foreground"),
+            ("broken.json", ""),
+            ("cycle.json", "cycl"),
+            ("escaping.json", ""),
+            ("depth.json", ""),
+            ("absolute.json", "relative"),
+            #[cfg(unix)]
+            ("symlink-include.json", "escape"),
+        ];
+        for (file, reason) in warnings {
+            let matching: Vec<_> = diagnostics
+                .iter()
+                .filter(|d| d.message.contains(file))
+                .collect();
+            assert_eq!(matching.len(), 1, "{file}: {diagnostics:?}");
+            let d = matching[0];
+            assert_eq!(d.level, log::Level::Warn, "{}", d.message);
+            assert!(
+                in_theme_load(&all_groups, d.group),
+                "{} must be logged within theme-load",
+                d.message
+            );
+            assert!(d.message.to_lowercase().contains(reason), "{}", d.message);
+        }
+        assert_eq!(diagnostics.len(), warnings.len(), "{diagnostics:?}");
+
+        let events: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|e| e.target.starts_with("yard_ui::"))
+            .collect();
+        let ignored: Vec<_> = events
             .iter()
-            .any(|(key, value)| { (key == "count" || key.contains("ignored")) && value == "2" })
-            || fields
-                .0
-                .get("message")
-                .is_some_and(|message| message.contains("2")),
-        "{fields:?}"
-    );
+            .filter(|e| {
+                e.fields.keys().any(|key| key.contains("ignored")) || e.message.contains("ignor")
+            })
+            .collect();
+        assert_eq!(ignored.len(), 1, "{events:?}");
+        let event = ignored[0];
+        assert_eq!(event.level, Level::DEBUG);
+        assert!(in_theme_load(&all_groups, event.group));
+        assert!(
+            event
+                .fields
+                .iter()
+                .any(|(key, value)| (key == "count" || key.contains("ignored")) && value == "2")
+                || event.message.contains("2"),
+            "{event:?}"
+        );
 
-    let output = format!(
-        "{:?} {:?} {:?}",
-        capture.diagnostics, capture.events, capture.spans
-    );
-    for value in ["private-invalid-color", "711a39", "e12b47", "f13b57"] {
-        assert!(
-            !output.contains(value),
-            "sensitive color value logged: {output}"
+        trace.assert_absent(
+            &[
+                "private-invalid-color",
+                "711a39",
+                "e12b47",
+                "f13b57",
+                "activityBar.foreground",
+                "terminal.background",
+            ],
+            "sensitive color value or ignored ID logged",
         );
-    }
-    for key in ["activityBar.foreground", "terminal.background"] {
-        assert!(
-            !output.contains(key),
-            "ignored ID must only be counted: {output}"
-        );
-    }
+    });
     assert_same_name_reload_rebuilds_once(cx);
     assert_unreadable_folder_logs_zero_count(cx);
 }
@@ -281,23 +161,23 @@ fn assert_same_name_reload_rebuilds_once(cx: &mut TestAppContext) {
     });
 
     home.add("reload.json", &theme("#334455"));
-    *CAPTURE.lock().unwrap() = Some(Capture::default());
-    app.update(|cx| {
-        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
+    yard_log_capture::capture_logs(|trace| {
+        app.update(|cx| {
             assert_eq!(yard_ui::load_user_themes(cx, &home.themes()), 1);
+            assert_eq!(yard_ui::active_theme(cx), "Reload Sample");
+            assert_eq!(
+                yard_ui::color("sample.badge", cx),
+                Some(gpui::rgb(0x334455).into())
+            );
+            assert_eq!(yard_ui::color("text", cx), Some(gpui::rgb(0x525354).into()));
         });
-        assert_eq!(yard_ui::active_theme(cx), "Reload Sample");
-        assert_eq!(
-            yard_ui::color("sample.badge", cx),
-            Some(gpui::rgb(0x334455).into())
-        );
-        assert_eq!(yard_ui::color("text", cx), Some(gpui::rgb(0x525354).into()));
+        let snapshots = trace
+            .groups()
+            .into_iter()
+            .filter(|g| g.target.starts_with("yard_ui::") && g.name == "color-snapshot")
+            .count();
+        assert_eq!(snapshots, 1, "reload must rebuild exactly one snapshot");
     });
-    let capture = CAPTURE.lock().unwrap().take().unwrap();
-    assert_eq!(
-        capture.snapshots, 1,
-        "reload must rebuild exactly one snapshot"
-    );
 }
 
 fn assert_unreadable_folder_logs_zero_count(cx: &mut TestAppContext) {
@@ -305,27 +185,39 @@ fn assert_unreadable_folder_logs_zero_count(cx: &mut TestAppContext) {
     // A regular file produces a directory-read failure independent of permissions.
     home.write("not-a-directory", "");
     let path = home.themes().with_file_name("not-a-directory");
-    *CAPTURE.lock().unwrap() = Some(Capture::default());
-    cx.update(|cx| {
-        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
+    yard_log_capture::capture_logs(|trace| {
+        cx.update(|cx| {
             assert_eq!(yard_ui::load_user_themes(cx, &path), 0);
         });
+        let all_groups = trace.groups();
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_ui::"))
+            .collect();
+        let [diag] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic: {diagnostics:?}");
+        };
+        assert_eq!(diag.level, log::Level::Warn);
+        assert!(
+            in_theme_load(&all_groups, diag.group) && diag.message.contains("not-a-directory"),
+            "{}",
+            diag.message
+        );
+        let events: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|e| e.target.starts_with("yard_ui::"))
+            .collect();
+        assert!(
+            events.iter().any(|e| {
+                in_theme_load(&all_groups, e.group)
+                    && e.level == Level::DEBUG
+                    && e.fields.get("count").is_some_and(|value| value == "0")
+            }),
+            "expected a DEBUG count=0 inside theme-load, got {events:?}"
+        );
     });
-    let capture = CAPTURE.lock().unwrap().take().unwrap();
-    let [(level, message, in_load)] = capture.diagnostics.as_slice() else {
-        panic!("expected one diagnostic: {:?}", capture.diagnostics);
-    };
-    assert_eq!(*level, log::Level::Warn);
-    assert!(*in_load && message.contains("not-a-directory"), "{message}");
-    assert!(
-        capture.events.iter().any(|(level, fields, in_load)| {
-            *in_load
-                && *level == Level::DEBUG
-                && fields.0.get("count").is_some_and(|value| value == "0")
-        }),
-        "expected a DEBUG count=0 inside theme-load, got {:?}",
-        capture.events
-    );
 }
 
 fn rgba_bytes(color: gpui::Hsla) -> [u8; 4] {
@@ -337,7 +229,6 @@ fn rgba_bytes(color: gpui::Hsla) -> [u8; 4] {
 fn low_contrast_user_vscode_theme_warns_without_color_values_and_loads_unchanged(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
     let home = ThemeHome::new();
     // WCAG 2.0 on #ffffff: #777777 is 4.4781:1 -> cut to 4.4 (not rounded to 4.5).
     home.add(
@@ -345,36 +236,36 @@ fn low_contrast_user_vscode_theme_warns_without_color_values_and_loads_unchanged
         r##"{"name":"Low VS Code","type":"light","colors":{"foreground":"#777777","editor.background":"#ffffff"}}"##,
     );
     cx.update(yard_ui::init);
-    *CAPTURE.lock().unwrap() = Some(Capture::default());
-    let count = cx.update(|cx| {
-        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
-            yard_ui::load_user_themes(cx, &home.themes())
-        })
+    yard_log_capture::capture_logs(|trace| {
+        let count = cx.update(|cx| yard_ui::load_user_themes(cx, &home.themes()));
+        assert_eq!(count, 1);
+        let all_groups = trace.groups();
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_ui::"))
+            .collect();
+        let [diag] = diagnostics.as_slice() else {
+            panic!("expected 1 warning, got {diagnostics:?}");
+        };
+        assert_eq!(diag.level, log::Level::Warn, "{}", diag.message);
+        assert!(
+            in_theme_load(&all_groups, diag.group),
+            "{} must be logged within theme-load",
+            diag.message
+        );
+        for part in [
+            "low-vscode.json",
+            "hard to read",
+            "\"Low VS Code\"",
+            "4.4:1",
+            "4.5:1",
+        ] {
+            assert!(diag.message.contains(part), "{}", diag.message);
+        }
+        assert!(!diag.message.contains('#'), "{}", diag.message);
+        trace.assert_absent(&["777777", "ffffff"], "color value logged");
     });
-    assert_eq!(count, 1);
-    let capture = CAPTURE.lock().unwrap().take().unwrap();
-    let [(level, message, in_load)] = capture.diagnostics.as_slice() else {
-        panic!("expected 1 warning, got {:?}", capture.diagnostics);
-    };
-    assert_eq!(*level, log::Level::Warn, "{message}");
-    assert!(*in_load, "{message} must be logged within theme-load");
-    for part in [
-        "low-vscode.json",
-        "hard to read",
-        "\"Low VS Code\"",
-        "4.4:1",
-        "4.5:1",
-    ] {
-        assert!(message.contains(part), "{message}");
-    }
-    assert!(!message.contains('#'), "{message}");
-    let output = format!(
-        "{:?} {:?} {:?}",
-        capture.diagnostics, capture.events, capture.spans
-    );
-    for value in ["777777", "ffffff"] {
-        assert!(!output.contains(value), "color value logged: {output}");
-    }
     cx.read(|cx| {
         let theme = theme::ThemeRegistry::global(cx)
             .get("Low VS Code")
@@ -392,7 +283,6 @@ fn low_contrast_user_vscode_theme_warns_without_color_values_and_loads_unchanged
 
 #[gpui::test]
 fn vscode_contrast_limit_and_translucent_text(cx: &mut TestAppContext) {
-    let _guard = lock();
     let home = ThemeHome::new();
     // WCAG 2.0 on #ffffff: #767676 is 4.5422:1 (over 4.5); #00000070 composites to 3.2340:1 -> 3.2.
     home.add(
@@ -404,29 +294,35 @@ fn vscode_contrast_limit_and_translucent_text(cx: &mut TestAppContext) {
         r##"{"name":"Translucent VS Code","type":"light","colors":{"foreground":"#00000070","editor.background":"#ffffff"}}"##,
     );
     cx.update(yard_ui::init);
-    *CAPTURE.lock().unwrap() = Some(Capture::default());
-    let count = cx.update(|cx| {
-        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
-            yard_ui::load_user_themes(cx, &home.themes())
-        })
+    yard_log_capture::capture_logs(|trace| {
+        let count = cx.update(|cx| yard_ui::load_user_themes(cx, &home.themes()));
+        assert_eq!(count, 2);
+        let all_groups = trace.groups();
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_ui::"))
+            .collect();
+        let [diag] = diagnostics.as_slice() else {
+            panic!("expected 1 warning, got {diagnostics:?}");
+        };
+        assert_eq!(diag.level, log::Level::Warn, "{}", diag.message);
+        assert!(
+            in_theme_load(&all_groups, diag.group),
+            "{} must be logged within theme-load",
+            diag.message
+        );
+        for part in [
+            "translucent.json",
+            "hard to read",
+            "\"Translucent VS Code\"",
+            "3.2:1",
+            "4.5:1",
+        ] {
+            assert!(diag.message.contains(part), "{}", diag.message);
+        }
+        assert!(!diag.message.contains('#'), "{}", diag.message);
     });
-    assert_eq!(count, 2);
-    let capture = CAPTURE.lock().unwrap().take().unwrap();
-    let [(level, message, in_load)] = capture.diagnostics.as_slice() else {
-        panic!("expected 1 warning, got {:?}", capture.diagnostics);
-    };
-    assert_eq!(*level, log::Level::Warn, "{message}");
-    assert!(*in_load, "{message} must be logged within theme-load");
-    for part in [
-        "translucent.json",
-        "hard to read",
-        "\"Translucent VS Code\"",
-        "3.2:1",
-        "4.5:1",
-    ] {
-        assert!(message.contains(part), "{message}");
-    }
-    assert!(!message.contains('#'), "{message}");
     cx.read(|cx| {
         let theme = theme::ThemeRegistry::global(cx)
             .get("Translucent VS Code")

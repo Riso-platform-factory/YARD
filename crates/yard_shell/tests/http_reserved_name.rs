@@ -1,61 +1,30 @@
 //! `Extension::new(cx, "network")` returns `None` and logs an `ERROR`, because `network`
 //! is reserved for application settings.
-//!
-//! Installs a process-wide diagnostic logger, so this test is alone in its file.
 
 use gpui::TestAppContext;
-use std::sync::Mutex;
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
+yard_log_capture::install_before_main!();
 
 #[gpui::test]
 fn extension_named_network_is_refused_with_an_error(cx: &mut TestAppContext) {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-
-    cx.update(|cx| {
-        assert!(
-            yard_shell::Extension::new(cx, "network").is_none(),
-            "`network` is a reserved settings key and must be refused by Extension::new"
-        );
+    let records = yard_log_capture::capture_logs(|trace| {
+        cx.update(|cx| {
+            assert!(
+                yard_shell::Extension::new(cx, "network").is_none(),
+                "`network` is a reserved settings key and must be refused by Extension::new"
+            );
+        });
+        trace
+            .records()
+            .into_iter()
+            .filter(|r| r.target.starts_with("yard_shell"))
+            .collect::<Vec<_>>()
     });
 
-    let records = RECORDS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
     let errors: Vec<&str> = records
         .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.as_str())
+        .filter(|r| r.level == log::Level::Error)
+        .map(|r| r.message.as_str())
         .collect();
     assert_eq!(
         errors.len(),

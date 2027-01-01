@@ -3,16 +3,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::DiagnosticRecord;
 use yard_settings::{Settings, get, init, load, register_described, watch};
+
+yard_log_capture::install_before_main!();
 
 const SENTINEL_OLD_VALUE: &str = "secret-old-val-7a91c3";
 const SENTINEL_NEW_VALUE: &str = "secret-new-val-4f82e1";
@@ -52,111 +51,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).ok(); // best-effort test cleanup
     }
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    message: String,
-}
-
-#[derive(Debug)]
-struct TraceRecord {
-    level: tracing::Level,
-    fields: BTreeMap<&'static str, String>,
-}
-
-struct Captured {
-    diagnostics: Vec<DiagnosticRecord>,
-    events: Vec<TraceRecord>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            diagnostics: Vec::new(),
-            events: Vec::new(),
-        }
-    }
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-
-// Alone in this binary: installs the process-wide diagnostic logger and captures every callsite.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_settings")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            CAPTURED.lock().unwrap().diagnostics.push(DiagnosticRecord {
-                level: record.level(),
-                message: record.args().to_string(),
-            });
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields(BTreeMap<&'static str, String>);
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name(), format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_settings") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        CAPTURED.lock().unwrap().events.push(TraceRecord {
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 fn contains_token(text: &str, token: &str) -> bool {
@@ -268,7 +162,7 @@ fn alias_warnings_fire_once_per_section_and_old_key_without_values(cx: &mut Test
     )
     .unwrap();
 
-    tracing::subscriber::with_default(Trace, || {
+    yard_log_capture::capture_logs(|trace| {
         let cx = &cx.new_app();
         cx.update(|cx| {
             init(cx);
@@ -308,58 +202,37 @@ fn alias_warnings_fire_once_per_section_and_old_key_without_values(cx: &mut Test
             assert_eq!(get::<Aliased>(cx).count, 2);
             assert_eq!(get::<BothAliased>(cx).title, SENTINEL_NEW_VALUE);
         });
+
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|d| d.target.starts_with("yard_settings"))
+            .collect();
+        assert!(
+            diagnostics.iter().all(|d| d.level != log::Level::Error),
+            "unexpected ERROR diagnostics: {diagnostics:#?}"
+        );
+
+        let aliased_warns = warns_for(&diagnostics, "aliased", "old_label", "label");
+        assert_eq!(
+            aliased_warns.len(),
+            1,
+            "expected exactly 1 WARN for (aliased, old_label), got: {aliased_warns:#?}\nall: {diagnostics:#?}"
+        );
+
+        let both_warns = warns_for(&diagnostics, "both_aliased", "old_title", "title");
+        assert_eq!(
+            both_warns.len(),
+            1,
+            "expected exactly 1 WARN for (both_aliased, old_title), got: {both_warns:#?}\nall: {diagnostics:#?}"
+        );
+
+        let bad_warns = warns_for(&diagnostics, "bad_aliased", "old_limit", "limit");
+        assert!(
+            !bad_warns.is_empty(),
+            "expected a WARN for (bad_aliased, old_limit), got: {diagnostics:#?}"
+        );
+
+        trace.assert_absent(&SENTINELS, "setting value leaked into logs");
     });
-
-    let captured = CAPTURED.lock().unwrap();
-    assert!(
-        captured
-            .diagnostics
-            .iter()
-            .all(|d| d.level != log::Level::Error),
-        "unexpected ERROR diagnostics: {:#?}",
-        captured.diagnostics
-    );
-
-    let aliased_warns = warns_for(&captured.diagnostics, "aliased", "old_label", "label");
-    assert_eq!(
-        aliased_warns.len(),
-        1,
-        "expected exactly 1 WARN for (aliased, old_label), got: {aliased_warns:#?}\nall: {:#?}",
-        captured.diagnostics
-    );
-
-    let both_warns = warns_for(&captured.diagnostics, "both_aliased", "old_title", "title");
-    assert_eq!(
-        both_warns.len(),
-        1,
-        "expected exactly 1 WARN for (both_aliased, old_title), got: {both_warns:#?}\nall: {:#?}",
-        captured.diagnostics
-    );
-
-    let bad_warns = warns_for(&captured.diagnostics, "bad_aliased", "old_limit", "limit");
-    assert!(
-        !bad_warns.is_empty(),
-        "expected a WARN for (bad_aliased, old_limit), got: {:#?}",
-        captured.diagnostics
-    );
-
-    for sentinel in SENTINELS {
-        for diag in &captured.diagnostics {
-            assert!(
-                !diag.message.contains(sentinel),
-                "diagnostic leaked setting value {sentinel}: {:?}",
-                diag.message
-            );
-        }
-        for event in &captured.events {
-            if event.level <= tracing::Level::WARN {
-                for (name, value) in &event.fields {
-                    assert!(
-                        !name.contains(sentinel) && !value.contains(sentinel),
-                        "tracing event leaked setting value {sentinel}: {event:?}"
-                    );
-                }
-            }
-        }
-    }
 }

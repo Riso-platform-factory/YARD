@@ -5,20 +5,17 @@ use gpui::{
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    fmt::Write as _,
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs, with the records' groups.
-const PROBE: &str = "item_slots_probe";
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -48,166 +45,125 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap()
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS.lock().unwrap().clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-fn warnings() -> Vec<String> {
-    records()
+fn warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Warn
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+struct Marks {
+    lines: usize,
+    records: usize,
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
+impl Marks {
+    fn now(trace: &Trace) -> Self {
+        Self {
+            lines: trace.lines().len(),
+            records: trace.records().len(),
         }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
     }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_layout")
-            || target == PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
+}
+
+fn lines_since(trace: &Trace, marks: &Marks) -> Vec<String> {
+    let groups: BTreeMap<u64, String> = trace
+        .groups()
+        .into_iter()
+        .map(|group| (group.id, format_group(&group)))
+        .collect();
+    let mut merged: Vec<(u64, String)> = Vec::new();
+    for line in &trace.lines()[marks.lines..] {
+        if !(line.target.starts_with("yard_shell") || line.target.starts_with("yard_layout"))
+            || line.level == tracing::Level::TRACE
         {
-            return;
+            continue;
         }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
+        let group = line
+            .group
+            .and_then(|id| groups.get(&id))
+            .map(String::as_str)
             .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
+        let mut text = format!("{group}: {}", line.level);
+        if !line.message.is_empty() {
+            write!(text, " message={}", line.message).unwrap();
+        }
+        for (key, value) in &line.fields {
+            write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+        }
+        merged.push((line.order, text));
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
+    for record in &trace.records()[marks.records..] {
+        if !record.target.starts_with("yard_shell") || record.level == log::Level::Trace {
+            continue;
+        }
+        let level = match record.level {
+            log::Level::Error => tracing::Level::ERROR,
+            log::Level::Warn => tracing::Level::WARN,
+            log::Level::Info => tracing::Level::INFO,
+            log::Level::Debug => tracing::Level::DEBUG,
+            log::Level::Trace => tracing::Level::TRACE,
+        };
+        let group = record
+            .group
+            .and_then(|id| groups.get(&id))
+            .map(String::as_str)
+            .unwrap_or("none");
+        merged.push((
+            record.order,
+            format!("{group}: {level} message={}", record.message),
+        ));
     }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    merged.sort_by_key(|(order, _)| *order);
+    merged.into_iter().map(|(_, text)| text).collect()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..].to_vec()
-    }
+fn span_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let all = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all.iter().map(|g| (g.id, g)).collect();
+    all.iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| {
+            let mut stack = Vec::new();
+            let mut cur = Some(group.id);
+            while let Some(id) = cur {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(format_group(ancestor));
+                cur = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(trace.0.lock().unwrap().entered.is_empty());
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // The model an item slot is over: a list of names.
@@ -429,7 +385,7 @@ fn setup(app: &mut TestAppContext) -> (shell::Extension, shell::Extension, Views
 fn a_yard_row_item_slot_shows_one_copy_per_item_in_order_each_with_its_key(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _guest, _views, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
@@ -480,7 +436,7 @@ fn a_yard_row_item_slot_shows_one_copy_per_item_in_order_each_with_its_key(
                 ("other@cy", Some("cy")),
             ])
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -528,9 +484,9 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             "items coming and going do not change the layout file"
         );
         {
-            let captured = trace.0.lock().unwrap();
+            let stacks = span_stacks(trace);
             assert!(
-                captured.span_stacks.iter().any(|stack| {
+                stacks.iter().any(|stack| {
                     inside(stack, &["items-changed", "item-copy", "component-create"])
                         && stack.last().is_some_and(|label| {
                             label.starts_with("component-create") && label.contains("name@dee")
@@ -539,13 +495,12 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
                             .iter()
                             .any(|label| label.starts_with("item-copy") && label.contains("dee"))
                 }),
-                "the new key's copy is created inside item-copy inside items-changed: {:#?}",
-                captured.span_stacks
+                "the new key's copy is created inside item-copy inside items-changed: {stacks:#?}"
             );
         }
 
         // A key that left: its copy's view is dropped.
-        let before = trace.mark();
+        let before = Marks::now(trace);
         app.update(|cx| {
             names.update(cx, |model, cx| {
                 model.0.retain(|key| key.as_str() != "ada");
@@ -563,7 +518,7 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             "name@ada's view outlived its item"
         );
         {
-            let lines = trace.since(before);
+            let lines = lines_since(trace, &before);
             assert!(
                 lines.iter().any(|line| line.starts_with("items-changed")
                     && line.contains("DEBUG")
@@ -589,7 +544,7 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             .expect("name@bob has a view");
         let bob_id = bob.entity_id();
         app.update(|cx| bob.update(cx, |card, _| card.count = 42));
-        let before = trace.mark();
+        let before = Marks::now(trace);
         app.update(|cx| {
             names.update(cx, |model, cx| {
                 model.0 = vec!["cy".into(), "dee".into(), "bob".into()];
@@ -610,7 +565,7 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
         );
         assert_eq!(app.update(|cx| bob_after.read(cx).count), 42);
         {
-            let lines = trace.since(before);
+            let lines = lines_since(trace, &before);
             assert!(
                 !lines
                     .iter()
@@ -626,7 +581,7 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             layout_on_disk,
             "items coming and going do not change the layout file"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -653,7 +608,7 @@ fn hiding_a_template_hides_every_copy_and_removing_it_removes_them(cx: &mut Test
                 ("name@cy", Some("cy")),
             ])
         );
-        let before = trace.mark();
+        let before = Marks::now(trace);
         app.update(|cx| host.remove(cx, "name"));
         draw(window, &mut app, &shown);
         assert_eq!(drawn(&shown), ["root"]);
@@ -667,7 +622,7 @@ fn hiding_a_template_hides_every_copy_and_removing_it_removes_them(cx: &mut Test
                 "{copy}'s view outlived its template"
             );
         }
-        let lines = trace.since(before);
+        let lines = lines_since(trace, &before);
         for copy in ["name@ada", "name@bob", "name@cy"] {
             assert!(
                 lines
@@ -677,7 +632,7 @@ fn hiding_a_template_hides_every_copy_and_removing_it_removes_them(cx: &mut Test
             );
         }
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -690,7 +645,7 @@ fn an_operation_that_names_a_copy_is_refused_with_the_info(cx: &mut TestAppConte
         let mut app = cx.new_app();
         let (host, guest, _views, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        let before = trace.mark();
+        let before = Marks::now(trace);
         app.update(|cx| {
             host.set_hidden(cx, "name@ada", true);
             guest.remove(cx, "name@ada");
@@ -702,13 +657,9 @@ fn an_operation_that_names_a_copy_is_refused_with_the_info(cx: &mut TestAppConte
         // Every copy is still there, and nothing was recorded.
         assert_eq!(drawn(&shown), ["root", "name@ada", "name@bob", "name@cy"]);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        let lines: Vec<String> = trace
-            .since(before)
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect();
+        let lines = lines_since(trace, &before);
         for (op, extension) in [("hide", "tour"), ("remove", "guest"), ("move", "tour")] {
-            let group = format!("layout-op op={op} node=name@ada extension={extension}: INFO");
+            let group = format!("layout-op extension={extension} node=name@ada op={op}: INFO");
             assert!(
                 lines.iter().any(|line| line.starts_with(&group)
                     && line.contains("name@ada is a copy of an item slot")),
@@ -725,7 +676,7 @@ fn an_operation_that_names_a_copy_is_refused_with_the_info(cx: &mut TestAppConte
                 "{bad} is not a copy: {lines:#?}"
             );
         }
-        let errors = errors();
+        let errors = errors(trace);
         assert_eq!(errors.len(), 2, "{errors:?}");
         for bad in ["name@Ada", "name@ada@x"] {
             assert!(
@@ -741,7 +692,7 @@ fn an_operation_that_names_a_copy_is_refused_with_the_info(cx: &mut TestAppConte
 // An item slot whose model is found nowhere shows nothing and warns once.
 #[gpui::test]
 fn an_item_slot_with_no_model_shows_nothing_and_warns_once(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let shown = Shown::default();
         app.update(|cx| {
@@ -765,13 +716,13 @@ fn an_item_slot_with_no_model_shows_nothing_and_warns_once(cx: &mut TestAppConte
         assert!(app.update(|cx| shell::item(cx, "name@ada")).is_none());
         // A second frame still warns nothing more: the WARN is logged once.
         draw(window, &mut app, &shown);
-        let warnings = warnings();
+        let warnings = warnings(trace);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("model"),
             "the one WARN is the missing-model one: {warnings:?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -779,7 +730,7 @@ fn an_item_slot_with_no_model_shows_nothing_and_warns_once(cx: &mut TestAppConte
 // template.
 #[gpui::test]
 fn a_copys_context_finds_the_models_above_its_item_slot(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (_host, _guest, _views, shown) = setup(&mut app);
         let _window = open_and_draw(&mut app, &shown);
@@ -798,7 +749,7 @@ fn a_copys_context_finds_the_models_above_its_item_slot(cx: &mut TestAppContext)
         assert_eq!(app.update(|cx| copy_count.read(cx).0), 10);
         let bob_names = app.update(|cx| shell::context::<Names>(cx, "name@bob").unwrap());
         assert_eq!(bob_names.entity_id(), copy_names.entity_id());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -859,17 +810,16 @@ fn the_declaration_refusals_each_log_an_error(cx: &mut TestAppContext) {
                 ("other@cy", Some("cy")),
             ])
         );
-        let errors = errors();
+        let errors = errors(trace);
         assert_eq!(errors.len(), 10, "{errors:?}");
         // Each refusal is an ERROR inside its own `item-slot-declare` group.
-        let lines: Vec<String> = trace
-            .0
-            .lock()
-            .unwrap()
-            .lines
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect();
+        let lines = lines_since(
+            trace,
+            &Marks {
+                lines: 0,
+                records: 0,
+            },
+        );
         for (node, slot, count) in [
             ("bad node", "children", 1),
             ("row", "bad slot", 1),
@@ -881,11 +831,11 @@ fn the_declaration_refusals_each_log_an_error(cx: &mut TestAppContext) {
             ("frame", "pocket", 1),
             ("frame", "content", 1),
         ] {
-            let group = format!("item-slot-declare node={node} slot={slot}");
+            let group = format!("node={node} slot={slot}: ERROR");
             assert_eq!(
                 lines
                     .iter()
-                    .filter(|line| line.starts_with(&group) && line.contains(": ERROR"))
+                    .filter(|line| line.starts_with("item-slot-declare ") && line.contains(&group))
                     .count(),
                 count,
                 "the refused {node}.{slot} inside its group: {lines:#?}"
@@ -899,7 +849,7 @@ fn the_declaration_refusals_each_log_an_error(cx: &mut TestAppContext) {
 // its nodes once, as before.
 #[gpui::test]
 fn a_declaration_on_one_yard_row_leaves_another_yard_row_unchanged(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _guest, _views, shown) = setup(&mut app);
         app.update(|cx| {
@@ -919,7 +869,7 @@ fn a_declaration_on_one_yard_row_leaves_another_yard_row_unchanged(cx: &mut Test
         );
         assert!(app.update(|cx| shell::item(cx, "plain@ada")).is_none());
         assert!(app.update(|cx| shell::item(cx, "plain")).is_none());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -946,42 +896,35 @@ fn zooming_or_hiding_a_focused_copy_is_refused_with_the_info(cx: &mut TestAppCon
                 .as_deref(),
             Some("name@ada")
         );
-        let lines_since = |mark: usize| -> Vec<String> {
-            trace
-                .since(mark)
-                .iter()
-                .map(|line| line.replace('"', ""))
-                .collect()
-        };
-        let before = trace.mark();
+        let before = Marks::now(trace);
         visual.dispatch_action(shell::ToggleZoom);
         assert!(
-            lines_since(before).iter().any(|line| {
+            lines_since(trace, &before).iter().any(|line| {
                 line.contains(": INFO") && line.contains("name@ada is a copy of an item slot")
             }),
             "missing the refused ToggleZoom's INFO: {:#?}",
-            lines_since(before)
+            lines_since(trace, &before)
         );
         // The Hide action runs the `hide` operation, so its INFO is inside
         // `layout-op`.
-        let before = trace.mark();
+        let before = Marks::now(trace);
         visual.dispatch_action(shell::Hide);
         assert!(
-            lines_since(before).iter().any(|line| {
-                line.starts_with("layout-op op=hide node=name@ada extension=yard: INFO")
+            lines_since(trace, &before).iter().any(|line| {
+                line.starts_with("layout-op extension=yard node=name@ada op=hide: INFO")
                     && line.contains("name@ada is a copy of an item slot")
             }),
             "missing the refused Hide's INFO: {:#?}",
-            lines_since(before)
+            lines_since(trace, &before)
         );
-        let before = trace.mark();
+        let before = Marks::now(trace);
         app.update(|cx| host.set_zoomed(cx, "name@ada"));
         assert!(
-            lines_since(before).iter().any(|line| {
+            lines_since(trace, &before).iter().any(|line| {
                 line.contains(": INFO") && line.contains("name@ada is a copy of an item slot")
             }),
             "missing the refused set_zoomed's INFO: {:#?}",
-            lines_since(before)
+            lines_since(trace, &before)
         );
         draw(window, &mut app, &shown);
         // Nothing changed: no zoom, no hide, nothing recorded, and the copy
@@ -998,7 +941,7 @@ fn zooming_or_hiding_a_focused_copy_is_refused_with_the_info(cx: &mut TestAppCon
             Some("name@ada")
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1006,7 +949,7 @@ fn zooming_or_hiding_a_focused_copy_is_refused_with_the_info(cx: &mut TestAppCon
 // node's does not, and a middle click on it changes nothing.
 #[gpui::test]
 fn a_copys_tab_has_no_close_button(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _guest, views, shown) = setup(&mut app);
         app.update(|cx| {
@@ -1059,6 +1002,6 @@ fn a_copys_tab_has_no_close_button(cx: &mut TestAppContext) {
             "the selection does not change"
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

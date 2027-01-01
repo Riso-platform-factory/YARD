@@ -12,11 +12,10 @@ use serde_json::json;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Once,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -138,147 +137,52 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 }
 
-#[derive(Default)]
-struct ToastCaptured {
-    next_id: u64,
-    toast_shows: Vec<Option<String>>,
-    toast_enqueues: usize,
-    missing_translations: Vec<(String, String)>,
+fn toast_shows(trace: &yard_log_capture::Trace) -> Vec<Option<String>> {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name == "toast-show")
+        .map(|group| group.fields.get("kind").cloned())
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct ToastTrace(Arc<Mutex<ToastCaptured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_owned(),
-            format!("{value:?}").trim_matches('"').to_owned(),
-        );
-    }
+fn toast_enqueues(trace: &yard_log_capture::Trace) -> usize {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name == "toast-enqueue")
+        .count()
 }
 
-impl tracing::Subscriber for ToastTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        captured.next_id += 1;
-        let id = captured.next_id;
-        match attributes.metadata().name() {
-            "toast-show" => captured.toast_shows.push(fields.0.get("kind").cloned()),
-            "toast-enqueue" => captured.toast_enqueues += 1,
-            _ => {}
-        }
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_i18n") {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").map(String::as_str);
-        let locale = fields.0.get("locale").cloned().unwrap_or_default();
-        let key = fields.0.get("key").cloned().unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if message == Some("missing translation") {
-            captured.missing_translations.push((locale, key));
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+fn missing_translations(trace: &yard_log_capture::Trace) -> Vec<(String, String)> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| {
+            line.target.starts_with("yard_i18n") && line.message == "missing translation"
+        })
+        .map(|line| {
+            (
+                line.fields.get("locale").cloned().unwrap_or_default(),
+                line.fields.get("key").cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
-impl ToastTrace {
-    fn toast_shows(&self) -> Vec<Option<String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .toast_shows
-            .clone()
-    }
-
-    fn toast_enqueues(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .toast_enqueues
-    }
-
-    fn missing_translations(&self) -> Vec<(String, String)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .missing_translations
-            .clone()
-    }
+fn i18n_warnings(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| record.level <= log::Level::Warn && record.target.starts_with("yard_i18n"))
+        .map(|record| record.message)
+        .collect()
 }
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
-static LOG_INIT: Once = Once::new();
-static I18N_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct I18nWarnings;
-
-impl log::Log for I18nWarnings {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Warn && metadata.target().starts_with("yard_i18n")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            I18N_WARNINGS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
 
 fn lock() -> MutexGuard<'static, ()> {
-    LOG_INIT.call_once(|| {
-        log::set_logger(&I18nWarnings).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
-    });
-    let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    I18N_WARNINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    guard
-}
-
-fn i18n_warnings() -> Vec<String> {
-    I18N_WARNINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn test_app() -> Application {
@@ -384,27 +288,20 @@ fn reload_and_draw(
     recorder.snapshot()
 }
 
-fn assert_clean_i18n(trace: &ToastTrace) {
+fn assert_clean_i18n(trace: &yard_log_capture::Trace) {
+    let missing = missing_translations(trace);
+    assert!(missing.is_empty(), "missing translations: {missing:?}");
+    let warnings = i18n_warnings(trace);
     assert!(
-        trace.missing_translations().is_empty(),
-        "missing translations: {:?}",
-        trace.missing_translations(),
-    );
-    assert!(
-        i18n_warnings().is_empty(),
-        "unexpected yard_i18n warnings: {:?}",
-        i18n_warnings(),
+        warnings.is_empty(),
+        "unexpected yard_i18n warnings: {warnings:?}",
     );
 }
 
 #[test]
 fn broken_keymap_at_startup_shows_one_toast_in_english_and_closes_on_good_edit() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -412,8 +309,8 @@ fn broken_keymap_at_startup_shows_one_toast_in_english_and_closes_on_good_edit()
 
         let (mut cx, recorder, window, mut visual, lines) = boot_and_draw(&paths);
 
-        assert_eq!(trace.toast_shows(), vec![Some("warning".to_owned())]);
-        assert_eq!(trace.toast_enqueues(), 0);
+        assert_eq!(toast_shows(trace), vec![Some("warning".to_owned())]);
+        assert_eq!(toast_enqueues(trace), 0);
         assert!(visual.update(|window, cx| yard_shell::has_toast(window, cx)));
         assert_eq!(
             visual.update(|window, cx| yard_shell::toast_waiting_count(window, cx)),
@@ -429,7 +326,7 @@ fn broken_keymap_at_startup_shows_one_toast_in_english_and_closes_on_good_edit()
             lines.iter().any(|line| line == EN_ACTION),
             "expected {EN_ACTION:?} in {lines:#?}",
         );
-        assert_clean_i18n(&trace);
+        assert_clean_i18n(trace);
 
         write_bytes(&paths.keymap_file(), b"[]");
         reload_and_draw(&mut cx, &recorder, window);
@@ -444,11 +341,7 @@ fn broken_keymap_at_startup_shows_one_toast_in_english_and_closes_on_good_edit()
 #[test]
 fn broken_keymap_at_startup_shows_one_toast_in_vietnamese() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "vi");
@@ -456,8 +349,8 @@ fn broken_keymap_at_startup_shows_one_toast_in_vietnamese() {
 
         let (_cx, _recorder, _window, mut visual, lines) = boot_and_draw(&paths);
 
-        assert_eq!(trace.toast_shows(), vec![Some("warning".to_owned())]);
-        assert_eq!(trace.toast_enqueues(), 0);
+        assert_eq!(toast_shows(trace), vec![Some("warning".to_owned())]);
+        assert_eq!(toast_enqueues(trace), 0);
         assert!(visual.update(|window, cx| yard_shell::has_toast(window, cx)));
         assert!(visual.debug_bounds("TOAST").is_some());
         assert!(visual.debug_bounds("TOAST-ACTION").is_some());
@@ -477,7 +370,7 @@ fn broken_keymap_at_startup_shows_one_toast_in_vietnamese() {
             !lines.iter().any(|line| line.starts_with("yard_shell.")),
             "Vietnamese toast must not show raw catalog keys: {lines:#?}",
         );
-        assert_clean_i18n(&trace);
+        assert_clean_i18n(trace);
     });
 }
 
@@ -498,11 +391,7 @@ fn skipped_entries_show_one_toast_in_english_and_vietnamese() {
         ),
     ] {
         let _guard = lock();
-        let trace = ToastTrace::default();
-
-        tracing::subscriber::with_default(trace.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
-
+        yard_log_capture::capture_logs(|trace| {
             let temp = TempDir::new();
             let paths = Paths::under(temp.path());
             write_settings(&paths, locale);
@@ -510,7 +399,7 @@ fn skipped_entries_show_one_toast_in_english_and_vietnamese() {
 
             let (mut cx, recorder, window, mut visual, lines) = boot_and_draw(&paths);
 
-            assert_eq!(trace.toast_enqueues(), 0);
+            assert_eq!(toast_enqueues(trace), 0);
             assert!(visual.update(|window, cx| yard_shell::has_toast(window, cx)));
             assert_eq!(
                 visual.update(|window, cx| yard_shell::toast_waiting_count(window, cx)),
@@ -526,11 +415,11 @@ fn skipped_entries_show_one_toast_in_english_and_vietnamese() {
                 lines.iter().any(|line| line == action),
                 "locale {locale}: expected action {action:?} in {lines:#?}",
             );
-            assert_clean_i18n(&trace);
+            assert_clean_i18n(trace);
 
             write_bytes(&paths.keymap_file(), br#"["first bad", "second bad"]"#);
             let lines = reload_and_draw(&mut cx, &recorder, window);
-            assert_eq!(trace.toast_enqueues(), 0);
+            assert_eq!(toast_enqueues(trace), 0);
             assert!(visual.update(|window, cx| yard_shell::has_toast(window, cx)));
             assert_eq!(
                 visual.update(|window, cx| yard_shell::toast_waiting_count(window, cx)),
@@ -542,7 +431,7 @@ fn skipped_entries_show_one_toast_in_english_and_vietnamese() {
                 }),
                 "locale {locale}: expected prefix {two_prefix:?} with reason in {lines:#?}",
             );
-            assert_clean_i18n(&trace);
+            assert_clean_i18n(trace);
 
             write_bytes(&paths.keymap_file(), b"[]");
             reload_and_draw(&mut cx, &recorder, window);
@@ -558,24 +447,20 @@ fn broken_edit_while_running_shows_one_toast_in_english_and_vietnamese_and_close
         ("vi", VI_UNREADABLE, VI_ACTION),
     ] {
         let _guard = lock();
-        let trace = ToastTrace::default();
-
-        tracing::subscriber::with_default(trace.clone(), || {
-            tracing::callsite::rebuild_interest_cache();
-
+        yard_log_capture::capture_logs(|trace| {
             let temp = TempDir::new();
             let paths = Paths::under(temp.path());
             write_settings(&paths, locale);
             write_bytes(&paths.keymap_file(), b"[]");
 
             let (mut cx, recorder, window, mut visual, _lines) = boot_and_draw(&paths);
-            assert!(trace.toast_shows().is_empty());
+            assert!(toast_shows(trace).is_empty());
             assert!(!visual.update(|window, cx| yard_shell::has_toast(window, cx)));
 
             write_bytes(&paths.keymap_file(), b"not json");
             let lines = reload_and_draw(&mut cx, &recorder, window);
-            assert_eq!(trace.toast_shows(), vec![Some("warning".to_owned())]);
-            assert_eq!(trace.toast_enqueues(), 0);
+            assert_eq!(toast_shows(trace), vec![Some("warning".to_owned())]);
+            assert_eq!(toast_enqueues(trace), 0);
             assert!(visual.update(|window, cx| yard_shell::has_toast(window, cx)));
             assert_eq!(
                 visual.update(|window, cx| yard_shell::toast_waiting_count(window, cx)),
@@ -589,7 +474,7 @@ fn broken_edit_while_running_shows_one_toast_in_english_and_vietnamese_and_close
                 lines.iter().any(|line| line == action),
                 "locale {locale}: expected {action:?} in {lines:#?}",
             );
-            assert_clean_i18n(&trace);
+            assert_clean_i18n(trace);
 
             write_bytes(&paths.keymap_file(), b"[]");
             reload_and_draw(&mut cx, &recorder, window);
@@ -605,11 +490,7 @@ fn broken_edit_while_running_shows_one_toast_in_english_and_vietnamese_and_close
 #[test]
 fn five_broken_edits_in_a_row_never_show_two_toasts() {
     let _guard = lock();
-    let trace = ToastTrace::default();
-
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
-
+    yard_log_capture::capture_logs(|trace| {
         let temp = TempDir::new();
         let paths = Paths::under(temp.path());
         write_settings(&paths, "en");
@@ -634,7 +515,7 @@ fn five_broken_edits_in_a_row_never_show_two_toasts() {
                 "broken edits must replace the single notice, never queue a second toast",
             );
             assert_eq!(
-                trace.toast_enqueues(),
+                toast_enqueues(trace),
                 0,
                 "broken edits must never enqueue a waiting toast",
             );

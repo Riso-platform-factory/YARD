@@ -1,125 +1,99 @@
 use gpui::{AppContext, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, fmt::Write as _};
+use yard_log_capture::{Trace, TraceGroup};
 
-#[derive(Default)]
-struct Captured {
-    lines: Vec<String>,
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    creation_fields: BTreeMap<u64, String>,
-    parents: Vec<(String, Option<String>)>,
+yard_log_capture::install_before_main!();
+
+fn format_fields(fields: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    for (key, value) in fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+    }
+    text
 }
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        captured
-            .spans
-            .insert(id, attributes.metadata().name().into());
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut fields = Fields::default();
-            attributes.record(&mut fields);
-            if attributes.metadata().name() == "component-create" {
-                let parent = captured
-                    .entered
-                    .iter()
-                    .rev()
-                    .find_map(|id| captured.creation_fields.get(id).cloned());
-                captured.parents.push((fields.0.clone(), parent));
-                captured.creation_fields.insert(id, fields.0.clone());
-            }
-            captured.lines.push(format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
+
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+    let mut items = Vec::new();
+    for group in &groups {
+        if group.target.starts_with("yard_shell") {
+            items.push((
+                group.order,
+                format!(
+                    "{} {}{}",
+                    group.level,
+                    group.name,
+                    format_fields(&group.fields)
+                ),
             ));
         }
-        tracing::span::Id::from_u64(id)
     }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::TRACE {
-            return;
-        }
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && target != "component_diagnostic"
+    for line in trace.lines() {
+        if line.level == tracing::Level::TRACE
+            || (!line.target.starts_with("yard_shell") && !line.target.starts_with("yard_layout"))
         {
-            return;
+            continue;
         }
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].clone())
+        let group = line
+            .group
+            .and_then(|id| by_id.get(&id))
+            .map(|g| g.name.as_str())
             .expect("operation event inside a group");
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        captured.lines.push(format!(
-            "  {group}: {}{}",
-            event.metadata().level(),
-            fields.0
+        let mut text = format!("  {group}: {}", line.level);
+        if !line.message.is_empty() {
+            write!(text, " message={}", line.message).unwrap();
+        }
+        text.push_str(&format_fields(&line.fields));
+        items.push((line.order, text));
+    }
+    for record in trace.records() {
+        if !record.target.starts_with("yard_shell") {
+            continue;
+        }
+        assert_eq!(record.level, log::Level::Error);
+        let group = record
+            .group
+            .and_then(|id| by_id.get(&id))
+            .map(|g| g.name.as_str())
+            .expect("diagnostic record inside a group");
+        items.push((
+            record.order,
+            format!("  {group}: ERROR message={}", record.message),
         ));
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+    items.sort_by_key(|(order, _)| *order);
+    items.into_iter().map(|(_, text)| text).collect()
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "component_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_creation_parents(trace: &Trace) -> Vec<(String, Option<String>)> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+    groups
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell") && group.name == "component-create")
+        .map(|group| {
+            let mut parent = None;
+            let mut cur = group.parent;
+            while let Some(id) = cur {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                if ancestor.name == "component-create" {
+                    parent = Some(format_fields(&ancestor.fields));
+                    break;
+                }
+                cur = ancestor.parent;
+            }
+            (format_fields(&group.fields), parent)
+        })
+        .collect()
 }
 
 #[gpui::test]
 fn splits_are_built_in_and_log_the_shown_tree(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, parents) = yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             let _group = tracing::info_span!("extension-init", extension = "tour").entered();
             assert!(yard_shell::Extension::new(cx, "yard").is_none());
@@ -165,68 +139,65 @@ fn splits_are_built_in_and_log_the_shown_tree(cx: &mut TestAppContext) {
                 let _ = window.draw(cx);
             })
             .unwrap();
+        (collect_lines(trace), collect_creation_parents(trace))
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
     for line in [
         "  extension-init: ERROR message=yard is the shell's own namespace",
         "  component-register: ERROR message=extension tour cannot register component yard.badge",
         "  component-register: ERROR message=extension tour cannot register component yard.row",
-        "  component-create: DEBUG message=split created axis=\"row\" children=0",
-        "  component-create: DEBUG message=split created axis=\"column\" children=2",
-        "  component-create: DEBUG message=split created axis=\"row\" children=1",
+        "  component-create: DEBUG message=split created axis=row children=0",
+        "  component-create: DEBUG message=split created axis=column children=2",
+        "  component-create: DEBUG message=split created axis=row children=1",
     ] {
         assert!(
-            captured.lines.iter().any(|actual| actual == line),
-            "missing {line:?} in {:#?}",
-            captured.lines
+            lines.iter().any(|actual| actual == line),
+            "missing {line:?} in {lines:#?}"
         );
     }
     assert_eq!(
-        captured
-            .lines
+        lines
             .iter()
             .filter(|line| line.contains("split created"))
             .count(),
         3
     );
-    let root = " node=root component=yard.row extension=guest";
-    let right = " node=right component=yard.column extension=tour";
+    let root = " component=yard.row extension=guest node=root";
+    let right = " component=yard.column extension=tour node=right";
     assert_eq!(
-        captured.parents,
+        parents,
         [
             (
-                " node=window component=yard.window extension=yard".into(),
+                " component=yard.window extension=yard node=window".into(),
                 None
             ),
             (
-                " node=title_bar component=yard.title_bar extension=yard".into(),
-                Some(" node=window component=yard.window extension=yard".into())
+                " component=yard.title_bar extension=yard node=title_bar".into(),
+                Some(" component=yard.window extension=yard node=window".into())
             ),
             (
-                " node=body component=yard.body extension=yard".into(),
-                Some(" node=window component=yard.window extension=yard".into())
+                " component=yard.body extension=yard node=body".into(),
+                Some(" component=yard.window extension=yard node=window".into())
             ),
             (
                 root.into(),
-                Some(" node=body component=yard.body extension=yard".into())
+                Some(" component=yard.body extension=yard node=body".into())
             ),
             (right.into(), Some(root.into())),
             (
-                " node=card component=tour.card extension=tour".into(),
+                " component=tour.card extension=tour node=card".into(),
                 Some(right.into())
             ),
             (
-                " node=empty component=yard.row extension=guest".into(),
+                " component=yard.row extension=guest node=empty".into(),
                 Some(right.into())
             ),
             (
-                " node=missing component=tour.missing extension=tour".into(),
+                " component=tour.missing extension=tour node=missing".into(),
                 Some(root.into())
             ),
             (
-                " node=status_bar component=yard.status_bar extension=yard".into(),
-                Some(" node=window component=yard.window extension=yard".into())
+                " component=yard.status_bar extension=yard node=status_bar".into(),
+                Some(" component=yard.window extension=yard node=window".into())
             ),
         ]
     );

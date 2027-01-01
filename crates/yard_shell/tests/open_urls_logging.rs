@@ -1,16 +1,110 @@
 use gpui::{App, TestAppContext};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-#[path = "support/open_trace.rs"]
-mod open_trace;
-use open_trace::{Diagnostics, PROBE, Trace, errors};
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+const PROBE: &str = "open_urls_probe";
+
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
     }
+    text
+}
+
+fn ancestor_stack(by_id: &BTreeMap<u64, &TraceGroup>, id: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = id;
+    while let Some(gid) = cur {
+        let Some(group) = by_id.get(&gid) else {
+            break;
+        };
+        stack.push(format_group(group));
+        cur = group.parent;
+    }
+    stack.reverse();
+    stack
+}
+
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
+        .collect()
+}
+
+struct Marks {
+    groups: usize,
+    lines: usize,
+    records: usize,
+}
+
+impl Marks {
+    fn now(trace: &Trace) -> Self {
+        Self {
+            groups: trace.groups().len(),
+            lines: trace.lines().len(),
+            records: trace.records().len(),
+        }
+    }
+}
+
+fn events_since(trace: &Trace, marks: &Marks) -> Vec<(Vec<String>, String)> {
+    let all_groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all_groups.iter().map(|g| (g.id, g)).collect();
+    let mut merged = Vec::new();
+    for line in &trace.lines()[marks.lines..] {
+        if !(line.target.starts_with("yard_shell") || line.target == PROBE)
+            || line.level == tracing::Level::TRACE
+        {
+            continue;
+        }
+        let stack = ancestor_stack(&by_id, line.group);
+        let group = stack.last().map(String::as_str).unwrap_or("none");
+        let mut text = format!("{group}: {}", line.level);
+        if !line.message.is_empty() {
+            write!(text, " message={}", line.message).unwrap();
+        }
+        for (key, value) in &line.fields {
+            write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+        }
+        merged.push((line.order, (stack, text)));
+    }
+    for record in &trace.records()[marks.records..] {
+        if !record.target.starts_with("yard_shell") || record.level == log::Level::Trace {
+            continue;
+        }
+        let level = match record.level {
+            log::Level::Error => tracing::Level::ERROR,
+            log::Level::Warn => tracing::Level::WARN,
+            log::Level::Info => tracing::Level::INFO,
+            log::Level::Debug => tracing::Level::DEBUG,
+            log::Level::Trace => tracing::Level::TRACE,
+        };
+        let stack = ancestor_stack(&by_id, record.group);
+        let group = stack.last().map(String::as_str).unwrap_or("none");
+        let text = format!("{group}: {level} message={}", record.message);
+        merged.push((record.order, (stack, text)));
+    }
+    merged.sort_by_key(|(order, _)| *order);
+    merged.into_iter().map(|(_, item)| item).collect()
+}
+
+fn stacks_since(trace: &Trace, from: usize) -> Vec<Vec<String>> {
+    let all_groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all_groups.iter().map(|g| (g.id, g)).collect();
+    all_groups[from..]
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| ancestor_stack(&by_id, Some(group.id)))
+        .collect()
 }
 
 // `(extension, url)` for every handler call, so the order the URLs reach the
@@ -80,17 +174,15 @@ fn refused(events: &[(Vec<String>, String)], scheme: &str, host: &str, reason: &
     })
 }
 
-// Alone in this binary: the contract's logging for a URL's trip through the
-// shell. `urls-open{count}` holds a `url-open{scheme, host}` per URL; a URL
-// given early is `kept until extensions load` there, and they are `handed
-// over {count}` in order; `handled` is in `url-open`, around the handler's
-// own work; a refusal is an `INFO` `refused {reason}`; and no line holds a
-// URL's path or query.
+// The contract's logging for a URL's trip through the shell. `urls-open{count}`
+// holds a `url-open{scheme, host}` per URL; a URL given early is `kept until
+// extensions load` there, and they are `handed over {count}` in order;
+// `handled` is in `url-open`, around the handler's own work; a refusal is an
+// `INFO` `refused {reason}`; and no line holds a URL's path or query.
 #[gpui::test]
 fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let received = Received::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let app = cx.new_app();
         app.update(|cx| {
             yard_ui::init(cx);
@@ -116,8 +208,7 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // Two URLs arrive before `extensions_loaded`: one `urls-open{count}`
         // group holds a `url-open{scheme, host}` group for each, where the
         // URL is `kept until extensions load`.
-        let mark = trace.mark();
-        let stacks_mark = trace.stack_mark();
+        let marks = Marks::now(trace);
         send_urls(
             &app,
             &[
@@ -125,7 +216,7 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 "test://guest/world?qq=zz9",
             ],
         );
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, marks.groups);
         for host in ["tour", "guest"] {
             assert!(
                 stacks
@@ -134,7 +225,7 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 "no `url-open{{scheme=test host={host}}}` inside `urls-open{{count=2}}`: {stacks:#?}"
             );
         }
-        let events = trace.events_since(mark);
+        let events = events_since(trace, &marks);
         for host in ["tour", "guest"] {
             assert!(
                 events.iter().any(|(stack, line)| {
@@ -152,9 +243,10 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         // At `extensions_loaded` they are handed over in order, and each is
         // `handled` in its `url-open`, around the handler's own work.
-        let mark = trace.mark();
+        let marks = Marks::now(trace);
         loaded(&app);
-        let lines = trace.since(mark);
+        let events = events_since(trace, &marks);
+        let lines: Vec<_> = events.iter().map(|(_, line)| line).collect();
         assert!(
             lines.iter().any(|line| {
                 line.contains("DEBUG") && line.contains("handed over") && line.contains("count=2")
@@ -173,11 +265,10 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             ],
             "the kept URLs were not handed over in order"
         );
-        let events = trace.events_since(mark);
         for host in ["tour", "guest"] {
             assert!(
                 handled_after_work(&events, "test", host),
-                "missing `handled` around the handler's work inside `url-open{{scheme=test host={host}}}`: {events:#?}"
+                "missing `handled` around the handler's own work inside `url-open{{scheme=test host={host}}}`: {events:#?}"
             );
         }
 
@@ -185,8 +276,7 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // names a loaded extension is `handled`; another scheme and a host
         // that is not a loaded extension are `refused {reason}`, each under
         // its `url-open{scheme, host}`.
-        let mark = trace.mark();
-        let stacks_mark = trace.stack_mark();
+        let marks = Marks::now(trace);
         send_urls(
             &app,
             &[
@@ -195,7 +285,7 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 "test://secret-token/y?token=secret",
             ],
         );
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, marks.groups);
         // A host that names no extension is left out of the group.
         for (scheme, host) in [("test", "tour"), ("https", "tour"), ("test", "")] {
             assert!(
@@ -205,7 +295,7 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 "no `url-open{{scheme={scheme} host={host}}}` inside `urls-open{{count=3}}`: {stacks:#?}"
             );
         }
-        let events = trace.events_since(mark);
+        let events = events_since(trace, &marks);
         assert!(
             events.iter().any(|(stack, line)| {
                 line.contains("DEBUG")
@@ -236,20 +326,23 @@ fn open_urls_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             ],
             "a refused URL reached a handler"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
-    });
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
 
-    // Privacy: the logs name the scheme and the host only, never the path or
-    // the query.
-    trace.assert_private(&[
-        "hello",
-        "world",
-        "again",
-        "mixed",
-        "token",
-        "secret",
-        "qq",
-        "zz9",
-        "secret-token",
-    ]);
+        // Privacy: the logs name the scheme and the host only, never the path or
+        // the query.
+        trace.assert_absent(
+            &[
+                "hello",
+                "world",
+                "again",
+                "mixed",
+                "token",
+                "secret",
+                "qq",
+                "zz9",
+                "secret-token",
+            ],
+            "url-open logs leaked URL path or query",
+        );
+    });
 }

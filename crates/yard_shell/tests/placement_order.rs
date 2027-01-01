@@ -1,19 +1,21 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, ParentElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{NodeId, Operation, Position, SlotName, decode};
+use yard_log_capture::Trace;
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -43,126 +45,29 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        // The shell opens the group; the model in yard_layout logs the
-        // position's resolution and the refusal inside it.
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_layout"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_PATHS,
+            fields: trace_text::FieldFormat::KEEP_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
 fn id(value: &str) -> NodeId {
@@ -336,29 +241,28 @@ fn setup(app: &mut TestAppContext) -> (shell::Extension, shell::Extension, Creat
 
 #[gpui::test]
 fn a_second_extension_places_its_node_before_the_firsts_at_startup(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (_host, guest, _created, shown) = setup(&mut app);
-    app.update(|cx| {
-        guest.place_at(
-            cx,
-            "guest",
-            "guest.card",
-            "root",
-            "children",
-            Position::Before(id("b")),
-        );
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (_host, guest, _created, shown) = setup(&mut app);
+        app.update(|cx| {
+            guest.place_at(
+                cx,
+                "guest",
+                "guest.card",
+                "root",
+                "children",
+                Position::Before(id("b")),
+            );
+        });
+        let _window = open_and_draw(&mut app, &shown);
+        assert_eq!(*shown.borrow(), ["a", "guest", "b", "c"]);
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
-    let _window = open_and_draw(&mut app, &shown);
-    assert_eq!(*shown.borrow(), ["a", "guest", "b", "c"]);
-    assert!(errors().is_empty(), "{:?}", errors());
 }
 
 #[gpui::test]
 fn a_placement_naming_a_node_not_yet_placed_is_refused(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let (host, guest, _created, shown) = setup(&mut app);
         app.update(|cx| {
@@ -376,215 +280,214 @@ fn a_placement_naming_a_node_not_yet_placed_is_refused(cx: &mut TestAppContext) 
         });
         let _window = open_and_draw(&mut app, &shown);
         assert_eq!(*shown.borrow(), ["a", "b", "c", "late"]);
+        let lines = collect_lines(trace);
+        assert!(
+            lines.iter().any(|line| line.starts_with(
+                "node-place component=guest.card node=guest parent=root slot=children: INFO"
+            ) && line.contains("late is not in root.children")),
+            "missing the refused place in {lines:#?}"
+        );
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    assert!(
-        captured.lines.iter().any(|line| line.starts_with(
-            r#"node-place node="guest" component="guest.card" parent="root" slot="children": INFO"#
-        ) && line.contains("late is not in root.children")),
-        "missing the refused place in {:#?}",
-        captured.lines
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
 }
 
 #[gpui::test]
 fn place_with_and_add_with_place_a_node_with_props_at_a_position(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let temp = TempDir::new();
-    let layout_path = temp.path().join("layout.json");
-    let mut app = cx.new_app();
-    app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
-    let (host, _guest, created, shown) = setup(&mut app);
-    app.update(|cx| {
-        // A `Placement` carries props and a position; `Null` props give none.
-        host.place_with(
-            cx,
-            "alpha",
-            "tour.tinted",
-            "root",
-            "children",
-            shell::Placement {
-                props: json!({"title": "Alpha", "tint": "accent"}),
-                at: Position::Before(id("a")),
-            },
-        );
-        host.place_with(
-            cx,
-            "plain",
-            "tour.card",
-            "root",
-            "children",
-            shell::Placement {
-                props: serde_json::Value::Null,
-                at: Position::First,
-            },
-        );
-    });
-    let window = open_and_draw(&mut app, &shown);
-    assert_eq!(*shown.borrow(), ["plain", "alpha", "a", "b", "c"]);
-    assert_eq!(
-        created_props(&created, "alpha"),
-        Some(CardProps::new("Alpha", "accent", 0))
-    );
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.add_with(
-                window,
+    yard_log_capture::capture_logs(|trace| {
+        let temp = TempDir::new();
+        let layout_path = temp.path().join("layout.json");
+        let mut app = cx.new_app();
+        app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
+        let (host, _guest, created, shown) = setup(&mut app);
+        app.update(|cx| {
+            // A `Placement` carries props and a position; `Null` props give none.
+            host.place_with(
                 cx,
-                "added",
+                "alpha",
                 "tour.tinted",
                 "root",
                 "children",
                 shell::Placement {
-                    props: json!({"title": "Added", "tint": "success"}),
-                    at: Position::After(id("b")),
+                    props: json!({"title": "Alpha", "tint": "accent"}),
+                    at: Position::Before(id("a")),
                 },
             );
-            host.add_at(
-                window,
+            host.place_with(
                 cx,
-                "front",
+                "plain",
                 "tour.card",
                 "root",
                 "children",
-                Position::Index(0),
+                shell::Placement {
+                    props: serde_json::Value::Null,
+                    at: Position::First,
+                },
             );
-            host.add(window, cx, "tail", "tour.card", "root", "children");
-        })
-        .unwrap();
-    draw(window, &mut app, &shown);
-    assert_eq!(
-        *shown.borrow(),
-        ["front", "plain", "alpha", "a", "b", "added", "c", "tail"]
-    );
-    assert_eq!(
-        created_props(&created, "added"),
-        Some(CardProps::new("Added", "success", 0))
-    );
-    // Each position is recorded as it was asked; a plain `add` records last.
-    app.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
-    let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
-    assert_eq!(ops.len(), 3);
-    match &ops[0] {
-        Operation::Add { node, at, .. } => {
-            assert_eq!(node.id, id("added"));
-            assert_eq!(*at, Position::After(id("b")));
+        });
+        let window = open_and_draw(&mut app, &shown);
+        assert_eq!(*shown.borrow(), ["plain", "alpha", "a", "b", "c"]);
+        assert_eq!(
+            created_props(&created, "alpha"),
+            Some(CardProps::new("Alpha", "accent", 0))
+        );
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.add_with(
+                    window,
+                    cx,
+                    "added",
+                    "tour.tinted",
+                    "root",
+                    "children",
+                    shell::Placement {
+                        props: json!({"title": "Added", "tint": "success"}),
+                        at: Position::After(id("b")),
+                    },
+                );
+                host.add_at(
+                    window,
+                    cx,
+                    "front",
+                    "tour.card",
+                    "root",
+                    "children",
+                    Position::Index(0),
+                );
+                host.add(window, cx, "tail", "tour.card", "root", "children");
+            })
+            .unwrap();
+        draw(window, &mut app, &shown);
+        assert_eq!(
+            *shown.borrow(),
+            ["front", "plain", "alpha", "a", "b", "added", "c", "tail"]
+        );
+        assert_eq!(
+            created_props(&created, "added"),
+            Some(CardProps::new("Added", "success", 0))
+        );
+        // Each position is recorded as it was asked; a plain `add` records last.
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
+        assert_eq!(ops.len(), 3);
+        match &ops[0] {
+            Operation::Add { node, at, .. } => {
+                assert_eq!(node.id, id("added"));
+                assert_eq!(*at, Position::After(id("b")));
+            }
+            other => panic!("expected an add, got {other:?}"),
         }
-        other => panic!("expected an add, got {other:?}"),
-    }
-    match &ops[1] {
-        Operation::Add { node, at, .. } => {
-            assert_eq!(node.id, id("front"));
-            assert_eq!(*at, Position::Index(0));
+        match &ops[1] {
+            Operation::Add { node, at, .. } => {
+                assert_eq!(node.id, id("front"));
+                assert_eq!(*at, Position::Index(0));
+            }
+            other => panic!("expected an add, got {other:?}"),
         }
-        other => panic!("expected an add, got {other:?}"),
-    }
-    match &ops[2] {
-        Operation::Add { node, at, .. } => {
-            assert_eq!(node.id, id("tail"));
-            assert_eq!(*at, Position::Last);
+        match &ops[2] {
+            Operation::Add { node, at, .. } => {
+                assert_eq!(node.id, id("tail"));
+                assert_eq!(*at, Position::Last);
+            }
+            other => panic!("expected an add, got {other:?}"),
         }
-        other => panic!("expected an add, got {other:?}"),
-    }
-    assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }
 
 #[gpui::test]
 fn move_to_with_first_moves_a_tab_to_the_front_of_its_bar(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let temp = TempDir::new();
-    let layout_path = temp.path().join("layout.json");
-    let mut app = cx.new_app();
-    app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
-    let shown = Shown::default();
-    let host = app.update(|cx| {
-        yard_ui::init(cx);
-        let host = shell::Extension::new(cx, "tour").unwrap();
-        let shown = shown.clone();
-        host.register(cx, "tour.card", &[], move |node, _, _, cx| {
-            cx.new(|_| Card {
-                node: node.to_string(),
-                shown: shown.clone(),
-            })
-            .into()
-        });
-        host.place_root(cx, "root", "yard.row");
-        host.place(cx, "tabs", "yard.tabs", "root", "children");
-        for name in ["a", "b", "c"] {
-            host.place(cx, name, "tour.card", "tabs", "children");
-        }
-        host
-    });
-    let window = open_and_draw(&mut app, &shown);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    assert!(
-        visual.debug_bounds("TAB-a").unwrap().origin.x
-            < visual.debug_bounds("TAB-c").unwrap().origin.x
-    );
-    // `c` moves to the front of its bar.
-    app.update(|cx| host.move_to(cx, "c", "tabs", "children", Position::First));
-    draw(window, &mut app, &shown);
-    assert!(
-        visual.debug_bounds("TAB-c").unwrap().origin.x
-            < visual.debug_bounds("TAB-a").unwrap().origin.x
-    );
-    assert!(
-        visual.debug_bounds("TAB-a").unwrap().origin.x
-            < visual.debug_bounds("TAB-b").unwrap().origin.x
-    );
-    // A named position works too: `b` right after `c`.
-    app.update(|cx| {
-        host.move_to(cx, "b", "tabs", "children", Position::After(id("c")));
-    });
-    draw(window, &mut app, &shown);
-    assert!(
-        visual.debug_bounds("TAB-c").unwrap().origin.x
-            < visual.debug_bounds("TAB-b").unwrap().origin.x
-    );
-    assert!(
-        visual.debug_bounds("TAB-b").unwrap().origin.x
-            < visual.debug_bounds("TAB-a").unwrap().origin.x
-    );
-    // And move_node keeps its meaning: an index.
-    app.update(|cx| host.move_node(cx, "a", "tabs", "children", 0));
-    draw(window, &mut app, &shown);
-    assert!(
-        visual.debug_bounds("TAB-a").unwrap().origin.x
-            < visual.debug_bounds("TAB-c").unwrap().origin.x
-    );
-    app.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
-    let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
-    assert_eq!(ops.len(), 3);
-    for (op, node, at) in [
-        (&ops[0], "c", Position::First),
-        (&ops[1], "b", Position::After(id("c"))),
-        (&ops[2], "a", Position::Index(0)),
-    ] {
-        match op {
-            Operation::Move {
-                node: moved,
-                parent,
-                slot: name,
-                at: asked,
-            } => {
-                assert_eq!(*moved, id(node));
-                assert_eq!(*parent, id("tabs"));
-                assert_eq!(*name, slot("children"));
-                assert_eq!(*asked, at);
+    yard_log_capture::capture_logs(|trace| {
+        let temp = TempDir::new();
+        let layout_path = temp.path().join("layout.json");
+        let mut app = cx.new_app();
+        app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
+        let shown = Shown::default();
+        let host = app.update(|cx| {
+            yard_ui::init(cx);
+            let host = shell::Extension::new(cx, "tour").unwrap();
+            let shown = shown.clone();
+            host.register(cx, "tour.card", &[], move |node, _, _, cx| {
+                cx.new(|_| Card {
+                    node: node.to_string(),
+                    shown: shown.clone(),
+                })
+                .into()
+            });
+            host.place_root(cx, "root", "yard.row");
+            host.place(cx, "tabs", "yard.tabs", "root", "children");
+            for name in ["a", "b", "c"] {
+                host.place(cx, name, "tour.card", "tabs", "children");
             }
-            other => panic!("expected a move, got {other:?}"),
+            host
+        });
+        let window = open_and_draw(&mut app, &shown);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        assert!(
+            visual.debug_bounds("TAB-a").unwrap().origin.x
+                < visual.debug_bounds("TAB-c").unwrap().origin.x
+        );
+        // `c` moves to the front of its bar.
+        app.update(|cx| host.move_to(cx, "c", "tabs", "children", Position::First));
+        draw(window, &mut app, &shown);
+        assert!(
+            visual.debug_bounds("TAB-c").unwrap().origin.x
+                < visual.debug_bounds("TAB-a").unwrap().origin.x
+        );
+        assert!(
+            visual.debug_bounds("TAB-a").unwrap().origin.x
+                < visual.debug_bounds("TAB-b").unwrap().origin.x
+        );
+        // A named position works too: `b` right after `c`.
+        app.update(|cx| {
+            host.move_to(cx, "b", "tabs", "children", Position::After(id("c")));
+        });
+        draw(window, &mut app, &shown);
+        assert!(
+            visual.debug_bounds("TAB-c").unwrap().origin.x
+                < visual.debug_bounds("TAB-b").unwrap().origin.x
+        );
+        assert!(
+            visual.debug_bounds("TAB-b").unwrap().origin.x
+                < visual.debug_bounds("TAB-a").unwrap().origin.x
+        );
+        // And move_node keeps its meaning: an index.
+        app.update(|cx| host.move_node(cx, "a", "tabs", "children", 0));
+        draw(window, &mut app, &shown);
+        assert!(
+            visual.debug_bounds("TAB-a").unwrap().origin.x
+                < visual.debug_bounds("TAB-c").unwrap().origin.x
+        );
+        app.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
+        assert_eq!(ops.len(), 3);
+        for (op, node, at) in [
+            (&ops[0], "c", Position::First),
+            (&ops[1], "b", Position::After(id("c"))),
+            (&ops[2], "a", Position::Index(0)),
+        ] {
+            match op {
+                Operation::Move {
+                    node: moved,
+                    parent,
+                    slot: name,
+                    at: asked,
+                } => {
+                    assert_eq!(*moved, id(node));
+                    assert_eq!(*parent, id("tabs"));
+                    assert_eq!(*name, slot("children"));
+                    assert_eq!(*asked, at);
+                }
+                other => panic!("expected a move, got {other:?}"),
+            }
         }
-    }
-    assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }
 
 #[gpui::test]
 fn a_saved_move_with_after_is_restored_and_a_gone_anchor_is_skipped(cx: &mut TestAppContext) {
-    let _guard = lock();
     let temp = TempDir::new();
     let layout_path = temp.path().join("layout.json");
     fs::write(
@@ -596,8 +499,7 @@ fn a_saved_move_with_after_is_restored_and_a_gone_anchor_is_skipped(cx: &mut Tes
         ]}"#,
     )
     .unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, _created, shown) = setup(&mut app);
@@ -606,27 +508,24 @@ fn a_saved_move_with_after_is_restored_and_a_gone_anchor_is_skipped(cx: &mut Tes
         // gone; the add before `b` still applies.
         assert_eq!(*shown.borrow(), ["a", "c", "extra", "b"]);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        let lines = collect_lines(trace);
+        // The skipped operation logs its INFO inside layout-restore, and the
+        // model's refusal names the anchor that is not in the slot.
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("layout-restore file=layout.json: INFO")
+                    && line.contains("skipped")
+                    && line.contains("node=b")
+            ),
+            "missing the skipped move in {lines:#?}"
+        );
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("layout-restore file=layout.json: INFO")
+                    && line.contains("ghost is not in root.children")
+            ),
+            "missing the refusal in {lines:#?}"
+        );
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    // The skipped operation logs its INFO inside layout-restore, and the
-    // model's refusal names the anchor that is not in the slot.
-    assert!(
-        captured.lines.iter().any(
-            |line| line.starts_with("layout-restore file=layout.json: INFO")
-                && line.contains("skipped")
-                && line.contains(r#"node="b""#)
-        ),
-        "missing the skipped move in {:#?}",
-        captured.lines
-    );
-    assert!(
-        captured.lines.iter().any(
-            |line| line.starts_with("layout-restore file=layout.json: INFO")
-                && line.contains("ghost is not in root.children")
-        ),
-        "missing the refusal in {:#?}",
-        captured.lines
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
 }

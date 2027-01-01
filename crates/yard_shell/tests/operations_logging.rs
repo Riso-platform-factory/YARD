@@ -1,107 +1,55 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+yard_log_capture::install_before_main!();
+
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::AssertError,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-            && event.metadata().target() != "operations_diagnostic"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "operations_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| {
+            let mut stack = vec![group_label(group)];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(group_label(ancestor));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 type Shown = Rc<RefCell<Vec<(String, gpui::Bounds<gpui::Pixels>)>>>;
@@ -168,98 +116,89 @@ fn drag(visual: &mut gpui::VisualTestContext, from: f32, to: f32) {
     visual.simulate_mouse_up(position(to), gpui::MouseButton::Left, Default::default());
 }
 
-// Alone in this binary: all captured log lines run under this subscriber.
 #[gpui::test]
 fn operations_reconcile_views_slots_containers_and_logs(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, span_stacks) = yard_log_capture::capture_logs(|trace| {
         lifecycle_and_refusals_contract(cx);
         splits_and_visibility_contract(cx);
-        tabs_and_visibility_contract(cx, &trace);
+        tabs_and_visibility_contract(cx, trace);
+        (collect_lines(trace), collect_stacks(trace))
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
 
     // Added views are created inside layout-op > component-create.
     for stack in [
         vec![
             "window id=4294967297".into(),
-            r#"layout-op op="add" node="d" extension="tour""#.into(),
-            "component-create node=d component=tour.card extension=tour".into(),
+            "layout-op extension=tour node=d op=add".into(),
+            "component-create component=tour.card extension=tour node=d".into(),
         ],
         vec![
             "window id=4294967297".into(),
-            r#"layout-op op="add" node="extra_row" extension="guest""#.into(),
-            "component-create node=extra_row component=yard.row extension=guest".into(),
+            "layout-op extension=guest node=extra_row op=add".into(),
+            "component-create component=yard.row extension=guest node=extra_row".into(),
         ],
         vec![
             "window id=4294967297".into(),
-            r#"layout-op op="add" node="probe" extension="guest""#.into(),
-            "component-create node=probe component=guest.probe extension=guest".into(),
+            "layout-op extension=guest node=probe op=add".into(),
+            "component-create component=guest.probe extension=guest node=probe".into(),
         ],
     ] {
         assert!(
-            captured.span_stacks.contains(&stack),
-            "missing {stack:?} in {:#?}",
-            captured.span_stacks
+            span_stacks.contains(&stack),
+            "missing {stack:?} in {span_stacks:#?}"
         );
     }
 
     for line in [
         // Applied operations: add, move, hide, show, remove + view drops.
-        r#"layout-op op="add" node="d" extension="tour": DEBUG message=node added node=d component=tour.card extension=tour parent=root slot=children"#,
-        r#"layout-op op="add" node="extra_row" extension="guest": DEBUG message=node added node=extra_row component=yard.row extension=guest parent=root slot=children"#,
-        r#"component-create node=extra_row component=yard.row extension=guest: DEBUG message=split created axis="row" children=0"#,
-        r#"layout-op op="move" node="b" extension="guest": DEBUG message=node moved node=b parent=root slot=children index=3"#,
-        r#"layout-op op="hide" node="b" extension="guest": DEBUG message=node hidden node=b"#,
-        r#"layout-op op="show" node="b" extension="guest": DEBUG message=node shown node=b"#,
-        r#"layout-op op="show" node="b" extension="guest": DEBUG message=already in that state node=b hidden=false"#,
-        r#"layout-op op="remove" node="right" extension="guest": DEBUG message=node removed node=right removed=2"#,
-        r#"layout-op op="remove" node="right" extension="guest": DEBUG message=view dropped node=right"#,
-        r#"layout-op op="remove" node="right" extension="guest": DEBUG message=view dropped node=c"#,
+        "layout-op extension=tour node=d op=add: DEBUG message=node added component=tour.card extension=tour node=d parent=root slot=children",
+        "layout-op extension=guest node=extra_row op=add: DEBUG message=node added component=yard.row extension=guest node=extra_row parent=root slot=children",
+        "component-create component=yard.row extension=guest node=extra_row: DEBUG message=split created axis=row children=0",
+        "layout-op extension=guest node=b op=move: DEBUG message=node moved index=3 node=b parent=root slot=children",
+        "layout-op extension=guest node=b op=hide: DEBUG message=node hidden node=b",
+        "layout-op extension=guest node=b op=show: DEBUG message=node shown node=b",
+        "layout-op extension=guest node=b op=show: DEBUG message=already in that state hidden=false node=b",
+        "layout-op extension=guest node=right op=remove: DEBUG message=node removed node=right removed=2",
+        "layout-op extension=guest node=right op=remove: DEBUG message=view dropped node=right",
+        "layout-op extension=guest node=right op=remove: DEBUG message=view dropped node=c",
         // Shell refusals (INFO).
-        r#"layout-op op="add" node="unreg" extension="tour": INFO message=component is not registered node=unreg component=tour.missing"#,
-        r#"layout-op op="add" node="builtin_unreg" extension="tour": INFO message=component is not registered node=builtin_unreg component=yard.missing"#,
-        r#"layout-op op="add" node="foreign" extension="guest": INFO message=component is not in the extension's namespace node=foreign component=tour.card extension=guest"#,
-        r#"layout-op op="add" node="bad_slot_add" extension="tour": INFO message=parent component does not declare slot node=bad_slot_add parent=a parent_component=tour.card slot=side"#,
-        r#"layout-op op="move" node="c" extension="tour": INFO message=parent component does not declare slot node=c parent=b parent_component=tour.card slot=side"#,
+        "layout-op extension=tour node=unreg op=add: INFO message=component is not registered component=tour.missing node=unreg",
+        "layout-op extension=tour node=builtin_unreg op=add: INFO message=component is not registered component=yard.missing node=builtin_unreg",
+        "layout-op extension=guest node=foreign op=add: INFO message=component is not in the extension's namespace component=tour.card extension=guest node=foreign",
+        "layout-op extension=tour node=bad_slot_add op=add: INFO message=parent component does not declare slot node=bad_slot_add parent=a parent_component=tour.card slot=side",
+        "layout-op extension=tour node=c op=move: INFO message=parent component does not declare slot node=c parent=b parent_component=tour.card slot=side",
         // Model refusals (INFO).
-        r#"layout-op op="add" node="d" extension="tour": INFO message=the node ID is already in the tree node=d component=tour.card extension=tour parent=root slot=children"#,
-        r#"layout-op op="add" node="orphan" extension="tour": INFO message=the parent is not in the tree node=orphan component=tour.card extension=tour parent=nowhere slot=body"#,
-        r#"layout-op op="remove" node="missing" extension="tour": INFO message=the node is not in the tree node=missing"#,
-        r#"layout-op op="remove" node="root" extension="tour": INFO message=the root cannot be removed node=root"#,
-        r#"layout-op op="move" node="missing" extension="tour": INFO message=the node is not in the tree node=missing parent=root slot=children index=0"#,
-        r#"layout-op op="move" node="root" extension="tour": INFO message=the root cannot be moved node=root parent=a slot=body index=0"#,
-        r#"layout-op op="move" node="a" extension="tour": INFO message=the parent is not in the tree node=a parent=nowhere slot=body index=0"#,
-        r#"layout-op op="move" node="right" extension="tour": INFO message=moving a node into itself or its subtree would make a cycle node=right parent=right slot=children index=0"#,
-        r#"layout-op op="move" node="right" extension="tour": INFO message=moving a node into itself or its subtree would make a cycle node=right parent=c slot=body index=0"#,
-        r#"layout-op op="hide" node="missing" extension="tour": INFO message=the node is not in the tree node=missing"#,
-        r#"layout-op op="show" node="missing" extension="tour": INFO message=the node is not in the tree node=missing"#,
-        r#"layout-op op="hide" node="root" extension="tour": INFO message=the root cannot be hidden or shown node=root"#,
-        r#"layout-op op="show" node="root" extension="tour": INFO message=the root cannot be hidden or shown node=root"#,
+        "layout-op extension=tour node=d op=add: INFO message=the node ID is already in the tree component=tour.card extension=tour node=d parent=root slot=children",
+        "layout-op extension=tour node=orphan op=add: INFO message=the parent is not in the tree component=tour.card extension=tour node=orphan parent=nowhere slot=body",
+        "layout-op extension=tour node=missing op=remove: INFO message=the node is not in the tree node=missing",
+        "layout-op extension=tour node=root op=remove: INFO message=the root cannot be removed node=root",
+        "layout-op extension=tour node=missing op=move: INFO message=the node is not in the tree index=0 node=missing parent=root slot=children",
+        "layout-op extension=tour node=root op=move: INFO message=the root cannot be moved index=0 node=root parent=a slot=body",
+        "layout-op extension=tour node=a op=move: INFO message=the parent is not in the tree index=0 node=a parent=nowhere slot=body",
+        "layout-op extension=tour node=right op=move: INFO message=moving a node into itself or its subtree would make a cycle index=0 node=right parent=right slot=children",
+        "layout-op extension=tour node=right op=move: INFO message=moving a node into itself or its subtree would make a cycle index=0 node=right parent=c slot=body",
+        "layout-op extension=tour node=missing op=hide: INFO message=the node is not in the tree node=missing",
+        "layout-op extension=tour node=missing op=show: INFO message=the node is not in the tree node=missing",
+        "layout-op extension=tour node=root op=hide: INFO message=the root cannot be hidden or shown node=root",
+        "layout-op extension=tour node=root op=show: INFO message=the root cannot be hidden or shown node=root",
         // Invalid slug errors (ERROR).
-        r#"layout-op op="add" node="Bad" extension="tour": ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="add" node="ok" extension="tour": ERROR message=invalid component ID "Bad.Card": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="add" node="ok" extension="tour": ERROR message=invalid parent ID "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="add" node="ok" extension="tour": ERROR message=invalid slot name "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="remove" node="Bad" extension="tour": ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="move" node="Bad" extension="tour": ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="move" node="a" extension="tour": ERROR message=invalid parent ID "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="move" node="a" extension="tour": ERROR message=invalid slot name "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="hide" node="Bad" extension="tour": ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=Bad op=add: ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=ok op=add: ERROR message=invalid component ID "Bad.Card": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=ok op=add: ERROR message=invalid parent ID "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=ok op=add: ERROR message=invalid slot name "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=Bad op=remove: ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=Bad op=move: ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=a op=move: ERROR message=invalid parent ID "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=a op=move: ERROR message=invalid slot name "Bad": a slug must start with a lowercase ASCII letter"#,
+        r#"layout-op extension=tour node=Bad op=hide: ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
     ] {
         assert!(
-            captured.lines.iter().any(|actual| actual == line),
-            "missing {line:?} in {:#?}",
-            captured.lines
+            lines.iter().any(|actual| actual == line),
+            "missing {line:?} in {lines:#?}"
         );
     }
     assert_eq!(
-        captured
-            .lines
-            .iter()
-            .filter(|line| line.contains(": ERROR"))
-            .count(),
+        lines.iter().filter(|line| line.contains(": ERROR")).count(),
         9
     );
 }
@@ -656,16 +595,15 @@ fn tabs_and_visibility_contract(cx: &mut TestAppContext, trace: &Trace) {
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["a", "c"]);
 
-    let captured = trace.0.lock().unwrap();
-    let selected: Vec<_> = captured
-        .lines
+    let lines = collect_lines(trace);
+    let selected: Vec<_> = lines
         .iter()
         .filter(|line| line.contains("tab selected"))
         .collect();
     assert_eq!(
         selected,
         [&String::from(
-            "tab-click id=c: DEBUG message=tab selected tabs=tabs tab=c"
+            "tab-click id=c: DEBUG message=tab selected tab=c tabs=tabs"
         )]
     );
 }

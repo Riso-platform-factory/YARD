@@ -1,90 +1,33 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::Prompt;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+yard_log_capture::install_before_main!();
+
+fn format_group(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_TRIM)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "prompts_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &[],
+            min_level: tracing::Level::TRACE,
+            group: trace_text::GroupFormat::NAME_TRIM,
+            fields: trace_text::FieldFormat::TRIM,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::AssertError,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
 struct Card {
@@ -138,11 +81,9 @@ fn field_value(line: &str, name: &str) -> Option<u128> {
     })
 }
 
-// Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (ordered, lines) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         {
             // The startup binds the default keys in `app-init`, before extensions run.
@@ -244,27 +185,16 @@ fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut Te
         app.simulate_prompt_answer("No");
         app.run_until_parked();
         assert!(!app.has_pending_prompt());
+        let ordered: Vec<String> = trace.groups().iter().map(format_group).collect();
+        (ordered, collect_lines(trace))
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    // Span creation order is group-open order.
-    let ordered: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
-    // Every ask opens its own `prompt{level, buttons, default}` group: `level` one of
+    // Every ask opens its own `prompt{buttons, default, level}` group: `level` one of
     // `info`, `warning`, `critical`, `buttons` the number of buttons.
     for group in [
-        "prompt level=warning buttons=3 default=0",
-        "prompt level=critical buttons=1 default=0",
-        "prompt level=info buttons=1 default=0",
-        "prompt level=info buttons=2 default=0",
+        "prompt buttons=3 default=0 level=warning",
+        "prompt buttons=1 default=0 level=critical",
+        "prompt buttons=1 default=0 level=info",
+        "prompt buttons=2 default=0 level=info",
     ] {
         assert_eq!(
             ordered.iter().filter(|span| span.as_str() == group).count(),
@@ -283,10 +213,10 @@ fn asking_logs_a_prompt_group_that_stays_open_until_the_answer_comes(cx: &mut Te
     // Inside its group each question logs `answered` at DEBUG with `answer`
     // only, then the callback's own line.
     for (group, answer) in [
-        ("prompt level=warning buttons=3 default=0", 1),
-        ("prompt level=critical buttons=1 default=0", 0),
-        ("prompt level=info buttons=1 default=0", 0),
-        ("prompt level=info buttons=2 default=0", 1),
+        ("prompt buttons=3 default=0 level=warning", 1),
+        ("prompt buttons=1 default=0 level=critical", 0),
+        ("prompt buttons=1 default=0 level=info", 0),
+        ("prompt buttons=2 default=0 level=info", 1),
     ] {
         let answered_at: Vec<usize> = (0..lines.len())
             .filter(|&position| {

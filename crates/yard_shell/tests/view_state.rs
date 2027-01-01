@@ -1,19 +1,22 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_layout::NodeId;
+use yard_log_capture::Trace;
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -43,202 +46,54 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn warnings() -> Vec<String> {
-    records()
+fn warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|record| is_target(&record.target) && record.level == log::Level::Warn)
+        .map(|record| record.message)
         .collect()
 }
 
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| is_target(&record.target) && record.level == log::Level::Error)
+        .map(|record| record.message)
         .collect()
 }
 
-// The groups the code opens and the events it writes, so a test can count
-// the `state-save` groups — one is one write of the file — and read the
-// `debug` lines a run logs.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_state", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::StripAll,
+            records: None,
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn state_saves(trace: &Trace) -> usize {
+    trace
+        .groups()
+        .iter()
+        .filter(|group| group.name == "state-save")
+        .count()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    // The lines since `mark`, without the quoting Debug fields add.
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-    // The `state-save` groups opened so far: one group is one write of the
-    // file.
-    fn state_saves(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .values()
-            .filter(|label| label.starts_with("state-save"))
-            .count()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`;
@@ -458,7 +313,7 @@ fn write_session_file(file: &Path, windows: usize) {
 // component, and the zoom under `window` with `yard.window`.
 #[gpui::test]
 fn a_selected_tab_quits_and_is_selected_at_the_next_run(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         let mut app = cx.new_app();
@@ -498,7 +353,7 @@ fn a_selected_tab_quits_and_is_selected_at_the_next_run(cx: &mut TestAppContext)
         restart.update(|cx| shell::set_state_file(cx, file.clone()));
         let _window = open_and_draw(&mut restart);
         assert_eq!(selected(&mut restart, "right"), Some(id("d")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -508,7 +363,7 @@ fn a_selected_tab_quits_and_is_selected_at_the_next_run(cx: &mut TestAppContext)
 // `null` is what the user last saw.
 #[gpui::test]
 fn a_zoomed_node_and_a_zoomed_out_both_survive_a_run(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
 
@@ -576,7 +431,7 @@ fn a_zoomed_node_and_a_zoomed_out_both_survive_a_run(cx: &mut TestAppContext) {
             None,
             "the saved `null` did not clear the extension's zoom"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -608,14 +463,14 @@ fn a_saved_tab_that_is_hidden_or_empty_selects_the_first_tab(cx: &mut TestAppCon
                 starts.borrow_mut().insert("d".to_string());
             }
             app.update(|cx| shell::set_state_file(cx, file.clone()));
-            let mark = trace.mark();
+            let mark = collect_lines(trace).len();
             let _window = open_and_draw(&mut app);
             assert_eq!(
                 selected(&mut app, "right"),
                 Some(id("b")),
                 "the first tab is not selected (hide={hide})"
             );
-            let lines = trace.since(mark);
+            let lines = collect_lines(trace)[mark..].to_vec();
             assert!(
                 lines.iter().any(|line| {
                     line.contains("DEBUG")
@@ -625,7 +480,7 @@ fn a_saved_tab_that_is_hidden_or_empty_selects_the_first_tab(cx: &mut TestAppCon
                 }),
                 "missing `saved tab has no tab {{tabs, tab}}` (hide={hide}): {lines:#?}"
             );
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         }
     });
 }
@@ -660,10 +515,10 @@ fn a_saved_zoom_of_a_node_hidden_or_absent_is_not_given(cx: &mut TestAppContext)
                 }
                 shell::set_state_file(cx, file.clone());
             });
-            let mark = trace.mark();
+            let mark = collect_lines(trace).len();
             let _window = open_and_draw(&mut app);
             assert_eq!(zoomed(&mut app), None, "{saved} must not be zoomed");
-            let lines = trace.since(mark);
+            let lines = collect_lines(trace)[mark..].to_vec();
             assert!(
                 lines.iter().any(|line| {
                     line.contains("DEBUG")
@@ -672,7 +527,7 @@ fn a_saved_zoom_of_a_node_hidden_or_absent_is_not_given(cx: &mut TestAppContext)
                 }),
                 "missing `saved zoom not given {{node}}` for {saved}: {lines:#?}"
             );
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         }
     });
 }
@@ -682,7 +537,7 @@ fn a_saved_zoom_of_a_node_hidden_or_absent_is_not_given(cx: &mut TestAppContext)
 // session gets the i-th window's values back.
 #[gpui::test]
 fn two_windows_keep_their_own_selections_and_zooms(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         let session_file = temp.path().join("session.json");
@@ -755,7 +610,7 @@ fn two_windows_keep_their_own_selections_and_zooms(cx: &mut TestAppContext) {
         activate(second, &mut restart);
         assert_eq!(selected(&mut restart, "right"), Some(id("d")));
         assert_eq!(zoomed(&mut restart).as_deref(), Some("b"));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -777,7 +632,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         let window_id = window_id(window, &mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         settle(&mut app);
-        let mut saves = trace.state_saves();
+        let mut saves = state_saves(trace);
 
         // A click on `c`'s tab selects it and saves once after the wait.
         click(&mut visual, "TAB-c");
@@ -785,7 +640,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         assert_eq!(selected(&mut app, "right"), Some(id("c")));
         settle(&mut app);
         saves += 1;
-        assert_eq!(trace.state_saves(), saves, "a click did not save once");
+        assert_eq!(state_saves(trace), saves, "a click did not save once");
         assert_eq!(
             state_json(&file)["windows"][0]["right"]["state"],
             json!({"selected": "c"})
@@ -800,13 +655,13 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         assert_eq!(selected(&mut app, "right"), Some(id("d")));
         settle(&mut app);
         saves += 1;
-        assert_eq!(trace.state_saves(), saves, "an action did not save once");
+        assert_eq!(state_saves(trace), saves, "an action did not save once");
 
         // Zooming in, then out, each save once.
         app.update(|cx| host.set_zoomed(cx, "a"));
         settle(&mut app);
         saves += 1;
-        assert_eq!(trace.state_saves(), saves, "zooming in did not save once");
+        assert_eq!(state_saves(trace), saves, "zooming in did not save once");
         assert_eq!(
             state_json(&file)["windows"][0]["window"]["state"],
             json!({"zoomed": "a"})
@@ -814,7 +669,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         app.update(|cx| host.zoom_out(cx));
         settle(&mut app);
         saves += 1;
-        assert_eq!(trace.state_saves(), saves, "zooming out did not save once");
+        assert_eq!(state_saves(trace), saves, "zooming out did not save once");
 
         // `d` becomes empty: its tab drops and the shell moves the
         // selection to the previously selected tab (`c`) by itself — no save
@@ -824,7 +679,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         assert_eq!(selected(&mut app, "right"), Some(id("c")));
         settle(&mut app);
         assert_eq!(
-            trace.state_saves(),
+            state_saves(trace),
             saves,
             "a selection the shell moved by itself saved the file"
         );
@@ -841,7 +696,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
             state_json(&file)["windows"][0]["right"]["state"],
             json!({"selected": "c"})
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -850,7 +705,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
 // be read still applies beside it.
 #[gpui::test]
 fn a_state_that_cannot_be_read_warns_and_keeps_the_default(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         for (right, window, expected_tab, expected_zoom) in [
             (json!("oops"), json!({"zoomed": "a"}), "b", Some("a")),
             (
@@ -878,15 +733,15 @@ fn a_state_that_cannot_be_read_warns_and_keeps_the_default(cx: &mut TestAppConte
             let mut app = cx.new_app();
             let (_host, _views, _starts) = extension(&mut app);
             app.update(|cx| shell::set_state_file(cx, file.clone()));
-            let warnings_before = warnings().len();
+            let warnings_before = warnings(trace).len();
             let _window = open_and_draw(&mut app);
             assert!(
-                warnings().len() > warnings_before,
+                warnings(trace).len() > warnings_before,
                 "an unreadable view state did not warn: {right} / {window}"
             );
             assert_eq!(selected(&mut app, "right"), Some(id(expected_tab)));
             assert_eq!(zoomed(&mut app).as_deref(), expected_zoom);
         }
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

@@ -14,6 +14,8 @@ use yard_paths::Paths;
 use yard_product::Product;
 use yard_shell::{Extension, NewWindow, Quit};
 
+yard_log_capture::install_before_main!();
+
 static ROUTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct TempDir(PathBuf);
@@ -284,10 +286,6 @@ fn init_runs_the_extension_once_sets_menus_and_uses_the_applications_url_scheme(
     });
 }
 
-#[allow(dead_code)]
-#[path = "../../yard_shell/tests/support/open_trace.rs"]
-mod open_trace;
-
 #[gpui::test]
 fn platform_batches_split_files_from_urls_at_cold_and_warm_start(cx: &mut TestAppContext) {
     #[derive(Default)]
@@ -319,14 +317,13 @@ fn platform_batches_split_files_from_urls_at_cold_and_warm_start(cx: &mut TestAp
     fs::write(settings, r#"{"extensions":{"disabled":false}}"#).unwrap();
     let app = north_star(None);
     let pending = RefCell::new(OpenUrls::default());
-    let trace = open_trace::Trace::default();
     let (prefix, directory) = if cfg!(windows) {
         ("file:///C:/tmp", Path::new(r"C:\tmp"))
     } else {
         ("file:///tmp", Path::new("/tmp"))
     };
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         yard_app::deliver_urls(
             &pending,
             vec![
@@ -378,18 +375,21 @@ fn platform_batches_split_files_from_urls_at_cold_and_warm_start(cx: &mut TestAp
                 ]
             );
         });
+        let lines = trace.lines();
+        assert!(
+            trace.groups().iter().any(|group| {
+                group.name == "url-open"
+                    && trace.lines_in(group).iter().any(|line| {
+                        line.target.starts_with("yard_shell") && line.message.contains("handled")
+                    })
+            }),
+            "{lines:#?}"
+        );
+        trace.assert_absent(
+            &["wrong scheme"],
+            "platform_batches_split_files_from_urls_at_cold_and_warm_start",
+        );
     });
-    let lines = trace.since(0);
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.starts_with("url-open ") && line.contains("handled")),
-        "{lines:#?}"
-    );
-    assert!(
-        lines.iter().all(|line| !line.contains("wrong scheme")),
-        "{lines:#?}"
-    );
 }
 
 #[gpui::test]

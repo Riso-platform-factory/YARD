@@ -1,19 +1,20 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     fs,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_layout::NodeId;
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-const PROBE: &str = "view_state_probe";
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -43,197 +44,108 @@ impl Drop for TempDir {
     }
 }
 
-// The diagnostic logger: this file's one test installs it once, and every
-// `log` line the shell writes is recorded and repeated into the trace so
-// both logs can be read in one timeline.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn warnings() -> Vec<String> {
-    records()
+fn diag_messages(trace: &Trace, level: log::Level) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+        .filter(|record| is_target(&record.target) && record.level == level)
+        .map(|record| record.message)
         .collect()
 }
 
-fn errors() -> Vec<String> {
-    records()
-        .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
-        .collect()
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_state", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::StripAll,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell", "yard_state", "yard_paths"],
+                min_level: log::Level::Debug,
+                levels: trace_text::RecordLevels::Standard,
+                message_quotes: trace_text::Quotes::StripAll,
+            }),
+        },
+    )
 }
 
-// The groups the code opens and the events it writes: `spans` names each
-// group, `entered` is the stack of open groups, and each event is one `line`
-// plus the stack that was open when it was written.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    event_stacks: Vec<Vec<String>>,
+fn stack_of(by_id: &BTreeMap<u64, &TraceGroup>, group_id: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut current = group_id;
+    while let Some(id) = current {
+        let Some(group) = by_id.get(&id) else {
+            break;
+        };
+        stack.push(trace_text::group_label(
+            group,
+            trace_text::GroupFormat::NAME_STRIP_ALL,
+        ));
+        current = group.parent;
+    }
+    stack.reverse();
+    stack
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-            || target == PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
+fn collect_events(trace: &Trace) -> Vec<(Vec<String>, String)> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    let mut entries: Vec<(u64, Vec<String>, String)> = Vec::new();
+    for line in trace.lines() {
+        if !is_target(&line.target) || line.level == tracing::Level::TRACE {
+            continue;
         }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].clone())
-            .unwrap_or_else(|| "none".to_string());
-        let stack = captured
-            .entered
-            .iter()
-            .map(|id| captured.spans[id].clone())
-            .collect();
-        captured.event_stacks.push(stack);
-        captured
-            .lines
-            .push(format!("{group}: {}{}", event.metadata().level(), fields.0));
+        let stack = stack_of(&by_id, line.group);
+        let group = stack.last().map_or("none", String::as_str);
+        let mut text = format!("{group}: {}", line.level);
+        if !line.message.is_empty() {
+            text.push_str(&format!(
+                " message={}",
+                trace_text::Quotes::StripAll.apply(&line.message)
+            ));
+        }
+        for (k, v) in &line.fields {
+            text.push(' ');
+            text.push_str(&trace_text::format_field(
+                k,
+                v,
+                trace_text::FieldFormat::STRIP_ALL,
+            ));
+        }
+        entries.push((line.order, stack, text));
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
+    for record in trace.records() {
+        if !is_target(&record.target) || record.level == log::Level::Trace {
+            continue;
+        }
+        let stack = stack_of(&by_id, record.group);
+        let group = stack.last().map_or("none", String::as_str);
+        let level = match record.level {
+            log::Level::Error => "ERROR",
+            log::Level::Warn => "WARN",
+            log::Level::Info => "INFO",
+            log::Level::Debug => "DEBUG",
+            log::Level::Trace => continue,
+        };
+        let text = format!(
+            "{group}: {level} message={}",
+            trace_text::Quotes::StripAll.apply(&record.message)
         );
+        entries.push((record.order, stack, text));
     }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    // The lines since `mark`, without the quoting Debug fields add.
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-    // `(entered groups, line)` for each event since `mark`, the same way.
-    fn events_since(&self, mark: usize) -> Vec<(Vec<String>, String)> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured.event_stacks[mark..]
-            .iter()
-            .map(|stack| {
-                stack
-                    .iter()
-                    .map(|label| label.replace('"', ""))
-                    .collect::<Vec<_>>()
-            })
-            .zip(
-                captured.lines[mark..]
-                    .iter()
-                    .map(|line| line.replace('"', "")),
-            )
-            .collect()
-    }
+    entries.sort_by_key(|(order, _, _)| *order);
+    entries
+        .into_iter()
+        .map(|(_, stack, text)| (stack, text))
+        .collect()
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`.
@@ -309,18 +221,17 @@ fn id(value: &str) -> NodeId {
     NodeId::parse(value).unwrap()
 }
 
-// The contract's logging, alone in this binary: `state-register` for
-// `yard.tabs` and `yard.window` when the shell starts; the `state given` of
-// feature 1 inside `component-create`; `tab given {tabs, tab}` at `debug`
-// once, at the container's first layout; `zoom given {node}` at `debug`
-// inside `shell-create`; and a `WARN` for a state that cannot be read while
-// the default is kept.
+// The contract's logging: `state-register` for `yard.tabs` and `yard.window`
+// when the shell starts; the `state given` of feature 1 inside
+// `component-create`; `tab given {tabs, tab}` at `debug` once, at the
+// container's first layout; `zoom given {node}` at `debug` inside
+// `shell-create`; and a `WARN` for a state that cannot be read while the
+// default is kept.
 #[gpui::test]
 fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let temp = TempDir::new();
     let file = temp.path().join("state.json");
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         // A saved tab `d` and a saved zoom `a` are given back when the
         // window opens.
         fs::write(
@@ -338,10 +249,10 @@ fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         let mut app = cx.new_app();
         let _host = extension(&mut app);
         app.update(|cx| shell::set_state_file(cx, file.clone()));
-        let mark = trace.mark();
+        let mark = collect_lines(trace).len();
         let window = open_and_draw(&mut app);
-        let lines = trace.since(mark);
-        let events = trace.events_since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
+        let events = collect_events(trace)[mark..].to_vec();
 
         // The shell registers its two states when it starts.
         for component in ["yard.tabs", "yard.window"] {
@@ -404,7 +315,7 @@ fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // again.
         draw(window, &mut app);
         draw(window, &mut app);
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert_eq!(
             lines
                 .iter()
@@ -443,10 +354,10 @@ fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             let mut broken = cx.new_app();
             let _host = extension(&mut broken);
             broken.update(|cx| shell::set_state_file(cx, file.clone()));
-            let warnings_before = warnings().len();
+            let warnings_before = diag_messages(trace, log::Level::Warn).len();
             let _window = open_and_draw(&mut broken);
             assert!(
-                warnings().len() > warnings_before,
+                diag_messages(trace, log::Level::Warn).len() > warnings_before,
                 "an unreadable view state did not warn: {right} / {window}"
             );
             assert_eq!(
@@ -458,14 +369,7 @@ fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 expected_zoom
             );
         }
-        assert!(errors().is_empty(), "{:?}", errors());
+        let errs = diag_messages(trace, log::Level::Error);
+        assert!(errs.is_empty(), "{errs:?}");
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
 }

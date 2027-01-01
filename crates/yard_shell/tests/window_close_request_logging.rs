@@ -1,84 +1,14 @@
-// Alone in this binary: captures tracing output, which would race with any
-// other test reaching the same log lines.
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::TestAppContext;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeMap;
+use yard_log_capture::TraceGroup;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured.spans.insert(
-            id,
-            format!(
-                "{} {}{}",
-                attributes.metadata().level(),
-                attributes.metadata().name(),
-                fields.0
-            ),
-        );
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .and_then(|id| captured.spans.get(id))
-            .map_or_else(|| "none".to_string(), String::clone);
-        captured
-            .lines
-            .push(format!("{group}: {}{}", event.metadata().level(), fields.0));
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::LEVEL_NAME)
 }
 
 // The window's close button on Windows, or the system, asks GPUI whether the
@@ -108,15 +38,36 @@ fn close_requests_remove_the_window_once_in_their_groups(cx: &mut TestAppContext
     };
     let id = gpui::AnyWindowHandle::from(window).window_id().as_u64();
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let trace = Trace::default();
 
     // Two requests before the first is handled, as two native close
     // messages give: the first removes the window, the second finds it gone.
-    let closed_by_the_platform = tracing::subscriber::with_default(trace.clone(), || {
+    let (closed_by_the_platform, groups, lines) = yard_log_capture::capture_trace(|trace| {
         let first = visual.simulate_close();
         let second = visual.simulate_close();
         visual.run_until_parked();
-        (first, second)
+        let groups = trace.groups();
+        let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+        let lines: Vec<String> = trace
+            .lines()
+            .into_iter()
+            .map(|line| {
+                let group = line
+                    .group
+                    .and_then(|gid| by_id.get(&gid))
+                    .map(|g| group_label(g))
+                    .unwrap_or_else(|| "none".to_string());
+                let mut out = format!("{group}: {}", line.level);
+                if !line.message.is_empty() {
+                    out.push_str(&format!(" message={}", line.message));
+                }
+                for (k, v) in &line.fields {
+                    out.push_str(&format!(" {k}={v}"));
+                }
+                out
+            })
+            .collect();
+        let spans: Vec<String> = groups.iter().map(group_label).collect();
+        ((first, second), spans, lines)
     });
 
     assert_eq!(
@@ -128,51 +79,41 @@ fn close_requests_remove_the_window_once_in_their_groups(cx: &mut TestAppContext
         cx.update(|cx| cx.windows().is_empty()),
         "the shell removed the window"
     );
-    let captured = trace.0.lock().unwrap();
     let group = format!("INFO window-close-request window={id}");
-    let request = captured
-        .lines
+    let request = lines
         .iter()
         .position(|line| line == &format!("{group}: DEBUG message=close requested"));
-    let removal = captured
-        .lines
+    let removal = lines
         .iter()
         .position(|line| line == &format!("{group}: DEBUG message=removing the window"));
     assert!(
         matches!((request, removal), (Some(request), Some(removal)) if request < removal),
-        "{:?}",
-        captured.lines
+        "{lines:?}"
     );
     let count = |message: &str| {
-        captured
-            .lines
+        lines
             .iter()
             .filter(|line| *line == &format!("{group}: DEBUG message={message}"))
             .count()
     };
-    assert_eq!(count("close requested"), 2, "{:?}", captured.lines);
-    assert_eq!(count("removing the window"), 1, "{:?}", captured.lines);
-    assert_eq!(count("already closed"), 1, "{:?}", captured.lines);
-    let closed = captured
-        .lines
+    assert_eq!(count("close requested"), 2, "{lines:?}");
+    assert_eq!(count("removing the window"), 1, "{lines:?}");
+    assert_eq!(count("already closed"), 1, "{lines:?}");
+    let closed = lines
         .iter()
         .position(|line| line == &format!("{group}: DEBUG message=already closed"));
     assert!(
         matches!((removal, closed), (Some(removal), Some(closed)) if removal < closed),
-        "{:?}",
-        captured.lines
+        "{lines:?}"
     );
     assert!(
-        captured
-            .spans
-            .values()
+        groups
+            .iter()
             .any(|span| span.starts_with("INFO window-close ")),
-        "the window's release runs after: {:?}",
-        captured.spans
+        "the window's release runs after: {groups:?}"
     );
     assert!(
-        captured.lines.iter().all(|line| !line.contains(": ERROR")),
-        "{:?}",
-        captured.lines
+        lines.iter().all(|line| !line.contains(": ERROR")),
+        "{lines:?}"
     );
 }

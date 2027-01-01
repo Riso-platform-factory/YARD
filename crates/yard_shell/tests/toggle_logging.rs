@@ -1,161 +1,66 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeMap;
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// Alone in this binary: it shares one process-wide diagnostic logger and one
-// subscriber for the lifecycle trace, so no other test reaches the same
-// lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap()
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS.lock().unwrap().clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn diag_messages(trace: &Trace, level: log::Level) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| record.target.starts_with("yard_shell") && record.level == level)
+        .map(|record| record.message)
         .collect()
 }
 
-fn warnings() -> Vec<String> {
-    records()
-        .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| {
+            let mut stack = vec![trace_text::group_label(
+                group,
+                trace_text::GroupFormat::NAME,
+            )];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(trace_text::group_label(
+                    ancestor,
+                    trace_text::GroupFormat::NAME,
+                ));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        // The UI kit's lines are kept at every level: the `trace` `rendering
-        // icon button` of `yard_ui::IconButton` is the only line that shows a
-        // toggle's drawn `disabled` flag.
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_ui"))
-            || (target.starts_with("yard_shell")
-                && *event.metadata().level() == tracing::Level::TRACE)
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> (usize, usize) {
-        let captured = self.0.lock().unwrap();
-        (captured.lines.len(), captured.span_stacks.len())
-    }
-    fn stacks_since(&self, mark: usize) -> Vec<Vec<String>> {
-        self.0.lock().unwrap().span_stacks[mark..].to_vec()
-    }
-    fn icon_buttons(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..]
-            .iter()
-            .filter(|line| line.contains("rendering icon button"))
-            .cloned()
-            .collect()
-    }
+fn icon_buttons(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_ui"],
+            min_level: tracing::Level::TRACE,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
+    .into_iter()
+    .filter(|line| line.contains("rendering icon button"))
+    .collect()
 }
 
 struct Card;
@@ -211,9 +116,7 @@ fn stack_index(stacks: &[Vec<String>], group: &str, op: &str) -> Option<usize> {
 // order with `alone` — and `shown` is what the node's shown state becomes.
 #[gpui::test]
 fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(|cx| {
             yard_ui::init(cx);
@@ -283,13 +186,13 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
             .unwrap();
         // `open_window`, the resize, and `refresh` each drew a frame already:
         // only this one's `rendering icon button` lines are counted.
-        let (lines_mark, _) = trace.mark();
+        let lines_mark = icon_buttons(trace).len();
         draw(window, &mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
         // The toggles of a node that is not in the tree and of itself are
         // drawn disabled, and each warns once in the diagnostic log.
-        let buttons = trace.icon_buttons(lines_mark);
+        let buttons = icon_buttons(trace)[lines_mark..].to_vec();
         assert_eq!(
             buttons
                 .iter()
@@ -306,7 +209,7 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
             2,
             "{buttons:?}"
         );
-        let warns = warnings();
+        let warns = diag_messages(trace, log::Level::Warn);
         assert_eq!(warns.len(), 2, "{warns:?}");
         // The WARN names the bad toggle or its target; either way it names one.
         for (toggle, target) in [("toggle_ghost", "ghost"), ("toggle_self", "toggle_self")] {
@@ -321,19 +224,19 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
         // `extra` is hidden and `left` is shown: showing `extra` with `alone`
         // hides `left` first — a `hide` and then a `show`, held by one
         // `toggle` group whose `shown` is what `extra`'s becomes.
-        let (_, mark) = trace.mark();
+        let mark = collect_stacks(trace).len();
         click_toggle(&mut visual, "toggle_extra");
-        let stacks = trace.stacks_since(mark);
-        let group = r#"toggle toggle="toggle_extra" node="extra" shown=true"#;
+        let stacks = collect_stacks(trace)[mark..].to_vec();
+        let group = r#"node="extra" shown=true toggle="toggle_extra""#;
         let hide = stack_index(
             &stacks,
-            group,
-            r#"layout-op op="hide" node="left" extension="yard""#,
+            &format!("toggle {group}"),
+            r#"layout-op extension="yard" node="left" op="hide""#,
         );
         let show = stack_index(
             &stacks,
-            group,
-            r#"layout-op op="show" node="extra" extension="yard""#,
+            &format!("toggle {group}"),
+            r#"layout-op extension="yard" node="extra" op="show""#,
         );
         assert!(
             hide.is_some_and(|hide| show.is_some_and(|show| hide < show)),
@@ -341,15 +244,15 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
         );
 
         // Clicking the now-shown node hides it: `shown` is what it becomes.
-        let (_, mark) = trace.mark();
+        let mark = collect_stacks(trace).len();
         click_toggle(&mut visual, "toggle_extra");
-        let stacks = trace.stacks_since(mark);
-        let group = r#"toggle toggle="toggle_extra" node="extra" shown=false"#;
+        let stacks = collect_stacks(trace)[mark..].to_vec();
+        let group = r#"toggle node="extra" shown=false toggle="toggle_extra""#;
         assert!(
             stack_index(
                 &stacks,
                 group,
-                r#"layout-op op="hide" node="extra" extension="yard""#
+                r#"layout-op extension="yard" node="extra" op="hide""#
             )
             .is_some(),
             "missing the hide of extra inside {group}: {stacks:#?}"
@@ -357,32 +260,34 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
 
         // Both nodes of the slot are hidden now, so `alone` hides nothing:
         // showing `left` holds only its `show`.
-        let (_, mark) = trace.mark();
+        let mark = collect_stacks(trace).len();
         click_toggle(&mut visual, "toggle_left");
-        let stacks = trace.stacks_since(mark);
-        let group = r#"toggle toggle="toggle_left" node="left" shown=true"#;
+        let stacks = collect_stacks(trace)[mark..].to_vec();
+        let group = r#"toggle node="left" shown=true toggle="toggle_left""#;
         assert!(
             stack_index(
                 &stacks,
                 group,
-                r#"layout-op op="show" node="left" extension="yard""#
+                r#"layout-op extension="yard" node="left" op="show""#
             )
             .is_some(),
             "missing the show of left inside {group}: {stacks:#?}"
         );
         assert!(
-            !stacks.iter().any(|stack| stack
-                .last()
-                .is_some_and(|label| label.starts_with(r#"layout-op op="hide""#))),
+            !stacks
+                .iter()
+                .any(|stack| stack.last().is_some_and(
+                    |label| label.starts_with("layout-op ") && label.contains(r#"op="hide""#)
+                )),
             "nothing else is shown in the slot: {stacks:#?}"
         );
 
         // A click on a disabled toggle opens no `toggle` group and runs no
         // `layout-op`.
-        let (_, mark) = trace.mark();
+        let mark = collect_stacks(trace).len();
         click_toggle(&mut visual, "toggle_ghost");
         click_toggle(&mut visual, "toggle_self");
-        let stacks = trace.stacks_since(mark);
+        let stacks = collect_stacks(trace)[mark..].to_vec();
         assert!(
             !stacks
                 .iter()
@@ -393,8 +298,9 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
 
         // Another frame warns nothing more: each WARN was once.
         draw(window, &mut app);
-        assert_eq!(warnings().len(), 2, "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        let warns = diag_messages(trace, log::Level::Warn);
+        assert_eq!(warns.len(), 2, "{warns:?}");
+        let errs = diag_messages(trace, log::Level::Error);
+        assert!(errs.is_empty(), "{errs:?}");
     });
-    assert!(trace.0.lock().unwrap().entered.is_empty());
 }

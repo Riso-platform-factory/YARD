@@ -1,97 +1,29 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::Trace;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-            && event.metadata().target() != "visibility_diagnostic"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "visibility_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::AssertError,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
 type Shown = Rc<RefCell<Vec<(String, gpui::Bounds<gpui::Pixels>)>>>;
@@ -160,39 +92,31 @@ fn register(cx: &mut gpui::App, ext: &yard_shell::Extension, shown: &Shown) {
     });
 }
 
-// Alone in this binary: all captured log lines run under this subscriber.
 #[gpui::test]
 fn visibility_retains_views_shares_and_selection_and_logs_each_result(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_logs(|trace| {
         slots_contract(cx);
         splits_contract(cx);
-        tabs_contract(cx, &trace);
+        tabs_contract(cx, trace);
+        collect_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
     for line in [
-        "layout-op op=\"hide\" node=\"b\" extension=\"guest\": DEBUG message=node hidden node=b",
-        "layout-op op=\"show\" node=\"b\" extension=\"guest\": DEBUG message=node shown node=b",
-        "layout-op op=\"show\" node=\"b\" extension=\"guest\": DEBUG message=already in that state node=b hidden=false",
-        "layout-op op=\"hide\" node=\"root\" extension=\"guest\": INFO message=the root cannot be hidden or shown node=root",
-        "layout-op op=\"show\" node=\"root\" extension=\"guest\": INFO message=the root cannot be hidden or shown node=root",
-        "layout-op op=\"hide\" node=\"missing\" extension=\"guest\": INFO message=the node is not in the tree node=missing",
-        "layout-op op=\"show\" node=\"missing\" extension=\"guest\": INFO message=the node is not in the tree node=missing",
-        "layout-op op=\"hide\" node=\"Bad\" extension=\"guest\": ERROR message=invalid node ID \"Bad\": a slug must start with a lowercase ASCII letter",
+        "layout-op extension=guest node=b op=hide: DEBUG message=node hidden node=b",
+        "layout-op extension=guest node=b op=show: DEBUG message=node shown node=b",
+        "layout-op extension=guest node=b op=show: DEBUG message=already in that state hidden=false node=b",
+        "layout-op extension=guest node=root op=hide: INFO message=the root cannot be hidden or shown node=root",
+        "layout-op extension=guest node=root op=show: INFO message=the root cannot be hidden or shown node=root",
+        "layout-op extension=guest node=missing op=hide: INFO message=the node is not in the tree node=missing",
+        "layout-op extension=guest node=missing op=show: INFO message=the node is not in the tree node=missing",
+        "layout-op extension=guest node=Bad op=hide: ERROR message=invalid node ID \"Bad\": a slug must start with a lowercase ASCII letter",
     ] {
         assert!(
-            captured.lines.iter().any(|actual| actual == line),
-            "missing {line:?} in {:#?}",
-            captured.lines
+            lines.iter().any(|actual| actual == line),
+            "missing {line:?} in {lines:#?}"
         );
     }
     assert_eq!(
-        captured
-            .lines
-            .iter()
-            .filter(|line| line.contains(": ERROR"))
-            .count(),
+        lines.iter().filter(|line| line.contains(": ERROR")).count(),
         1
     );
 }
@@ -447,10 +371,8 @@ fn tabs_contract(cx: &mut TestAppContext, trace: &Trace) {
     app.update(|cx| ext.set_hidden(cx, "a", false));
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["a"]);
-    let captured = trace.0.lock().unwrap();
-    let selected: Vec<_> = captured
-        .lines
-        .iter()
+    let selected: Vec<_> = collect_lines(trace)
+        .into_iter()
         .filter(|line| line.contains("tab selected"))
         .collect();
     assert_eq!(
@@ -462,6 +384,6 @@ fn tabs_contract(cx: &mut TestAppContext, trace: &Trace) {
         selected
             .iter()
             .all(|line| line.as_str()
-                == "tab-click id=c: DEBUG message=tab selected tabs=root tab=c")
+                == "tab-click id=c: DEBUG message=tab selected tab=c tabs=root")
     );
 }

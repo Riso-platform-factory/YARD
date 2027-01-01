@@ -1,97 +1,29 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, TestAppContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::Trace;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-            && event.metadata().target() != "zoom_diagnostic"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "zoom_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::AssertError,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
 type Shown = Rc<RefCell<Vec<(String, gpui::Bounds<gpui::Pixels>)>>>;
@@ -166,11 +98,9 @@ fn zoomed_card_content_bounds(
     )
 }
 
-// Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
         assert_zoomed(&app, None);
@@ -263,11 +193,7 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
         assert_eq!(nodes(&shown), ["a", "c"]);
         let before = shown.borrow().clone();
         assert_eq!(before[0].1.size.width, gpui::px(500.));
-        let selection_logs = trace
-            .0
-            .lock()
-            .unwrap()
-            .lines
+        let selection_logs = collect_lines(trace)
             .iter()
             .filter(|line| line.contains("tab selected"))
             .count();
@@ -308,11 +234,7 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             "shares and selected c are exactly restored"
         );
         assert_eq!(
-            trace
-                .0
-                .lock()
-                .unwrap()
-                .lines
+            collect_lines(trace)
                 .iter()
                 .filter(|line| line.contains("tab selected"))
                 .count(),
@@ -424,49 +346,42 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             app.update(|cx| host.set_zoomed(cx, node));
             assert_zoomed(&app, None);
         }
+        collect_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
     for line in [
-        r#"zoom node="missing" extension="guest": INFO message=the node is not in the tree"#,
-        r#"zoom node="root" extension="guest": INFO message=the root already fills the body"#,
-        r#"zoom node="b" extension="guest": INFO message=the node is hidden or under a hidden node"#,
-        r#"zoom node="c" extension="guest": INFO message=the node is hidden or under a hidden node"#,
-        r#"zoom node="a" extension="tour": DEBUG message=replaced previous=c"#,
-        r#"zoom node="c" extension="guest": DEBUG message=zoomed node="c""#,
-        r#"zoom-out extension="guest": DEBUG message=zoomed out node=a"#,
-        r#"zoom-out extension="guest": DEBUG message=nothing zoomed"#,
-        r#"zoom node="Bad" extension="guest": ERROR message=invalid node ID "Bad": a slug must start with a lowercase ASCII letter"#,
-        r#"layout-op op="move" node="a" extension="tour": DEBUG message=zoom cleared node=a"#,
-        r#"shell-create root=root window=4294967297: DEBUG message=zoom cleared node=no-component"#,
-        r#"shell-create root=root window=4294967297: DEBUG message=zoom cleared node=no-slot"#,
-        r#"zoom node="no-component" extension="tour": INFO message=the node has no view"#,
-        r#"zoom node="no-slot" extension="tour": INFO message=the node has no view"#,
-        r#"layout-op op="hide" node="c" extension="tour": DEBUG message=zoom cleared node=c"#,
-        r#"layout-op op="hide" node="right" extension="tour": DEBUG message=zoom cleared node=c"#,
-        r#"layout-op op="remove" node="c" extension="tour": DEBUG message=zoom cleared node=c"#,
-        r#"layout-op op="remove" node="right" extension="tour": DEBUG message=zoom cleared node=b"#,
+        "zoom extension=guest node=missing: INFO message=the node is not in the tree",
+        "zoom extension=guest node=root: INFO message=the root already fills the body",
+        "zoom extension=guest node=b: INFO message=the node is hidden or under a hidden node",
+        "zoom extension=guest node=c: INFO message=the node is hidden or under a hidden node",
+        "zoom extension=tour node=a: DEBUG message=replaced previous=c",
+        "zoom extension=guest node=c: DEBUG message=zoomed node=c",
+        "zoom-out extension=guest: DEBUG message=zoomed out node=a",
+        "zoom-out extension=guest: DEBUG message=nothing zoomed",
+        "zoom extension=guest node=Bad: ERROR message=invalid node ID \"Bad\": a slug must start with a lowercase ASCII letter",
+        "layout-op extension=tour node=a op=move: DEBUG message=zoom cleared node=a",
+        "shell-create root=root window=4294967297: DEBUG message=zoom cleared node=no-component",
+        "shell-create root=root window=4294967297: DEBUG message=zoom cleared node=no-slot",
+        "zoom extension=tour node=no-component: INFO message=the node has no view",
+        "zoom extension=tour node=no-slot: INFO message=the node has no view",
+        "layout-op extension=tour node=c op=hide: DEBUG message=zoom cleared node=c",
+        "layout-op extension=tour node=right op=hide: DEBUG message=zoom cleared node=c",
+        "layout-op extension=tour node=c op=remove: DEBUG message=zoom cleared node=c",
+        "layout-op extension=tour node=right op=remove: DEBUG message=zoom cleared node=b",
     ] {
         assert!(
-            captured.lines.iter().any(|actual| actual == line),
-            "missing {line:?} in {:#?}",
-            captured.lines
+            lines.iter().any(|actual| actual == line),
+            "missing {line:?} in {lines:#?}"
         );
     }
     assert_eq!(
-        captured
-            .lines
+        lines
             .iter()
             .filter(|line| line.contains("zoom cleared"))
             .count(),
         7
     );
     assert_eq!(
-        captured
-            .lines
-            .iter()
-            .filter(|line| line.contains(": ERROR"))
-            .count(),
+        lines.iter().filter(|line| line.contains(": ERROR")).count(),
         6
     );
 }

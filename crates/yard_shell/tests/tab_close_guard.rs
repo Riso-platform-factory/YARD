@@ -6,25 +6,28 @@ use gpui::{
     MouseButton, Pixels, PromptLevel, Render, SharedString, Styled, TestAppContext,
     VisualTestContext, Window, WindowHandle, WindowOptions, div, px, size,
 };
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex, Once,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_layout::NodeId;
+use yard_log_capture::Trace;
 use yard_shell::{
     CloseDecision, CloseOutcome, Extension, ItemTabs, Items, NodeInfo, Prompt, Shell,
     bind_default_keys, focused_node, inspect, new_shell, selected_tab, set_layout_file,
     user_layer_len,
 };
 use yard_test::press_key;
+
+yard_log_capture::install_before_main!();
 
 #[cfg(target_os = "macos")]
 const CLOSE_KEY: &str = "cmd-w";
@@ -59,162 +62,32 @@ impl Drop for TempDir {
     }
 }
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-static INIT: Once = Once::new();
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .and_then(|id| captured.spans.get(id))
-            .map(String::as_str)
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::StripAll,
+            records: None,
+        },
+    )
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    INIT.call_once(|| {
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    });
-    let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    let trace = Trace::default();
-    let run = trace.clone();
-    tracing::subscriber::with_default(run, move || test(cx, &trace));
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
@@ -450,7 +323,7 @@ fn guard_allow_closes_in_the_same_event_for_button_middle_and_key(cx: &mut TestA
                 ext.place(cx, "beta", "tour.card", "tabs", "children");
             });
             let window = open_window(&mut app);
-            let mark = trace.mark();
+            let mark = collect_lines(trace).len();
             trigger_close(window, &mut app, "alpha", by);
             assert_eq!(*asked.borrow(), vec!["alpha"]);
             assert!(
@@ -458,14 +331,14 @@ fn guard_allow_closes_in_the_same_event_for_button_middle_and_key(cx: &mut TestA
                 "Allow must close the tab in the same event"
             );
             assert_eq!(app.update(|cx| selected_tab(cx, "tabs")), Some(id("beta")));
-            let lines = trace.since(mark);
+            let lines = collect_lines(trace)[mark..].to_vec();
             assert!(
                 lines
                     .iter()
                     .any(|line| line.contains("DEBUG") && line.contains("allow")),
                 "guard Allow should log a DEBUG line: {lines:#?}"
             );
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
     }
 }
@@ -473,7 +346,7 @@ fn guard_allow_closes_in_the_same_event_for_button_middle_and_key(cx: &mut TestA
 #[gpui::test]
 fn guard_cancel_leaves_tree_view_selection_focus_and_file_unchanged(cx: &mut TestAppContext) {
     for by in [CloseBy::Button, CloseBy::Middle, CloseBy::Key] {
-        captured(cx, |cx, _| {
+        captured(cx, |cx, trace| {
             let temp = TempDir::new();
             let layout_path = temp.path().join("layout.json");
             let mut app = cx.new_app();
@@ -507,7 +380,7 @@ fn guard_cancel_leaves_tree_view_selection_focus_and_file_unchanged(cx: &mut Tes
 
             let after = capture_state(window, &mut app, &views, "alpha", &layout_path);
             assert_eq!(after, before, "refused close must leave all state intact");
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
     }
 }
@@ -516,7 +389,7 @@ fn guard_cancel_leaves_tree_view_selection_focus_and_file_unchanged(cx: &mut Tes
 fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut TestAppContext) {
     for by in [CloseBy::Button, CloseBy::Middle, CloseBy::Key] {
         // Answer "Don't Save" -> Allow.
-        captured(cx, |cx, _| {
+        captured(cx, |cx, trace| {
             let mut app = cx.new_app();
             let views = Views::default();
             app.update(|cx| {
@@ -545,11 +418,11 @@ fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut Te
             app.simulate_prompt_answer("Don't Save");
             draw(window, &mut app);
             assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
 
         // Answer "Cancel" -> Cancel.
-        captured(cx, |cx, _| {
+        captured(cx, |cx, trace| {
             let temp = TempDir::new();
             let layout_path = temp.path().join("layout.json");
             let mut app = cx.new_app();
@@ -597,11 +470,11 @@ fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut Te
                 capture_state(window, &mut app, &views, "alpha", &layout_path),
                 before
             );
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
 
         // Dismissed without an answer -> Cancel.
-        captured(cx, |cx, _| {
+        captured(cx, |cx, trace| {
             let mut app = cx.new_app();
             let views = Views::default();
             app.update(|cx| {
@@ -638,7 +511,7 @@ fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut Te
                 .unwrap();
             draw(window, &mut app);
             assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
     }
 }
@@ -653,7 +526,7 @@ fn guard_wait_true_closes_and_wait_false_keeps_state(cx: &mut TestAppContext) {
         (CloseBy::Middle, false),
         (CloseBy::Key, false),
     ] {
-        captured(cx, |cx, _| {
+        captured(cx, |cx, trace| {
             let temp = TempDir::new();
             let layout_path = temp.path().join("layout.json");
             let mut app = cx.new_app();
@@ -714,14 +587,14 @@ fn guard_wait_true_closes_and_wait_false_keeps_state(cx: &mut TestAppContext) {
                     before
                 );
             }
-            assert!(errors().is_empty(), "{:?}", errors());
+            assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
     }
 }
 
 #[gpui::test]
 fn subtree_asks_guards_in_tree_order_and_stops_after_first_refusal(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let asked = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -770,13 +643,13 @@ fn subtree_asks_guards_in_tree_order_and_stops_after_first_refusal(cx: &mut Test
             "guarded descendants must be asked in tree order"
         );
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 #[gpui::test]
 fn required_node_in_subtree_refuses_before_any_guard_runs(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -813,13 +686,13 @@ fn required_node_in_subtree_refuses_before_any_guard_runs(cx: &mut TestAppContex
         trigger_close(window, &mut app, "panel", CloseBy::Key);
         assert_eq!(calls.get(), 0);
         assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 #[gpui::test]
 fn second_request_while_waiting_does_nothing_while_another_tab_closes(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -865,7 +738,7 @@ fn second_request_while_waiting_does_nothing_while_another_tab_closes(cx: &mut T
         sender.borrow_mut().take().unwrap().send(true).unwrap();
         draw(window, &mut app);
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -874,7 +747,7 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
     cx: &mut TestAppContext,
 ) {
     // 1. Removed and added again under the same id -> replacement stays.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let sender: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::default();
@@ -927,11 +800,11 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
                 .entity_id(),
             replacement_id
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
     // 2. Moved to another container during wait -> closes where it is.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let sender: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::default();
@@ -971,11 +844,11 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
             app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
             "a node moved to another container during wait must close where it is"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
     // 3. Window closed during wait -> nothing panics when task resolves.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let sender: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::default();
@@ -1006,13 +879,13 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
         app.run_until_parked();
         sender.borrow_mut().take().unwrap().send(true).unwrap();
         app.run_until_parked();
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 #[gpui::test]
 fn two_windows_with_same_layout_do_not_mix_pending_tab_closes(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let senders: Rc<RefCell<BTreeMap<u64, oneshot::Sender<bool>>>> = Rc::default();
@@ -1083,7 +956,7 @@ fn two_windows_with_same_layout_do_not_mix_pending_tab_closes(cx: &mut TestAppCo
             })
             .unwrap();
         assert!(w2_has_after, "window 2's alpha refused and stays");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1110,7 +983,7 @@ impl ItemTabs for DocItems {
 
 #[gpui::test]
 fn non_user_closes_window_close_and_item_tabs_do_not_call_guard(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -1182,13 +1055,13 @@ fn non_user_closes_window_close_and_item_tabs_do_not_call_guard(cx: &mut TestApp
             app.run_until_parked();
         }
         assert_eq!(calls.get(), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 #[gpui::test]
 fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let first_calls = Rc::new(Cell::new(0usize));
@@ -1214,7 +1087,11 @@ fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut Te
                     CloseDecision::Cancel
                 },
             );
-            assert_eq!(errors().len(), 1, "foreign component must log an ERROR");
+            assert_eq!(
+                errors(trace).len(),
+                1,
+                "foreign component must log an ERROR"
+            );
 
             // First guard succeeds.
             owner.on_tab_close(
@@ -1225,7 +1102,7 @@ fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut Te
                     CloseDecision::Cancel
                 },
             );
-            assert_eq!(errors().len(), 1);
+            assert_eq!(errors(trace).len(), 1);
 
             // Second guard for same component logs ERROR and first guard still holds.
             owner.on_tab_close(
@@ -1236,7 +1113,7 @@ fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut Te
                     CloseDecision::Allow
                 },
             );
-            assert_eq!(errors().len(), 2, "duplicate guard must log an ERROR");
+            assert_eq!(errors(trace).len(), 2, "duplicate guard must log an ERROR");
 
             owner.place_root(cx, "tabs", "yard.tabs");
             owner.place(cx, "plain", "tour.card", "tabs", "children");
@@ -1266,7 +1143,7 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
     cx: &mut TestAppContext,
 ) {
     // Switching layouts ends an earlier wait so its late true cannot close a later request.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let senders: Rc<RefCell<Vec<oneshot::Sender<bool>>>> = Rc::default();
@@ -1336,11 +1213,11 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
             app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
             "the later request must still close the tab when it resolves true"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
     // Reset Layout ends an earlier wait so its late false cannot cancel a later request.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let senders: Rc<RefCell<Vec<oneshot::Sender<bool>>>> = Rc::default();
@@ -1404,7 +1281,7 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
             app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
             "an answer from before reset layout must not clear a later request for the same view"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1413,7 +1290,7 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
     cx: &mut TestAppContext,
 ) {
     // Removing its own tab before returning a prompt opens no prompt and lets a re-added tab close.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -1463,11 +1340,11 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
         assert_eq!(calls.get(), 2);
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
     // Removing its own tab before returning a wait keeps nothing marked as closing.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -1517,11 +1394,11 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
         assert_eq!(calls.get(), 2);
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
     // Switching layouts before returning a prompt opens no prompt and leaves the tab closable.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -1571,11 +1448,11 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
         assert_eq!(calls.get(), 2);
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
     // Switching layouts before returning a wait must not leave the kept view marked as closing.
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let calls = Rc::new(Cell::new(0usize));
@@ -1630,13 +1507,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
             "switching layouts inside a guard before returning Wait must not block closing the tab"
         );
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 #[gpui::test]
 fn subtree_guards_follow_current_subtree_without_repeating_nodes(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let views = Views::default();
         let asked = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -1701,6 +1578,6 @@ fn subtree_guards_follow_current_subtree_without_repeating_nodes(cx: &mut TestAp
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
         assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "moved_in")));
         assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "second")));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

@@ -1,18 +1,20 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{Operation, decode};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 use yard_shell::{SessionWindow, new_session_shell, saved_session, track_session};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -42,63 +44,35 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_session_diag_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS.lock().unwrap().push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        }
-    }
-    fn flush(&self) {}
+fn is_session_trace_target(target: &str) -> bool {
+    target.starts_with("yard_shell") || target.starts_with("yard_paths")
 }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A failing test must not fail every later one with a poisoned lock.
-    let guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    RECORDS.lock().unwrap().clear();
-    guard
+fn diag_records(trace: &Trace) -> Vec<(log::Level, String, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| is_session_diag_target(&record.target))
+        .map(|record| (record.level, record.target, record.message))
+        .collect()
 }
 
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS.lock().unwrap().clone()
-}
-
-fn warnings() -> Vec<(String, String)> {
-    records()
+fn warnings(trace: &Trace) -> Vec<(String, String)> {
+    diag_records(trace)
         .into_iter()
         .filter(|(level, _, _)| *level == log::Level::Warn)
         .map(|(_, target, message)| (target, message))
         .collect()
 }
 
-fn assert_one_migration_warning(before: usize) {
-    let warns = warnings();
+fn assert_one_migration_warning(trace: &Trace, before: usize) {
+    let warns = warnings(trace);
     let new = &warns[before..];
     assert_eq!(
         new.len(),
@@ -116,127 +90,60 @@ fn assert_one_migration_warning(before: usize) {
     );
 }
 
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    diag_records(trace)
         .into_iter()
         .filter(|(level, _, _)| *level == log::Level::Error)
         .map(|(_, _, message)| message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    // `trace` events of the shell, kept apart from `lines`.
-    traces: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn format_field(name: &str, value: &str) -> String {
+    trace_text::format_field(name, value, trace_text::FieldFormat::KEEP_PATHS)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_PATHS,
+            fields: trace_text::FieldFormat::KEEP_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell") && !target.starts_with("yard_paths") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        if *event.metadata().level() == tracing::Level::TRACE {
-            captured.traces.push(fields.0);
-            return;
-        }
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_traces(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| is_session_trace_target(&line.target) && line.level == tracing::Level::TRACE)
+        .map(|line| {
+            let mut out = String::new();
+            if !line.message.is_empty() {
+                out.push_str(&format!(" message={}", line.message));
+            }
+            for (k, v) in &line.fields {
+                out.push(' ');
+                out.push_str(&format_field(k, v));
+            }
+            out
+        })
+        .collect()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..].to_vec()
-    }
-    fn stack_mark(&self) -> usize {
-        self.0.lock().unwrap().span_stacks.len()
-    }
-    // Span groups opened since `mark` whose own label starts with `prefix`.
-    fn groups(&self, mark: usize, prefix: &str) -> usize {
-        self.0.lock().unwrap().span_stacks[mark..]
-            .iter()
-            .filter(|stack| stack.last().is_some_and(|label| label.starts_with(prefix)))
-            .count()
-    }
+fn group_count(trace: &Trace, mark: usize, prefix: &str) -> usize {
+    trace.groups()[mark..]
+        .iter()
+        .filter(|group| is_session_trace_target(&group.target) && group.name.starts_with(prefix))
+        .count()
 }
 
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(trace.0.lock().unwrap().entered.is_empty());
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`.
@@ -488,7 +395,7 @@ fn refuse_op(value: &mut serde_json::Value, node: &str) {
 fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_same(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let mut app = cx.new_app();
@@ -690,8 +597,8 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
             2,
             "a second window's operation was saved: {ops:?}"
         );
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -708,32 +615,32 @@ fn a_missing_broken_other_version_or_empty_file_gives_none_with_its_log(cx: &mut
         let app = cx.new_app();
 
         // No file at all.
-        let mark = trace.mark();
-        let stacks = trace.stack_mark();
+        let mark = collect_lines(trace).len();
+        let stacks = trace.groups().len();
         assert!(app.update(|cx| saved_session(cx, &file)).is_none());
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.contains(
                 &"session-restore file=session.json: DEBUG message=no saved session".to_string()
             ),
             "missing `no saved session` in {lines:#?}"
         );
-        assert_eq!(trace.groups(stacks, "session-restore"), 1);
+        assert_eq!(group_count(trace, stacks, "session-restore"), 1);
 
         // A file that cannot be read: a directory is not valid JSON bytes.
         fs::create_dir(&file).unwrap();
-        let before = warnings().len();
-        let stacks = trace.stack_mark();
+        let before = warnings(trace).len();
+        let stacks = trace.groups().len();
         assert!(app.update(|cx| saved_session(cx, &file)).is_none());
-        assert_one_migration_warning(before);
-        assert_eq!(trace.groups(stacks, "session-restore"), 1);
+        assert_one_migration_warning(trace, before);
+        assert_eq!(group_count(trace, stacks, "session-restore"), 1);
         fs::remove_dir(&file).unwrap();
 
         // Not valid JSON.
         fs::write(&file, "this is not json").unwrap();
-        let before = warnings().len();
+        let before = warnings(trace).len();
         assert!(app.update(|cx| saved_session(cx, &file)).is_none());
-        assert_one_migration_warning(before);
+        assert_one_migration_warning(trace, before);
         assert!(!file.exists());
         assert_eq!(
             fs::read_to_string(file.with_file_name("session.json.corrupt.bak")).unwrap(),
@@ -761,9 +668,9 @@ fn a_missing_broken_other_version_or_empty_file_gives_none_with_its_log(cx: &mut
             .to_string(),
         )
         .unwrap();
-        let before = warnings().len();
+        let before = warnings(trace).len();
         assert!(app.update(|cx| saved_session(cx, &file)).is_none());
-        assert_one_migration_warning(before);
+        assert_one_migration_warning(trace, before);
         let left: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(
@@ -773,21 +680,21 @@ fn a_missing_broken_other_version_or_empty_file_gives_none_with_its_log(cx: &mut
 
         // A valid file holding no window: `no saved session`, no `WARN`.
         fs::write(&file, json!({"version": 1, "windows": []}).to_string()).unwrap();
-        let mark = trace.mark();
-        let stacks = trace.stack_mark();
-        let before = warnings().len();
+        let mark = collect_lines(trace).len();
+        let stacks = trace.groups().len();
+        let before = warnings(trace).len();
         assert!(app.update(|cx| saved_session(cx, &file)).is_none());
-        assert_eq!(warnings().len(), before, "{:?}", warnings());
-        let lines = trace.since(mark);
+        assert_eq!(warnings(trace).len(), before, "{:?}", warnings(trace));
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.contains(
                 &"session-restore file=session.json: DEBUG message=no saved session".to_string()
             ),
             "missing `no saved session` for no windows in {lines:#?}"
         );
-        assert_eq!(trace.groups(stacks, "session-restore"), 1);
+        assert_eq!(group_count(trace, stacks, "session-restore"), 1);
 
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -820,7 +727,7 @@ fn a_refused_operation_in_a_saved_layer_is_skipped_with_the_info(cx: &mut TestAp
         refuse_op(&mut json, "b");
         fs::write(&file, json.to_string()).unwrap();
 
-        let mark = trace.mark();
+        let mark = collect_lines(trace).len();
         let saved = app
             .update(|cx| saved_session(cx, &file))
             .expect("a saved session");
@@ -830,13 +737,13 @@ fn a_refused_operation_in_a_saved_layer_is_skipped_with_the_info(cx: &mut TestAp
         // The refused operation is skipped with the `INFO`; the second
         // window still shows `tour.swap`, without it and without it in its
         // layer.
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("layout-restore")
                     && line.contains(": INFO")
                     && line.contains("skipped")
-                    && line.contains("\"gone\"")
+                    && line.contains("node=gone")
             }),
             "a refused session operation did not log the INFO: {lines:#?}"
         );
@@ -847,8 +754,8 @@ fn a_refused_operation_in_a_saved_layer_is_skipped_with_the_info(cx: &mut TestAp
         activate(first, &mut app);
         assert!(hidden(&mut app, "a"));
         assert_eq!(layer_len(&mut app), 1);
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -856,7 +763,7 @@ fn a_refused_operation_in_a_saved_layer_is_skipped_with_the_info(cx: &mut TestAp
 // only the windows still open.
 #[gpui::test]
 fn a_window_closed_during_the_run_is_not_in_the_next_save(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let mut app = cx.new_app();
@@ -888,8 +795,8 @@ fn a_window_closed_during_the_run_is_not_in_the_next_save(cx: &mut TestAppContex
         activate(recreated, &mut app);
         assert!(hidden(&mut app, "a"));
         assert!(!hidden(&mut app, "b"), "the closed window's layer survived");
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -914,7 +821,7 @@ fn quitting_saves_every_open_window_once(cx: &mut TestAppContext) {
             fs::remove_file(&file).unwrap();
         }
 
-        let stacks = trace.stack_mark();
+        let stacks = trace.groups().len();
         app.quit();
 
         assert_eq!(
@@ -923,18 +830,18 @@ fn quitting_saves_every_open_window_once(cx: &mut TestAppContext) {
             "the quit did not save every open window"
         );
         assert_eq!(
-            trace.groups(stacks, "session-save"),
+            group_count(trace, stacks, "session-save"),
             1,
             "quitting did not save once"
         );
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
 // ---------------------------------------------------------------------------
-// YARD#196 item 1: a window's bounds are recorded only while the window is
-// active, or when none are recorded yet (docs/src/windows.md).
+// A window's bounds are recorded only while the window is active, or when
+// none are recorded yet (docs/src/windows.md).
 // ---------------------------------------------------------------------------
 
 struct TwoWindows {
@@ -1020,21 +927,21 @@ fn toggle_fullscreen(window: gpui::WindowHandle<shell::Shell>, app: &mut TestApp
 fn an_inactive_windows_resize_is_not_saved(cx: &mut TestAppContext) {
     captured(cx, |cx, trace| {
         let mut windows = two_windows(cx);
-        let traces = trace.0.lock().unwrap().traces.len();
+        let traces_mark = collect_traces(trace).len();
 
         resize(windows.second, &mut windows.app, 900.);
         settle(&mut windows.app);
 
         assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
-        let traces = trace.0.lock().unwrap().traces[traces..].to_vec();
+        let traces = collect_traces(trace)[traces_mark..].to_vec();
         assert!(
             traces
                 .iter()
                 .any(|line| line.contains("window bounds changed") && line.contains("active=false")),
             "the ignored change is not traced: {traces:?}"
         );
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1063,7 +970,7 @@ fn an_inactive_windows_size_stays_through_a_layout_save(cx: &mut TestAppContext)
 fn quitting_saves_the_active_size_and_keeps_an_inactive_windows_recorded_size(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut windows = two_windows(cx);
         resize(windows.second, &mut windows.app, 900.);
         resize(windows.first, &mut windows.app, 860.);
@@ -1072,8 +979,8 @@ fn quitting_saves_the_active_size_and_keeps_an_inactive_windows_recorded_size(
 
         assert_eq!(saved_state_and_size(&windows.file, 0), windowed(860., 660.));
         assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -1143,7 +1050,7 @@ fn a_window_activated_again_has_its_next_resize_saved(cx: &mut TestAppContext) {
 // that report is recorded even while the window is inactive.
 #[gpui::test]
 fn a_full_screen_change_while_inactive_is_saved(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut windows = two_windows(cx);
         assert!(!is_active(windows.second, &mut windows.app));
 
@@ -1156,8 +1063,8 @@ fn a_full_screen_change_while_inactive_is_saved(cx: &mut TestAppContext) {
         settle(&mut windows.app);
         assert!(!is_active(windows.second, &mut windows.app));
         assert_eq!(saved_state_and_size(&windows.file, 1), windowed(700., 500.));
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 

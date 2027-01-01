@@ -1,10 +1,5 @@
-//! Lifecycle trace, diagnostic log, and privacy tests for #81 part C:
-//! PDF exports as background jobs and exports at quit.
-//!
-//! Alone in this binary: installs one process-wide all-thread tracing
-//! subscriber and `log` logger serialized behind `TEST_LOCK`, so logs from
-//! both the UI thread and real background worker threads are captured
-//! deterministically across repeated runs (20/20).
+//! Lifecycle trace, diagnostic log, and privacy tests for PDF exports as
+//! background jobs and exports at quit.
 //!
 //! # Logging contract
 //! - `docs/src/development/prompt-and-close-guard.md` ("Logging"):
@@ -27,24 +22,10 @@ use platform::{
     ManualChooser, WAIT_AND_QUIT, init_production_shell, next_prompt_with_timeout,
     open_shell_window, run_app, start_export, yield_foreground,
 };
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    fmt, fs,
-    rc::Rc,
-    sync::{
-        Mutex, Once,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use std::{cell::RefCell, fs, rc::Rc, time::Duration};
 use tempfile::TempDir;
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{Trace, TraceGroup, TraceLine, group_and_descendants};
 use yard_shell::{
     Extension, JobResult, JobSpec, PdfDestination, PdfExportResult, Quit, Shell,
     install_background_jobs_status, set_pdf_chooser, set_pdf_writer,
@@ -53,6 +34,8 @@ use yard_ui::{
     RichText,
     print_layout::{PrintDocument, PrintOptions, layout},
 };
+
+yard_log_capture::install_before_main!();
 
 const PROMPT_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -84,197 +67,46 @@ const STATIC_CANARIES: &[&str] = &[
     EXPORT_JOB_TITLE,
 ];
 
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    name: String,
-    target: String,
-    level: Level,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    span_stack: Vec<u64>,
-    level: Level,
-    target: String,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    target: String,
-    message: String,
-}
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, SpanRecord>,
-    events: Vec<EventRecord>,
-    diagnostics: Vec<DiagnosticRecord>,
-}
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static INIT_LOGGING: Once = Once::new();
-static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
-static CAPTURED: Mutex<Option<Captured>> = Mutex::new(None);
-
-thread_local! {
-    static ENTERED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-#[derive(Default)]
-struct FieldVisitor(BTreeMap<String, String>);
-
-impl Visit for FieldVisitor {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.record_str(field, &format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-}
-
-struct AllThreadsTrace;
-
-impl Subscriber for AllThreadsTrace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::always()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let id = NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed);
-        let mut visitor = FieldVisitor::default();
-        attributes.record(&mut visitor);
-        let metadata = attributes.metadata();
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(captured) = guard.as_mut() {
-            captured.spans.insert(
-                id,
-                SpanRecord {
-                    id,
-                    name: metadata.name().to_owned(),
-                    target: metadata.target().to_owned(),
-                    level: *metadata.level(),
-                    fields: visitor.0,
-                },
-            );
-        }
-        Id::from_u64(id)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        let mut visitor = FieldVisitor::default();
-        values.record(&mut visitor);
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(captured) = guard.as_mut()
-            && let Some(record) = captured.spans.get_mut(&span.into_u64())
-        {
-            record.fields.extend(visitor.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut visitor = FieldVisitor::default();
-        event.record(&mut visitor);
-        let message = visitor.0.remove("message").unwrap_or_default();
-        let span_stack = if let Some(parent) = event.parent() {
-            vec![parent.into_u64()]
-        } else if event.is_contextual() {
-            ENTERED.with(|stack| stack.borrow().clone())
-        } else {
-            Vec::new()
-        };
-        let metadata = event.metadata();
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(captured) = guard.as_mut() {
-            captured.events.push(EventRecord {
-                span_stack,
-                level: *metadata.level(),
-                target: metadata.target().to_owned(),
-                message,
-                fields: visitor.0,
-            });
-        }
-    }
-
-    fn enter(&self, span: &Id) {
-        let id = span.into_u64();
-        ENTERED.with(|stack| stack.borrow_mut().push(id));
-    }
-
-    fn exit(&self, span: &Id) {
-        let id = span.into_u64();
-        ENTERED.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            if let Some(pos) = stack.iter().rposition(|entry| *entry == id) {
-                stack.remove(pos);
-            }
-        });
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&AllThreadsDiagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct AllThreadsDiagnostics;
-
-impl log::Log for AllThreadsDiagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(captured) = guard.as_mut() {
-            captured.diagnostics.push(DiagnosticRecord {
-                level: record.level(),
-                target: record.target().to_owned(),
-                message: record.args().to_string(),
-            });
-        }
-    }
-
-    fn flush(&self) {}
+fn field<'a>(
+    fields: &'a std::collections::BTreeMap<String, String>,
+    name: &str,
+) -> Option<&'a str> {
+    fields.get(name).map(|v| v.trim_matches('"'))
 }
 
 struct CaptureResult {
-    spans: Vec<SpanRecord>,
-    events: Vec<EventRecord>,
-    diagnostics: Vec<DiagnosticRecord>,
+    groups: Vec<TraceGroup>,
+    lines: Vec<TraceLine>,
+    records: Vec<yard_log_capture::DiagnosticRecord>,
 }
 
 impl CaptureResult {
-    fn groups(&self, name: &str) -> Vec<&SpanRecord> {
-        self.spans
+    fn from_trace(trace: &Trace) -> Self {
+        Self {
+            groups: trace.groups(),
+            lines: trace.lines(),
+            records: trace.records(),
+        }
+    }
+
+    fn groups(&self, name: &str) -> Vec<&TraceGroup> {
+        self.groups
             .iter()
             .filter(|span| span.target.starts_with("yard_shell") && span.name == name)
             .collect()
     }
 
-    fn events_in(&self, span: &SpanRecord) -> Vec<&EventRecord> {
-        self.events
+    fn events_in(&self, span: &TraceGroup) -> Vec<&TraceLine> {
+        let ids = group_and_descendants(&self.groups, span.id);
+        self.lines
             .iter()
-            .filter(|event| event.span_stack.contains(&span.id))
+            .filter(|event| event.group.is_some_and(|id| ids.contains(&id)))
             .collect()
     }
 
     fn assert_no_warns_or_errors(&self) {
         let bad_events: Vec<_> = self
-            .events
+            .lines
             .iter()
             .filter(|event| {
                 event.target.starts_with("yard_")
@@ -286,7 +118,7 @@ impl CaptureResult {
             "unexpected WARN/ERROR tracing events: {bad_events:#?}"
         );
         let bad_diagnostics: Vec<_> = self
-            .diagnostics
+            .records
             .iter()
             .filter(|record| {
                 record.target.starts_with("yard_")
@@ -306,8 +138,8 @@ impl CaptureResult {
                 canaries.push(extra.as_str());
             }
         }
-        for span in &self.spans {
-            let rendered = format!("{span:?}");
+        for span in &self.groups {
+            let rendered = format!("{} {} {:?}", span.target, span.name, span.fields);
             for canary in &canaries {
                 assert!(
                     !rendered.contains(canary),
@@ -315,8 +147,8 @@ impl CaptureResult {
                 );
             }
         }
-        for event in &self.events {
-            let rendered = format!("{event:?}");
+        for event in &self.lines {
+            let rendered = format!("{} {} {:?}", event.target, event.message, event.fields);
             for canary in &canaries {
                 assert!(
                     !rendered.contains(canary),
@@ -324,7 +156,7 @@ impl CaptureResult {
                 );
             }
         }
-        for record in &self.diagnostics {
+        for record in &self.records {
             let rendered = format!("{:?} {} {}", record.level, record.target, record.message);
             for canary in &canaries {
                 assert!(
@@ -337,23 +169,10 @@ impl CaptureResult {
 }
 
 fn capture_all_threads<R>(run: impl FnOnce() -> R) -> (R, CaptureResult) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    INIT_LOGGING.call_once(|| {
-        tracing::subscriber::set_global_default(AllThreadsTrace).unwrap();
-    });
-    *CAPTURED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Captured::default());
-    let output = run();
-    let captured = CAPTURED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .unwrap_or_default();
-    let result = CaptureResult {
-        spans: captured.spans.into_values().collect(),
-        events: captured.events,
-        diagnostics: captured.diagnostics,
-    };
-    (output, result)
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let output = run();
+        (output, CaptureResult::from_trace(trace))
+    })
 }
 
 fn canary_document(tag: &str) -> PrintDocument {
@@ -363,29 +182,21 @@ fn canary_document(tag: &str) -> PrintDocument {
     PrintDocument::from_rich_text(&rich)
 }
 
-fn assert_export_job_submit(span: &SpanRecord, expected_result: &str) {
+fn assert_export_job_submit(span: &TraceGroup, expected_result: &str) {
     assert_eq!(span.level, Level::INFO, "{span:#?}");
     assert_eq!(span.fields.len(), 3, "{span:#?}");
-    let ext = span
-        .fields
-        .get("extension")
-        .map(String::as_str)
-        .unwrap_or("");
+    let ext = field(&span.fields, "extension").unwrap_or("");
     assert!(
         ext == "notes" || ext == "yard",
         "unexpected export job extension {ext:?}: {span:#?}"
     );
-    let op = span
-        .fields
-        .get("operation")
-        .map(String::as_str)
-        .unwrap_or("");
+    let op = field(&span.fields, "operation").unwrap_or("");
     assert!(
         op.contains("export"),
         "export job operation must name export, got {op:?}: {span:#?}"
     );
     assert_eq!(
-        span.fields.get("result").map(String::as_str),
+        field(&span.fields, "result"),
         Some(expected_result),
         "{span:#?}"
     );
@@ -393,34 +204,24 @@ fn assert_export_job_submit(span: &SpanRecord, expected_result: &str) {
 
 fn assert_export_job_run(
     capture: &CaptureResult,
-    span: &SpanRecord,
+    span: &TraceGroup,
     expected_result: &str,
 ) -> String {
     assert_eq!(span.level, Level::INFO, "{span:#?}");
     assert_eq!(span.fields.len(), 3, "{span:#?}");
-    let ext = span
-        .fields
-        .get("extension")
-        .map(String::as_str)
-        .unwrap_or("");
+    let ext = field(&span.fields, "extension").unwrap_or("");
     assert!(
         ext == "notes" || ext == "yard",
         "unexpected export job extension {ext:?}: {span:#?}"
     );
-    let op = span
-        .fields
-        .get("operation")
-        .map(String::as_str)
-        .unwrap_or("");
+    let op = field(&span.fields, "operation").unwrap_or("");
     assert!(
         op.contains("export"),
         "export job-run operation must name export, got {op:?}: {span:#?}"
     );
-    let job_id = span
-        .fields
-        .get("job")
-        .cloned()
-        .expect("job-run must carry numeric job id");
+    let job_id = field(&span.fields, "job")
+        .expect("job-run must carry numeric job id")
+        .to_owned();
     job_id
         .parse::<u64>()
         .expect("job-run `job` field must be numeric");
@@ -437,7 +238,7 @@ fn assert_export_job_run(
     );
     assert_eq!(results[0].level, Level::DEBUG);
     assert_eq!(
-        results[0].fields.get("result").map(String::as_str),
+        field(&results[0].fields, "result"),
         Some(expected_result),
         "{results:#?}"
     );
@@ -446,15 +247,15 @@ fn assert_export_job_run(
 
 fn assert_quit_check(
     capture: &CaptureResult,
-    span: &SpanRecord,
+    span: &TraceGroup,
     expected_answer: &str,
     expected_outcome: &str,
 ) {
     assert_eq!(span.level, Level::INFO, "{span:#?}");
     assert_eq!(span.fields.len(), 2, "{span:#?}");
-    assert_eq!(span.fields.get("jobs").map(String::as_str), Some("1"));
+    assert_eq!(field(&span.fields, "jobs"), Some("1"));
     assert_eq!(
-        span.fields.get("answer").map(String::as_str),
+        field(&span.fields, "answer"),
         Some(expected_answer),
         "{span:#?}"
     );
@@ -466,7 +267,7 @@ fn assert_quit_check(
     assert_eq!(outcomes.len(), 1, "{outcomes:#?}");
     assert_eq!(outcomes[0].level, Level::DEBUG);
     assert_eq!(
-        outcomes[0].fields.get("outcome").map(String::as_str),
+        field(&outcomes[0].fields, "outcome"),
         Some(expected_outcome)
     );
 }
@@ -841,11 +642,8 @@ fn export_quit_logging_for_keep_open_wait_and_cancel_without_paths() {
         assert_eq!(cancels.len(), 1, "{cancels:#?}");
         assert_eq!(cancels[0].level, Level::INFO);
         assert_eq!(cancels[0].fields.len(), 2);
-        assert_eq!(cancels[0].fields.get("job"), Some(&job_id));
-        assert_eq!(
-            cancels[0].fields.get("state").map(String::as_str),
-            Some("running")
-        );
+        assert_eq!(field(&cancels[0].fields, "job"), Some(job_id.as_str()));
+        assert_eq!(field(&cancels[0].fields, "state"), Some("running"));
         let checks = capture.groups("job-quit-check");
         assert_eq!(checks.len(), 1, "{checks:#?}");
         assert_quit_check(&capture, checks[0], "cancel-jobs-and-quit", "quit");
@@ -904,11 +702,8 @@ fn export_quit_logging_for_keep_open_wait_and_cancel_without_paths() {
         let job_id = assert_export_job_run(&capture, runs[0], "succeeded");
         let cancels = capture.groups("job-cancel");
         assert_eq!(cancels.len(), 1, "{cancels:#?}");
-        assert_eq!(cancels[0].fields.get("job"), Some(&job_id));
-        assert_eq!(
-            cancels[0].fields.get("state").map(String::as_str),
-            Some("running")
-        );
+        assert_eq!(field(&cancels[0].fields, "job"), Some(job_id.as_str()));
+        assert_eq!(field(&cancels[0].fields, "state"), Some("running"));
         let checks = capture.groups("job-quit-check");
         assert_eq!(checks.len(), 1, "{checks:#?}");
         assert_quit_check(&capture, checks[0], "cancel-jobs-and-quit", "quit");

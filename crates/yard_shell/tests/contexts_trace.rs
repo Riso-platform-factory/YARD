@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, TestAppContext};
 use yard_shell as shell;
 
@@ -6,12 +9,7 @@ yard_log_capture::install_before_main!();
 struct Model;
 
 fn group_label(group: &yard_log_capture::TraceGroup) -> String {
-    let mut s = group.name.clone();
-    for (k, v) in &group.fields {
-        use std::fmt::Write;
-        write!(s, " {k}={v}").unwrap();
-    }
-    s
+    trace_text::group_label(group, trace_text::GroupFormat::NAME)
 }
 
 fn line_text(

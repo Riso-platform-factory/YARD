@@ -1,48 +1,14 @@
 //! whose every call returns `SecretError::Unavailable`, with one diagnostic `ERROR`,
 //! without touching the real system credential store.
-//!
-//! Installs a process-wide diagnostic logger; alone in its binary.
 
 use gpui::TestAppContext;
-use std::sync::Mutex;
 use yard_shell::{self as shell, Extension, SecretError, SecretStore};
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn take_diagnostics() -> Vec<(log::Level, String)> {
-    std::mem::take(&mut *DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()))
-}
+yard_log_capture::install_before_main!();
 
 #[gpui::test]
-async fn invalid_system_store_names_return_unavailable_with_one_error(cx: &mut TestAppContext) {
+fn invalid_system_store_names_return_unavailable_with_one_error(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default()).unwrap();
 
     let key = "user-token-xyz";
     let value = b"s3cr3t-value";
@@ -58,49 +24,59 @@ async fn invalid_system_store_names_return_unavailable_with_one_error(cx: &mut T
     ];
 
     for (identifier, product_name) in invalid_cases {
-        let _ = take_diagnostics();
+        yard_log_capture::capture_logs_on_all_threads(|trace| {
+            let app = cx.new_app();
+            let store = SecretStore::system(identifier, product_name);
+            let notes = app.update(|cx| {
+                shell::set_secret_store(cx, store);
+                Extension::new(cx, "notes").unwrap()
+            });
 
-        let app = cx.new_app();
-        let store = SecretStore::system(identifier, product_name);
-        let notes = app.update(|cx| {
-            shell::set_secret_store(cx, store);
-            Extension::new(cx, "notes").unwrap()
-        });
-
-        assert_eq!(
-            app.read(|cx| notes.set_secret(key, value, cx)).await,
-            Err(SecretError::Unavailable),
-            "set_secret on invalid system store ({identifier:?}, {product_name:?}) must return Unavailable"
-        );
-        assert_eq!(
-            app.read(|cx| notes.get_secret(key, cx)).await.err(),
-            Some(SecretError::Unavailable),
-            "get_secret on invalid system store ({identifier:?}, {product_name:?}) must return Unavailable"
-        );
-        assert_eq!(
-            app.read(|cx| notes.delete_secret(key, cx)).await,
-            Err(SecretError::Unavailable),
-            "delete_secret on invalid system store ({identifier:?}, {product_name:?}) must return Unavailable"
-        );
-
-        let records = take_diagnostics();
-        let errors: Vec<_> = records
-            .iter()
-            .filter(|(level, _)| *level == log::Level::Error)
-            .collect();
-        assert_eq!(
-            errors.len(),
-            1,
-            "invalid system store ({identifier:?}, {product_name:?}) must log exactly one ERROR: {records:#?}"
-        );
-        for (_, message) in &records {
-            assert!(
-                !message.contains(key) && !message.contains("s3cr3t-value"),
-                "diagnostic log must not contain key or value: {message}"
+            let task = app.read(|cx| notes.set_secret(key, value, cx));
+            app.run_until_parked();
+            assert_eq!(
+                futures::FutureExt::now_or_never(task).expect("set_secret completed"),
+                Err(SecretError::Unavailable),
+                "set_secret on invalid system store ({identifier:?}, {product_name:?}) must return Unavailable"
             );
-        }
+            let task = app.read(|cx| notes.get_secret(key, cx));
+            app.run_until_parked();
+            assert_eq!(
+                futures::FutureExt::now_or_never(task)
+                    .expect("get_secret completed")
+                    .err(),
+                Some(SecretError::Unavailable),
+                "get_secret on invalid system store ({identifier:?}, {product_name:?}) must return Unavailable"
+            );
+            let task = app.read(|cx| notes.delete_secret(key, cx));
+            app.run_until_parked();
+            assert_eq!(
+                futures::FutureExt::now_or_never(task).expect("delete_secret completed"),
+                Err(SecretError::Unavailable),
+                "delete_secret on invalid system store ({identifier:?}, {product_name:?}) must return Unavailable"
+            );
 
-        app.quit();
-        app.run_until_parked();
+            let records: Vec<_> = trace
+                .records()
+                .into_iter()
+                .filter(|record| record.target.starts_with("yard_shell"))
+                .collect();
+            let errors: Vec<_> = records
+                .iter()
+                .filter(|record| record.level == log::Level::Error)
+                .collect();
+            assert_eq!(
+                errors.len(),
+                1,
+                "invalid system store ({identifier:?}, {product_name:?}) must log exactly one ERROR: {records:#?}"
+            );
+            trace.assert_absent(
+                &[key, "s3cr3t-value"],
+                "logs must not contain secret key or value",
+            );
+
+            app.quit();
+            app.run_until_parked();
+        });
     }
 }

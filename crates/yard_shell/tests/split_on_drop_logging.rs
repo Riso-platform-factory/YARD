@@ -1,126 +1,42 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{
     AppContext, Bounds, IntoElement, ParentElement, Pixels, Point, Styled, TestAppContext, px,
 };
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// One process-wide diagnostic logger, installed once: this file's one test
-// never sees another test's records.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn shell_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn format_group(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::TRACE,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
 type Shown = Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>;
@@ -318,19 +234,13 @@ fn cycle_tree(host: &shell::Extension, cx: &mut gpui::App) {
     host.place(cx, "leaf", "tour.card", "inner", "children");
 }
 
-// Alone in this binary: every call reaching the captured lines uses the one
-// subscriber.
 #[gpui::test]
 fn split_on_drop_logs_its_group_zone_changes_and_a_refusal(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        a_split_on_drop_groups_its_four_operations(cx, &trace);
-        a_refused_split_on_drop_is_undone_and_logged(cx, &trace);
+    yard_log_capture::capture_logs(|trace| {
+        a_split_on_drop_groups_its_four_operations(cx, trace);
+        a_refused_split_on_drop_is_undone_and_logged(cx, trace);
+        assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    drop(captured);
-    assert!(errors().is_empty(), "{:?}", errors());
 }
 
 // The contract's logging table, first and third rows: a group
@@ -363,11 +273,10 @@ fn a_split_on_drop_groups_its_four_operations(cx: &mut TestAppContext, trace: &T
     ];
     let mut zone_lines: Vec<String> = Vec::new();
     for position in hovers {
-        let mark = trace.0.lock().unwrap().lines.len();
+        let mark = collect_lines(trace).len();
         visual.simulate_mouse_move(position, gpui::MouseButton::Left, Default::default());
         draw(window, &mut app, &shown);
-        let captured = trace.0.lock().unwrap();
-        let lines: Vec<String> = captured.lines[mark..]
+        let lines: Vec<String> = collect_lines(trace)[mark..]
             .iter()
             .filter(|line| line.contains("drop zone"))
             .cloned()
@@ -387,31 +296,26 @@ fn a_split_on_drop_groups_its_four_operations(cx: &mut TestAppContext, trace: &T
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["a", "b", "c"]);
     assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
-    let captured = trace.0.lock().unwrap();
+    let groups = trace.groups();
     // The group names the dropped node, the split target and the edge.
-    let group = captured
-        .spans
-        .values()
-        .find(|label| label.starts_with("split-on-drop"))
+    let split_group = groups
+        .iter()
+        .find(|group| group.name == "split-on-drop")
         .expect("a split-on-drop group wraps the drop");
-    assert_eq!(field(group, "node").as_deref(), Some("b"), "{group}");
-    assert_eq!(field(group, "target").as_deref(), Some("right"), "{group}");
+    let group = format_group(split_group);
+    assert_eq!(field(&group, "node").as_deref(), Some("b"), "{group}");
+    assert_eq!(field(&group, "target").as_deref(), Some("right"), "{group}");
     assert!(
-        field(group, "edge")
+        field(&group, "edge")
             .is_some_and(|edge| ["top", "before"].contains(&edge.to_lowercase().as_str())),
         "the edge the tab was dropped on: {group}"
     );
     // It holds the four `layout-op` groups of the operations, in order:
     // add the split, move the target, add the tabs, move the node.
-    let ops: Vec<&String> = captured
-        .span_stacks
+    let ops: Vec<String> = groups
         .iter()
-        .filter(|stack| {
-            stack.len() >= 2
-                && stack[stack.len() - 2].starts_with("split-on-drop")
-                && stack[stack.len() - 1].starts_with("layout-op")
-        })
-        .map(|stack| &stack[stack.len() - 1])
+        .filter(|g| g.parent == Some(split_group.id) && g.name == "layout-op")
+        .map(format_group)
         .collect();
     let expected = [
         ("add", "split-1"),
@@ -463,7 +367,7 @@ fn a_refused_split_on_drop_is_undone_and_logged(cx: &mut TestAppContext, trace: 
     assert_eq!(shown_nodes(&shown), ["branch", "pad", "leaf"]);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
     let leaf = card_bounds(&shown, "leaf");
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = collect_lines(trace).len();
     // `leaf`'s left edge is across `inner`'s column axis, so the drop plans a
     // `yard.row` around `leaf`; `leaf` is in `branch`'s own subtree, so moving
     // `branch` into the new tabs is refused as a cycle and nothing is staged.
@@ -482,8 +386,8 @@ fn a_refused_split_on_drop_is_undone_and_logged(cx: &mut TestAppContext, trace: 
         0,
         "nothing is recorded"
     );
-    let captured = trace.0.lock().unwrap();
-    let lines = &captured.lines[before..];
+    let all_lines = collect_lines(trace);
+    let lines = &all_lines[before..];
     let refusals: Vec<&String> = lines.iter().filter(|line| line.contains("INFO")).collect();
     assert_eq!(
         refusals.len(),

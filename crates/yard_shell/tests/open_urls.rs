@@ -1,180 +1,55 @@
 use gpui::{App, TestAppContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, rc::Rc};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn shell_errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn format_line(trace: &Trace, line: &yard_log_capture::TraceLine) -> String {
+    let groups = trace.groups();
+    let group_label = line
+        .group
+        .and_then(|id| groups.iter().find(|group| group.id == id))
+        .map(|group| {
+            let mut label = group.name.clone();
+            for (k, v) in &group.fields {
+                label.push_str(&format!(" {k}={}", v.trim_matches('"')));
+            }
+            label
+        })
+        .unwrap_or_else(|| "none".to_string());
+    let mut out = format!("{group_label}: {}", line.level);
+    if !line.message.is_empty() {
+        out.push_str(&format!(" message={}", line.message.trim_matches('"')));
+    }
+    for (k, v) in &line.fields {
+        out.push_str(&format!(" {k}={}", v.trim_matches('"')));
+    }
+    out
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn shell_lines(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| line.target.starts_with("yard_shell") && line.level != tracing::Level::TRACE)
+        .map(|line| format_line(trace, &line))
+        .collect()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // `(extension, url)` for every handler call, so the order the URLs reach the
@@ -232,7 +107,7 @@ fn loaded(app: &TestAppContext) {
 // included — and another extension's handler is not called for it.
 #[gpui::test]
 fn a_url_reaches_the_extension_its_host_names_whole(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let app = cx.new_app();
         let received = Received::default();
         scheme(&app);
@@ -252,7 +127,7 @@ fn a_url_reaches_the_extension_its_host_names_whole(cx: &mut TestAppContext) {
             ],
             "the URL did not reach its extension's handler whole"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
 }
 
@@ -277,9 +152,9 @@ fn each_refused_url_gets_one_refused_with_its_reason_and_nothing_else(cx: &mut T
             ("test://quiet/x", None),
             ("not a url", None),
         ] {
-            let mark = trace.mark();
+            let mark = shell_lines(trace).len();
             send_urls(&app, &[url]);
-            let lines = trace.since(mark);
+            let lines = shell_lines(trace)[mark..].to_vec();
             let [line] = lines.as_slice() else {
                 panic!("a refused URL gets `refused {{reason}}` and nothing else: {lines:#?}");
             };
@@ -298,7 +173,7 @@ fn each_refused_url_gets_one_refused_with_its_reason_and_nothing_else(cx: &mut T
             received.borrow().is_empty(),
             "a refused URL reached a handler"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
 }
 
@@ -306,7 +181,7 @@ fn each_refused_url_gets_one_refused_with_its_reason_and_nothing_else(cx: &mut T
 // with an `ERROR`, and the first handler still gets the URLs.
 #[gpui::test]
 fn a_second_handler_registration_is_refused_and_the_first_still_runs(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let app = cx.new_app();
         scheme(&app);
         let host = extension(&app, "tour");
@@ -323,10 +198,10 @@ fn a_second_handler_registration_is_refused_and_the_first_still_runs(cx: &mut Te
             });
         });
         assert_eq!(
-            errors().len(),
+            shell_errors(trace).len(),
             1,
             "the second registration was not refused with an ERROR: {:?}",
-            errors()
+            shell_errors(trace)
         );
 
         loaded(&app);
@@ -340,7 +215,7 @@ fn a_second_handler_registration_is_refused_and_the_first_still_runs(cx: &mut Te
             second.borrow().is_empty(),
             "the refused second registration ran"
         );
-        assert_eq!(errors().len(), 1, "{:?}", errors());
+        assert_eq!(shell_errors(trace).len(), 1, "{:?}", shell_errors(trace));
     });
 }
 
@@ -352,15 +227,14 @@ fn urls_given_before_extensions_loaded_are_kept_and_handed_over_in_order(cx: &mu
         let app = cx.new_app();
         let received = Received::default();
         scheme(&app);
-        let mark = trace.mark();
+        let mark = shell_lines(trace).len();
         send_urls(&app, &["test://tour/first"]);
         assert!(
             received.borrow().is_empty(),
             "a URL given before the extensions were loaded was not kept"
         );
         assert!(
-            !trace
-                .since(mark)
+            !shell_lines(trace)[mark..]
                 .iter()
                 .any(|line| line.contains("refused")),
             "a kept URL was refused before `extensions_loaded`"
@@ -387,6 +261,6 @@ fn urls_given_before_extensions_loaded_are_kept_and_handed_over_in_order(cx: &mu
             ],
             "the kept URLs were not handed over in order"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
 }

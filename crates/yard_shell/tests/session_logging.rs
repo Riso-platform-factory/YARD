@@ -1,20 +1,19 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
 use std::{
     collections::BTreeMap,
     fs,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 use yard_shell::{SessionWindow, new_session_shell, saved_session, track_session};
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs, with the records' groups.
-const PROBE: &str = "session_logging_probe";
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -44,194 +43,75 @@ impl Drop for TempDir {
     }
 }
 
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_session_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_PATHS)
 }
 
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn warnings() -> Vec<(String, String)> {
-    records()
+fn warnings(trace: &Trace) -> Vec<(String, String)> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Warn)
-        .map(|(_, target, message)| (target, message))
+        .filter(|record| is_session_target(&record.target) && record.level == log::Level::Warn)
+        .map(|record| (record.target, record.message))
         .collect()
 }
 
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Error)
-        .map(|(_, _, message)| message)
+        .filter(|record| is_session_target(&record.target) && record.level == log::Level::Error)
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_PATHS,
+            fields: trace_text::FieldFormat::KEEP_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell", "yard_paths", "yard_migrate"],
+                min_level: log::Level::Debug,
+                levels: trace_text::RecordLevels::Standard,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell")
-            && !target.starts_with("yard_paths")
-            && target != PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .to_vec()
-    }
-    fn stack_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks
-            .len()
-    }
-    fn stacks_since(&self, mark: usize) -> Vec<Vec<String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks[mark..]
-            .to_vec()
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| {
+            group.target.starts_with("yard_shell") || group.target.starts_with("yard_paths")
+        })
+        .map(|group| {
+            let mut stack = vec![group_label(group)];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(group_label(ancestor));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`.
@@ -338,35 +218,29 @@ fn settle(app: &mut TestAppContext) {
     app.run_until_parked();
 }
 
-// The contract's logging, alone in this binary: `session-restore{file}`
-// inside `app-startup`, ending `no saved session`, the `WARN`, or
-// `restored {windows}`; a save is `session-save{windows}` holding
-// `file-write{path}`; each window opened from the session gets its
-// `window-open` with `window{id}` and `layout-restore`.
 #[gpui::test]
 fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let temp = TempDir::new();
     let file = temp.path().join("session.json");
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
 
         // No file: `session-restore` inside `app-startup` ends
         // `no saved session`.
-        let mark = trace.mark();
-        let stacks_mark = trace.stack_mark();
+        let mark = collect_lines(trace).len();
+        let stacks_mark = collect_stacks(trace).len();
         {
             let _startup = tracing::info_span!("app-startup").entered();
             assert!(app.update(|cx| saved_session(cx, &file)).is_none());
         }
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.contains(
                 &"session-restore file=session.json: DEBUG message=no saved session".to_string()
             ),
             "missing `no saved session` in {lines:#?}"
         );
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = collect_stacks(trace)[stacks_mark..].to_vec();
         assert!(
             stacks.contains(&vec![
                 "app-startup".to_string(),
@@ -377,13 +251,13 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         // A file that cannot be read ends the same group with the `WARN`.
         fs::write(&file, "this is not json").unwrap();
-        let mark = trace.mark();
-        let before = warnings().len();
+        let mark = collect_lines(trace).len();
+        let before = warnings(trace).len();
         {
             let _startup = tracing::info_span!("app-startup").entered();
             assert!(app.update(|cx| saved_session(cx, &file)).is_none());
         }
-        let warns = warnings();
+        let warns = warnings(trace);
         let new_warns = &warns[before..];
         assert_eq!(
             new_warns.len(),
@@ -400,7 +274,7 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 .any(|(target, _)| target.starts_with("yard_shell")),
             "unexpected duplicate WARN from yard_shell: {new_warns:?}"
         );
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         let restore_warns: Vec<_> = lines
             .iter()
             .filter(|line| {
@@ -429,9 +303,9 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         activate(second, &mut app);
         app.update(|cx| host.set_hidden(cx, "b", true));
 
-        let stacks_mark = trace.stack_mark();
+        let stacks_mark = collect_stacks(trace).len();
         settle(&mut app);
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = collect_stacks(trace)[stacks_mark..].to_vec();
         assert!(
             stacks.iter().any(|stack| {
                 stack.ends_with(&[
@@ -446,22 +320,22 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // `restored {windows}`.
         let mut restart = cx.new_app();
         extension(&mut restart);
-        let mark = trace.mark();
-        let stacks_mark = trace.stack_mark();
+        let mark = collect_lines(trace).len();
+        let stacks_mark = collect_stacks(trace).len();
         let saved = {
             let _startup = tracing::info_span!("app-startup").entered();
             restart
                 .update(|cx| saved_session(cx, &file))
                 .expect("a saved session")
         };
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.contains(
                 &"session-restore file=session.json: DEBUG message=restored windows=2".to_string()
             ),
             "missing `restored windows=2` in {lines:#?}"
         );
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = collect_stacks(trace)[stacks_mark..].to_vec();
         assert!(
             stacks.contains(&vec![
                 "app-startup".to_string(),
@@ -473,14 +347,14 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         // Each window opened from the session: its `window-open`, with
         // `window{id}` and `layout-restore` inside it, as for the main
         // window.
-        let stacks_mark = trace.stack_mark();
+        let stacks_mark = collect_stacks(trace).len();
         {
             let _open = tracing::info_span!("window-open").entered();
             for window in &saved {
                 reopen(&mut restart, window);
             }
         }
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = collect_stacks(trace)[stacks_mark..].to_vec();
         let reopened = stacks
             .iter()
             .filter(|stack| {
@@ -505,14 +379,6 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             "a session window's layout-restore was not inside window{{id}} in window-open: {stacks:#?}"
         );
 
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
 }

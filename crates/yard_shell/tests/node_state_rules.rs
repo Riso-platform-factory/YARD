@@ -1,53 +1,40 @@
 use gpui::{App, AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc, sync::Mutex};
+use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&CaptureDiagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
-}
-
-struct CaptureDiagnostics;
-
-impl log::Log for CaptureDiagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_migrate")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS.lock().unwrap().push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        }
-    }
-
-    fn flush(&self) {}
+fn diag_records(trace: &Trace) -> Vec<(log::Level, String, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") || record.target.starts_with("yard_migrate")
+        })
+        .map(|record| (record.level, record.target, record.message))
+        .collect()
 }
 
 #[gpui::test]
 fn node_state_rules(cx: &mut TestAppContext) {
-    null_is_a_saved_state(&mut cx.new_app());
-    extra_state_windows_are_ignored(&mut cx.new_app());
-    hidden_views_still_save_state(&mut cx.new_app());
-    an_absent_node_restores_when_added_later(&mut cx.new_app());
-    named_layout_recreates_a_view_without_restoring_twice(&mut cx.new_app());
-    omitting_the_middle_window_keeps_session_and_state_aligned(&mut cx.new_app(), false);
-    omitting_the_middle_window_keeps_session_and_state_aligned(&mut cx.new_app(), true);
-    a_node_hidden_at_start_restores(&mut cx.new_app());
-    a_node_without_a_view_keeps_its_state_for_the_next_run(cx);
-    missing_registration_preserves_waiting_state(&mut cx.new_app());
-    a_wrong_view_type_logs_once_per_view_and_drops_saved_state(&mut cx.new_app());
-    a_node_removed_and_added_again_logs_its_wrong_state_again(&mut cx.new_app());
-    a_node_reset_and_added_again_logs_its_wrong_state_again(&mut cx.new_app());
-    another_version_is_ignored_at_start(&mut cx.new_app());
+    yard_log_capture::capture_logs(|trace| {
+        null_is_a_saved_state(&mut cx.new_app());
+        extra_state_windows_are_ignored(&mut cx.new_app());
+        hidden_views_still_save_state(&mut cx.new_app());
+        an_absent_node_restores_when_added_later(&mut cx.new_app());
+        named_layout_recreates_a_view_without_restoring_twice(&mut cx.new_app());
+        omitting_the_middle_window_keeps_session_and_state_aligned(&mut cx.new_app(), false, trace);
+        omitting_the_middle_window_keeps_session_and_state_aligned(&mut cx.new_app(), true, trace);
+        a_node_hidden_at_start_restores(&mut cx.new_app());
+        a_node_without_a_view_keeps_its_state_for_the_next_run(cx);
+        missing_registration_preserves_waiting_state(&mut cx.new_app());
+        a_wrong_view_type_logs_once_per_view_and_drops_saved_state(&mut cx.new_app(), trace);
+        a_node_removed_and_added_again_logs_its_wrong_state_again(&mut cx.new_app(), trace);
+        a_node_reset_and_added_again_logs_its_wrong_state_again(&mut cx.new_app(), trace);
+        another_version_is_ignored_at_start(&mut cx.new_app(), trace);
+    });
 }
 
 struct Card(Value);
@@ -278,6 +265,7 @@ fn named_layout_recreates_a_view_without_restoring_twice(cx: &mut TestAppContext
 fn omitting_the_middle_window_keeps_session_and_state_aligned(
     cx: &mut TestAppContext,
     retain_middle_shell: bool,
+    trace: &Trace,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let state_file = dir.path().join("state.json");
@@ -330,7 +318,7 @@ fn omitting_the_middle_window_keeps_session_and_state_aligned(
             .unwrap();
         windows.push(window);
     }
-    let diagnostics_start = DIAGNOSTICS.lock().unwrap().len();
+    let diagnostics_start = diag_records(trace).len();
     windows[1]
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
@@ -339,7 +327,7 @@ fn omitting_the_middle_window_keeps_session_and_state_aligned(
     cx.quit();
     assert_eq!(middle_shell.borrow().is_some(), retain_middle_shell);
     if retain_middle_shell {
-        let diagnostics = DIAGNOSTICS.lock().unwrap();
+        let diagnostics = diag_records(trace);
         let warning = format!(
             "window {} is left out of the session",
             windows[1].window_id().as_u64()
@@ -431,7 +419,10 @@ impl Render for OtherView {
     }
 }
 
-fn a_wrong_view_type_logs_once_per_view_and_drops_saved_state(cx: &mut TestAppContext) {
+fn a_wrong_view_type_logs_once_per_view_and_drops_saved_state(
+    cx: &mut TestAppContext,
+    trace: &Trace,
+) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("state.json");
     write_saved_node(&file, "wrong", "rules.wrong", 1);
@@ -456,9 +447,7 @@ fn a_wrong_view_type_logs_once_per_view_and_drops_saved_state(cx: &mut TestAppCo
     cx.quit();
     assert!(read(&file)["windows"][0].get("wrong").is_none());
     assert_eq!(
-        DIAGNOSTICS
-            .lock()
-            .unwrap()
+        diag_records(trace)
             .iter()
             .filter(|(level, _, message)| {
                 *level == log::Level::Error
@@ -469,17 +458,18 @@ fn a_wrong_view_type_logs_once_per_view_and_drops_saved_state(cx: &mut TestAppCo
     );
 }
 
-fn wrong_state_errors(node: &str) -> usize {
+fn wrong_state_errors(trace: &Trace, node: &str) -> usize {
     let expected = format!("view of node {node} is not the type that gives its state");
-    DIAGNOSTICS
-        .lock()
-        .unwrap()
+    diag_records(trace)
         .iter()
         .filter(|(level, _, message)| *level == log::Level::Error && *message == expected)
         .count()
 }
 
-fn a_node_removed_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppContext) {
+fn a_node_removed_and_added_again_logs_its_wrong_state_again(
+    cx: &mut TestAppContext,
+    trace: &Trace,
+) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("state.json");
     let (ext, _) = setup(cx, &file);
@@ -502,7 +492,7 @@ fn a_node_removed_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppCon
             );
         })
         .unwrap();
-    assert_eq!(wrong_state_errors("wrong-remove"), 1);
+    assert_eq!(wrong_state_errors(trace, "wrong-remove"), 1);
     cx.update(|cx| ext.remove(cx, "wrong-remove"));
     window
         .update(cx, |_, window, cx| {
@@ -517,14 +507,14 @@ fn a_node_removed_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppCon
         })
         .unwrap();
     assert_eq!(
-        wrong_state_errors("wrong-remove"),
+        wrong_state_errors(trace, "wrong-remove"),
         2,
         "removing and re-adding wrong-remove must log its wrong state twice"
     );
     cx.quit();
 }
 
-fn a_node_reset_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppContext) {
+fn a_node_reset_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppContext, trace: &Trace) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("state.json");
     let (ext, _) = setup(cx, &file);
@@ -540,7 +530,7 @@ fn a_node_reset_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppConte
             ext.add(window, cx, "wrong-reset", "rules.wrong", "root", "children");
         })
         .unwrap();
-    assert_eq!(wrong_state_errors("wrong-reset"), 1);
+    assert_eq!(wrong_state_errors(trace, "wrong-reset"), 1);
     window
         .update(cx, |_, window, cx| {
             ext.reset_layout(window, cx);
@@ -548,23 +538,23 @@ fn a_node_reset_and_added_again_logs_its_wrong_state_again(cx: &mut TestAppConte
         })
         .unwrap();
     assert_eq!(
-        wrong_state_errors("wrong-reset"),
+        wrong_state_errors(trace, "wrong-reset"),
         2,
         "resetting and re-adding wrong-reset must log its wrong state twice"
     );
     cx.quit();
 }
 
-fn another_version_is_ignored_at_start(cx: &mut TestAppContext) {
+fn another_version_is_ignored_at_start(cx: &mut TestAppContext, trace: &Trace) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("state.json");
     write_saved_node(&file, "card", "rules.card", 42);
-    let start = DIAGNOSTICS.lock().unwrap().len();
+    let start = diag_records(trace).len();
     let (_, cards) = setup(cx, &file);
     open(cx);
     assert_eq!(card_state(cx, &cards, "card"), Value::Null);
     {
-        let diagnostics = DIAGNOSTICS.lock().unwrap();
+        let diagnostics = diag_records(trace);
         let new = &diagnostics[start..];
         let warns: Vec<_> = new
             .iter()

@@ -1,15 +1,18 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, TestAppContext, px};
 use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::Trace;
 use yard_shell::{saved_window_bounds, track_window_bounds};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -39,105 +42,43 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock and its own lifecycle subscriber, so a test never sees
-// another test's records, and no thread reaches the shell's log lines without
-// a subscriber.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_paths")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn at_level(level: log::Level) -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(at, _)| *at == level)
-        .map(|(_, message)| message.clone())
+fn at_level(trace: &Trace, level: log::Level) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            (record.target.starts_with("yard_shell") || record.target.starts_with("yard_paths"))
+                && record.level == level
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-// The shell's lifecycle events, `<LEVEL> <fields>`, trace level included.
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Vec<String>>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let line = format!("{}{}", event.metadata().level(), fields.0);
-        self.0.lock().unwrap().push(line);
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-impl Trace {
-    fn lines(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
+fn trace_lines(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| line.target.starts_with("yard_shell"))
+        .map(|line| {
+            let mut out = format!("{}", line.level);
+            if !line.message.is_empty() {
+                out.push_str(&format!(" message={}", line.message));
+            }
+            for (k, v) in &line.fields {
+                out.push(' ');
+                out.push_str(&trace_text::format_field(
+                    k,
+                    v,
+                    trace_text::FieldFormat::KEEP,
+                ));
+            }
+            out
+        })
+        .collect()
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 fn last_width(file: &Path) -> serde_json::Value {
@@ -204,7 +145,7 @@ fn tracked_active_window(
 // A save that cannot write is a WARN, and the next change tries again.
 #[gpui::test]
 fn a_failed_write_warns_and_the_next_change_tries_again(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         // The file's folder is a file, so the write cannot create it.
         let blocker = temp.path().join("data");
@@ -216,15 +157,15 @@ fn a_failed_write_warns_and_the_next_change_tries_again(cx: &mut TestAppContext)
             gpui::size(px(800.), px(600.)),
         );
         let window = tracked_active_window(&mut app, bounds, &file);
-        RECORDS.lock().unwrap().clear();
+        let warns_before = at_level(trace, log::Level::Warn).len();
 
         app.simulate_window_resize(window, gpui::size(px(900.), px(700.)));
         app.executor().advance_clock(Duration::from_millis(100));
         assert_eq!(
-            at_level(log::Level::Warn).len(),
+            at_level(trace, log::Level::Warn).len() - warns_before,
             1,
             "{:?}",
-            at_level(log::Level::Warn)
+            &at_level(trace, log::Level::Warn)[warns_before..]
         );
         assert!(!file.exists());
 
@@ -238,8 +179,8 @@ fn a_failed_write_warns_and_the_next_change_tries_again(cx: &mut TestAppContext)
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(json["bounds"]["width"], 950.);
-        assert_eq!(at_level(log::Level::Warn).len(), 1);
-        assert!(at_level(log::Level::Error).is_empty());
+        assert_eq!(at_level(trace, log::Level::Warn).len() - warns_before, 1);
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
@@ -247,7 +188,7 @@ fn a_failed_write_warns_and_the_next_change_tries_again(cx: &mut TestAppContext)
 // are saved and read back as they are.
 #[gpui::test]
 fn negative_coordinates_are_saved_and_read_back(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let mut app = cx.new_app();
@@ -280,15 +221,15 @@ fn negative_coordinates_are_saved_and_read_back(cx: &mut TestAppContext) {
                 Some(display_id)
             ))
         );
-        assert!(at_level(log::Level::Warn).is_empty());
-        assert!(at_level(log::Level::Error).is_empty());
+        assert!(at_level(trace, log::Level::Warn).is_empty());
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
 // Fields the format does not name are ignored, at the top and in `bounds`.
 #[gpui::test]
 fn a_file_with_extra_fields_is_read(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let app = cx.new_app();
@@ -323,8 +264,8 @@ fn a_file_with_extra_fields_is_read(cx: &mut TestAppContext) {
                 Some(display_id)
             ))
         );
-        assert!(at_level(log::Level::Warn).is_empty());
-        assert!(at_level(log::Level::Error).is_empty());
+        assert!(at_level(trace, log::Level::Warn).is_empty());
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
@@ -332,7 +273,7 @@ fn a_file_with_extra_fields_is_read(cx: &mut TestAppContext) {
 // write queues another save.
 #[gpui::test]
 fn the_last_bounds_are_written_and_a_later_change_saves_again(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let mut app = cx.new_app();
@@ -361,8 +302,8 @@ fn the_last_bounds_are_written_and_a_later_change_saves_again(cx: &mut TestAppCo
             870.,
             "a change after the write did not save"
         );
-        assert!(at_level(log::Level::Warn).is_empty());
-        assert!(at_level(log::Level::Error).is_empty());
+        assert!(at_level(trace, log::Level::Warn).is_empty());
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
@@ -397,7 +338,7 @@ fn bounds_changes_that_start_no_save_are_trace_lines(cx: &mut TestAppContext) {
                 .unwrap()
         };
         let window = gpui::AnyWindowHandle::from(window);
-        let track_file = file.clone();
+        let track_file = file.to_path_buf();
         window
             .update(&mut app, move |_, window, cx| {
                 track_window_bounds(window, cx, track_file)
@@ -405,11 +346,10 @@ fn bounds_changes_that_start_no_save_are_trace_lines(cx: &mut TestAppContext) {
             .unwrap();
         app.simulate_window_resize(window, gpui::size(px(700.), px(500.)));
         assert!(
-            trace
-                .lines()
+            trace_lines(trace)
                 .contains(&"TRACE message=window bounds changed active=false".to_string()),
             "{:#?}",
-            trace.lines()
+            trace_lines(trace)
         );
 
         window
@@ -419,11 +359,10 @@ fn bounds_changes_that_start_no_save_are_trace_lines(cx: &mut TestAppContext) {
         app.simulate_window_resize(window, gpui::size(px(710.), px(510.)));
         app.simulate_window_resize(window, gpui::size(px(720.), px(520.)));
         assert!(
-            trace
-                .lines()
+            trace_lines(trace)
                 .contains(&"TRACE message=window bounds changed active=true".to_string()),
             "{:#?}",
-            trace.lines()
+            trace_lines(trace)
         );
         app.executor().advance_clock(Duration::from_millis(150));
     });
@@ -433,7 +372,7 @@ fn bounds_changes_that_start_no_save_are_trace_lines(cx: &mut TestAppContext) {
 // goes, without waiting for the 100 ms.
 #[gpui::test]
 fn closing_with_a_save_waiting_writes_the_last_bounds(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let mut app = cx.new_app();
@@ -458,8 +397,8 @@ fn closing_with_a_save_waiting_writes_the_last_bounds(cx: &mut TestAppContext) {
             "closing with a save waiting did not write it"
         );
         assert_eq!(last_width(&file), 900.);
-        assert!(at_level(log::Level::Warn).is_empty());
-        assert!(at_level(log::Level::Error).is_empty());
+        assert!(at_level(trace, log::Level::Warn).is_empty());
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
@@ -479,8 +418,7 @@ fn quitting_with_a_save_waiting_writes_the_last_bounds_once(cx: &mut TestAppCont
         if file.exists() {
             fs::remove_file(&file).unwrap();
         }
-        let saved_before = trace
-            .lines()
+        let saved_before = trace_lines(trace)
             .iter()
             .filter(|line| line.contains("message=saved"))
             .count();
@@ -494,14 +432,14 @@ fn quitting_with_a_save_waiting_writes_the_last_bounds_once(cx: &mut TestAppCont
         assert_eq!(last_width(&file), 910.);
 
         while app.executor().tick() {}
-        let saved = trace
-            .lines()
+        let lines = trace_lines(trace);
+        let saved = lines
             .iter()
             .filter(|line| line.contains("message=saved"))
             .count();
-        assert_eq!(saved - saved_before, 1, "{:#?}", trace.lines());
-        assert!(at_level(log::Level::Warn).is_empty());
-        assert!(at_level(log::Level::Error).is_empty());
+        assert_eq!(saved - saved_before, 1, "{lines:#?}");
+        assert!(at_level(trace, log::Level::Warn).is_empty());
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
@@ -509,7 +447,7 @@ fn quitting_with_a_save_waiting_writes_the_last_bounds_once(cx: &mut TestAppCont
 // gone, quitting flushes that state to `window.json`.
 #[gpui::test]
 fn a_failed_bounds_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let mut app = cx.new_app();
@@ -525,17 +463,17 @@ fn a_failed_bounds_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext)
         // A directory at the target path blocks `write_atomic`'s rename on
         // macOS, Linux, and Windows alike.
         fs::create_dir(&file).unwrap();
-        RECORDS.lock().unwrap().clear();
+        let warns_before = at_level(trace, log::Level::Warn).len();
 
         app.simulate_window_resize(window, gpui::size(px(900.), px(700.)));
         app.executor().advance_clock(Duration::from_millis(100));
         app.run_until_parked();
         assert!(file.is_dir(), "obstruction should still be in place");
         assert_eq!(
-            at_level(log::Level::Warn).len(),
+            at_level(trace, log::Level::Warn).len() - warns_before,
             1,
             "{:?}",
-            at_level(log::Level::Warn)
+            &at_level(trace, log::Level::Warn)[warns_before..]
         );
 
         fs::remove_dir(&file).unwrap();
@@ -546,8 +484,8 @@ fn a_failed_bounds_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext)
             "the failed bounds save was not written by the flush on quit"
         );
         assert_eq!(last_width(&file), 900.);
-        assert_eq!(at_level(log::Level::Warn).len(), 1);
-        assert!(at_level(log::Level::Error).is_empty());
+        assert_eq!(at_level(trace, log::Level::Warn).len() - warns_before, 1);
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }
 
@@ -555,7 +493,7 @@ fn a_failed_bounds_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext)
 // writes it once the obstruction is gone.
 #[gpui::test]
 fn a_failed_bounds_save_is_written_at_the_next_change(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let mut app = cx.new_app();
@@ -571,17 +509,17 @@ fn a_failed_bounds_save_is_written_at_the_next_change(cx: &mut TestAppContext) {
         // A directory at the target path blocks `write_atomic`'s rename on
         // macOS, Linux, and Windows alike.
         fs::create_dir(&file).unwrap();
-        RECORDS.lock().unwrap().clear();
+        let warns_before = at_level(trace, log::Level::Warn).len();
 
         app.simulate_window_resize(window, gpui::size(px(900.), px(700.)));
         app.executor().advance_clock(Duration::from_millis(100));
         app.run_until_parked();
         assert!(file.is_dir(), "obstruction should still be in place");
         assert_eq!(
-            at_level(log::Level::Warn).len(),
+            at_level(trace, log::Level::Warn).len() - warns_before,
             1,
             "{:?}",
-            at_level(log::Level::Warn)
+            &at_level(trace, log::Level::Warn)[warns_before..]
         );
 
         fs::remove_dir(&file).unwrap();
@@ -593,7 +531,7 @@ fn a_failed_bounds_save_is_written_at_the_next_change(cx: &mut TestAppContext) {
             "the bounds change after a failed write did not save"
         );
         assert_eq!(last_width(&file), 950.);
-        assert_eq!(at_level(log::Level::Warn).len(), 1);
-        assert!(at_level(log::Level::Error).is_empty());
+        assert_eq!(at_level(trace, log::Level::Warn).len() - warns_before, 1);
+        assert!(at_level(trace, log::Level::Error).is_empty());
     });
 }

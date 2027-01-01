@@ -1,20 +1,19 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     fs,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs, with the records' groups.
-const PROBE: &str = "node_state_probe";
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -44,226 +43,123 @@ impl Drop for TempDir {
     }
 }
 
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-
-// The one process-wide diagnostic logger this file installs once; alone
-// here, it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_node_state_diag(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn is_node_state_span(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
 }
 
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+fn format_field(name: &str, value: &str) -> String {
+    trace_text::format_field(name, value, trace_text::FieldFormat::STRIP_ALL_PATHS)
 }
 
-fn warnings() -> Vec<(String, String)> {
-    records()
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_STRIP_ALL_PATHS)
+}
+
+fn warnings(trace: &Trace) -> Vec<(String, String)> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Warn)
-        .map(|(_, target, message)| (target, message))
+        .filter(|record| is_node_state_diag(&record.target) && record.level == log::Level::Warn)
+        .map(|record| (record.target, record.message))
         .collect()
 }
 
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Error)
-        .map(|(_, _, message)| message)
+        .filter(|record| is_node_state_diag(&record.target) && record.level == log::Level::Error)
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
-    // The stack of entered groups for each line pushed into `lines`.
-    event_stacks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
+fn stack_of(by_id: &BTreeMap<u64, &TraceGroup>, group_id: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut current = group_id;
+    while let Some(id) = current {
+        let Some(group) = by_id.get(&id) else {
+            break;
         };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
+        stack.push(group_label(group));
+        current = group.parent;
     }
+    stack.reverse();
+    stack
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-        {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
+fn collect_events(trace: &Trace) -> Vec<(Vec<String>, String)> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    let mut entries: Vec<(u64, Vec<String>, String)> = Vec::new();
+    for line in trace.lines() {
+        if !is_node_state_span(&line.target) || line.level == tracing::Level::TRACE {
+            continue;
         }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-            || target == PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let stack: Vec<String> = captured
-            .entered
-            .iter()
-            .map(|id| captured.spans[id].clone())
-            .collect();
+        let stack = stack_of(&by_id, line.group);
         let group = stack.last().cloned().unwrap_or_else(|| "none".to_string());
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line.clone());
-        captured.event_stacks.push(stack);
+        let mut text = format!("{group}: {}", line.level);
+        if !line.message.is_empty() {
+            text.push_str(&format!(" message={}", line.message.replace('"', "")));
+        }
+        for (k, v) in &line.fields {
+            text.push(' ');
+            text.push_str(&format_field(k, v));
+        }
+        entries.push((line.order, stack, text));
     }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
+    for record in trace.records() {
+        if !is_node_state_diag(&record.target) {
+            continue;
+        }
+        let stack = stack_of(&by_id, record.group);
+        let group = stack.last().cloned().unwrap_or_else(|| "none".to_string());
+        let level = match record.level {
+            log::Level::Error => "ERROR",
+            log::Level::Warn => "WARN",
+            log::Level::Info => "INFO",
+            log::Level::Debug => "DEBUG",
+            log::Level::Trace => continue,
+        };
+        entries.push((
+            record.order,
+            stack,
+            format!(
+                "{group}: {level} message={}",
+                record.message.replace('"', "")
+            ),
+        ));
     }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
+    entries.sort_by_key(|(order, _, _)| *order);
+    entries
+        .into_iter()
+        .map(|(_, stack, text)| (stack, text))
+        .collect()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-    fn stack_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks
-            .len()
-    }
-    fn stacks_since(&self, mark: usize) -> Vec<Vec<String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks[mark..]
-            .iter()
-            .map(|stack| stack.iter().map(|label| label.replace('"', "")).collect())
-            .collect()
-    }
-    // `(entered groups, line)` for each event since `mark`.
-    fn events_since(&self, mark: usize) -> Vec<(Vec<String>, String)> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured.event_stacks[mark..]
-            .iter()
-            .zip(captured.lines[mark..].iter())
-            .map(|(stack, line)| {
-                (
-                    stack
-                        .iter()
-                        .map(|label| label.replace('"', ""))
-                        .collect::<Vec<_>>(),
-                    line.replace('"', ""),
-                )
-            })
-            .collect()
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    collect_events(trace)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect()
+}
+
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| is_node_state_span(&group.target))
+        .map(|group| stack_of(&by_id, Some(group.id)))
+        .collect()
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`;
@@ -353,28 +249,22 @@ fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
     window
 }
 
-// The contract's logging, alone in this binary: `state-register{component}`
-// ending `registered`, or an `ERROR` for a refusal; `state-restore{file}`
-// ending `read {windows, nodes}`, `no saved state`, or the `WARN`; a
-// `debug` `state given {node}` inside the view's `component-create`; and
-// `state-save{windows, nodes}` holding `file-write{path}`.
 #[gpui::test]
 fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let temp = TempDir::new();
     let file = temp.path().join("state.json");
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
 
         // A component registering state gets its own group ending
         // `registered`; each refusal is an `ERROR` in its group.
-        let mark = trace.mark();
+        let mark = collect_lines(trace).len();
         let host = extension(&mut app);
         app.update(|cx| {
             host.register_state::<Card>(cx, "guest.card");
             host.register_state::<Card>(cx, "tour.card");
         });
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("state-register component=tour.card:")
@@ -392,22 +282,22 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 "missing the refusal ERROR for {component}: {lines:#?}"
             );
         }
-        assert_eq!(errors().len(), 2, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 2, "{:?}", errors(trace));
 
         // Reading at the start: a missing file ends the
         // `state-restore{file}` group with `no saved state`.
-        let mark = trace.mark();
-        let stacks_mark = trace.stack_mark();
+        let mark = collect_lines(trace).len();
+        let stacks_mark = collect_stacks(trace).len();
         app.update(|cx| shell::set_state_file(cx, file.clone()));
         let _window = open_and_draw(&mut app);
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("state-restore file=state.json") && line.contains("no saved state")
             }),
             "missing `no saved state` in state-restore: {lines:#?}"
         );
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = collect_stacks(trace)[stacks_mark..].to_vec();
         assert!(
             stacks.iter().any(|stack| {
                 stack
@@ -419,10 +309,10 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
 
         // Saving at quit is `state-save{windows, nodes}` holding
         // `file-write{path}`.
-        let stacks_mark = trace.stack_mark();
+        let stacks_mark = collect_stacks(trace).len();
         app.quit();
         app.run_until_parked();
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = collect_stacks(trace)[stacks_mark..].to_vec();
         assert!(
             stacks.iter().any(|stack| {
                 let save = stack.iter().position(|label| {
@@ -443,11 +333,11 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         fs::write(&file, "this is not json").unwrap();
         let mut broken = cx.new_app();
         let _host = extension(&mut broken);
-        let mark = trace.mark();
-        let warnings_before = warnings().len();
+        let mark = collect_lines(trace).len();
+        let warnings_before = warnings(trace).len();
         broken.update(|cx| shell::set_state_file(cx, file.clone()));
         let _window = open_and_draw(&mut broken);
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         let restore_warns: Vec<_> = lines
             .iter()
             .filter(|line| {
@@ -459,7 +349,7 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             1,
             "expected exactly one WARN inside state-restore (from yard_migrate, no duplicate from yard_shell): {lines:#?}"
         );
-        let warns = warnings();
+        let warns = warnings(trace);
         let new_warns = &warns[warnings_before..];
         assert_eq!(
             new_warns.len(),
@@ -477,10 +367,10 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             "unexpected duplicate WARN from yard_shell: {new_warns:?}"
         );
         assert_eq!(
-            errors().len(),
+            errors(trace).len(),
             2,
             "an unreadable state file is not an ERROR: {:?}",
-            errors()
+            errors(trace)
         );
 
         // A good file: `read {windows, nodes}` ends the group, and every
@@ -500,10 +390,10 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         .unwrap();
         let mut restart = cx.new_app();
         let _host = extension(&mut restart);
-        let mark = trace.mark();
+        let mark = collect_lines(trace).len();
         restart.update(|cx| shell::set_state_file(cx, file.clone()));
         let _window = open_and_draw(&mut restart);
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("state-restore file=state.json")
@@ -514,7 +404,7 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             }),
             "missing `read {{windows, nodes}}` in state-restore: {lines:#?}"
         );
-        let events = trace.events_since(mark);
+        let events = collect_events(trace)[mark..].to_vec();
         for node in ["a", "b", "c"] {
             assert!(
                 events.iter().any(|(stack, line)| {
@@ -529,14 +419,6 @@ fn node_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
                 "no `state given` for {node} inside its component-create: {events:#?}"
             );
         }
-        assert_eq!(errors().len(), 2, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 2, "{:?}", errors(trace));
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
 }

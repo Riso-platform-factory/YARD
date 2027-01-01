@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
@@ -6,14 +9,14 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{Operation, decode};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -43,160 +46,77 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_diag_target(target: &str) -> bool {
+    target.starts_with("yard_shell") || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS.lock().unwrap().push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        }
-    }
-    fn flush(&self) {}
+fn diag_records(trace: &Trace) -> Vec<(log::Level, String, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| is_diag_target(&record.target))
+        .map(|record| (record.level, record.target, record.message))
+        .collect()
 }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS.lock().unwrap().clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    diag_records(trace)
         .into_iter()
         .filter(|(level, _, _)| *level == log::Level::Error)
         .map(|(_, _, message)| message)
         .collect()
 }
 
-fn warnings() -> Vec<(String, String)> {
-    records()
+fn warnings(trace: &Trace) -> Vec<(String, String)> {
+    diag_records(trace)
         .into_iter()
         .filter(|(level, _, _)| *level == log::Level::Warn)
         .map(|(_, target, message)| (target, message))
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_layout"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| {
+            let mut stack = vec![group_label(group)];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(group_label(ancestor));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..].to_vec()
-    }
-    fn stacks(&self) -> Vec<Vec<String>> {
-        self.0.lock().unwrap().span_stacks.clone()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(trace.0.lock().unwrap().entered.is_empty());
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`;
@@ -371,7 +291,7 @@ fn node_field(line: &str, node: &str) -> bool {
 fn a_window_starts_with_yard_default_and_switching_back_gives_the_default_with_its_layer(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let layout_path = temp.path().join("data").join("layout.json");
         let layouts = temp.path().join("data").join("layouts");
@@ -418,7 +338,7 @@ fn a_window_starts_with_yard_default_and_switching_back_gives_the_default_with_i
         assert!(visual.debug_bounds("CARD-b").is_none());
         assert_order(&mut visual, &["a", "c"]);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -428,7 +348,7 @@ fn a_window_starts_with_yard_default_and_switching_back_gives_the_default_with_i
 // the node leaves.
 #[gpui::test]
 fn a_switch_keeps_views_of_shared_nodes_drops_leavers_and_creates_comers(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, views) = extension(&mut app);
         app.update(|cx| {
@@ -494,7 +414,7 @@ fn a_switch_keeps_views_of_shared_nodes_drops_leavers_and_creates_comers(cx: &mu
         assert_eq!(app.update(|cx| view(&views, "a").read(cx).count), 0);
         assert_order(&mut visual, &["a", "b", "c"]);
         assert_eq!(shown(window, &mut app), "yard.default");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -506,7 +426,7 @@ fn a_switch_keeps_views_of_shared_nodes_drops_leavers_and_creates_comers(cx: &mu
 fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_reset_drops_only_it(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let layout_path = temp.path().join("data").join("layout.json");
         let layouts = temp.path().join("data").join("layouts");
@@ -612,7 +532,7 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
             assert!(visual.debug_bounds("CARD-c").is_some());
             assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
         }
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -642,10 +562,10 @@ fn a_named_layouts_refused_operations_are_skipped_with_an_info_and_the_rest_appl
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        let before = trace.mark();
+        let before = collect_lines(trace).len();
         show_layout(window, &mut app, &host, "tour.mixed");
         draw(window, &mut app);
-        let lines = trace.since(before);
+        let lines = collect_lines(trace)[before..].to_vec();
         for node in ["a", "ghost"] {
             assert!(
                 lines.iter().any(|line| {
@@ -659,7 +579,7 @@ fn a_named_layouts_refused_operations_are_skipped_with_an_info_and_the_rest_appl
         assert_order(&mut visual, &["a", "c", "d"]);
         assert_eq!(shown(window, &mut app), "tour.mixed");
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -688,22 +608,22 @@ fn registration_refusals_unknown_names_and_reshowing_the_shown_layout(cx: &mut T
             // Each refusal logs one ERROR: an invalid name, a name outside the
             // extension's namespace, `yard.default`, and a second registration.
             for name in ["bad name", "other.swap", "yard.default", "tour.dup"] {
-                let before = errors().len();
+                let before = errors(trace).len();
                 host.named_layout(cx, name, |_| {});
                 assert!(
-                    errors().len() > before,
+                    errors(trace).len() > before,
                     "the registration of {name:?} logged no ERROR"
                 );
             }
         });
-        assert_eq!(errors().len(), 4, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 4, "{:?}", errors(trace));
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
         // A refused registration registered nothing: `other.swap` is unknown.
-        let before = trace.mark();
+        let before = collect_lines(trace).len();
         show_layout(window, &mut app, &host, "other.swap");
-        let lines = trace.since(before);
+        let lines = collect_lines(trace)[before..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("layout-switch")
@@ -717,11 +637,11 @@ fn registration_refusals_unknown_names_and_reshowing_the_shown_layout(cx: &mut T
 
         // The window already shows `yard.default`: showing it again logs
         // `already shown` and changes nothing — no restore and no switch.
-        let before = trace.mark();
-        let stacks_before = trace.stacks().len();
+        let before = collect_lines(trace).len();
+        let stacks_before = collect_stacks(trace).len();
         show_layout(window, &mut app, &host, "yard.default");
         draw(window, &mut app);
-        let lines = trace.since(before);
+        let lines = collect_lines(trace)[before..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("layout-switch")
@@ -732,7 +652,7 @@ fn registration_refusals_unknown_names_and_reshowing_the_shown_layout(cx: &mut T
         );
         assert!(
             !lines.iter().any(|line| line.contains("switched"))
-                && !trace.stacks()[stacks_before..]
+                && !collect_stacks(trace)[stacks_before..]
                     .iter()
                     .flatten()
                     .any(|label| label.starts_with("layout-restore")),
@@ -747,18 +667,18 @@ fn registration_refusals_unknown_names_and_reshowing_the_shown_layout(cx: &mut T
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-b").is_none());
         assert_eq!(shown(window, &mut app), "tour.dup");
-        let before = trace.mark();
+        let before = collect_lines(trace).len();
         show_layout(window, &mut app, &host, "tour.dup");
-        let lines = trace.since(before);
+        let lines = collect_lines(trace)[before..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("layout-switch") && line.contains("already shown")
             }),
             "missing `already shown` in {lines:#?}"
         );
-        let before = trace.mark();
+        let before = collect_lines(trace).len();
         show_layout(window, &mut app, &host, "tour.ghost");
-        let lines = trace.since(before);
+        let lines = collect_lines(trace)[before..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("layout-switch")
@@ -771,14 +691,14 @@ fn registration_refusals_unknown_names_and_reshowing_the_shown_layout(cx: &mut T
         draw(window, &mut app);
         assert_eq!(shown(window, &mut app), "tour.dup");
         assert!(visual.debug_bounds("CARD-b").is_none());
-        assert_eq!(errors().len(), 4, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 4, "{:?}", errors(trace));
     });
 }
 
 // A switch ends zoom, as a reset ends it.
 #[gpui::test]
 fn a_switch_ends_zoom(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _views) = extension(&mut app);
         app.update(|cx| {
@@ -806,7 +726,7 @@ fn a_switch_ends_zoom(cx: &mut TestAppContext) {
         draw(window, &mut app);
         assert_order(&mut visual, &["c", "a", "b"]);
         assert_eq!(shown(window, &mut app), "tour.swap");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -816,7 +736,7 @@ fn a_switch_ends_zoom(cx: &mut TestAppContext) {
 fn without_named_layout_files_the_layers_live_in_memory_only_with_a_warn_once(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _views) = extension(&mut app);
         app.update(|cx| {
@@ -845,8 +765,8 @@ fn without_named_layout_files_the_layers_live_in_memory_only_with_a_warn_once(
             "the in-memory layer kept the hide across the switches"
         );
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        assert_eq!(warnings().len(), 1, "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert_eq!(warnings(trace).len(), 1, "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -854,7 +774,7 @@ fn without_named_layout_files_the_layers_live_in_memory_only_with_a_warn_once(
 // untouched, and the layout's own operations still apply.
 #[gpui::test]
 fn a_broken_named_layout_file_warns_and_applies_no_user_layer(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let layout_path = temp.path().join("data").join("layout.json");
         let layouts = temp.path().join("data").join("layouts");
@@ -879,11 +799,11 @@ fn a_broken_named_layout_file_warns_and_applies_no_user_layer(cx: &mut TestAppCo
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        let warns_before = warnings().len();
+        let warns_before = warnings(trace).len();
         show_layout(window, &mut app, &host, "tour.swap");
         draw(window, &mut app);
         // The broken file warns once via yard_migrate, is moved aside, and the swap still applies.
-        let warns = warnings();
+        let warns = warnings(trace);
         let new_warns = &warns[warns_before..];
         assert_eq!(
             new_warns.len(),
@@ -914,6 +834,6 @@ fn a_broken_named_layout_file_warns_and_applies_no_user_layer(cx: &mut TestAppCo
         let ops = saved_ops(&swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "c"), "{ops:?}");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

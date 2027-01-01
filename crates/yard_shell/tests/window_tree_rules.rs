@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{
     AppContext, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     TestAppContext, px,
@@ -6,11 +9,11 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, Mutex},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
 type Handle = gpui::WindowHandle<shell::Shell>;
 
@@ -129,7 +132,6 @@ fn ids(app: &mut TestAppContext) -> Vec<String> {
 
 #[gpui::test]
 fn cold_reads_are_empty_and_closing_does_not_reopen_startup_placement(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     app.update(|cx| {
         assert!(shell::inspect(cx).is_empty());
@@ -164,7 +166,6 @@ fn cold_reads_are_empty_and_closing_does_not_reopen_startup_placement(cx: &mut T
 
 #[gpui::test]
 fn dragging_in_the_second_window_keeps_the_first_tree_and_focus(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| {
@@ -237,7 +238,6 @@ fn dragging_in_the_second_window_keeps_the_first_tree_and_focus(cx: &mut TestApp
 
 #[gpui::test]
 fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| {
@@ -308,7 +308,6 @@ fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &m
 fn secondary_named_layers_stay_in_memory_and_pending_model_work_dies_on_close(
     cx: &mut TestAppContext,
 ) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| {
@@ -372,7 +371,6 @@ fn secondary_named_layers_stay_in_memory_and_pending_model_work_dies_on_close(
 fn background_model_observers_inspect_the_active_window_and_calls_keep_last_active(
     cx: &mut TestAppContext,
 ) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| {
@@ -424,7 +422,6 @@ fn background_model_observers_inspect_the_active_window_and_calls_keep_last_acti
 
 #[gpui::test]
 fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     struct SavedLayout(std::path::PathBuf);
     impl Drop for SavedLayout {
         fn drop(&mut self) {
@@ -483,7 +480,6 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
 
 #[gpui::test]
 fn closing_active_uses_the_last_active_survivor_among_three_windows(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| extension.place(cx, "a", "tour.card", "root", "children"));
@@ -511,7 +507,6 @@ fn closing_active_uses_the_last_active_survivor_among_three_windows(cx: &mut Tes
 
 #[gpui::test]
 fn late_item_declarations_and_component_registration_reach_both_windows(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| {
@@ -549,7 +544,6 @@ fn late_item_declarations_and_component_registration_reach_both_windows(cx: &mut
 
 #[gpui::test]
 fn window_models_registered_after_open_reach_existing_and_later_windows(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| extension.place(cx, "a", "tour.card", "root", "children"));
@@ -573,73 +567,36 @@ fn window_models_registered_after_open_reach_existing_and_later_windows(cx: &mut
     }
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    stacks: Vec<Vec<String>>,
-    events: Vec<(tracing::Level, String)>,
-}
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let mut stack = captured
-            .entered
-            .iter()
-            .map(|id| captured.spans[id].clone())
-            .collect::<Vec<_>>();
-        stack.push(label.clone());
-        captured.stacks.push(stack);
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        self.0
-            .lock()
-            .unwrap()
-            .events
-            .push((*event.metadata().level(), fields.0));
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .map(|group| {
+            let mut stack = vec![trace_text::group_label(
+                group,
+                trace_text::GroupFormat::NAME_STRIP_ALL,
+            )];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(trace_text::group_label(
+                    ancestor,
+                    trace_text::GroupFormat::NAME_STRIP_ALL,
+                ));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 #[gpui::test]
 fn observer_work_on_another_window_has_one_group_with_that_windows_id(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let mut app = cx.new_app();
         let extension = setup(&mut app);
         app.update(|cx| extension.place(cx, "a", "tour.card", "root", "children"));
@@ -659,11 +616,10 @@ fn observer_work_on_another_window_has_one_group_with_that_windows_id(cx: &mut T
                 }
             })
         });
-        trace.0.lock().unwrap().stacks.clear();
+        let mark = collect_stacks(trace).len();
         app.update(|cx| extension.set_hidden(cx, "a", true));
-        let captured = trace.0.lock().unwrap();
-        let stack = captured
-            .stacks
+        let stacks = collect_stacks(trace);
+        let stack = stacks[mark..]
             .iter()
             .find(|stack| {
                 stack
@@ -675,7 +631,7 @@ fn observer_work_on_another_window_has_one_group_with_that_windows_id(cx: &mut T
             stack,
             &[
                 format!("window id={}", second.window_id().as_u64()),
-                "layout-reset extension=\"tour\"".into()
+                "layout-reset extension=tour".into()
             ]
         );
     });
@@ -683,9 +639,7 @@ fn observer_work_on_another_window_has_one_group_with_that_windows_id(cx: &mut T
 
 #[gpui::test]
 fn every_read_and_layout_entry_point_logs_no_window_after_the_last_close(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let mut app = cx.new_app();
         let extension = setup(&mut app);
         app.update(|cx| {
@@ -717,17 +671,15 @@ fn every_read_and_layout_entry_point_logs_no_window_after_the_last_close(cx: &mu
                 .unwrap()
         };
         let check = |call: &mut dyn FnMut(&mut gpui::App)| {
-            trace.0.lock().unwrap().events.clear();
+            let before = trace.lines().len();
             app.update(|cx| call(cx));
+            let lines = trace.lines();
             assert!(
-                trace
-                    .0
-                    .lock()
-                    .unwrap()
-                    .events
-                    .iter()
-                    .any(|(level, fields)| *level == tracing::Level::INFO
-                        && fields.contains("no window")),
+                lines[before..].iter().any(|line| {
+                    line.level == tracing::Level::INFO
+                        && (line.message.contains("no window")
+                            || line.fields.values().any(|v| v.contains("no window")))
+                }),
                 "missing no window INFO"
             );
         };
@@ -794,7 +746,6 @@ fn every_read_and_layout_entry_point_logs_no_window_after_the_last_close(cx: &mu
 
 #[gpui::test]
 fn close_releases_focus_typed_views_and_node_contexts(cx: &mut TestAppContext) {
-    let _lock = LOCK.lock().unwrap();
     struct Typed;
     impl gpui::Render for Typed {
         fn render(

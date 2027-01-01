@@ -3,24 +3,14 @@ use gpui::{
     PlatformInput, Render, Styled, SystemMenuType, TestAppContext, VisualTestContext, Window, div,
     px, size,
 };
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tracing::{
-    Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span,
-    subscriber::Interest,
-};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
+use tracing::Level;
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::{Bars, Extension, Shell};
 
-gpui::actions!(menu_bar_logging_tests, [SecretRun, OtherRun]);
+yard_log_capture::install_before_main!();
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+gpui::actions!(menu_bar_logging_tests, [SecretRun, OtherRun]);
 
 struct Blank;
 
@@ -30,109 +20,64 @@ impl Render for Blank {
     }
 }
 
-#[derive(Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
+fn field_of<'a>(fields: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    fields.get(key).map(|value| value.trim_matches('"'))
 }
 
-#[derive(Debug)]
-struct Record {
-    name: &'static str,
-    level: Level,
-    fields: BTreeMap<String, String>,
-    spans: Vec<&'static str>,
+fn ancestors<'a>(by_id: &BTreeMap<u64, &'a TraceGroup>, group: &TraceGroup) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    let mut current = group.parent;
+    while let Some(id) = current {
+        let Some(parent) = by_id.get(&id) else {
+            break;
+        };
+        names.push(parent.name.as_str());
+        current = parent.parent;
+    }
+    names
 }
 
-impl Record {
-    fn new(metadata: &Metadata<'static>, fields: Fields, spans: Vec<&'static str>) -> Self {
-        Self {
-            name: metadata.name(),
-            level: *metadata.level(),
-            fields: fields.0,
-            spans,
+fn line_ancestors<'a>(
+    by_id: &BTreeMap<u64, &'a TraceGroup>,
+    group_id: Option<u64>,
+) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    let mut current = group_id;
+    while let Some(id) = current {
+        let Some(parent) = by_id.get(&id) else {
+            break;
+        };
+        names.push(parent.name.as_str());
+        current = parent.parent;
+    }
+    names
+}
+
+fn fields_mention(name: &str, fields: &BTreeMap<String, String>, needle: &str) -> bool {
+    let needle = needle.to_ascii_lowercase();
+    name.to_ascii_lowercase().contains(&needle)
+        || fields.iter().any(|(key, value)| {
+            key.to_ascii_lowercase().contains(&needle)
+                || value.to_ascii_lowercase().contains(&needle)
+        })
+}
+
+fn assert_trace_absent_ci(trace: &Trace, secrets: &[&str]) {
+    for group in trace.groups() {
+        for secret in secrets {
+            assert!(
+                !fields_mention(&group.name, &group.fields, secret),
+                "label {secret:?} leaked in {group:?}"
+            );
         }
     }
-
-    fn field(&self, key: &str) -> Option<&str> {
-        self.fields.get(key).map(|value| value.trim_matches('"'))
-    }
-}
-
-#[derive(Default)]
-struct Capture {
-    spans: Vec<Record>,
-    events: Vec<Record>,
-    entered: Vec<span::Id>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Capture>>);
-
-impl Subscriber for Trace {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut capture = self.0.lock().unwrap();
-        let active: Vec<_> = capture
-            .entered
-            .iter()
-            .map(|id| capture.spans[id.into_u64() as usize - 1].name)
-            .collect();
-        capture
-            .spans
-            .push(Record::new(attributes.metadata(), fields, active));
-        span::Id::from_u64(capture.spans.len() as u64)
-    }
-
-    fn record(&self, span: &span::Id, record: &span::Record<'_>) {
-        let mut fields = Fields::default();
-        record.record(&mut fields);
-        self.0.lock().unwrap().spans[span.into_u64() as usize - 1]
-            .fields
-            .extend(fields.0);
-    }
-
-    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-
-    fn enter(&self, span: &span::Id) {
-        self.0.lock().unwrap().entered.push(span.clone());
-    }
-
-    fn exit(&self, span: &span::Id) {
-        let mut capture = self.0.lock().unwrap();
-        if let Some(pos) = capture.entered.iter().rposition(|id| id == span) {
-            capture.entered.remove(pos);
+    for line in trace.lines() {
+        for secret in secrets {
+            assert!(
+                !fields_mention(&line.message, &line.fields, secret),
+                "label {secret:?} leaked in {line:?}"
+            );
         }
-    }
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut capture = self.0.lock().unwrap();
-        let active: Vec<_> = capture
-            .entered
-            .iter()
-            .map(|id| capture.spans[id.into_u64() as usize - 1].name)
-            .collect();
-        capture
-            .events
-            .push(Record::new(event.metadata(), fields, active));
     }
 }
 
@@ -227,19 +172,8 @@ fn activate(visual: &mut VisualTestContext) {
     draw(visual);
 }
 
-fn record_mentions(record: &Record, needle: &str) -> bool {
-    let needle = needle.to_ascii_lowercase();
-    record.name.to_ascii_lowercase().contains(&needle)
-        || record.fields.iter().any(|(key, value)| {
-            key.to_ascii_lowercase().contains(&needle)
-                || value.to_ascii_lowercase().contains(&needle)
-        })
-}
-
 #[gpui::test]
 fn menu_bar_logs_build_open_and_run_without_menu_labels(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     const SECRET_MENU: &str = "private-menu-title-482910";
     const SECRET_ITEM: &str = "private-item-label-918273";
     const SECRET_SUBMENU: &str = "private-submenu-title-561234";
@@ -248,9 +182,7 @@ fn menu_bar_logs_build_open_and_run_without_menu_labels(cx: &mut TestAppContext)
     let ran = Rc::new(Cell::new(0usize));
     let (window, mut visual) = setup_window(cx, ran.clone());
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_shell::set_menus(
                 cx,
@@ -278,82 +210,68 @@ fn menu_bar_logs_build_open_and_run_without_menu_labels(cx: &mut TestAppContext)
 
         cx.simulate_window_resize(window.into(), size(px(260.), px(600.)));
         draw(&mut visual);
+
+        let spans = trace.groups();
+
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-bar-build"
+                    && span.level == Level::DEBUG
+                    && field_of(&span.fields, "menus") == Some("2")
+                    && field_of(&span.fields, "collapsed") == Some("false")
+            }),
+            "missing debug menu-bar-build{{menus=2, collapsed=false}} in {spans:#?}"
+        );
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-bar-build"
+                    && span.level == Level::DEBUG
+                    && field_of(&span.fields, "menus") == Some("2")
+                    && field_of(&span.fields, "collapsed") == Some("true")
+            }),
+            "missing debug menu-bar-build{{menus=2, collapsed=true}} in {spans:#?}"
+        );
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-open"
+                    && field_of(&span.fields, "id") == Some("app-menu-0")
+                    && field_of(&span.fields, "via") == Some("pointer")
+            }),
+            "missing menu-open{{id=app-menu-0, via=pointer}} in {spans:#?}"
+        );
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-open"
+                    && field_of(&span.fields, "id") == Some("app-menu-1")
+                    && field_of(&span.fields, "via") == Some("pointer")
+            }),
+            "missing menu-open{{id=app-menu-1, via=pointer}} in {spans:#?}"
+        );
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-run"
+                    && field_of(&span.fields, "id") == Some("app-menu-0")
+                    && field_of(&span.fields, "item") == Some("0")
+            }),
+            "missing menu-run{{id=app-menu-0, item=0}} in {spans:#?}"
+        );
+
+        // Contract: no menu or item label appears in any log line throughout install and use.
+        assert_trace_absent_ci(
+            trace,
+            &[SECRET_MENU, SECRET_ITEM, SECRET_SUBMENU, SECRET_SUB_ITEM],
+        );
     });
-
-    let capture = trace.0.lock().unwrap();
-    assert!(capture.entered.is_empty(), "unclosed spans remained");
-
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-bar-build"
-                && span.level == Level::DEBUG
-                && span.field("menus") == Some("2")
-                && span.field("collapsed") == Some("false")
-        }),
-        "missing debug menu-bar-build{{menus=2, collapsed=false}} in {:#?}",
-        capture.spans
-    );
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-bar-build"
-                && span.level == Level::DEBUG
-                && span.field("menus") == Some("2")
-                && span.field("collapsed") == Some("true")
-        }),
-        "missing debug menu-bar-build{{menus=2, collapsed=true}} in {:#?}",
-        capture.spans
-    );
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-open"
-                && span.field("id") == Some("app-menu-0")
-                && span.field("via") == Some("pointer")
-        }),
-        "missing menu-open{{id=app-menu-0, via=pointer}} in {:#?}",
-        capture.spans
-    );
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-open"
-                && span.field("id") == Some("app-menu-1")
-                && span.field("via") == Some("pointer")
-        }),
-        "missing menu-open{{id=app-menu-1, via=pointer}} in {:#?}",
-        capture.spans
-    );
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-run"
-                && span.field("id") == Some("app-menu-0")
-                && span.field("item") == Some("0")
-        }),
-        "missing menu-run{{id=app-menu-0, item=0}} in {:#?}",
-        capture.spans
-    );
-
-    // Contract: no menu or item label appears in any log line throughout install and use.
-    for record in capture.spans.iter().chain(&capture.events) {
-        for secret in [SECRET_MENU, SECRET_ITEM, SECRET_SUBMENU, SECRET_SUB_ITEM] {
-            assert!(
-                !record_mentions(record, secret),
-                "label {secret:?} leaked in {record:?}"
-            );
-        }
-    }
 }
 
 #[gpui::test]
 fn menu_bar_trace_nests_normalization_in_build_and_logs_enter_hover_and_leave(
     cx: &mut TestAppContext,
 ) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     let ran = Rc::new(Cell::new(0usize));
     let (_, mut visual) = setup_window(cx, ran.clone());
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_shell::set_menus(
                 cx,
@@ -385,99 +303,95 @@ fn menu_bar_trace_nests_normalization_in_build_and_logs_enter_hover_and_leave(
         click(&mut visual, "app-menu-0");
         click(&mut visual, "menu-row-0");
         assert_eq!(ran.get(), 1);
-    });
 
-    let capture = trace.0.lock().unwrap();
-    assert!(capture.entered.is_empty(), "unclosed spans remained");
+        let spans = trace.groups();
+        let events = trace.lines();
+        let by_id: BTreeMap<u64, &TraceGroup> = spans.iter().map(|g| (g.id, g)).collect();
 
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-bar-enter"
-                && span.level == Level::INFO
-                && span.field("via") == Some("pointer")
-        }),
-        "missing INFO menu-bar-enter{{via=pointer}} in {:#?}",
-        capture.spans
-    );
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-open"
-                && span.field("id") == Some("app-menu-0")
-                && span.field("via") == Some("pointer")
-                && span.spans.contains(&"menu-bar-enter")
-        }),
-        "expected initial menu-open to nest inside menu-bar-enter in {:#?}",
-        capture.spans
-    );
-    assert!(
-        !capture
-            .spans
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-bar-enter"
+                    && span.level == Level::INFO
+                    && field_of(&span.fields, "via") == Some("pointer")
+            }),
+            "missing INFO menu-bar-enter{{via=pointer}} in {spans:#?}"
+        );
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-open"
+                    && field_of(&span.fields, "id") == Some("app-menu-0")
+                    && field_of(&span.fields, "via") == Some("pointer")
+                    && ancestors(&by_id, span).contains(&"menu-bar-enter")
+            }),
+            "expected initial menu-open to nest inside menu-bar-enter in {spans:#?}"
+        );
+        assert!(
+            !spans.iter().any(|span| span.name == "menu-bar-enter"
+                && field_of(&span.fields, "via") == Some("hover")),
+            "hover switching while already in the bar must not open a new menu-bar-enter span: {spans:#?}"
+        );
+
+        assert!(
+            events.iter().any(|event| {
+                event.level == Level::TRACE
+                    && field_of(&event.fields, "index") == Some("1")
+                    && event.message.to_ascii_lowercase().contains("menu")
+            }),
+            "hover switching must log at trace in {events:#?}"
+        );
+
+        let leave_events: Vec<_> = events
             .iter()
-            .any(|span| span.name == "menu-bar-enter" && span.field("via") == Some("hover")),
-        "hover switching while already in the bar must not open a new menu-bar-enter span: {:#?}",
-        capture.spans
-    );
-
-    assert!(
-        capture.events.iter().any(|event| {
-            event.level == Level::TRACE
-                && event.field("index") == Some("1")
-                && event
-                    .field("message")
-                    .is_some_and(|message| message.to_ascii_lowercase().contains("menu"))
-        }),
-        "hover switching must log at trace in {:#?}",
-        capture.events
-    );
-
-    let leave_events: Vec<&Record> = capture
-        .events
-        .iter()
-        .filter(|event| {
-            event.level == Level::DEBUG
-                && event.field("reason").is_some()
-                && event.field("message").is_some_and(|message| {
-                    let message = message.to_ascii_lowercase();
+            .filter(|event| {
+                event.level == Level::DEBUG && field_of(&event.fields, "reason").is_some() && {
+                    let message = event.message.to_ascii_lowercase();
                     message.contains("left") || message.contains("bar")
-                })
-        })
-        .collect();
-    assert!(
-        leave_events
-            .iter()
-            .any(|event| event.field("reason") == Some("toggle")),
-        "leaving the bar on toggle must log at debug with reason=toggle in {leave_events:#?}"
-    );
-    assert!(
-        leave_events
-            .iter()
-            .any(|event| event.field("reason") == Some("run")),
-        "leaving the bar on item run must log at debug with reason=run in {leave_events:#?}"
-    );
-    assert!(
-        !leave_events
-            .iter()
-            .any(|event| event.field("reason") == Some("menu-bar-switch")),
-        "switching menus on hover must not log leaving the bar: {leave_events:#?}"
-    );
+                }
+            })
+            .collect();
+        assert!(
+            leave_events
+                .iter()
+                .any(|event| field_of(&event.fields, "reason") == Some("toggle")),
+            "leaving the bar on toggle must log at debug with reason=toggle in {leave_events:#?}"
+        );
+        assert!(
+            leave_events
+                .iter()
+                .any(|event| field_of(&event.fields, "reason") == Some("run")),
+            "leaving the bar on item run must log at debug with reason=run in {leave_events:#?}"
+        );
+        assert!(
+            !leave_events
+                .iter()
+                .any(|event| field_of(&event.fields, "reason") == Some("menu-bar-switch")),
+            "switching menus on hover must not log leaving the bar: {leave_events:#?}"
+        );
 
-    let build_events: Vec<&Record> = capture
-        .events
-        .iter()
-        .filter(|event| event.level == Level::DEBUG && event.spans.contains(&"menu-bar-build"))
-        .collect();
-    assert!(
-        build_events
+        let build_events: Vec<_> = events
             .iter()
-            .any(|event| record_mentions(event, "separator")),
-        "separator normalization must log at debug inside menu-bar-build; got build events {build_events:#?}"
-    );
-    assert!(
-        build_events
-            .iter()
-            .any(|event| record_mentions(event, "submenu")),
-        "submenu normalization must log at debug inside menu-bar-build; got build events {build_events:#?}"
-    );
+            .filter(|event| {
+                event.level == Level::DEBUG
+                    && line_ancestors(&by_id, event.group).contains(&"menu-bar-build")
+            })
+            .collect();
+        assert!(
+            build_events.iter().any(|event| fields_mention(
+                &event.message,
+                &event.fields,
+                "separator"
+            )),
+            "separator normalization must log at debug inside menu-bar-build; got build events {build_events:#?}"
+        );
+        assert!(
+            build_events.iter().any(|event| fields_mention(
+                &event.message,
+                &event.fields,
+                "submenu"
+            )),
+            "submenu normalization must log at debug inside menu-bar-build; got build events {build_events:#?}"
+        );
+    });
 }
 
 fn press_key(visual: &mut VisualTestContext, key: &str) {
@@ -521,22 +435,20 @@ fn press_alt_char(visual: &mut VisualTestContext, key: &str, ch: &str) {
 
 fn menu_bar_enter_vias(trace: &Trace) -> Vec<String> {
     trace
-        .0
-        .lock()
-        .unwrap()
-        .spans
-        .iter()
+        .groups()
+        .into_iter()
         .filter(|span| span.name == "menu-bar-enter")
         .map(|span| {
             assert_eq!(span.level, Level::INFO);
-            span.field("via").expect("entry source").to_owned()
+            field_of(&span.fields, "via")
+                .expect("entry source")
+                .to_owned()
         })
         .collect()
 }
 
 #[gpui::test]
 fn activation_alt_does_not_enter_bar_or_show_access_keys(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     configure_shell(cx, Rc::new(Cell::new(0)));
     cx.update(|cx| {
         yard_shell::set_menu_bar_always_underline(cx, false);
@@ -548,9 +460,7 @@ fn activation_alt_does_not_enter_bar_or_show_access_keys(cx: &mut TestAppContext
     let (_, mut visual) = open_window(cx);
     draw(&mut visual);
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         visual.update(|window, cx| {
             assert!(!window.is_window_active());
             window.activate_window();
@@ -583,7 +493,7 @@ fn activation_alt_does_not_enter_bar_or_show_access_keys(cx: &mut TestAppContext
             (root.active_descendant().is_some(), underlined)
         });
         assert_eq!(
-            (entered, underlined, menu_bar_enter_vias(&trace)),
+            (entered, underlined, menu_bar_enter_vias(trace)),
             (false, false, vec![]),
             "activation Alt must leave the bar idle with no access-key underlines or entry logs"
         );
@@ -594,7 +504,7 @@ fn activation_alt_does_not_enter_bar_or_show_access_keys(cx: &mut TestAppContext
             let (_, root, _) = yard_shell::menu_bar_a11y_nodes(window, cx).expect("menu bar nodes");
             assert_eq!(root.active_descendant(), None);
         });
-        assert!(menu_bar_enter_vias(&trace).is_empty());
+        assert!(menu_bar_enter_vias(trace).is_empty());
 
         cx.executor().advance_clock(Duration::from_millis(1));
         tap_alt(&mut visual);
@@ -603,12 +513,12 @@ fn activation_alt_does_not_enter_bar_or_show_access_keys(cx: &mut TestAppContext
                 yard_shell::menu_bar_a11y_nodes(window, cx).expect("menu bar nodes");
             assert_eq!(root.active_descendant(), Some(items[0].0));
         });
-        assert_eq!(menu_bar_enter_vias(&trace), ["alt"]);
+        assert_eq!(menu_bar_enter_vias(trace), ["alt"]);
 
         let (_, mut fresh_window) = open_window(cx);
         activate(&mut fresh_window);
         click(&mut fresh_window, "app-menu-0");
-        assert_eq!(menu_bar_enter_vias(&trace), ["alt", "pointer"]);
+        assert_eq!(menu_bar_enter_vias(trace), ["alt", "pointer"]);
     });
 }
 
@@ -638,7 +548,6 @@ fn assert_bar_idle(visual: &mut VisualTestContext) {
 
 #[gpui::test]
 fn instance_activation_guard_restarts_even_when_window_is_already_active(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut visual = setup_alt_activation_window(cx);
     assert_bar_idle(&mut visual);
 
@@ -656,7 +565,6 @@ fn instance_activation_guard_restarts_even_when_window_is_already_active(cx: &mu
 
 #[gpui::test]
 fn alt_tap_is_disarmed_when_another_window_gets_focus(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut first = setup_alt_activation_window(cx);
     let (_, mut second) = open_window(cx);
     assert_bar_idle(&mut first);
@@ -683,8 +591,6 @@ fn alt_tap_is_disarmed_when_another_window_gets_focus(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn menu_bar_logs_keyboard_enter_via_movement_and_leave_without_labels(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     const SECRET_MENU_A: &str = "PrivateFirst482910";
     const SECRET_MENU_B: &str = "PrivateSecond918273";
     const SECRET_ITEM_A: &str = "SecretAction561234";
@@ -693,9 +599,7 @@ fn menu_bar_logs_keyboard_enter_via_movement_and_leave_without_labels(cx: &mut T
     let ran = Rc::new(Cell::new(0usize));
     let (_, mut visual) = setup_window(cx, ran.clone());
 
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             yard_shell::set_menus(
                 cx,
@@ -730,92 +634,81 @@ fn menu_bar_logs_keyboard_enter_via_movement_and_leave_without_labels(cx: &mut T
         press_key(&mut visual, "f10");
         press_key(&mut visual, "down");
         press_key(&mut visual, "enter");
-    });
 
-    let capture = trace.0.lock().unwrap();
-    assert!(capture.entered.is_empty(), "unclosed spans remained");
+        let spans = trace.groups();
+        let events = trace.lines();
+        let by_id: BTreeMap<u64, &TraceGroup> = spans.iter().map(|g| (g.id, g)).collect();
 
-    for via in ["f10", "alt", "access-key"] {
-        assert!(
-            capture.spans.iter().any(|span| {
-                span.name == "menu-bar-enter"
-                    && span.level == Level::INFO
-                    && span.field("via") == Some(via)
-            }),
-            "missing INFO menu-bar-enter{{via={via}}} in {:#?}",
-            capture.spans
-        );
-    }
-
-    assert!(
-        capture.spans.iter().any(|span| {
-            span.name == "menu-open"
-                && span.field("id") == Some("app-menu-1")
-                && span.spans.contains(&"menu-bar-enter")
-        }),
-        "expected access-key menu-open for app-menu-1 inside menu-bar-enter in {:#?}",
-        capture.spans
-    );
-
-    assert!(
-        capture.events.iter().any(|event| {
-            event.level == Level::TRACE
-                && event.field("index").is_some()
-                && event
-                    .field("message")
-                    .is_some_and(|message| message.to_ascii_lowercase().contains("menu"))
-        }),
-        "key movement in the menu bar must log at trace in {:#?}",
-        capture.events
-    );
-
-    let leave_events: Vec<&Record> = capture
-        .events
-        .iter()
-        .filter(|event| {
-            event.level == Level::DEBUG
-                && event.field("reason").is_some()
-                && event.field("message").is_some_and(|message| {
-                    let message = message.to_ascii_lowercase();
-                    message.contains("left") || message.contains("bar")
-                })
-        })
-        .collect();
-    assert!(
-        leave_events
-            .iter()
-            .any(|event| event.field("reason") == Some("escape")),
-        "leaving the bar via Escape must log at debug with reason=escape in {leave_events:#?}"
-    );
-    assert!(
-        leave_events
-            .iter()
-            .any(|event| event.field("reason") == Some("run")),
-        "leaving the bar on keyboard item run must log at debug with reason=run in {leave_events:#?}"
-    );
-    assert!(
-        leave_events.len() >= 4,
-        "expected at least 4 debug leave events (escape, alt, escape, run), got {leave_events:#?}"
-    );
-
-    assert_eq!(ran.get(), 1, "keyboard item run should execute SecretRun");
-
-    // Contract: no menu or item label (raw or stripped) appears in any log line.
-    for record in capture.spans.iter().chain(&capture.events) {
-        for secret in [
-            SECRET_MENU_A,
-            SECRET_MENU_B,
-            SECRET_ITEM_A,
-            SECRET_ITEM_B,
-            "482910",
-            "918273",
-            "561234",
-            "774512",
-        ] {
+        for via in ["f10", "alt", "access-key"] {
             assert!(
-                !record_mentions(record, secret),
-                "label {secret:?} leaked in {record:?}"
+                spans.iter().any(|span| {
+                    span.name == "menu-bar-enter"
+                        && span.level == Level::INFO
+                        && field_of(&span.fields, "via") == Some(via)
+                }),
+                "missing INFO menu-bar-enter{{via={via}}} in {spans:#?}"
             );
         }
-    }
+
+        assert!(
+            spans.iter().any(|span| {
+                span.name == "menu-open"
+                    && field_of(&span.fields, "id") == Some("app-menu-1")
+                    && ancestors(&by_id, span).contains(&"menu-bar-enter")
+            }),
+            "expected access-key menu-open for app-menu-1 inside menu-bar-enter in {spans:#?}"
+        );
+
+        assert!(
+            events.iter().any(|event| {
+                event.level == Level::TRACE
+                    && field_of(&event.fields, "index").is_some()
+                    && event.message.to_ascii_lowercase().contains("menu")
+            }),
+            "key movement in the menu bar must log at trace in {events:#?}"
+        );
+
+        let leave_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.level == Level::DEBUG && field_of(&event.fields, "reason").is_some() && {
+                    let message = event.message.to_ascii_lowercase();
+                    message.contains("left") || message.contains("bar")
+                }
+            })
+            .collect();
+        assert!(
+            leave_events
+                .iter()
+                .any(|event| field_of(&event.fields, "reason") == Some("escape")),
+            "leaving the bar via Escape must log at debug with reason=escape in {leave_events:#?}"
+        );
+        assert!(
+            leave_events
+                .iter()
+                .any(|event| field_of(&event.fields, "reason") == Some("run")),
+            "leaving the bar on keyboard item run must log at debug with reason=run in {leave_events:#?}"
+        );
+        assert!(
+            leave_events.len() >= 4,
+            "expected at least 4 debug leave events (escape, alt, escape, run), got {leave_events:#?}"
+        );
+
+        assert_eq!(ran.get(), 1, "keyboard item run should execute SecretRun");
+
+        // Contract: no menu or item label (raw or stripped) appears in any log line.
+        assert_trace_absent_ci(
+            trace,
+            &[
+                SECRET_MENU_A,
+                SECRET_MENU_B,
+                SECRET_ITEM_A,
+                SECRET_ITEM_B,
+                "482910",
+                "918273",
+                "561234",
+                "774512",
+            ],
+        );
+    });
 }

@@ -1,166 +1,35 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{cell::RefCell, collections::BTreeMap, fs, path::Path, rc::Rc, time::Duration};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| {
+            record.level == log::Level::Error
+                && (record.target.starts_with("yard_shell")
+                    || record.target.starts_with("yard_state")
+                    || record.target.starts_with("yard_paths"))
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-// The groups the code opens, so a test can count the `state-save` groups:
-// one group is one write of the file.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
+fn state_saves(trace: &Trace) -> usize {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name.starts_with("state-save"))
+        .count()
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    // The `state-save` groups opened so far: one group is one write of the
-    // file.
-    fn state_saves(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .values()
-            .filter(|label| label.starts_with("state-save"))
-            .count()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`;
@@ -341,11 +210,11 @@ fn ten_changes_ten_ms_apart_write_the_file_once(cx: &mut TestAppContext) {
         app.run_until_parked();
         assert_eq!(saved_count(&file, "a"), 10);
         assert_eq!(
-            trace.state_saves(),
+            state_saves(trace),
             1,
             "a burst of ten changes wrote the file more than once"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -372,7 +241,7 @@ fn a_steady_stream_of_changes_saves_about_every_2_s(cx: &mut TestAppContext) {
                 );
             }
         }
-        let saves = trace.state_saves();
+        let saves = state_saves(trace);
         assert!(
             (2..=3).contains(&saves),
             "5 s of changes every 100 ms wrote {saves} times, not about every 2 s"
@@ -380,7 +249,7 @@ fn a_steady_stream_of_changes_saves_about_every_2_s(cx: &mut TestAppContext) {
 
         settle(&mut app);
         assert_eq!(saved_count(&file, "a"), 50);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -388,7 +257,7 @@ fn a_steady_stream_of_changes_saves_about_every_2_s(cx: &mut TestAppContext) {
 // from it gives them back — without the first run having quit.
 #[gpui::test]
 fn the_wait_writes_states_a_new_run_gives_back(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("state.json");
         let mut app = cx.new_app();
@@ -409,7 +278,7 @@ fn the_wait_writes_states_a_new_run_gives_back(cx: &mut TestAppContext) {
         let id = window_id(window, &mut restart);
         assert_eq!(count(&views, &mut restart, id, "a"), 7);
         assert_eq!(count(&views, &mut restart, id, "b"), 4);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -431,7 +300,7 @@ fn a_change_while_a_save_is_written_leads_to_one_more_save(cx: &mut TestAppConte
         change(&views, &mut app, id, "a", 1);
         app.run_until_parked();
         let mut ticks = 0;
-        while trace.state_saves() == 0 && ticks < 50 {
+        while state_saves(trace) == 0 && ticks < 50 {
             if !app.executor().tick()
                 && !app
                     .executor()
@@ -444,14 +313,14 @@ fn a_change_while_a_save_is_written_leads_to_one_more_save(cx: &mut TestAppConte
             }
             ticks += 1;
         }
-        assert!(trace.state_saves() >= 1, "the save never started");
+        assert!(state_saves(trace) >= 1, "the save never started");
         // The write is on the scheduler, not yet run: the save is being
         // written.
         change(&views, &mut app, id, "a", 2);
         settle(&mut app);
 
         assert_eq!(
-            trace.state_saves(),
+            state_saves(trace),
             2,
             "a change while the save was being written led to no more save"
         );
@@ -460,7 +329,7 @@ fn a_change_while_a_save_is_written_leads_to_one_more_save(cx: &mut TestAppConte
             2,
             "the newer state did not reach the file"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -483,10 +352,10 @@ fn quitting_with_a_save_waiting_writes_the_file_once(cx: &mut TestAppContext) {
 
         assert_eq!(saved_count(&file, "a"), 5);
         assert_eq!(
-            trace.state_saves(),
+            state_saves(trace),
             1,
             "quitting with a save waiting wrote the file more than once"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

@@ -1,16 +1,19 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, TestAppContext, px};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::{saved_window_bounds, track_window_bounds};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -40,60 +43,23 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_diag_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS.lock().unwrap().push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String, String)> {
-    RECORDS.lock().unwrap().clone()
-}
-
-fn warnings() -> Vec<(String, String)> {
-    records()
+fn warnings(trace: &Trace) -> Vec<(String, String)> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Warn)
-        .map(|(_, target, message)| (target, message))
+        .filter(|record| is_diag_target(&record.target) && record.level == log::Level::Warn)
+        .map(|record| (record.target, record.message))
         .collect()
 }
 
-fn assert_one_migration_warning(before: usize) {
-    let warns = warnings();
+fn assert_one_migration_warning(trace: &Trace, before: usize) {
+    let warns = warnings(trace);
     let new = &warns[before..];
     assert_eq!(
         new.len(),
@@ -111,123 +77,68 @@ fn assert_one_migration_warning(before: usize) {
     );
 }
 
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _, _)| *level == log::Level::Error)
-        .map(|(_, _, message)| message)
+        .filter(|record| is_diag_target(&record.target) && record.level == log::Level::Error)
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_PATHS,
+            fields: trace_text::FieldFormat::KEEP_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| {
+            group.target.starts_with("yard_shell") || group.target.starts_with("yard_paths")
+        })
+        .map(|group| {
+            let mut stack = vec![trace_text::group_label(
+                group,
+                trace_text::GroupFormat::NAME_PATHS,
+            )];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(trace_text::group_label(
+                    ancestor,
+                    trace_text::GroupFormat::NAME_PATHS,
+                ));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell") && !target.starts_with("yard_paths"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn groups_since(trace: &Trace, mark: usize, prefix: &str) -> usize {
+    collect_stacks(trace)[mark..]
+        .iter()
+        .filter(|stack| stack.last().is_some_and(|label| label.starts_with(prefix)))
+        .count()
 }
 
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..].to_vec()
-    }
-    fn stack_mark(&self) -> usize {
-        self.0.lock().unwrap().span_stacks.len()
-    }
-    // Span groups opened since `mark` whose own label starts with `prefix`.
-    fn groups(&self, mark: usize, prefix: &str) -> usize {
-        self.0.lock().unwrap().span_stacks[mark..]
-            .iter()
-            .filter(|stack| stack.last().is_some_and(|label| label.starts_with(prefix)))
-            .count()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(trace.0.lock().unwrap().entered.is_empty());
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // Writes `file` in the contract's format for `state` on the screen whose UUID
@@ -262,7 +173,7 @@ fn display_id_and_uuid(app: &TestAppContext) -> (gpui::DisplayId, String) {
 // back the same: the same `WindowBounds` on the screen the UUID names.
 #[gpui::test]
 fn saved_bounds_for_every_state_read_back_the_same(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("window.json");
         let app = cx.new_app();
@@ -280,8 +191,8 @@ fn saved_bounds_for_every_state_read_back_the_same(cx: &mut TestAppContext) {
             let saved = app.update(|cx| saved_window_bounds(cx, &file));
             assert_eq!(saved, Some((expected, Some(display_id))), "{state}");
         }
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -301,10 +212,10 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
         );
 
         // No file at all.
-        let mark = trace.mark();
-        let stacks = trace.stack_mark();
+        let mark = collect_lines(trace).len();
+        let stacks = collect_stacks(trace).len();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.contains(
                 &"window-bounds-restore file=window.json: DEBUG message=no saved window bounds"
@@ -312,22 +223,22 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
             ),
             "missing `no saved window bounds` in {lines:#?}"
         );
-        assert_eq!(trace.groups(stacks, "window-bounds-restore"), 1);
+        assert_eq!(groups_since(trace, stacks, "window-bounds-restore"), 1);
 
         // A file that cannot be read: a directory is not valid JSON bytes.
         fs::create_dir(&file).unwrap();
-        let before = warnings().len();
-        let stacks = trace.stack_mark();
+        let before = warnings(trace).len();
+        let stacks = collect_stacks(trace).len();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        assert_one_migration_warning(before);
-        assert_eq!(trace.groups(stacks, "window-bounds-restore"), 1);
+        assert_one_migration_warning(trace, before);
+        assert_eq!(groups_since(trace, stacks, "window-bounds-restore"), 1);
         fs::remove_dir(&file).unwrap();
 
         // Not valid JSON.
         fs::write(&file, "this is not json").unwrap();
-        let before = warnings().len();
+        let before = warnings(trace).len();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        assert_one_migration_warning(before);
+        assert_one_migration_warning(trace, before);
         assert!(!file.exists());
         assert_eq!(
             fs::read_to_string(file.with_file_name("window.json.corrupt.bak")).unwrap(),
@@ -351,9 +262,9 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
             .to_string(),
         )
         .unwrap();
-        let before = warnings().len();
+        let before = warnings(trace).len();
         assert!(app.update(|cx| saved_window_bounds(cx, &file)).is_none());
-        assert_one_migration_warning(before);
+        assert_one_migration_warning(trace, before);
         let left: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(
@@ -361,7 +272,7 @@ fn missing_unreadable_broken_and_other_version_files_give_none(cx: &mut TestAppC
             "a wrong-version file was not left alone"
         );
 
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -384,13 +295,13 @@ fn a_saved_uuid_no_screen_has_keeps_its_bounds_without_a_display(cx: &mut TestAp
             bounds,
         );
 
-        let mark = trace.mark();
-        let stacks = trace.stack_mark();
+        let mark = collect_lines(trace).len();
+        let stacks = collect_stacks(trace).len();
         assert_eq!(
             app.update(|cx| saved_window_bounds(cx, &file)),
             Some((gpui::WindowBounds::Windowed(bounds), None))
         );
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("window-bounds-restore")
@@ -400,9 +311,9 @@ fn a_saved_uuid_no_screen_has_keeps_its_bounds_without_a_display(cx: &mut TestAp
             }),
             "missing the INFO inside window-bounds-restore in {lines:#?}"
         );
-        assert_eq!(trace.groups(stacks, "window-bounds-restore"), 1);
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert_eq!(groups_since(trace, stacks, "window-bounds-restore"), 1);
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -456,18 +367,18 @@ fn an_inactive_windows_bounds_changes_are_not_saved(cx: &mut TestAppContext) {
             "the test window opened active"
         );
 
-        let stacks = trace.stack_mark();
+        let stacks = collect_stacks(trace).len();
         app.simulate_window_resize(any_window, gpui::size(px(860.), px(660.)));
         app.simulate_window_resize(any_window, gpui::size(px(880.), px(680.)));
         app.executor().advance_clock(Duration::from_millis(300));
         assert!(!file.exists(), "an inactive window's change was saved");
         assert_eq!(
-            trace.groups(stacks, "window-bounds-save"),
+            groups_since(trace, stacks, "window-bounds-save"),
             0,
             "a save ran for an inactive window"
         );
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -535,7 +446,7 @@ fn resizes_inside_the_100_ms_wait_write_the_file_once(cx: &mut TestAppContext) {
 
         // Three resizes inside the wait join one save; nothing is written
         // before the 100 ms are up.
-        let stacks = trace.stack_mark();
+        let stacks = collect_stacks(trace).len();
         for (width, height) in [(900., 700.), (1000., 800.), (1100., 900.)] {
             app.simulate_window_resize(any_window, gpui::size(px(width), px(height)));
         }
@@ -544,11 +455,11 @@ fn resizes_inside_the_100_ms_wait_write_the_file_once(cx: &mut TestAppContext) {
         app.executor().advance_clock(Duration::from_millis(1));
         assert!(file.exists(), "the queued save did not write");
         assert_eq!(
-            trace.groups(stacks, "file-write"),
+            groups_since(trace, stacks, "file-write"),
             1,
             "several resizes inside the wait wrote more than once"
         );
-        assert_eq!(trace.groups(stacks, "window-bounds-save"), 1);
+        assert_eq!(groups_since(trace, stacks, "window-bounds-save"), 1);
 
         // The file holds the contract's format and the last bounds.
         let text = fs::read_to_string(&file).unwrap();
@@ -571,7 +482,7 @@ fn resizes_inside_the_100_ms_wait_write_the_file_once(cx: &mut TestAppContext) {
                 Some(display_id)
             ))
         );
-        assert!(warnings().is_empty(), "{:?}", warnings());
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

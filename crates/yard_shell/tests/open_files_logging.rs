@@ -1,16 +1,104 @@
 use gpui::TestAppContext;
+use std::{collections::BTreeMap, fmt::Write as _};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-#[allow(dead_code)]
-#[path = "support/open_trace.rs"]
-mod open_trace;
-use open_trace::{Diagnostics, Trace, errors};
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        write!(text, " {key}={}", value.trim_matches('"')).unwrap();
     }
+    text
+}
+
+fn ancestor_stack(by_id: &BTreeMap<u64, &TraceGroup>, id: Option<u64>) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = id;
+    while let Some(gid) = cur {
+        let Some(group) = by_id.get(&gid) else {
+            break;
+        };
+        stack.push(format_group(group));
+        cur = group.parent;
+    }
+    stack.reverse();
+    stack
+}
+
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
+        .collect()
+}
+
+struct Marks {
+    lines: usize,
+    records: usize,
+}
+
+impl Marks {
+    fn now(trace: &Trace) -> Self {
+        Self {
+            lines: trace.lines().len(),
+            records: trace.records().len(),
+        }
+    }
+}
+
+fn events_since(trace: &Trace, marks: &Marks) -> Vec<(Vec<String>, String)> {
+    let all_groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all_groups.iter().map(|g| (g.id, g)).collect();
+    let mut merged = Vec::new();
+    for line in &trace.lines()[marks.lines..] {
+        if !line.target.starts_with("yard_shell") {
+            continue;
+        }
+        let stack = ancestor_stack(&by_id, line.group);
+        let group = stack.last().map(String::as_str).unwrap_or("none");
+        let mut text = format!("{group}: {}", line.level);
+        if !line.message.is_empty() {
+            write!(text, " message={}", line.message).unwrap();
+        }
+        for (key, value) in &line.fields {
+            write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+        }
+        merged.push((line.order, (stack, text)));
+    }
+    for record in &trace.records()[marks.records..] {
+        if !record.target.starts_with("yard_shell") {
+            continue;
+        }
+        let level = match record.level {
+            log::Level::Error => tracing::Level::ERROR,
+            log::Level::Warn => tracing::Level::WARN,
+            log::Level::Info => tracing::Level::INFO,
+            log::Level::Debug => tracing::Level::DEBUG,
+            log::Level::Trace => tracing::Level::TRACE,
+        };
+        let stack = ancestor_stack(&by_id, record.group);
+        let group = stack.last().map(String::as_str).unwrap_or("none");
+        let text = format!("{group}: {level} message={}", record.message);
+        merged.push((record.order, (stack, text)));
+    }
+    merged.sort_by_key(|(order, _)| *order);
+    merged.into_iter().map(|(_, item)| item).collect()
+}
+
+fn stacks_since(trace: &Trace, from: usize) -> Vec<Vec<String>> {
+    let all_groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all_groups.iter().map(|g| (g.id, g)).collect();
+    all_groups[from..]
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| ancestor_stack(&by_id, Some(group.id)))
+        .collect()
 }
 
 #[gpui::test]
@@ -22,8 +110,7 @@ fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext
         "private-draft.unknown",
     ]
     .map(|name| folder.path().join(name));
-    let trace = Trace::including_trace_events();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| {
             yard_ui::init(cx);
             for path in &paths {
@@ -38,15 +125,19 @@ fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext
         cx.run_until_parked();
         assert!(
             !trace
-                .since(0)
+                .lines()
                 .iter()
-                .any(|line| line.contains("handler called"))
+                .any(|line| line.message.contains("handler called"))
         );
         cx.update(shell::files_ready);
         cx.run_until_parked();
 
-        let events = trace.events_since(0);
-        let stacks = trace.stacks_since(0);
+        let start = Marks {
+            lines: 0,
+            records: 0,
+        };
+        let events = events_since(trace, &start);
+        let stacks = stacks_since(trace, 0);
         for (name, field) in [
             ("files-open", "count=1"),
             ("files-ready", "count=3"),
@@ -77,14 +168,19 @@ fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext
                     .is_some_and(|span| span.starts_with("files-deliver "))
             })
             .collect();
-        let initial_error_count = errors().len();
-        let invalid_claims = registration_issues(cx, &trace);
+        let initial_error_count = errors(trace).len();
+        let invalid_claims = registration_issues(cx, trace);
         assert_eq!(
             (delivered.len(), invalid_claims.len()),
             (2, 0),
             "delivery events: {events:#?}; missing or misplaced registration errors: {invalid_claims:#?}"
         );
-        assert_eq!(errors().len() - initial_error_count, 4, "{:?}", errors());
+        assert_eq!(
+            errors(trace).len() - initial_error_count,
+            4,
+            "{:?}",
+            errors(trace)
+        );
         for ((stack, line), expected) in delivered.into_iter().zip(["handler called", "delivered"])
         {
             assert!(
@@ -132,12 +228,11 @@ fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext
             );
         }
 
-        let mark = trace.stack_mark();
+        let mark = trace.groups().len();
         cx.update(|cx| shell::open_files(cx, vec![paths[0].clone(); 3]));
         cx.run_until_parked();
         assert!(
-            trace
-                .stacks_since(mark)
+            stacks_since(trace, mark)
                 .iter()
                 .flatten()
                 .any(|span| span.starts_with("files-open ")
@@ -145,12 +240,16 @@ fn file_groups_report_counts_claims_and_private_refusals(cx: &mut TestAppContext
             "the ready batch has its own files-open group"
         );
 
-        trace.assert_private(&[
-            "private-title.LABNOTE",
-            "private-folder",
-            "private-draft.unknown",
-            &folder.path().display().to_string(),
-        ]);
+        let folder_path = folder.path().display().to_string();
+        trace.assert_absent(
+            &[
+                "private-title.LABNOTE",
+                "private-folder",
+                "private-draft.unknown",
+                &folder_path,
+            ],
+            "file-open logs leaked private path",
+        );
     });
 }
 
@@ -171,9 +270,9 @@ fn registration_issues(cx: &mut TestAppContext, trace: &Trace) -> Vec<Registrati
         ]
         .into_iter()
         .map(|(extension, name, claim)| {
-            let mark = trace.mark();
+            let marks = Marks::now(trace);
             extension.on_open_files(cx, &[claim], |_, _| {});
-            (name, claim, trace.events_since(mark))
+            (name, claim, events_since(trace, &marks))
         })
         .collect();
         results

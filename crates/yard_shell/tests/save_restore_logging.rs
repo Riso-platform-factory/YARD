@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, ParentElement, Styled, TestAppContext, px};
 use std::{
     cell::RefCell,
@@ -5,13 +8,13 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -41,36 +44,23 @@ impl Drop for TempDir {
     }
 }
 
-static WARNINGS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_diag_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_paths")
+        || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_paths")
-            || metadata.target().starts_with("yard_migrate")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            WARNINGS.lock().unwrap().push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        }
-    }
-    fn flush(&self) {}
+fn diag_records(trace: &Trace) -> Vec<(log::Level, String, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| is_diag_target(&record.target))
+        .map(|record| (record.level, record.target, record.message))
+        .collect()
 }
 
-fn assert_one_migration_warning(before: usize) {
-    let warnings = WARNINGS.lock().unwrap();
+fn assert_one_migration_warning(trace: &Trace, before: usize) {
+    let warnings = diag_records(trace);
     let new = &warnings[before..];
     assert_eq!(
         new.len(),
@@ -89,88 +79,46 @@ fn assert_one_migration_warning(before: usize) {
     );
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_PATHS)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_PATHS,
+            fields: trace_text::FieldFormat::KEEP_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && !target.starts_with("yard_paths"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| {
+            group.target.starts_with("yard_shell") || group.target.starts_with("yard_paths")
+        })
+        .map(|group| {
+            let mut stack = vec![group_label(group)];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(group_label(ancestor));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 type Shown = Rc<RefCell<Vec<String>>>;
@@ -286,13 +234,11 @@ fn open_and_draw(app: &mut TestAppContext, shown: &Shown) -> gpui::WindowHandle<
     window
 }
 
-// Alone in this binary: every captured callsite and log warning runs here.
 #[gpui::test]
 fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
     let temp = TempDir::new();
-    let trace = Trace::default();
 
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         // 1. Without set_layout_file, nothing is saved or restored.
         {
             let mut app = cx.new_app();
@@ -305,10 +251,8 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 })
                 .unwrap();
             settle(&app);
-            let captured = trace.0.lock().unwrap();
             assert!(
-                !captured
-                    .span_stacks
+                !collect_stacks(trace)
                     .iter()
                     .flatten()
                     .any(|span| span.starts_with("layout-save")
@@ -322,11 +266,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
             assert!(
-                trace
-                    .0
-                    .lock()
-                    .unwrap()
-                    .lines
+                collect_lines(trace)
                     .contains(&"none: DEBUG message=layout file set path=layout.json".to_string())
             );
             let (host, guest, shown, _) = setup_default(&mut app);
@@ -334,10 +274,10 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 !layout_path.exists(),
                 "init-time operations before new_shell must not write layout.json"
             );
-            let before_open = trace.0.lock().unwrap().lines.len();
+            let before_open = collect_lines(trace).len();
             let window = open_and_draw(&mut app, &shown);
             assert!(!layout_path.exists());
-            assert!(trace.0.lock().unwrap().lines[before_open..].contains(
+            assert!(collect_lines(trace)[before_open..].contains(
                 &"layout-restore file=layout.json: DEBUG message=no saved layout".to_string()
             ));
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
@@ -368,8 +308,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 );
             }
 
-            let captured = trace.0.lock().unwrap();
-            assert!(captured.span_stacks.iter().any(|stack| {
+            assert!(collect_stacks(trace).iter().any(|stack| {
                 stack
                     == &[
                         "layout-save operations=6".to_string(),
@@ -377,8 +316,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                     ]
             }));
             assert!(
-                captured
-                    .lines
+                collect_lines(trace)
                     .contains(&"layout-save operations=6: DEBUG message=saved".to_string())
             );
         }
@@ -388,8 +326,8 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
             let (host, _, shown, views) = setup_default(&mut app);
-            let stacks_before = trace.0.lock().unwrap().span_stacks.len();
-            let lines_before = trace.0.lock().unwrap().lines.len();
+            let stacks_before = collect_stacks(trace).len();
+            let lines_before = collect_lines(trace).len();
             let window = open_and_draw(&mut app, &shown);
 
             assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 6);
@@ -409,23 +347,20 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 "removed node b must have no view"
             );
 
-            {
-                let captured = trace.0.lock().unwrap();
-                assert!(
-                    !captured.span_stacks[stacks_before..]
-                        .iter()
-                        .flatten()
-                        .any(|span| span.starts_with("layout-save")),
-                    "restoring must not save"
-                );
-                assert!(captured.lines[lines_before..].contains(
-                    &"layout-restore file=layout.json: DEBUG message=restored applied=6 skipped=0 kept=0"
-                        .to_string()
-                ));
-            }
+            assert!(
+                !collect_stacks(trace)[stacks_before..]
+                    .iter()
+                    .flatten()
+                    .any(|span| span.starts_with("layout-save")),
+                "restoring must not save"
+            );
+            assert!(collect_lines(trace)[lines_before..].contains(
+                &"layout-restore file=layout.json: DEBUG message=restored applied=6 kept=0 skipped=0"
+                    .to_string()
+            ));
 
             // Resetting saves an empty user layer; a second reset drops nothing and does not save.
-            let stacks_before_reset = trace.0.lock().unwrap().span_stacks.len();
+            let stacks_before_reset = collect_stacks(trace).len();
             gpui::AnyWindowHandle::from(window)
                 .update(&mut app, |_, window, cx| {
                     host.reset_layout(window, cx);
@@ -437,7 +372,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let after_reset = fs::read_to_string(&layout_path).unwrap();
             assert_eq!(yard_layout::decode(&after_reset), Ok(Vec::new()));
             assert!(
-                trace.0.lock().unwrap().span_stacks[stacks_before_reset..]
+                collect_stacks(trace)[stacks_before_reset..]
                     .iter()
                     .any(|stack| {
                         stack
@@ -448,29 +383,26 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                     })
             );
 
-            let (stacks_before_empty_reset, lines_before_empty_reset) = {
-                let captured = trace.0.lock().unwrap();
-                (captured.span_stacks.len(), captured.lines.len())
-            };
+            let (stacks_before_empty_reset, lines_before_empty_reset) =
+                (collect_stacks(trace).len(), collect_lines(trace).len());
             gpui::AnyWindowHandle::from(window)
                 .update(&mut app, |_, window, cx| {
                     host.reset_layout(window, cx);
                 })
                 .unwrap();
             settle(&app);
-            let captured = trace.0.lock().unwrap();
             assert!(
-                !captured.span_stacks[stacks_before_empty_reset..]
+                !collect_stacks(trace)[stacks_before_empty_reset..]
                     .iter()
                     .flatten()
                     .any(|span| span.starts_with("layout-save")),
                 "empty reset must not save"
             );
             assert!(
-                captured.lines[lines_before_empty_reset..]
+                collect_lines(trace)[lines_before_empty_reset..]
                     .iter()
                     .any(|line| {
-                        line == r#"layout-reset extension="tour": DEBUG message=nothing to reset"#
+                        line == "layout-reset extension=tour: DEBUG message=nothing to reset"
                     }),
                 "empty reset must log nothing to reset"
             );
@@ -503,7 +435,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
             let (_, guest, shown, views) = setup_default(&mut app);
-            let lines_before = trace.0.lock().unwrap().lines.len();
+            let lines_before = collect_lines(trace).len();
             let window = open_and_draw(&mut app, &shown);
 
             assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
@@ -521,7 +453,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 "restore leaves skipped operations untouched on disk until the next save"
             );
 
-            let restore_lines = trace.0.lock().unwrap().lines[lines_before..].to_vec();
+            let restore_lines = collect_lines(trace)[lines_before..].to_vec();
             for (op, node, reason) in [
                 (
                     "add",
@@ -547,7 +479,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 ("show", "root", "the root cannot be hidden or shown"),
             ] {
                 let expected = format!(
-                    "layout-restore file=layout.json: INFO message=skipped op={op:?} node={node:?} reason={reason:?}"
+                    "layout-restore file=layout.json: INFO message=skipped node={node} op={op} reason={reason}"
                 );
                 assert!(
                     restore_lines.contains(&expected),
@@ -556,7 +488,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             }
             assert!(
                 restore_lines.contains(
-                    &"layout-restore file=layout.json: DEBUG message=restored applied=2 skipped=14 kept=0"
+                    &"layout-restore file=layout.json: DEBUG message=restored applied=2 kept=0 skipped=14"
                         .to_string()
                 )
             );
@@ -573,14 +505,13 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
         }
 
         // 5. Invalid, wrong-version, and unreadable files warn and stay untouched.
-        WARNINGS.lock().unwrap().clear();
         for bad_contents in [
             "not json",
             r#"{"version": 2, "operations": []}"#,
             r#"{"version": 1, "operations": [{"op": "unknown", "node": "a"}]}"#,
         ] {
             fs::write(&layout_path, bad_contents).unwrap();
-            let warnings_before = WARNINGS.lock().unwrap().len();
+            let warnings_before = diag_records(trace).len();
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
             let (_, _, shown, _) = setup_default(&mut app);
@@ -597,14 +528,14 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                     bad_contents
                 );
             }
-            assert_one_migration_warning(warnings_before);
+            assert_one_migration_warning(trace, warnings_before);
         }
 
         // Unreadable path (a directory where layout.json is expected) warns once on restore via
         // yard_migrate and skips saving on subsequent mutations while updating in-memory layout.
         let dir_path = temp.path().join("as_directory");
         fs::create_dir_all(&dir_path).unwrap();
-        let warnings_before = WARNINGS.lock().unwrap().len();
+        let warnings_before = diag_records(trace).len();
         {
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, dir_path.clone()));
@@ -612,20 +543,20 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let window = open_and_draw(&mut app, &shown);
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
             assert!(dir_path.is_dir());
-            assert_one_migration_warning(warnings_before);
+            assert_one_migration_warning(trace, warnings_before);
             // Protected unreadable path skips the write, while the layout in memory still updates.
-            let warnings_after_restore = WARNINGS.lock().unwrap().len();
+            let warnings_after_restore = diag_records(trace).len();
             app.update(|cx| guest.set_hidden(cx, "b", true));
             draw(window, &mut app, &shown);
             settle(&app);
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
-            assert_eq!(WARNINGS.lock().unwrap().len(), warnings_after_restore);
+            assert_eq!(diag_records(trace).len(), warnings_after_restore);
         }
 
         // Writable load whose subsequent write actually fails (a directory appears at the path
         // after startup): write_atomic emits its write-failure WARN, while memory still updates.
         let blocked_path = temp.path().join("blocked_after_load/layout.json");
-        let warnings_before = WARNINGS.lock().unwrap().len();
+        let warnings_before = diag_records(trace).len();
         {
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, blocked_path.clone()));
@@ -633,7 +564,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let window = open_and_draw(&mut app, &shown);
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
             assert_eq!(
-                WARNINGS.lock().unwrap().len(),
+                diag_records(trace).len(),
                 warnings_before,
                 "missing layout file is writable and must not warn on restore"
             );
@@ -645,7 +576,7 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
             assert!(blocked_path.is_dir());
 
-            let warnings = WARNINGS.lock().unwrap();
+            let warnings = diag_records(trace);
             let new = &warnings[warnings_before..];
             assert_eq!(
                 new.len(),
@@ -663,6 +594,4 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             );
         }
     });
-
-    assert!(trace.0.lock().unwrap().entered.is_empty());
 }

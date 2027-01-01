@@ -1,15 +1,13 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::TestAppContext;
 use yard_log_capture::{TraceGroup, TraceLine};
 
 yard_log_capture::install_before_main!();
 
 fn group_label(group: &TraceGroup) -> String {
-    let mut s = format!("{} {}", group.level, group.name);
-    for (k, v) in &group.fields {
-        use std::fmt::Write;
-        write!(s, " {k}={v}").unwrap();
-    }
-    s.replace('"', "")
+    trace_text::group_label(group, trace_text::GroupFormat::LEVEL_NAME_STRIP_ALL)
 }
 
 fn stack_label(groups: &[TraceGroup], group_id: Option<u64>) -> String {

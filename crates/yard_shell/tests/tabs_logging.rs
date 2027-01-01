@@ -1,75 +1,10 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, rc::Rc};
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if event.metadata().target() != "yard_shell::shell"
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
+yard_log_capture::install_before_main!();
 
 type Shown = Rc<RefCell<Vec<(String, gpui::Bounds<gpui::Pixels>)>>>;
 
@@ -98,14 +33,26 @@ fn draw(window: gpui::WindowHandle<yard_shell::Shell>, cx: &mut TestAppContext) 
         .unwrap();
 }
 
-// Alone in this binary: all calls reaching the captured lines use one subscriber.
+fn collect_lines(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell::shell"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
+}
+
 #[gpui::test]
 fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
-    let trace = Trace::default();
     let shown = Rc::new(RefCell::new(Vec::new()));
     let views = Rc::new(RefCell::new(Vec::new()));
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_trace(|trace| {
         cx.update(|cx| {
             let host = yard_shell::Extension::new(cx, "tour").unwrap();
             let guest = yard_shell::Extension::new(cx, "guest").unwrap();
@@ -173,10 +120,10 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
             assert!(views.borrow().iter().all(|view| view.upgrade().is_some()));
         }
         assert_eq!(views.borrow()[0].upgrade().unwrap().entity_id(), first);
-        let before = trace.0.lock().unwrap().lines.clone();
+        let before = collect_lines(trace);
         let bounds = visual.debug_bounds("TAB-a").unwrap();
         visual.simulate_click(bounds.center(), Default::default());
-        assert_eq!(trace.0.lock().unwrap().lines, before);
+        assert_eq!(collect_lines(trace), before);
         assert_eq!(views.borrow().len(), 3, "switching must not create views");
 
         let mut nested = cx.new_app();
@@ -268,11 +215,9 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
                 .unwrap()
         };
         draw(window, &mut empty);
+        collect_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let created: Vec<_> = captured
-        .lines
+    let created: Vec<_> = lines
         .iter()
         .filter(|line| line.contains("tabs created"))
         .map(String::as_str)
@@ -280,13 +225,12 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
     assert_eq!(
         created,
         [
-            "component-create node=root component=yard.tabs extension=guest: DEBUG message=tabs created tabs=3",
-            "component-create node=right component=yard.tabs extension=tour: DEBUG message=tabs created tabs=2",
-            "component-create node=empty component=yard.tabs extension=guest: DEBUG message=tabs created tabs=0",
+            "component-create component=yard.tabs extension=guest node=root: DEBUG message=tabs created tabs=3",
+            "component-create component=yard.tabs extension=tour node=right: DEBUG message=tabs created tabs=2",
+            "component-create component=yard.tabs extension=guest node=empty: DEBUG message=tabs created tabs=0",
         ]
     );
-    let selected: Vec<_> = captured
-        .lines
+    let selected: Vec<_> = lines
         .iter()
         .filter(|line| line.contains("tab selected"))
         .map(String::as_str)
@@ -294,10 +238,10 @@ fn tabs_keep_their_views_and_log_only_selection_changes(cx: &mut TestAppContext)
     assert_eq!(
         selected,
         [
-            "tab-click id=b: DEBUG message=tab selected tabs=root tab=b",
-            "tab-click id=c: DEBUG message=tab selected tabs=root tab=c",
-            "tab-click id=a: DEBUG message=tab selected tabs=root tab=a",
-            "tab-click id=c: DEBUG message=tab selected tabs=right tab=c",
+            "tab-click id=b: DEBUG message=tab selected tab=b tabs=root",
+            "tab-click id=c: DEBUG message=tab selected tab=c tabs=root",
+            "tab-click id=a: DEBUG message=tab selected tab=a tabs=root",
+            "tab-click id=c: DEBUG message=tab selected tab=c tabs=right",
         ]
     );
 }

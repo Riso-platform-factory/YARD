@@ -1,15 +1,17 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext, px};
 use std::{
-    collections::BTreeMap,
     fs,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::Trace;
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -39,111 +41,23 @@ impl Drop for TempDir {
     }
 }
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "required_nodes_probe";
-
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell") && target != PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-// The one process-wide diagnostic logger this file installs once; alone here,
-// it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_TRIM_PATHS,
+            fields: trace_text::FieldFormat::TRIM_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Debug,
+                levels: trace_text::RecordLevels::Standard,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
 struct Card;
@@ -205,13 +119,10 @@ fn setup(app: &mut TestAppContext) -> shell::Extension {
     })
 }
 
-// Alone in this binary: every call reaching these log lines shares this one
-// subscriber and logger.
 #[gpui::test]
 fn required_nodes_log_the_require_group_and_each_refusal(cx: &mut TestAppContext) {
     let temp = TempDir::new();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let host = setup(&mut app);
         app.update(|cx| {
@@ -241,14 +152,8 @@ fn required_nodes_log_the_require_group_and_each_refusal(cx: &mut TestAppContext
         restored.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         setup(&mut restored);
         let _window = open_and_draw(&mut restored);
+        collect_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
     // A component declared required says so inside its own group.
     for component in ["tour.editor", "tour.late"] {
         let group = format!("component-require component={component}:");
@@ -283,7 +188,7 @@ fn required_nodes_log_the_require_group_and_each_refusal(cx: &mut TestAppContext
     // The refused hide logs its INFO inside layout-op{op=hide}.
     assert!(
         lines.iter().any(|line| line
-            .starts_with("layout-op op=hide node=editor extension=tour: INFO")
+            .starts_with("layout-op extension=tour node=editor op=hide: INFO")
             && line.contains("editor cannot be hidden: it is required")),
         "the refused hide: {lines:#?}"
     );
@@ -291,9 +196,10 @@ fn required_nodes_log_the_require_group_and_each_refusal(cx: &mut TestAppContext
     assert!(
         lines.iter().any(
             |line| line.starts_with("layout-restore file=layout.json: INFO")
-                && line.contains(
-                    "skipped op=hide node=editor reason=editor cannot be hidden: it is required"
-                )
+                && line.contains("skipped")
+                && line.contains("node=editor")
+                && line.contains("op=hide")
+                && line.contains("reason=editor cannot be hidden: it is required")
         ),
         "the skipped restore: {lines:#?}"
     );

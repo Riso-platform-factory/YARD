@@ -1,120 +1,59 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{IntoElement, TestAppContext, px};
 use serde_json::json;
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// The target of the bridged diagnostic log records.
-const PROBE: &str = "props_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn format_group(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_TRIM)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
+fn ancestor_stack(by_id: &BTreeMap<u64, &TraceGroup>, id: u64) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = Some(id);
+    while let Some(gid) = cur {
+        let Some(group) = by_id.get(&gid) else {
+            break;
+        };
+        stack.push(format_group(group));
+        cur = group.parent;
     }
+    stack.reverse();
+    stack
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell") || target.starts_with("yard_paths") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && !target.starts_with("yard_paths")
-            && target != PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|g| (g.id, g)).collect();
+    groups
+        .iter()
+        .filter(|g| g.target.starts_with("yard_shell") || g.target.starts_with("yard_paths"))
+        .map(|g| ancestor_stack(&by_id, g.id))
+        .collect()
 }
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            _ => tracing::info!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_TRIM,
+            fields: trace_text::FieldFormat::TRIM,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::OtherAsInfo,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -161,13 +100,10 @@ fn position(lines: &[String], what: &str, predicate: impl Fn(&str) -> bool) -> u
         .unwrap_or_else(|| panic!("missing {what} in {lines:#?}"))
 }
 
-// Alone in this binary: installs the process-wide diagnostic logger and
-// captures every callsite that reaches the traced lines.
 #[gpui::test]
 fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let told = Told::default();
-    let before_reset = tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, stacks, before_reset) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let host = app.update(|cx| {
             yard_ui::init(cx);
@@ -229,7 +165,7 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
             host.set_props(cx, "ghost", json!({"title": "G"}));
             host.set_props(cx, "alpha", json!("not an object"));
         });
-        let before_reset = trace.0.lock().unwrap().lines.len();
+        let before_reset = collect_lines(trace).len();
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
@@ -241,27 +177,15 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
                 ("alpha".to_string(), CardProps::new("Alpha", "accent", 0)),
             ]
         );
-        before_reset
+        (collect_lines(trace), collect_stacks(trace), before_reset)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let stacks: Vec<Vec<String>> = captured
-        .span_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|span| span.replace('"', "")).collect())
-        .collect();
-    let op = "layout-op op=props node=alpha extension=tour";
+    let op = "layout-op extension=tour node=alpha op=props";
 
     // The props-read group sits inside the operation's group.
     assert!(
         stacks.iter().any(|stack| stack
             .windows(2)
-            .any(|pair| pair[0] == op && pair[1] == "props-read node=alpha component=tour.card")),
+            .any(|pair| pair[0] == op && pair[1] == "props-read component=tour.card node=alpha")),
         "no props-read group inside the op in {stacks:#?}"
     );
     // Inside the op: `props set`, then the read, then `view told`.
@@ -270,7 +194,7 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
     });
     assert!(lines[set].contains("tint") && lines[set].contains("count"));
     let read = position(&lines[set + 1..], "props read", |line| {
-        line.starts_with("props-read node=alpha component=tour.card")
+        line.starts_with("props-read component=tour.card node=alpha")
             && line.contains("DEBUG message=props read")
     }) + set
         + 1;
@@ -290,7 +214,7 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
     );
     // A node not in the tree is refused inside the op, at INFO.
     assert!(lines.iter().any(|line| {
-        line.starts_with("layout-op op=props node=ghost extension=tour")
+        line.starts_with("layout-op extension=tour node=ghost op=props")
             && line.contains("INFO")
             && line.contains("the node is not in the tree")
     }));
@@ -300,11 +224,11 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
             .iter()
             .any(|line| { line.starts_with(op) && line.contains(": ERROR") })
     );
-    assert!(
-        lines.iter().any(|line| {
-            line.starts_with("node-place node=badplace") && line.contains(": ERROR")
-        })
-    );
+    assert!(lines.iter().any(|line| {
+        line.starts_with("node-place ")
+            && line.contains("node=badplace")
+            && line.contains(": ERROR")
+    }));
     // A bad value logs one WARN, inside the props-read group.
     let warns: Vec<&String> = lines[..before_reset]
         .iter()
@@ -313,7 +237,7 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
     assert_eq!(warns.len(), 1, "{lines:#?}");
     assert!(
         warns[0].starts_with(
-            "props-read node=broken component=tour.card: WARN message=prop tint of node broken cannot be read:"
+            "props-read component=tour.card node=broken: WARN message=prop tint of node broken cannot be read:"
         ),
         "{}",
         warns[0]

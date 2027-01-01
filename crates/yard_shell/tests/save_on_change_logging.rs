@@ -1,199 +1,101 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, fmt::Write as _, time::Duration};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "save_on_change_probe";
+yard_log_capture::install_before_main!();
 
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-
-// The one process-wide diagnostic logger this file installs once; alone in
-// its binary, it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
+fn format_group(group: &TraceGroup) -> String {
+    let mut text = group.name.clone();
+    for (key, value) in &group.fields {
+        let rendered = match key.as_str() {
+            "path" | "file" => value
+                .trim_matches('"')
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap()
+                .to_owned(),
+            _ => value.trim_matches('"').to_owned(),
+        };
+        write!(text, " {key}={rendered}").unwrap();
     }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+    text
 }
 
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
+fn ancestor_stack(by_id: &BTreeMap<u64, &TraceGroup>, id: u64) -> Vec<String> {
+    let mut stack = Vec::new();
+    let mut cur = Some(id);
+    while let Some(gid) = cur {
+        let Some(group) = by_id.get(&gid) else {
+            break;
+        };
+        stack.push(format_group(group));
+        cur = group.parent;
+    }
+    stack.reverse();
+    stack
+}
+
+fn lines_since(trace: &Trace, from: usize) -> Vec<String> {
+    let groups: BTreeMap<u64, String> = trace
+        .groups()
+        .into_iter()
+        .map(|g| (g.id, format_group(&g)))
+        .collect();
+    trace.lines()[from..]
         .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+        .filter(|l| is_target(&l.target))
+        .map(|l| {
+            let group = l
+                .group
+                .and_then(|id| groups.get(&id))
+                .map(String::as_str)
+                .unwrap_or("none");
+            let mut text = format!("{group}: {}", l.level);
+            if !l.message.is_empty() {
+                write!(text, " message={}", l.message).unwrap();
+            }
+            for (key, value) in &l.fields {
+                let rendered = match key.as_str() {
+                    "path" | "file" => value
+                        .trim_matches('"')
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                    _ => value.trim_matches('"').to_owned(),
+                };
+                write!(text, " {key}={rendered}").unwrap();
+            }
+            text
+        })
         .collect()
 }
 
-// The groups the code opens and the lines it logs: a span stack records the
-// groups a yard_* group was opened inside, so `file-write` is checked inside
-// `state-save`, not merely beside it.
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn stacks_since(trace: &Trace, from: usize) -> Vec<Vec<String>> {
+    let all = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = all.iter().map(|g| (g.id, g)).collect();
+    all[from..]
+        .iter()
+        .filter(|g| is_target(&g.target))
+        .map(|g| ancestor_stack(&by_id, g.id))
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let target = attributes.metadata().target();
-        if target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-        {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths")
-            || target == PROBE)
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect()
-    }
-    fn stack_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks
-            .len()
-    }
-    fn stacks_since(&self, mark: usize) -> Vec<Vec<String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .span_stacks[mark..]
-            .iter()
-            .map(|stack| stack.iter().map(|label| label.replace('"', "")).collect())
-            .collect()
-    }
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|r| is_target(&r.target) && r.level == log::Level::Error)
+        .map(|r| r.message)
+        .collect()
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`;
@@ -288,19 +190,18 @@ fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
 // quit — holding `file-write`.
 #[gpui::test]
 fn save_on_change_logging(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("state.json");
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let _host = extension(&mut app);
         app.update(|cx| shell::set_state_file(cx, file.clone()));
         let _window = open_and_draw(&mut app);
 
         // `state_changed` can run on every keystroke: it is a `trace`.
-        let mark = trace.mark();
+        let mark = trace.lines().len();
         app.update(shell::state_changed);
-        let lines = trace.since(mark);
+        let lines = lines_since(trace, mark);
         assert!(
             lines
                 .iter()
@@ -311,10 +212,10 @@ fn save_on_change_logging(cx: &mut TestAppContext) {
         // When no change has come for 300 ms, the save is the
         // `state-save{windows, nodes}` group with `reason=change`, holding
         // `file-write`.
-        let stacks_mark = trace.stack_mark();
+        let stacks_mark = trace.groups().len();
         app.executor().advance_clock(Duration::from_millis(300));
         app.run_until_parked();
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, stacks_mark);
         assert!(
             stacks.iter().any(|stack| {
                 let save = stack.iter().position(|label| {
@@ -333,10 +234,10 @@ fn save_on_change_logging(cx: &mut TestAppContext) {
 
         // Quitting writes once more: `state-save{reason=quit}` holding
         // `file-write`.
-        let stacks_mark = trace.stack_mark();
+        let stacks_mark = trace.groups().len();
         app.quit();
         app.run_until_parked();
-        let stacks = trace.stacks_since(stacks_mark);
+        let stacks = stacks_since(trace, stacks_mark);
         assert!(
             stacks.iter().any(|stack| {
                 let save = stack.iter().position(|label| {
@@ -352,14 +253,6 @@ fn save_on_change_logging(cx: &mut TestAppContext) {
             }),
             "no `state-save{{windows=1, nodes=4, reason=quit}}` holding `file-write`: {stacks:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
 }

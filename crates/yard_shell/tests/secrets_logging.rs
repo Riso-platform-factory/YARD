@@ -1,228 +1,58 @@
-//!
-//! Secret store operations run on GPUI's background executor (which may run on
-//! other threads), so this file installs one process-wide tracing subscriber and
-//! diagnostic logger, and its single test runs alone in this binary.
-
 use gpui::TestAppContext;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine};
 use yard_shell::{self as shell, Extension, MAX_SECRET_BYTES, SecretError, SecretStore};
 
-static DIAGNOSTICS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn field<'a>(
+    fields: &'a std::collections::BTreeMap<String, String>,
+    name: &str,
+) -> Option<&'a str> {
+    fields.get(name).map(|v| v.trim_matches('"'))
 }
 
-struct Diagnostics;
+struct StepCursor {
+    groups: usize,
+    lines: usize,
+    records: usize,
+}
 
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((record.level(), record.args().to_string()));
+impl StepCursor {
+    fn new(trace: &Trace) -> Self {
+        Self {
+            groups: trace.groups().len(),
+            lines: trace.lines().len(),
+            records: trace.records().len(),
         }
     }
 
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
-    level: tracing::Level,
-    name: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    level: tracing::Level,
-    span_stack: Vec<u64>,
-    message: String,
-    fields: BTreeMap<String, String>,
-}
-
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, SpanRecord>,
-    step_span_ids: Vec<u64>,
-    step_events: Vec<EventRecord>,
-    all_text: Vec<String>,
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured {
-    next_id: 1,
-    spans: BTreeMap::new(),
-    step_span_ids: Vec::new(),
-    step_events: Vec::new(),
-    all_text: Vec::new(),
-});
-
-thread_local! {
-    static ENTERED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_string(),
-            format!("{value:?}").trim_matches('"').to_string(),
-        );
+    fn take(&mut self, trace: &Trace) -> (Vec<TraceGroup>, Vec<TraceLine>, Vec<DiagnosticRecord>) {
+        let all_groups = trace.groups();
+        let all_lines = trace.lines();
+        let all_records = trace.records();
+        let groups = all_groups[self.groups..]
+            .iter()
+            .filter(|span| span.target.starts_with("yard_shell") && span.name == "secret")
+            .cloned()
+            .collect();
+        let lines = all_lines[self.lines..]
+            .iter()
+            .filter(|line| line.target.starts_with("yard_shell"))
+            .cloned()
+            .collect();
+        let records = all_records[self.records..]
+            .iter()
+            .filter(|record| record.target.starts_with("yard_shell"))
+            .cloned()
+            .collect();
+        self.groups = all_groups.len();
+        self.lines = all_lines.len();
+        self.records = all_records.len();
+        (groups, lines, records)
     }
 }
 
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let id = captured.next_id;
-        captured.next_id += 1;
-        let name = attributes.metadata().name().to_string();
-        captured.all_text.push(name.clone());
-        for (k, v) in &fields.0 {
-            captured.all_text.push(format!("{k}={v}"));
-        }
-        let record = SpanRecord {
-            id,
-            level: *attributes.metadata().level(),
-            name,
-            fields: fields.0,
-        };
-        if attributes.metadata().target().starts_with("yard_shell") {
-            captured.step_span_ids.push(id);
-        }
-        captured.spans.insert(id, record);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        for (k, v) in &fields.0 {
-            captured.all_text.push(format!("{k}={v}"));
-        }
-        if let Some(span) = captured.spans.get_mut(&id.into_u64()) {
-            span.fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell") {
-            return;
-        }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").cloned().unwrap_or_default();
-        let mut span_stack = ENTERED.with(|stack| stack.borrow().clone());
-        if let Some(parent) = event.parent() {
-            let parent_id = parent.into_u64();
-            if !span_stack.contains(&parent_id) {
-                span_stack.push(parent_id);
-            }
-        }
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        captured.all_text.push(message.clone());
-        for (k, v) in &fields.0 {
-            captured.all_text.push(format!("{k}={v}"));
-        }
-        captured.step_events.push(EventRecord {
-            level: *event.metadata().level(),
-            span_stack,
-            message,
-            fields: fields.0,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        ENTERED.with(|stack| stack.borrow_mut().push(id.into_u64()));
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        ENTERED.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            if let Some(pos) = stack.iter().rposition(|&item| item == id.into_u64()) {
-                stack.remove(pos);
-            }
-        });
-    }
-}
-
-fn take_step() -> (Vec<SpanRecord>, Vec<EventRecord>, Vec<(log::Level, String)>) {
-    let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-    let ids = std::mem::take(&mut captured.step_span_ids);
-    let spans = ids
-        .into_iter()
-        .filter_map(|id| captured.spans.get(&id).cloned())
-        .filter(|span| span.name == "secret")
-        .collect();
-    let events = std::mem::take(&mut captured.step_events);
-    let diagnostics = {
-        let mut diag = DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner());
-        let taken = std::mem::take(&mut *diag);
-        for (_, message) in &taken {
-            captured.all_text.push(message.clone());
-        }
-        taken
-    };
-    (spans, events, diagnostics)
-}
-
-fn assert_secret_span(spans: &[SpanRecord], expected_extension: &str, expected_op: &str) -> u64 {
+fn assert_secret_span(spans: &[TraceGroup], expected_extension: &str, expected_op: &str) -> u64 {
     assert_eq!(
         spans.len(),
         1,
@@ -235,26 +65,28 @@ fn assert_secret_span(spans: &[SpanRecord], expected_extension: &str, expected_o
         "`secret` must be an info_span: {span:#?}"
     );
     assert_eq!(
-        span.fields.get("extension").map(String::as_str),
+        field(&span.fields, "extension"),
         Some(expected_extension),
         "expected extension={expected_extension:?} on `secret` span: {span:#?}"
     );
     assert_eq!(
-        span.fields.get("op").map(String::as_str),
+        field(&span.fields, "op"),
         Some(expected_op),
         "expected op={expected_op:?} on `secret` span: {span:#?}"
     );
     span.id
 }
 
-fn events_in_span(events: &[EventRecord], span_id: u64) -> Vec<&EventRecord> {
+fn events_in_span(trace: &Trace, events: &[TraceLine], span_id: u64) -> Vec<TraceLine> {
+    let ids = yard_log_capture::group_and_descendants(&trace.groups(), span_id);
     events
         .iter()
-        .filter(|event| event.span_stack.contains(&span_id))
+        .filter(|event| event.group.is_some_and(|id| ids.contains(&id)))
+        .cloned()
         .collect()
 }
 
-fn assert_no_warn_or_error(events: &[EventRecord], diagnostics: &[(log::Level, String)]) {
+fn assert_no_warn_or_error(events: &[TraceLine], diagnostics: &[DiagnosticRecord]) {
     let bad_events: Vec<_> = events
         .iter()
         .filter(|e| matches!(e.level, tracing::Level::WARN | tracing::Level::ERROR))
@@ -270,252 +102,244 @@ fn assert_no_warn_or_error(events: &[EventRecord], diagnostics: &[(log::Level, S
 }
 
 #[gpui::test]
-async fn secret_operations_log_groups_levels_and_never_leak_key_or_value(cx: &mut TestAppContext) {
+fn secret_operations_log_groups_levels_and_never_leak_key_or_value(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    tracing::subscriber::set_global_default(Trace).unwrap();
-
-    let key = "user-token-xyz";
-    let bad_key = "bad user-token-xyz/secret";
-    let value = b"s3cr3t-value";
-    let oversized: Vec<u8> = b"s3cr3t-value"
-        .iter()
-        .copied()
-        .cycle()
-        .take(MAX_SECRET_BYTES + 1)
-        .collect();
-
-    let store = SecretStore::memory();
-    let app = cx.new_app();
-    let ext = app.update(|cx| {
-        shell::set_secret_store(cx, store.clone());
-        Extension::new(cx, "vault").unwrap()
-    });
-    let _ = take_step();
-
-    // 1. Successful set: secret{extension="vault", op="set"} with debug "stored".
-    app.read(|cx| ext.set_secret(key, value, cx)).await.unwrap();
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "set");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let key = "user-token-xyz";
+        let bad_key = "bad user-token-xyz/secret";
+        let value = b"s3cr3t-value";
+        let oversized: Vec<u8> = b"s3cr3t-value"
             .iter()
-            .any(|e| e.level == tracing::Level::DEBUG && e.message == "stored"),
-        "expected DEBUG `stored` inside secret{{op=set}}, got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
+            .copied()
+            .cycle()
+            .take(MAX_SECRET_BYTES + 1)
+            .collect();
 
-    // 2. Successful get (found = true): secret{extension="vault", op="get"} with debug "read" found=true.
-    let loaded = app
-        .read(|cx| ext.get_secret(key, cx))
-        .await
-        .unwrap()
-        .expect("entry must exist");
-    assert_eq!(loaded.expose(), value);
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "get");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| {
-            e.level == tracing::Level::DEBUG
-                && e.message == "read"
-                && e.fields.get("found").map(String::as_str) == Some("true")
-        }),
-        "expected DEBUG `read` with found=true inside secret{{op=get}}, got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
+        let store = SecretStore::memory();
+        let app = cx.new_app();
+        let ext = app.update(|cx| {
+            shell::set_secret_store(cx, store.clone());
+            Extension::new(cx, "vault").unwrap()
+        });
+        let mut cursor = StepCursor::new(trace);
 
-    // 3. Successful delete: secret{extension="vault", op="delete"} with debug "deleted".
-    app.read(|cx| ext.delete_secret(key, cx)).await.unwrap();
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "delete");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span
-            .iter()
-            .any(|e| e.level == tracing::Level::DEBUG && e.message == "deleted"),
-        "expected DEBUG `deleted` inside secret{{op=delete}}, got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
+        macro_rules! await_task {
+            ($task:expr) => {{
+                let task = $task;
+                app.run_until_parked();
+                futures::FutureExt::now_or_never(task).expect("task completed")
+            }};
+        }
 
-    // 4. Successful get of missing entry (found = false): debug "read" found=false.
-    assert!(
-        app.read(|cx| ext.get_secret(key, cx))
-            .await
+        // 1. Successful set: secret{extension="vault", op="set"} with debug "stored".
+        await_task!(app.read(|cx| ext.set_secret(key, value, cx))).unwrap();
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "set");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span
+                .iter()
+                .any(|e| e.level == tracing::Level::DEBUG && e.message == "stored"),
+            "expected DEBUG `stored` inside secret{{op=set}}, got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+
+        // 2. Successful get (found = true): secret{extension="vault", op="get"} with debug "read" found=true.
+        let loaded = await_task!(app.read(|cx| ext.get_secret(key, cx)))
             .unwrap()
-            .is_none()
-    );
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "get");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| {
-            e.level == tracing::Level::DEBUG
-                && e.message == "read"
-                && e.fields.get("found").map(String::as_str) == Some("false")
-        }),
-        "expected DEBUG `read` with found=false inside secret{{op=get}}, got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
-
-    // 5. Refusal InvalidKey: info "refused" with reason="invalid secret key".
-    assert_eq!(
-        app.read(|cx| ext.set_secret(bad_key, value, cx)).await,
-        Err(SecretError::InvalidKey)
-    );
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "set");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| {
-            e.level == tracing::Level::INFO
-                && e.message == "refused"
-                && e.fields.get("reason").map(String::as_str) == Some("invalid secret key")
-        }),
-        "expected INFO `refused` with reason='invalid secret key', got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
-
-    // 6. Refusal TooLarge: info "refused" with reason="secret too large".
-    assert_eq!(
-        app.read(|cx| ext.set_secret(key, &oversized, cx)).await,
-        Err(SecretError::TooLarge)
-    );
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "set");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| {
-            e.level == tracing::Level::INFO
-                && e.message == "refused"
-                && e.fields.get("reason").map(String::as_str) == Some("secret too large")
-        }),
-        "expected INFO `refused` with reason='secret too large', got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
-
-    // 7. Denied: info "denied", no warn/error, no diagnostic log.
-    store.fail_next(SecretError::Denied);
-    assert_eq!(
-        app.read(|cx| ext.get_secret(key, cx)).await.err(),
-        Some(SecretError::Denied)
-    );
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "get");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| {
-            e.level == tracing::Level::INFO
-                && e.message == "denied"
-                && e.fields.get("reason").map(String::as_str)
-                    == Some("access to the secret store denied")
-        }),
-        "expected INFO `denied` with reason='access to the secret store denied', got {in_span:#?}"
-    );
-    assert_no_warn_or_error(&events, &diagnostics);
-
-    // 8. Unavailable: WARN inside group + one log::warn!, no ERROR.
-    store.fail_next(SecretError::Unavailable);
-    assert_eq!(
-        app.read(|cx| ext.get_secret(key, cx)).await.err(),
-        Some(SecretError::Unavailable)
-    );
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "get");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| e.level == tracing::Level::WARN),
-        "expected WARN inside secret{{op=get}} on Unavailable, got {in_span:#?}"
-    );
-    assert!(
-        !events.iter().any(|e| e.level == tracing::Level::ERROR),
-        "Unavailable must not emit tracing ERROR, got {events:#?}"
-    );
-    let diag_warns: Vec<_> = diagnostics
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .collect();
-    let diag_errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .collect();
-    assert_eq!(
-        diag_warns.len(),
-        1,
-        "Unavailable must emit exactly one log::warn!, got {diagnostics:#?}"
-    );
-    assert!(
-        diag_errors.is_empty(),
-        "Unavailable must not emit log::error!, got {diagnostics:#?}"
-    );
-    assert!(
-        diag_warns[0]
-            .1
-            .contains(&SecretError::Unavailable.to_string()),
-        "log::warn! on Unavailable should carry the fixed text, got {:?}",
-        diag_warns[0].1
-    );
-
-    // 9. Failed: WARN inside group + one log::warn!, no ERROR.
-    store.fail_next(SecretError::Failed);
-    assert_eq!(
-        app.read(|cx| ext.set_secret(key, value, cx)).await,
-        Err(SecretError::Failed)
-    );
-    let (spans, events, diagnostics) = take_step();
-    let span_id = assert_secret_span(&spans, "vault", "set");
-    let in_span = events_in_span(&events, span_id);
-    assert!(
-        in_span.iter().any(|e| e.level == tracing::Level::WARN),
-        "expected WARN inside secret{{op=set}} on Failed, got {in_span:#?}"
-    );
-    assert!(
-        !events.iter().any(|e| e.level == tracing::Level::ERROR),
-        "Failed must not emit tracing ERROR, got {events:#?}"
-    );
-    let diag_warns: Vec<_> = diagnostics
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .collect();
-    let diag_errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .collect();
-    assert_eq!(
-        diag_warns.len(),
-        1,
-        "Failed must emit exactly one log::warn!, got {diagnostics:#?}"
-    );
-    assert!(
-        diag_errors.is_empty(),
-        "Failed must not emit log::error!, got {diagnostics:#?}"
-    );
-    assert!(
-        diag_warns[0].1.contains(&SecretError::Failed.to_string()),
-        "log::warn! on Failed should carry the fixed text, got {:?}",
-        diag_warns[0].1
-    );
-
-    // Privacy: no span, trace event, or diagnostic line holds the key or the value.
-    let all_text = CAPTURED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .all_text
-        .clone();
-    for needle in [key, bad_key, "s3cr3t-value"] {
+            .expect("entry must exist");
+        assert_eq!(loaded.expose(), value);
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "get");
+        let in_span = events_in_span(trace, &events, span_id);
         assert!(
-            all_text.iter().all(|line| !line.contains(needle)),
-            "log output must not contain `{needle}`: {all_text:#?}"
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::DEBUG
+                    && e.message == "read"
+                    && field(&e.fields, "found") == Some("true")
+            }),
+            "expected DEBUG `read` with found=true inside secret{{op=get}}, got {in_span:#?}"
         );
-    }
+        assert_no_warn_or_error(&events, &diagnostics);
 
-    ENTERED.with(|stack| {
+        // 3. Successful delete: secret{extension="vault", op="delete"} with debug "deleted".
+        await_task!(app.read(|cx| ext.delete_secret(key, cx))).unwrap();
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "delete");
+        let in_span = events_in_span(trace, &events, span_id);
         assert!(
-            stack.borrow().is_empty(),
-            "every entered span on the main thread must exit cleanly"
+            in_span
+                .iter()
+                .any(|e| e.level == tracing::Level::DEBUG && e.message == "deleted"),
+            "expected DEBUG `deleted` inside secret{{op=delete}}, got {in_span:#?}"
         );
+        assert_no_warn_or_error(&events, &diagnostics);
+
+        // 4. Successful get of missing entry (found = false): debug "read" found=false.
+        assert!(
+            await_task!(app.read(|cx| ext.get_secret(key, cx)))
+                .unwrap()
+                .is_none()
+        );
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "get");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::DEBUG
+                    && e.message == "read"
+                    && field(&e.fields, "found") == Some("false")
+            }),
+            "expected DEBUG `read` with found=false inside secret{{op=get}}, got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+
+        // 5. Refusal InvalidKey: info "refused" with reason="invalid secret key".
+        assert_eq!(
+            await_task!(app.read(|cx| ext.set_secret(bad_key, value, cx))),
+            Err(SecretError::InvalidKey)
+        );
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "set");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::INFO
+                    && e.message == "refused"
+                    && field(&e.fields, "reason") == Some("invalid secret key")
+            }),
+            "expected INFO `refused` with reason='invalid secret key', got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+
+        // 6. Refusal TooLarge: info "refused" with reason="secret too large".
+        assert_eq!(
+            await_task!(app.read(|cx| ext.set_secret(key, &oversized, cx))),
+            Err(SecretError::TooLarge)
+        );
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "set");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::INFO
+                    && e.message == "refused"
+                    && field(&e.fields, "reason") == Some("secret too large")
+            }),
+            "expected INFO `refused` with reason='secret too large', got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+
+        // 7. Denied: info "denied", no warn/error, no diagnostic log.
+        store.fail_next(SecretError::Denied);
+        assert_eq!(
+            await_task!(app.read(|cx| ext.get_secret(key, cx))).err(),
+            Some(SecretError::Denied)
+        );
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "get");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span.iter().any(|e| {
+                e.level == tracing::Level::INFO
+                    && e.message == "denied"
+                    && field(&e.fields, "reason") == Some("access to the secret store denied")
+            }),
+            "expected INFO `denied` with reason='access to the secret store denied', got {in_span:#?}"
+        );
+        assert_no_warn_or_error(&events, &diagnostics);
+
+        // 8. Unavailable: WARN inside group + one log::warn!, no ERROR.
+        store.fail_next(SecretError::Unavailable);
+        assert_eq!(
+            await_task!(app.read(|cx| ext.get_secret(key, cx))).err(),
+            Some(SecretError::Unavailable)
+        );
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "get");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span.iter().any(|e| e.level == tracing::Level::WARN),
+            "expected WARN inside secret{{op=get}} on Unavailable, got {in_span:#?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.level == tracing::Level::ERROR),
+            "Unavailable must not emit tracing ERROR, got {events:#?}"
+        );
+        let diag_warns: Vec<_> = diagnostics
+            .iter()
+            .filter(|record| record.level == log::Level::Warn)
+            .collect();
+        let diag_errors: Vec<_> = diagnostics
+            .iter()
+            .filter(|record| record.level == log::Level::Error)
+            .collect();
+        assert_eq!(
+            diag_warns.len(),
+            1,
+            "Unavailable must emit exactly one log::warn!, got {diagnostics:#?}"
+        );
+        assert!(
+            diag_errors.is_empty(),
+            "Unavailable must not emit log::error!, got {diagnostics:#?}"
+        );
+        assert!(
+            diag_warns[0]
+                .message
+                .contains(&SecretError::Unavailable.to_string()),
+            "log::warn! on Unavailable should carry the fixed text, got {:?}",
+            diag_warns[0].message
+        );
+
+        // 9. Failed: WARN inside group + one log::warn!, no ERROR.
+        store.fail_next(SecretError::Failed);
+        assert_eq!(
+            await_task!(app.read(|cx| ext.set_secret(key, value, cx))),
+            Err(SecretError::Failed)
+        );
+        let (spans, events, diagnostics) = cursor.take(trace);
+        let span_id = assert_secret_span(&spans, "vault", "set");
+        let in_span = events_in_span(trace, &events, span_id);
+        assert!(
+            in_span.iter().any(|e| e.level == tracing::Level::WARN),
+            "expected WARN inside secret{{op=set}} on Failed, got {in_span:#?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.level == tracing::Level::ERROR),
+            "Failed must not emit tracing ERROR, got {events:#?}"
+        );
+        let diag_warns: Vec<_> = diagnostics
+            .iter()
+            .filter(|record| record.level == log::Level::Warn)
+            .collect();
+        let diag_errors: Vec<_> = diagnostics
+            .iter()
+            .filter(|record| record.level == log::Level::Error)
+            .collect();
+        assert_eq!(
+            diag_warns.len(),
+            1,
+            "Failed must emit exactly one log::warn!, got {diagnostics:#?}"
+        );
+        assert!(
+            diag_errors.is_empty(),
+            "Failed must not emit log::error!, got {diagnostics:#?}"
+        );
+        assert!(
+            diag_warns[0]
+                .message
+                .contains(&SecretError::Failed.to_string()),
+            "log::warn! on Failed should carry the fixed text, got {:?}",
+            diag_warns[0].message
+        );
+
+        // Privacy: no span, trace event, or diagnostic line holds the key or the value.
+        trace.assert_absent(
+            &[key, bad_key, "s3cr3t-value"],
+            "log output must not contain secret key or value",
+        );
+
+        app.quit();
+        app.run_until_parked();
     });
-
-    app.quit();
-    app.run_until_parked();
 }

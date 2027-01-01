@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
@@ -6,14 +9,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::Trace;
 use yard_shell as shell;
 use yard_shell::{SessionWindow, new_session_shell, saved_session};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -43,182 +46,37 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn is_node_state_target(target: &str) -> bool {
+    target.starts_with("yard_shell")
+        || target.starts_with("yard_state")
+        || target.starts_with("yard_paths")
 }
 
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-            || metadata.target().starts_with("yard_state")
-            || metadata.target().starts_with("yard_paths")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| is_node_state_target(&record.target) && record.level == log::Level::Error)
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_state", "yard_paths"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_PATHS,
+            fields: trace_text::FieldFormat::KEEP_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_state")
-            || target.starts_with("yard_paths"))
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines[mark..]
-            .to_vec()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(
-        trace
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .is_empty()
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`;
@@ -456,7 +314,7 @@ fn user_layer_len(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppCon
 // so each card gets its own count back.
 #[gpui::test]
 fn a_card_counted_to_three_quits_and_the_next_run_shows_three(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         let mut app = cx.new_app();
@@ -491,7 +349,7 @@ fn a_card_counted_to_three_quits_and_the_next_run_shows_three(cx: &mut TestAppCo
         assert_eq!(count(&views, &mut restart, id, "a"), 3);
         assert_eq!(count(&views, &mut restart, id, "b"), 1);
         assert_eq!(count(&views, &mut restart, id, "c"), 2);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -518,7 +376,7 @@ fn a_node_whose_component_changed_gets_no_state(cx: &mut TestAppContext) {
         let mut app = cx.new_app();
         let (_host, views) = extension(&mut app);
         app.update(|cx| shell::set_state_file(cx, file.clone()));
-        let mark = trace.mark();
+        let mark = collect_lines(trace).len();
         let window = open_and_draw(&mut app);
         let id = window_id(window, &mut app);
         assert_eq!(
@@ -528,8 +386,7 @@ fn a_node_whose_component_changed_gets_no_state(cx: &mut TestAppContext) {
         );
         assert_eq!(count(&views, &mut app, id, "b"), 5);
         assert_eq!(count(&views, &mut app, id, "c"), 0);
-        let lines: Vec<String> = trace
-            .since(mark)
+        let lines: Vec<String> = collect_lines(trace)[mark..]
             .iter()
             .map(|line| line.replace('"', ""))
             .collect();
@@ -543,7 +400,7 @@ fn a_node_whose_component_changed_gets_no_state(cx: &mut TestAppContext) {
             }),
             "missing `state skipped {{node, saved, component}}` for a: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -552,7 +409,7 @@ fn a_node_whose_component_changed_gets_no_state(cx: &mut TestAppContext) {
 // the i-th window's states back.
 #[gpui::test]
 fn two_windows_keep_their_own_states_in_order(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         let session_file = temp.path().join("session.json");
@@ -604,7 +461,7 @@ fn two_windows_keep_their_own_states_in_order(cx: &mut TestAppContext) {
         );
         assert_eq!(count(&views, &mut restart, first_id, "b"), 0);
         assert_eq!(count(&views, &mut restart, second_id, "b"), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -612,7 +469,7 @@ fn two_windows_keep_their_own_states_in_order(cx: &mut TestAppContext) {
 // still holds another window's; it has its own user layer.
 #[gpui::test]
 fn a_window_opened_with_new_window_gets_no_state(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         fs::write(
@@ -652,7 +509,7 @@ fn a_window_opened_with_new_window_gets_no_state(cx: &mut TestAppContext) {
         // `window_user_layer_len` gives each window's own user layer.
         assert_eq!(user_layer_len(main, &mut app), 1);
         assert_eq!(user_layer_len(second, &mut app), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -660,7 +517,7 @@ fn a_window_opened_with_new_window_gets_no_state(cx: &mut TestAppContext) {
 // gets a view that starts from its default, not from the saved state.
 #[gpui::test]
 fn a_view_created_again_in_the_run_starts_from_its_default(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         fs::write(
@@ -694,7 +551,7 @@ fn a_view_created_again_in_the_run_starts_from_its_default(cx: &mut TestAppConte
             0,
             "the view created again did not start from its default"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -703,7 +560,7 @@ fn a_view_created_again_in_the_run_starts_from_its_default(cx: &mut TestAppConte
 // file.
 #[gpui::test]
 fn closing_the_last_window_keeps_its_states_in_the_file(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         let mut app = cx.new_app();
@@ -725,7 +582,7 @@ fn closing_the_last_window_keeps_its_states_in_the_file(cx: &mut TestAppContext)
             .unwrap_or_else(|| panic!("no `windows` in {json}"));
         assert_eq!(windows.len(), 1, "{json}");
         assert_eq!(windows[0]["a"]["state"]["count"], 3, "{windows:?}");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -734,7 +591,7 @@ fn closing_the_last_window_keeps_its_states_in_the_file(cx: &mut TestAppContext)
 // a registration that was not refused still gives back its state.
 #[gpui::test]
 fn register_state_refusals_log_errors_and_valid_ones_still_work(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("state.json");
         fs::write(
@@ -755,7 +612,7 @@ fn register_state_refusals_log_errors_and_valid_ones_still_work(cx: &mut TestApp
             // tour.card's state is already registered in `extension`.
             host.register_state::<Card>(cx, "tour.card");
         });
-        let errors = errors();
+        let errors = errors(trace);
         assert_eq!(errors.len(), 3, "{errors:?}");
         for component in ["bad component", "guest.card", "tour.card"] {
             assert!(

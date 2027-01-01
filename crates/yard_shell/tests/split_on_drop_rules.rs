@@ -1,81 +1,25 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, ParentElement, Styled, TestAppContext, px};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-// Every test reaches the same tracing callsites, so captures run under one lock.
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
 type Cards = Rc<RefCell<BTreeMap<String, gpui::Entity<Card>>>>;
@@ -209,9 +153,7 @@ fn drag(
 
 #[gpui::test]
 fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let (extension, cards) = setup(cx);
         let saved = SavedLayout::new();
         let path = &saved.0;
@@ -252,7 +194,7 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         let source = cx.update(|cx| shell::node_bounds(cx, "b")).unwrap();
         let target = cx.update(|cx| shell::node_bounds(cx, "c")).unwrap();
         // The fourth operation lacks the model supplied only by provider.
-        trace.0.lock().unwrap().lines.clear();
+        let mark = collect_lines(trace).len();
         drag(window, cx, "TAB-b", "c", "top");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
         cx.executor()
@@ -270,10 +212,10 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         assert_eq!(cards.borrow()["b"].entity_id(), b.entity_id());
         assert!(cx.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
         assert_split_refused(
-            &trace,
+            &collect_lines(trace)[mark..],
             "b requires a Project model, and none is above tabs-1",
         );
-        trace.0.lock().unwrap().lines.clear();
+        let mark = collect_lines(trace).len();
         // The very first add is refused in frame's slot for one.
         drag(window, cx, "TAB-a", "e", "bottom");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
@@ -287,7 +229,7 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
             "e"
         );
         assert_split_refused(
-            &trace,
+            &collect_lines(trace)[mark..],
             "frame.body holds one node, and already holds inside",
         );
         // Dropping the selected tab onto the center of its own container is
@@ -303,7 +245,6 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
 
 #[gpui::test]
 fn required_target_splits_with_equal_shares_despite_preferred_size(cx: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap();
     let (extension, _) = setup(cx);
     cx.update(|cx| {
         extension.require(cx, "rules.card");
@@ -358,9 +299,7 @@ fn required_target_splits_with_equal_shares_despite_preferred_size(cx: &mut Test
     assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 4);
 }
 
-fn assert_split_refused(trace: &Trace, reason: &str) {
-    let captured = trace.0.lock().unwrap();
-    let lines = &captured.lines;
+fn assert_split_refused(lines: &[String], reason: &str) {
     let refusals: Vec<_> = lines
         .iter()
         .filter(|line| line.contains(": INFO"))
@@ -389,7 +328,6 @@ fn assert_split_refused(trace: &Trace, reason: &str) {
 
 #[gpui::test]
 fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap();
     let (extension, _) = setup(cx);
     let saved = SavedLayout::new();
     cx.update(|cx| {
@@ -447,9 +385,7 @@ fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) {
-    let _guard = LOCK.lock().unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let (extension, _) = setup(cx);
         cx.update(|cx| {
             extension.place(cx, "nested", "yard.tabs", "right", "children");
@@ -489,8 +425,8 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
             "root", "provider", "left", "a", "right", "nested", "leaf", "frame", "inside", "e",
         ];
         let bounds = nodes.map(|node| cx.update(|cx| shell::node_bounds(cx, node)));
-        trace.0.lock().unwrap().lines.clear();
-        let mark = trace.0.lock().unwrap().spans.len();
+        let lines_mark = collect_lines(trace).len();
+        let groups_mark = trace.groups().len();
         drag(window, cx, "TAB-nested", "leaf", "top");
         assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
         cx.executor()
@@ -512,9 +448,8 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
                 .as_str(),
             "leaf"
         );
-        let captured = trace.0.lock().unwrap();
-        let infos: Vec<_> = captured
-            .lines
+        let lines = collect_lines(trace);
+        let infos: Vec<_> = lines[lines_mark..]
             .iter()
             .filter(|line| line.contains(": INFO"))
             .collect();
@@ -523,11 +458,12 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
             infos[0].contains("moving a node onto itself would make a cycle"),
             "{infos:?}"
         );
+        let groups = trace.groups();
         assert!(
-            !captured.spans.iter().any(|(id, label)| *id > mark as u64
-                && (label.starts_with("layout-op") || label.starts_with("split-on-drop"))),
-            "{:?}",
-            captured.spans
+            !groups[groups_mark..]
+                .iter()
+                .any(|group| group.name == "layout-op" || group.name == "split-on-drop"),
+            "{groups:?}"
         );
     });
 }

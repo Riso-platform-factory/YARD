@@ -1,146 +1,57 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, SharedString, Styled, TestAppContext, px};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-static TRACES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static LOG_RECORDS: Mutex<Vec<(log::Level, String, String)>> = Mutex::new(Vec::new());
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+yard_log_capture::install_before_main!();
+
+fn is_diag_target(target: &str) -> bool {
+    target.starts_with("yard_shell") || target.starts_with("yard_migrate")
 }
 
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record) {
-        if (record.target().starts_with("yard_shell")
-            || record.target().starts_with("yard_migrate"))
-            && matches!(record.level(), log::Level::Warn | log::Level::Error)
-        {
-            match record.level() {
-                log::Level::Error => {
-                    tracing::event!(target: "named_rules_diagnostics", tracing::Level::ERROR, "{}", record.args())
-                }
-                log::Level::Warn => {
-                    tracing::event!(target: "named_rules_diagnostics", tracing::Level::WARN, "{}", record.args())
-                }
-                _ => unreachable!(),
-            }
-            LOGS.lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-            LOG_RECORDS.lock().unwrap().push((
-                record.level(),
-                record.target().to_owned(),
-                record.args().to_string(),
-            ));
-        }
-    }
-    fn flush(&self) {}
-}
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    LOGS.lock().unwrap().clear();
-    LOG_RECORDS.lock().unwrap().clear();
-    TRACES.lock().unwrap().clear();
-    guard
+fn diag_records(trace: &Trace) -> Vec<(log::Level, String, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            is_diag_target(&record.target)
+                && matches!(record.level, log::Level::Warn | log::Level::Error)
+        })
+        .map(|record| (record.level, record.target, record.message))
+        .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn diag_lines(trace: &Trace) -> Vec<String> {
+    diag_records(trace)
+        .into_iter()
+        .map(|(level, _, message)| format!("{level} {message}"))
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell", "yard_migrate"],
+                min_level: log::Level::Warn,
+                levels: trace_text::RecordLevels::Standard,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_layout")
-            || target == "named_rules_diagnostics")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        TRACES.lock().unwrap().push(line.clone());
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx));
+fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 struct Names;
@@ -231,7 +142,7 @@ fn show(
 
 #[gpui::test]
 fn named_add_checks_the_registering_extensions_namespace_at_switch(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, views) = setup(&mut app);
         app.update(|cx| {
@@ -250,15 +161,9 @@ fn named_add_checks_the_registering_extensions_namespace_at_switch(cx: &mut Test
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert!(visual.debug_bounds("CARD-foreign").is_none());
         assert!(visual.debug_bounds("CARD-c").is_none());
-        assert!(
-            TRACES
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|line| line.contains("INFO")
-                    && line.contains("skipped")
-                    && line.contains("namespace"))
-        );
+        assert!(collect_lines(trace).iter().any(|line| line.contains("INFO")
+            && line.contains("skipped")
+            && line.contains("namespace")));
     });
 }
 
@@ -283,7 +188,7 @@ impl Drop for TempFile {
 
 #[gpui::test]
 fn a_broken_named_file_warns_and_keeps_the_named_operations(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let temp = TempFile::new();
         let path = temp.0.join("broken.json");
         let saved_path = path.clone();
@@ -303,12 +208,9 @@ fn a_broken_named_file_warns_and_keeps_the_named_operations(cx: &mut TestAppCont
             visual.debug_bounds("CARD-c").unwrap().origin.x
                 < visual.debug_bounds("CARD-a").unwrap().origin.x
         );
-        let warns: Vec<_> = LOG_RECORDS
-            .lock()
-            .unwrap()
-            .iter()
+        let warns: Vec<_> = diag_records(trace)
+            .into_iter()
             .filter(|(level, _, _)| *level == log::Level::Warn)
-            .cloned()
             .collect();
         assert_eq!(
             warns.len(),
@@ -336,7 +238,7 @@ fn a_broken_named_file_warns_and_keeps_the_named_operations(cx: &mut TestAppCont
 
 #[gpui::test]
 fn without_files_each_named_layer_survives_in_memory_and_warns_once(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _) = setup(&mut app);
         app.update(|cx| {
@@ -355,8 +257,7 @@ fn without_files_each_named_layer_survives_in_memory_and_warns_once(cx: &mut Tes
         assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
         assert!(app.update(|cx| shell::is_hidden(cx, "b")));
         assert_eq!(
-            LOGS.lock()
-                .unwrap()
+            diag_lines(trace)
                 .iter()
                 .filter(|line| line.contains("memory"))
                 .count(),
@@ -367,7 +268,7 @@ fn without_files_each_named_layer_survives_in_memory_and_warns_once(cx: &mut Tes
 
 #[gpui::test]
 fn focus_is_kept_when_moved_and_returns_to_window_when_hidden(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let mut app = cx.new_app();
         let (host, _) = setup(&mut app);
         app.update(|cx| {
@@ -403,7 +304,7 @@ fn focus_is_kept_when_moved_and_returns_to_window_when_hidden(cx: &mut TestAppCo
 fn item_copies_keep_identity_while_declared_nodes_stay_and_drop_when_they_leave(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, views) = setup(&mut app);
         app.update(|cx| {
@@ -428,9 +329,7 @@ fn item_copies_keep_identity_while_declared_nodes_stay_and_drop_when_they_leave(
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert!(visual.debug_bounds("CARD-name@ada").is_some());
         assert!(
-            TRACES
-                .lock()
-                .unwrap()
+            collect_lines(trace)
                 .iter()
                 .any(|line| line.contains("skipped") && line.contains("copy of an item slot"))
         );
@@ -442,17 +341,12 @@ fn item_copies_keep_identity_while_declared_nodes_stay_and_drop_when_they_leave(
             views.borrow()["name@ada"].upgrade().unwrap().entity_id(),
             copy
         );
-        assert!(
-            LOGS.lock()
-                .unwrap()
-                .iter()
-                .all(|line| !line.contains("ERROR"))
-        );
+        assert!(diag_lines(trace).iter().all(|line| !line.contains("ERROR")));
     });
 }
 
-fn assert_switch_counts(kept: usize, dropped: usize, created: usize) {
-    let lines = TRACES.lock().unwrap();
+fn assert_switch_counts(trace: &Trace, kept: usize, dropped: usize, created: usize) {
+    let lines = collect_lines(trace);
     let line = lines
         .iter()
         .rev()
@@ -479,7 +373,7 @@ fn assert_switch_counts(kept: usize, dropped: usize, created: usize) {
 fn a_same_id_with_another_component_gets_a_new_entity_and_counts_as_replaced(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, views) = setup(&mut app);
         let replacement = views.clone();
@@ -508,11 +402,11 @@ fn a_same_id_with_another_component_gets_a_new_entity_and_counts_as_replaced(
         assert!(old.upgrade().is_none());
         assert_ne!(views.borrow()["a"].upgrade().unwrap().entity_id(), old_id);
         assert_eq!(views.borrow()["b"].upgrade().unwrap().entity_id(), b_id);
-        assert_switch_counts(7, 1, 1);
+        assert_switch_counts(trace, 7, 1, 1);
         show(window, &mut app, &host, "yard.default");
-        assert_switch_counts(7, 1, 1);
+        assert_switch_counts(trace, 7, 1, 1);
         show(window, &mut app, &host, "tour.exchange");
-        assert_switch_counts(7, 1, 1);
+        assert_switch_counts(trace, 7, 1, 1);
     });
 }
 
@@ -520,7 +414,7 @@ fn a_same_id_with_another_component_gets_a_new_entity_and_counts_as_replaced(
 fn restart_uses_only_the_default_file_even_when_a_named_file_has_operations(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let temp = TempFile::new();
         let default = temp.0.join("layout.json");
         let layouts = temp.0.join("layouts");
@@ -571,7 +465,7 @@ fn restart_uses_only_the_default_file_even_when_a_named_file_has_operations(
 
 #[gpui::test]
 fn each_registration_refusal_logs_error_in_its_registration_group(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _) = setup(&mut app);
         app.update(|cx| {
@@ -580,7 +474,7 @@ fn each_registration_refusal_logs_error_in_its_registration_group(cx: &mut TestA
                 host.named_layout(cx, name, |_| panic!("refused registration ran its builder"));
             }
         });
-        let lines = TRACES.lock().unwrap();
+        let lines = collect_lines(trace);
         for (name, reason) in [
             ("invalid", "invalid named layout"),
             ("guest.layout", "outside extension"),
@@ -591,15 +485,14 @@ fn each_registration_refusal_logs_error_in_its_registration_group(cx: &mut TestA
                 lines
                     .iter()
                     .any(|line| line.starts_with("named-layout-register ")
-                        && line.contains(&format!("name={name:?}"))
+                        && line.contains(&format!("name={name}"))
                         && line.contains("ERROR")
                         && line.contains(reason)),
                 "{lines:#?}"
             );
         }
         assert_eq!(
-            LOGS.lock()
-                .unwrap()
+            diag_lines(trace)
                 .iter()
                 .filter(|line| line.starts_with("ERROR"))
                 .count(),
@@ -632,7 +525,7 @@ impl shell::PropsView<Note> for NotedCard {
 
 #[gpui::test]
 fn a_kept_node_receives_changed_props_through_its_teller(cx: &mut TestAppContext) {
-    captured(cx, |cx| {
+    captured(cx, |cx, _| {
         let mut app = cx.new_app();
         let (host, _) = setup(&mut app);
         let told = Rc::new(RefCell::new(Vec::new()));
@@ -689,7 +582,7 @@ fn a_kept_node_receives_changed_props_through_its_teller(cx: &mut TestAppContext
 fn a_named_hide_of_a_required_node_is_skipped_at_info_and_later_operations_apply(
     cx: &mut TestAppContext,
 ) {
-    captured(cx, |cx| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _) = setup(&mut app);
         app.update(|cx| {
@@ -709,18 +602,11 @@ fn a_named_hide_of_a_required_node_is_skipped_at_info_and_later_operations_apply
         assert!(app.update(|cx| shell::is_hidden(cx, "c")));
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert!(visual.debug_bounds("CARD-required").is_some());
+        assert!(collect_lines(trace).iter().any(|line| line.contains("INFO")
+            && line.contains("skipped")
+            && line.contains("required cannot be hidden: it is required")));
         assert!(
-            TRACES
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|line| line.contains("INFO")
-                    && line.contains("skipped")
-                    && line.contains("required cannot be hidden: it is required"))
-        );
-        assert!(
-            LOGS.lock()
-                .unwrap()
+            diag_lines(trace)
                 .iter()
                 .all(|line| !line.starts_with("ERROR"))
         );

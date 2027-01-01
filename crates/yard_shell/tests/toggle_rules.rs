@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
 use std::{
@@ -6,13 +9,13 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::Trace;
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -42,157 +45,31 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS.lock().unwrap().clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn diag_messages(trace: &Trace, level: log::Level) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| record.target.starts_with("yard_shell") && record.level == level)
+        .map(|record| record.message)
         .collect()
 }
 
-fn warnings() -> Vec<String> {
-    records()
-        .into_iter()
-        .filter(|(level, _)| *level == log::Level::Warn)
-        .map(|(_, message)| message)
-        .collect()
+fn shell_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL_PATHS,
+            fields: trace_text::FieldFormat::STRIP_ALL_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        // The UI kit's lines are kept at every level: the only line a test can
-        // read a toggle's drawn `toggled` and `disabled` flags from is the
-        // `trace` `rendering icon button` of `yard_ui::IconButton`. The shell's
-        // own TRACE lines are per-frame reads and are dropped.
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_ui"))
-            || (target.starts_with("yard_shell")
-                && *event.metadata().level() == tracing::Level::TRACE)
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..].to_vec()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's or the UI kit's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(trace.0.lock().unwrap().entered.is_empty());
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // A card fills the zone its container gives it and is found as `CARD-<node>`.
@@ -333,23 +210,51 @@ fn icon_buttons(lines: &[String]) -> Vec<String> {
 // button` line since `before` whose `id` is that toggle's.
 fn toggled_of(trace: &Trace, before: usize, toggle: &str) -> Option<bool> {
     let id = format!("id=toggle:{toggle} ");
-    icon_buttons(&trace.since(before))
-        .into_iter()
-        .rev()
-        .find(|line| line.contains(&id))
-        .map(|line| line.contains("toggled=true"))
+    icon_buttons(
+        &trace_text::collect_lines(
+            trace,
+            &trace_text::LineOptions {
+                targets: &["yard_ui"],
+                min_level: tracing::Level::TRACE,
+                group: trace_text::GroupFormat::NAME_STRIP_ALL_PATHS,
+                fields: trace_text::FieldFormat::STRIP_ALL_PATHS,
+                message_quotes: trace_text::Quotes::Keep,
+                records: None,
+            },
+        )[before..],
+    )
+    .into_iter()
+    .rev()
+    .find(|line| line.contains(&id))
+    .map(|line| line.contains("toggled=true"))
+}
+
+fn ui_mark(trace: &Trace) -> usize {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_ui"],
+            min_level: tracing::Level::TRACE,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL_PATHS,
+            fields: trace_text::FieldFormat::STRIP_ALL_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
+    .len()
 }
 
 // The titles of the tooltips shown since the trace began, from their
 // `tooltip-show{title}` groups.
 fn tooltips(trace: &Trace) -> Vec<String> {
     trace
-        .0
-        .lock()
-        .unwrap()
-        .spans
-        .values()
-        .filter_map(|label| label.strip_prefix("tooltip-show title=").map(str::to_owned))
+        .groups()
+        .into_iter()
+        .filter_map(|group| {
+            trace_text::group_label(&group, trace_text::GroupFormat::NAME_STRIP_ALL_PATHS)
+                .strip_prefix("tooltip-show title=")
+                .map(str::to_owned)
+        })
         .collect()
 }
 
@@ -385,7 +290,7 @@ fn hover(visual: &mut gpui::VisualTestContext, toggle: &str) {
 // between; a problem that changes warns again.
 #[gpui::test]
 fn a_toggle_warns_once_per_problem_across_props_updates(cx: &mut TestAppContext) {
-    captured(cx, |cx, _trace| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _views) = extension(&mut app);
         app.update(|cx| {
@@ -410,32 +315,58 @@ fn a_toggle_warns_once_per_problem_across_props_updates(cx: &mut TestAppContext)
         });
         let window = open_and_draw(&mut app);
         let count = |toggle: &str| {
-            warnings()
-                .iter()
+            diag_messages(trace, log::Level::Warn)
+                .into_iter()
                 .filter(|warn| warn.contains(toggle))
                 .count()
         };
-        assert_eq!(count("toggle_ghost"), 1, "{:?}", warnings());
-        assert_eq!(count("toggle_self"), 1, "{:?}", warnings());
+        assert_eq!(
+            count("toggle_ghost"),
+            1,
+            "{:?}",
+            diag_messages(trace, log::Level::Warn)
+        );
+        assert_eq!(
+            count("toggle_self"),
+            1,
+            "{:?}",
+            diag_messages(trace, log::Level::Warn)
+        );
 
         // Only the tooltip changes: the missing target is the same problem.
         app.update(|cx| host.set_props(cx, "toggle_ghost", json!({"tooltip": "Ghost"})));
         app.update(|cx| host.set_props(cx, "toggle_ghost", json!({"alone": true})));
         draw(window, &mut app);
         draw(window, &mut app);
-        assert_eq!(count("toggle_ghost"), 1, "{:?}", warnings());
+        assert_eq!(
+            count("toggle_ghost"),
+            1,
+            "{:?}",
+            diag_messages(trace, log::Level::Warn)
+        );
 
         // Naming itself, then a missing node: two problems, two WARNs.
         app.update(|cx| host.set_props(cx, "toggle_self", json!({"node": "nowhere"})));
         draw(window, &mut app);
         draw(window, &mut app);
-        assert_eq!(count("toggle_self"), 2, "{:?}", warnings());
-        assert!(
-            warnings().iter().any(|warn| warn.contains("nowhere")),
+        assert_eq!(
+            count("toggle_self"),
+            2,
             "{:?}",
-            warnings()
+            diag_messages(trace, log::Level::Warn)
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(
+            diag_messages(trace, log::Level::Warn)
+                .iter()
+                .any(|warn| warn.contains("nowhere")),
+            "{:?}",
+            diag_messages(trace, log::Level::Warn)
+        );
+        assert!(
+            diag_messages(trace, log::Level::Error).is_empty(),
+            "{:?}",
+            diag_messages(trace, log::Level::Error)
+        );
     });
 }
 
@@ -481,7 +412,11 @@ fn a_toggles_tooltip_is_its_prop_else_the_nodes_title_else_its_id(cx: &mut TestA
                 "{toggle} shows the tooltip {title}: {shown:?}"
             );
         }
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(
+            diag_messages(trace, log::Level::Error).is_empty(),
+            "{:?}",
+            diag_messages(trace, log::Level::Error)
+        );
     });
 }
 
@@ -510,24 +445,28 @@ fn with_alone_a_required_sibling_stays_shown_and_the_node_is_still_shown(cx: &mu
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        let before = trace.mark();
+        let before = shell_lines(trace).len();
         click_toggle(&mut visual, "toggle_extra");
-        let lines = trace.since(before);
+        let lines = shell_lines(trace)[before..].to_vec();
         assert!(
             lines.iter().any(|line| line
-                .starts_with(r#"layout-op op="hide" node="pinned" extension="yard": INFO"#)
+                .starts_with("layout-op extension=yard node=pinned op=hide: INFO")
                 && line.contains("cannot be hidden: it is required")),
             "missing the refused hide of pinned in {lines:#?}"
         );
         assert!(!app.update(|cx| shell::is_hidden(cx, "pinned")));
         assert!(!app.update(|cx| shell::is_hidden(cx, "extra")));
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        let before = trace.mark();
+        let before = ui_mark(trace);
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-pinned").is_some());
         assert!(visual.debug_bounds("CARD-extra").is_some());
         assert_eq!(toggled_of(trace, before, "toggle_extra"), Some(true));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(
+            diag_messages(trace, log::Level::Error).is_empty(),
+            "{:?}",
+            diag_messages(trace, log::Level::Error)
+        );
     });
 }
 
@@ -553,15 +492,19 @@ fn a_toggle_follows_emptiness_that_changes_without_an_operation(cx: &mut TestApp
         });
         let window = open_and_draw(&mut app);
         set_empty(&mut app, &views, "left", true);
-        let before = trace.mark();
+        let before = ui_mark(trace);
         draw(window, &mut app);
         assert_eq!(toggled_of(trace, before, "toggle_left"), Some(false));
         set_empty(&mut app, &views, "left", false);
-        let before = trace.mark();
+        let before = ui_mark(trace);
         draw(window, &mut app);
         assert_eq!(toggled_of(trace, before, "toggle_left"), Some(true));
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(
+            diag_messages(trace, log::Level::Error).is_empty(),
+            "{:?}",
+            diag_messages(trace, log::Level::Error)
+        );
     });
 }
 
@@ -616,7 +559,7 @@ fn each_toggle_follows_its_node_after_restore_and_reset(cx: &mut TestAppContext)
             let (host, _views) = extension(&mut app);
             place(&mut app, &host);
             let window = open_and_draw(&mut app);
-            let before = trace.mark();
+            let before = ui_mark(trace);
             draw(window, &mut app);
             assert_eq!(toggled_of(trace, before, "toggle_left"), Some(false));
             assert_eq!(toggled_of(trace, before, "toggle_extra"), Some(true));
@@ -624,12 +567,16 @@ fn each_toggle_follows_its_node_after_restore_and_reset(cx: &mut TestAppContext)
             gpui::AnyWindowHandle::from(window)
                 .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
                 .unwrap();
-            let before = trace.mark();
+            let before = ui_mark(trace);
             draw(window, &mut app);
             assert_eq!(toggled_of(trace, before, "toggle_left"), Some(true));
             assert_eq!(toggled_of(trace, before, "toggle_extra"), Some(false));
             assert_eq!(toggled_of(trace, before, "toggle_right"), Some(true));
         }
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(
+            diag_messages(trace, log::Level::Error).is_empty(),
+            "{:?}",
+            diag_messages(trace, log::Level::Error)
+        );
     });
 }

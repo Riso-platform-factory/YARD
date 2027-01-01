@@ -1,17 +1,20 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, TestAppContext, px};
 use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{Operation, decode};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 use yard_shell::{SessionWindow, new_session_shell, saved_session, track_session};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -41,131 +44,42 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock and its own lifecycle subscriber, so a test never sees
-// another test's records, and no thread reaches the shell's log lines
-// without a subscriber.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell") || metadata.target().starts_with("yard_paths")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn problems() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(level, _)| *level <= log::Level::Warn)
-        .cloned()
+fn problems(trace: &Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            (record.target.starts_with("yard_shell") || record.target.starts_with("yard_paths"))
+                && record.level <= log::Level::Warn
+        })
+        .map(|record| (record.level, record.message))
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: Vec<String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_ONLY,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-// Records each event as `<innermost group>: <LEVEL> <fields>`.
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        captured
-            .spans
-            .push(attributes.metadata().name().to_string());
-        let id = captured.spans.len() as u64;
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !target.starts_with("yard_shell") || *event.metadata().level() == tracing::Level::TRACE {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured.entered.last().map_or("none".to_string(), |id| {
-            captured.spans[*id as usize - 1].clone()
-        });
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn lines(&self) -> Vec<String> {
-        self.0.lock().unwrap().lines.clone()
-    }
-
-    fn span_count(&self, name: &str) -> usize {
-        self.0
-            .lock()
-            .unwrap()
-            .spans
-            .iter()
-            .filter(|span| span.as_str() == name)
-            .count()
-    }
+fn span_count(trace: &Trace, name: &str) -> usize {
+    trace
+        .groups()
+        .into_iter()
+        .filter(|group| group.name == name)
+        .count()
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS.lock().unwrap().clear();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 struct Card;
@@ -325,14 +239,14 @@ fn a_window_on_a_screen_that_is_gone_keeps_its_bounds(cx: &mut TestAppContext) {
             Some(gpui::WindowBounds::Windowed(saved_bounds))
         );
         assert_eq!(saved[0].display, None);
+        let lines = collect_lines(trace);
         assert!(
-            trace.lines().iter().any(|line| {
+            lines.iter().any(|line| {
                 line.starts_with("session-restore: INFO")
                     && line.contains("no screen has the saved UUID")
                     && line.contains("primary display")
             }),
-            "{:#?}",
-            trace.lines()
+            "{lines:#?}"
         );
 
         let window = reopen(&mut app, &saved[0]);
@@ -342,7 +256,7 @@ fn a_window_on_a_screen_that_is_gone_keeps_its_bounds(cx: &mut TestAppContext) {
         );
         activate(window, &mut app);
         assert!(hidden(&mut app, "b"));
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
@@ -377,14 +291,14 @@ fn a_named_layout_no_longer_registered_opens_with_the_default(cx: &mut TestAppCo
         activate(window, &mut app);
         assert!(hidden(&mut app, "c"));
         assert!(!hidden(&mut app, "a"));
+        let lines = collect_lines(trace);
         assert!(
-            trace.lines().iter().any(|line| line.contains(": INFO")
+            lines.iter().any(|line| line.contains(": INFO")
                 && line.contains("no named layout")
                 && line.contains("tour.gone")),
-            "{:#?}",
-            trace.lines()
+            "{lines:#?}"
         );
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
@@ -392,7 +306,7 @@ fn a_named_layout_no_longer_registered_opens_with_the_default(cx: &mut TestAppCo
 // each with its own layout and layer.
 #[gpui::test]
 fn three_windows_are_saved_and_restored_in_order(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let mut app = cx.new_app();
@@ -450,7 +364,7 @@ fn three_windows_are_saved_and_restored_in_order(cx: &mut TestAppContext) {
                 );
             }
         }
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
@@ -459,7 +373,7 @@ fn three_windows_are_saved_and_restored_in_order(cx: &mut TestAppContext) {
 // `window.json` hold when the application quits.
 #[gpui::test]
 fn a_session_written_while_a_save_waits_matches_the_main_window_files(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let layout = temp.path().join("layout.json");
@@ -502,7 +416,7 @@ fn a_session_written_while_a_save_waits_matches_the_main_window_files(cx: &mut T
         assert_eq!(session["windows"][0]["bounds"], saved_window["bounds"]);
         assert_eq!(saved_window["bounds"]["width"], 700.);
         assert_eq!(session["windows"][0]["layers"]["yard.default"], hide("b"));
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
@@ -510,7 +424,7 @@ fn a_session_written_while_a_save_waits_matches_the_main_window_files(cx: &mut T
 // stays in it, with its bounds and layers, since closing it quits.
 #[gpui::test]
 fn closing_the_last_window_keeps_it_in_the_session(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let mut app = cx.new_app();
@@ -578,7 +492,7 @@ fn closing_the_last_window_keeps_it_in_the_session(cx: &mut TestAppContext) {
         let windows = session_json(&file)["windows"].clone();
         assert_eq!(windows.as_array().unwrap().len(), 1, "{windows}");
         assert_eq!(windows[0]["layers"]["yard.default"], hide("b"));
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
@@ -623,7 +537,7 @@ fn a_switch_uses_the_session_layer_not_the_file(cx: &mut TestAppContext) {
         // The first window is the main window, which has files of its own.
         let window = reopen(&mut app, &saved[0]);
         activate(window, &mut app);
-        let mark = trace.lines().len();
+        let mark = collect_lines(trace).len();
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 host.show_layout(window, cx, "tour.swap")
@@ -632,7 +546,7 @@ fn a_switch_uses_the_session_layer_not_the_file(cx: &mut TestAppContext) {
         assert_eq!(shown(window, &mut app), "tour.swap");
         assert!(hidden(&mut app, "b"), "the session's layer did not apply");
         assert!(!hidden(&mut app, "a"), "the file's layer applied");
-        let lines = trace.lines()[mark..].to_vec();
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines
                 .iter()
@@ -640,7 +554,7 @@ fn a_switch_uses_the_session_layer_not_the_file(cx: &mut TestAppContext) {
                     && line.contains("applied=1")),
             "{lines:#?}"
         );
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
 
@@ -688,7 +602,7 @@ fn a_window_the_session_cannot_read_is_left_out_with_a_warning(cx: &mut TestAppC
             .unwrap();
         settle(&mut app);
         assert_eq!(session_json(&file)["windows"].as_array().unwrap().len(), 1);
-        let warnings = problems();
+        let warnings = problems(trace);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].1.contains("left out of the session"),
@@ -698,14 +612,13 @@ fn a_window_the_session_cannot_read_is_left_out_with_a_warning(cx: &mut TestAppC
         activate(first, &mut app);
         app.update(|cx| host.set_hidden(cx, "a", true));
         settle(&mut app);
-        assert_eq!(problems().len(), 1, "{:?}", problems());
+        assert_eq!(problems(trace).len(), 1, "{:?}", problems(trace));
+        let lines = collect_lines(trace);
         assert!(
-            trace
-                .lines()
+            lines
                 .iter()
                 .any(|line| line.contains(": WARN") && line.contains("left out of the session")),
-            "{:#?}",
-            trace.lines()
+            "{lines:#?}"
         );
         assert!(kept_shell.borrow().is_some());
     });
@@ -715,7 +628,7 @@ fn a_window_the_session_cannot_read_is_left_out_with_a_warning(cx: &mut TestAppC
 // writes it once the obstruction is gone.
 #[gpui::test]
 fn a_failed_session_save_is_written_at_the_next_change(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let mut app = cx.new_app();
@@ -730,12 +643,12 @@ fn a_failed_session_save_is_written_at_the_next_change(cx: &mut TestAppContext) 
         // A directory at the target path blocks `write_atomic`'s rename on
         // macOS, Linux, and Windows alike.
         fs::create_dir(&file).unwrap();
-        RECORDS.lock().unwrap().clear();
+        let before = problems(trace).len();
 
         app.update(|cx| host.set_hidden(cx, "b", true));
         settle(&mut app);
         assert!(file.is_dir(), "obstruction should still be in place");
-        let warnings = problems();
+        let warnings = problems(trace)[before..].to_vec();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
 
         fs::remove_dir(&file).unwrap();
@@ -752,7 +665,7 @@ fn a_failed_session_save_is_written_at_the_next_change(cx: &mut TestAppContext) 
                 {"op": "hide", "node": "c"},
             ])
         );
-        assert_eq!(problems().len(), 1, "{:?}", problems());
+        assert_eq!(problems(trace).len() - before, 1, "{:?}", problems(trace));
     });
 }
 
@@ -760,7 +673,7 @@ fn a_failed_session_save_is_written_at_the_next_change(cx: &mut TestAppContext) 
 // gone, quitting flushes that state to `session.json`.
 #[gpui::test]
 fn a_failed_session_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let file = temp.path().join("session.json");
         let mut app = cx.new_app();
@@ -775,12 +688,12 @@ fn a_failed_session_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext
         // A directory at the target path blocks `write_atomic`'s rename on
         // macOS, Linux, and Windows alike.
         fs::create_dir(&file).unwrap();
-        RECORDS.lock().unwrap().clear();
+        let before = problems(trace).len();
 
         app.update(|cx| host.set_hidden(cx, "b", true));
         settle(&mut app);
         assert!(file.is_dir(), "obstruction should still be in place");
-        let warnings = problems();
+        let warnings = problems(trace)[before..].to_vec();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
 
         fs::remove_dir(&file).unwrap();
@@ -794,7 +707,7 @@ fn a_failed_session_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext
             session_json(&file)["windows"][0]["layers"]["yard.default"],
             hide("b")
         );
-        assert_eq!(problems().len(), 1, "{:?}", problems());
+        assert_eq!(problems(trace).len() - before, 1, "{:?}", problems(trace));
     });
 }
 
@@ -814,13 +727,13 @@ fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
         if file.exists() {
             fs::remove_file(&file).unwrap();
         }
-        let saves_before = trace.span_count("session-save");
+        let saves_before = span_count(trace, "session-save");
 
         app.update(|cx| host.set_hidden(cx, "a", true));
         app.run_until_parked();
         let executor = app.executor();
         for _ in 0..50 {
-            if trace.span_count("session-save") > saves_before {
+            if span_count(trace, "session-save") > saves_before {
                 break;
             }
             if !executor.tick() {
@@ -834,7 +747,7 @@ fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
                 );
             }
         }
-        assert_eq!(trace.span_count("session-save"), saves_before + 1);
+        assert_eq!(span_count(trace, "session-save"), saves_before + 1);
         assert!(
             !file.exists(),
             "the first background save has already written before the second change"
@@ -843,7 +756,7 @@ fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
         app.update(|cx| host.set_hidden(cx, "b", true));
         settle(&mut app);
         assert!(file.is_file(), "the follow-up session save did not write");
-        assert_eq!(trace.span_count("session-save"), saves_before + 2);
+        assert_eq!(span_count(trace, "session-save"), saves_before + 2);
         assert_eq!(
             session_json(&file)["windows"][0]["layers"]["yard.default"],
             json!([
@@ -851,6 +764,6 @@ fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
                 {"op": "hide", "node": "b"},
             ])
         );
-        assert!(problems().is_empty(), "{:?}", problems());
+        assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }

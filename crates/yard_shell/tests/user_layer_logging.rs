@@ -1,86 +1,53 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, ParentElement, Styled, TestAppContext, px};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+yard_log_capture::install_before_main!();
+
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::Keep,
+            records: None,
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell")
-            && !event.metadata().target().starts_with("yard_layout")
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .filter(|group| group.target.starts_with("yard_shell"))
+        .map(|group| {
+            let mut stack = vec![trace_text::group_label(
+                group,
+                trace_text::GroupFormat::NAME_STRIP_ALL,
+            )];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(trace_text::group_label(
+                    ancestor,
+                    trace_text::GroupFormat::NAME_STRIP_ALL,
+                ));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 type Shown = Rc<RefCell<Vec<(String, gpui::Bounds<gpui::Pixels>)>>>;
@@ -153,11 +120,9 @@ fn drag(
     visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
 }
 
-// Alone in this binary: every call reaching captured lines uses this subscriber.
 #[gpui::test]
 fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_trace(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
@@ -257,18 +222,18 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         assert_eq!(nodes(&shown), ["c"]);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
         let creates = created.borrow().len();
-        let before_reset = trace.0.lock().unwrap().lines.len();
+        let before_reset = collect_lines(trace).len();
         any_window
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
             .unwrap();
         assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
         assert_eq!(created.borrow().len(), creates);
-        let reset_lines = trace.0.lock().unwrap().lines[before_reset..].to_vec();
+        let reset_lines = collect_lines(trace)[before_reset..].to_vec();
         for line in [
-            r#"layout-reset extension="guest": DEBUG message=user layer dropped dropped=1"#,
-            "props-read node=\"root\" component=\"yard.row\": DEBUG message=props read keys=\"\"",
-            r#"layout-reset extension="guest": DEBUG message=view told node=root"#,
+            "layout-reset extension=guest: DEBUG message=user layer dropped dropped=1",
+            "props-read component=yard.row node=root: DEBUG message=props read keys=",
+            "layout-reset extension=guest: DEBUG message=view told node=root",
         ] {
             assert!(
                 reset_lines.iter().any(|actual| actual == line),
@@ -310,7 +275,7 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
         assert!(visual.debug_bounds("TAB-b").unwrap().origin.x > px(600.));
         // Refused model and shell operations never enter the layer.
-        let before_refusals = trace.0.lock().unwrap().lines.len();
+        let before_refusals = collect_lines(trace).len();
         any_window
             .update(&mut app, |_, window, cx| {
                 guest.remove(cx, "root");
@@ -320,7 +285,7 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
             })
             .unwrap();
         assert!(
-            !trace.0.lock().unwrap().lines[before_refusals..]
+            !collect_lines(trace)[before_refusals..]
                 .iter()
                 .any(|line| line.contains("recorded"))
         );
@@ -342,7 +307,7 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         assert!(views.borrow()["inner"].upgrade().is_none());
         let added = views.borrow()["added"].clone();
         let sub = views.borrow()["sub"].clone();
-        let before_reset = trace.0.lock().unwrap().lines.len();
+        let before_reset = collect_lines(trace).len();
         created.borrow_mut().clear();
         any_window
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
@@ -384,51 +349,45 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         }
         assert!(added.upgrade().is_none());
         assert!(sub.upgrade().is_none());
-        let reset_lines = trace.0.lock().unwrap().lines[before_reset..].to_vec();
+        let reset_lines = collect_lines(trace)[before_reset..].to_vec();
         for line in [
-            r#"layout-reset extension="guest": DEBUG message=user layer dropped dropped=6"#,
-            r#"layout-reset extension="guest": DEBUG message=view dropped node=added"#,
-            r#"layout-reset extension="guest": DEBUG message=view dropped node=sub"#,
+            "layout-reset extension=guest: DEBUG message=user layer dropped dropped=6",
+            "layout-reset extension=guest: DEBUG message=view dropped node=added",
+            "layout-reset extension=guest: DEBUG message=view dropped node=sub",
         ] {
             assert!(
                 reset_lines.iter().any(|actual| actual == line),
                 "missing {line} in {reset_lines:#?}"
             );
         }
-        let captured = trace.0.lock().unwrap();
+        let lines = collect_lines(trace);
+        let stacks = collect_stacks(trace);
         for expected in [
             vec![
                 "window id=4294967297",
-                r#"layout-reset extension="guest""#,
-                "component-create node=a component=tour.card extension=tour",
+                "layout-reset extension=guest",
+                "component-create component=tour.card extension=tour node=a",
             ],
             vec![
                 "window id=4294967297",
-                r#"layout-reset extension="guest""#,
-                "component-create node=a component=tour.card extension=tour",
-                "component-create node=inner component=tour.card extension=tour",
+                "layout-reset extension=guest",
+                "component-create component=tour.card extension=tour node=a",
+                "component-create component=tour.card extension=tour node=inner",
             ],
         ] {
             assert!(
-                captured.span_stacks.iter().any(|stack| stack
+                stacks
                     .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    == expected),
-                "missing {expected:?} in {:#?}",
-                captured.span_stacks
+                    .any(|stack| stack.iter().map(String::as_str).collect::<Vec<_>>() == expected),
+                "missing {expected:?} in {stacks:#?}"
             );
         }
-        let recorded_resize = concat!(
-            "layout-op op=\"props\" node=\"root\" extension=\"yard\": ",
-            "DEBUG message=recorded user_layer=1",
-        );
-        assert!(captured.lines.iter().any(|line| line == recorded_resize));
-        let recorded_drag = concat!(
-            "layout-op op=\"move\" node=\"b\" extension=\"yard\": ",
-            "DEBUG message=recorded user_layer=1",
-        );
-        assert!(captured.lines.iter().any(|line| line == recorded_drag));
+        let recorded_resize =
+            "layout-op extension=yard node=root op=props: DEBUG message=recorded user_layer=1";
+        assert!(lines.iter().any(|line| line == recorded_resize));
+        let recorded_drag =
+            "layout-op extension=yard node=b op=move: DEBUG message=recorded user_layer=1";
+        assert!(lines.iter().any(|line| line == recorded_drag));
         for (op, node, count) in [
             ("add", "added", 2),
             ("add", "sub", 3),
@@ -437,16 +396,14 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
             ("show", "e", 6),
         ] {
             let expected = format!(
-                "layout-op op={op:?} node={node:?} extension={:?}: DEBUG message=recorded user_layer={count}",
+                "layout-op extension={} node={node} op={op}: DEBUG message=recorded user_layer={count}",
                 if op == "add" { "tour" } else { "guest" }
             );
             assert!(
-                captured.lines.contains(&expected),
-                "missing {expected} in {:#?}",
-                captured.lines
+                lines.contains(&expected),
+                "missing {expected} in {lines:#?}"
             );
         }
-        drop(captured);
         // A missing descendant under a kept component must also be recreated.
         let restored_a = views.borrow()["a"].upgrade().unwrap().entity_id();
         app.update(|cx| guest.remove(cx, "inner"));
@@ -480,11 +437,12 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
 
+        let lines = collect_lines(trace);
         for group in [
-            r#"node-place node="late" component="tour.card" parent="root" slot="children""#,
-            r#"root-place node="late-root" component="tour.card""#,
+            "node-place component=tour.card node=late parent=root slot=children",
+            "root-place component=tour.card node=late-root",
         ] {
-            assert!(trace.0.lock().unwrap().lines.contains(&format!(
+            assert!(lines.contains(&format!(
                 "{group}: INFO message=the window is open; add the node with add"
             )));
         }
@@ -543,15 +501,15 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         app.update(|cx| guest.set_zoomed(cx, "c"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["c"]);
-        let before_zoom_reset = trace.0.lock().unwrap().lines.len();
+        let before_zoom_reset = collect_lines(trace).len();
         any_window
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
             .unwrap();
-        let zoom_reset_lines = trace.0.lock().unwrap().lines[before_zoom_reset..].to_vec();
+        let zoom_reset_lines = collect_lines(trace)[before_zoom_reset..].to_vec();
         let zoom_cleared = zoom_reset_lines
             .iter()
             .filter(|line| {
-                line.starts_with(r#"layout-reset extension="guest": DEBUG"#)
+                line.starts_with("layout-reset extension=guest: DEBUG")
                     && line.contains("zoom cleared")
                     && line.contains("node=c")
             })
@@ -593,5 +551,4 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         draw(second, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
     });
-    assert!(trace.0.lock().unwrap().entered.is_empty());
 }

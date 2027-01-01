@@ -1,78 +1,30 @@
-// Every test in this binary takes `LOCK`, runs under a scoped `tracing`
-// subscriber (matching the application, where `yard_log` always installs one
-// so `tracing`'s `log` feature never forwards `tracing` spans/events into
-// `log`), and shares the one process-wide diagnostic logger so tests never
-// collide on `log::set_logger` or see each other's records.
-
 use gpui::{
     App, SystemNotification, SystemNotificationAction, SystemNotificationResponse, TestAppContext,
 };
-use std::{cell::RefCell, rc::Rc, sync::Mutex};
+use std::{cell::RefCell, rc::Rc};
+use yard_log_capture::Trace;
 
-static LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTICS: Mutex<Vec<(String, log::Level, String)>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((
-                record.target().to_string(),
-                record.level(),
-                record.args().to_string(),
-            ));
-    }
-
-    fn flush(&self) {}
-}
-
-fn with_diagnostics(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext)) {
-    let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-        DIAGNOSTICS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
-        test(cx);
-    });
-}
-
-fn records() -> Vec<(String, log::Level, String)> {
-    DIAGNOSTICS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(target, level, _)| {
-            target.starts_with("yard_shell") && *level == log::Level::Error
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
         })
-        .map(|(_, _, message)| message)
+        .map(|record| record.message)
         .collect()
 }
 
-fn warnings() -> Vec<String> {
-    records()
+fn warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(target, level, _)| target.starts_with("yard_shell") && *level == log::Level::Warn)
-        .map(|(_, _, message)| message)
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Warn
+        })
+        .map(|record| record.message)
         .collect()
 }
 
@@ -80,7 +32,7 @@ fn warnings() -> Vec<String> {
 fn second_handler_registration_logs_diagnostic_error_and_other_operations_do_not(
     cx: &mut TestAppContext,
 ) {
-    with_diagnostics(cx, |cx| {
+    yard_log_capture::capture_logs(|trace| {
         cx.update(|cx| cx.set_app_identity("dev.yard.test", "Yard Test"));
         let alpha = cx.update(|cx| yard_shell::Extension::new(cx, "alpha").unwrap());
         let _quiet = cx.update(|cx| yard_shell::Extension::new(cx, "quiet").unwrap());
@@ -130,14 +82,14 @@ fn second_handler_registration_logs_diagnostic_error_and_other_operations_do_not
         }
 
         assert!(
-            errors().is_empty(),
+            errors(trace).is_empty(),
             "normal notification operations must not log diagnostic errors: {:?}",
-            errors()
+            errors(trace)
         );
         assert!(
-            warnings().is_empty(),
+            warnings(trace).is_empty(),
             "normal notification operations must not log diagnostic warnings: {:?}",
-            warnings()
+            warnings(trace)
         );
 
         cx.update(|cx| {
@@ -145,15 +97,15 @@ fn second_handler_registration_logs_diagnostic_error_and_other_operations_do_not
         });
 
         assert_eq!(
-            errors().len(),
+            errors(trace).len(),
             1,
             "a second handler registration must log one diagnostic error: {:?}",
-            errors()
+            errors(trace)
         );
         assert!(
-            warnings().is_empty(),
+            warnings(trace).is_empty(),
             "a second handler registration must not log diagnostic warnings: {:?}",
-            warnings()
+            warnings(trace)
         );
 
         cx.simulate_system_notification_response(SystemNotificationResponse {
@@ -166,13 +118,13 @@ fn second_handler_registration_logs_diagnostic_error_and_other_operations_do_not
             2,
             "the first handler must keep answering after the refused registration"
         );
-        assert_eq!(errors().len(), 1, "{:?}", errors());
+        assert_eq!(errors(trace).len(), 1, "{:?}", errors(trace));
     });
 }
 
 #[gpui::test]
 fn diagnostic_log_never_records_notification_title_or_body(cx: &mut TestAppContext) {
-    with_diagnostics(cx, |cx| {
+    yard_log_capture::capture_logs(|trace| {
         let secret_title = "PRIVATE-NOTIFICATION-TITLE-9f3a";
         let secret_body = "PRIVATE-NOTIFICATION-BODY-7c2e";
 
@@ -225,14 +177,9 @@ fn diagnostic_log_never_records_notification_title_or_body(cx: &mut TestAppConte
             "both simulated responses must have reached the handler"
         );
 
-        let all_records = records();
-        for needle in [secret_title, secret_body] {
-            assert!(
-                all_records
-                    .iter()
-                    .all(|(_, _, message)| !message.contains(needle)),
-                "diagnostic log must never contain notification title or body ({needle}): {all_records:#?}"
-            );
-        }
+        trace.assert_absent(
+            &[secret_title, secret_body],
+            "diagnostic log must never contain notification title or body",
+        );
     });
 }

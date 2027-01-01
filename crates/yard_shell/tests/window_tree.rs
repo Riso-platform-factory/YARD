@@ -2,24 +2,22 @@ use gpui::{
     AppContext, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     TestAppContext, px,
 };
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{Operation, decode};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs, with the records' groups.
-const PROBE: &str = "window_tree_probe";
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -49,157 +47,38 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records, and a test
-// that captures the lifecycle trace never runs beside another that reaches
-// the same lines.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        RECORDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((record.level(), record.args().to_string()));
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
         .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME,
+            fields: trace_text::FieldFormat::KEEP,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Debug,
+                levels: trace_text::RecordLevels::Standard,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target.starts_with("yard_layout")
-            || target == PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-impl Trace {
-    fn mark(&self) -> usize {
-        self.0.lock().unwrap().lines.len()
-    }
-    fn since(&self, mark: usize) -> Vec<String> {
-        self.0.lock().unwrap().lines[mark..].to_vec()
-    }
-}
-
-// Every test runs under the one lock and the one subscriber, so no thread
-// reaches the shell's log lines without them.
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = lock();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
-    assert!(trace.0.lock().unwrap().entered.is_empty());
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 // The model the item slot of these tests is over: a list of names.
@@ -384,7 +263,7 @@ fn is_hide(operation: &Operation, node: &str) -> bool {
 // copies as they are.
 #[gpui::test]
 fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, views) = extension(&mut app);
         app.update(|cx| {
@@ -530,7 +409,7 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
             !inspected(&mut app).contains(&"name@dee".to_string()),
             "the item change reached the second window"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -540,7 +419,7 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
 // on it. `inspect` reads each active window's own tree.
 #[gpui::test]
 fn a_call_acts_on_the_window_with_the_focus(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _views) = extension(&mut app);
         app.update(|cx| {
@@ -577,7 +456,7 @@ fn a_call_acts_on_the_window_with_the_focus(cx: &mut TestAppContext) {
         let nodes = app.update(|cx| shell::inspect(cx));
         let flagged = |id: &str| nodes.iter().find(|node| node.id == id).unwrap().hidden;
         assert!(!flagged("a") && flagged("b"));
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -587,7 +466,7 @@ fn a_call_acts_on_the_window_with_the_focus(cx: &mut TestAppContext) {
 // memory; its operations never reach the files.
 #[gpui::test]
 fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let layout_path = temp.path().join("data").join("layout.json");
         let layouts = temp.path().join("data").join("layouts");
@@ -694,7 +573,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
         assert!(is_hide(&ops[1], "c"), "{ops:?}");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -703,7 +582,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
 // operation in the other window writes nothing.
 #[gpui::test]
 fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let temp = TempDir::new();
         let layout_path = temp.path().join("data").join("layout.json");
         fs::create_dir_all(temp.path().join("data")).unwrap();
@@ -769,7 +648,7 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
             "a window opened later had its operation saved: {ops:?}"
         );
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -909,9 +788,9 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
                 "{node}'s view outlived its window"
             );
         }
-        let mark = trace.mark();
+        let mark = collect_lines(trace).len();
         app.update(|cx| host.set_hidden(cx, "a", false));
-        let lines = trace.since(mark);
+        let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("layout-op")
@@ -920,7 +799,7 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
             }),
             "a call with no window did not log the INFO: {lines:#?}"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
 
@@ -929,7 +808,7 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
 // finds the same model.
 #[gpui::test]
 fn a_model_given_to_the_window_level_is_found_by_every_window(cx: &mut TestAppContext) {
-    captured(cx, |cx, _| {
+    captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (host, _views) = extension(&mut app);
         app.update(|cx| {
@@ -962,6 +841,6 @@ fn a_model_given_to_the_window_level_is_found_by_every_window(cx: &mut TestAppCo
             Some(shared.entity_id()),
             "a window opened later found a different window-level model or none"
         );
-        assert!(errors().is_empty(), "{:?}", errors());
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

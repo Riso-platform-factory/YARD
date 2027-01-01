@@ -1,126 +1,54 @@
-//! YARD#148: props delivered after the update keep their documented logging.
+//! Props delivered after the update keep their documented logging.
 //! A `set_props`, a reset, and a layout switch made by a component from its own
 //! `cx.listener` log in the same groups and at the same levels as before:
 //! `props set`, `props-read`, and `view told` inside `layout-op{op=props}`;
 //! `view told` inside `layout-reset` and inside `layout-switch`.
 
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{
     InteractiveElement, IntoElement, StatefulInteractiveElement, Styled, TestAppContext, px,
 };
 use serde_json::json;
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell as shell;
 
-// The target of the bridged diagnostic log records.
-const PROBE: &str = "props_own_listener_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    span_stacks: Vec<Vec<String>>,
+fn group_label(group: &TraceGroup) -> String {
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_TRIM)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_TRIM,
+            fields: trace_text::FieldFormat::TRIM,
+            message_quotes: trace_text::Quotes::Trim,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::OtherAsInfo,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        if attributes.metadata().target().starts_with("yard_shell") {
-            let mut stack: Vec<String> = captured
-                .entered
-                .iter()
-                .map(|entered| captured.spans[entered].clone())
-                .collect();
-            stack.push(label.clone());
-            captured.span_stacks.push(stack);
-        }
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if (!target.starts_with("yard_shell")
-            && !target.starts_with("yard_layout")
-            && target != PROBE)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            _ => tracing::info!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn nested(groups: &[TraceGroup], parent: &str, child: &str) -> bool {
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups.iter().any(|group| {
+        group_label(group) == child
+            && group
+                .parent
+                .and_then(|id| by_id.get(&id))
+                .is_some_and(|p| group_label(p).starts_with(parent))
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -219,26 +147,12 @@ fn told_lines<'a>(lines: &'a [String], group: &str) -> Vec<&'a String> {
         .collect()
 }
 
-fn nested(stacks: &[Vec<String>], parent: &str, child: &str) -> bool {
-    stacks.iter().any(|stack| {
-        stack
-            .windows(2)
-            .any(|pair| pair[0].starts_with(parent) && pair[1] == child)
-    })
-}
-
-// Alone in this binary: installs the process-wide diagnostic logger and
-// captures every callsite that reaches the traced lines.
-//
-// Fails before the fix: the `set_props` in the listener tells the view that is
-// running the listener, and GPUI panics.
 #[gpui::test]
 fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut TestAppContext) {
-    let trace = Trace::default();
     let told = Told::default();
     let on_click = OnClick::default();
     let temp = TempDir::new();
-    let (after_set, after_reset) = tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, groups, after_set, after_reset) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let host = app.update(|cx| {
             yard_ui::init(cx);
@@ -309,7 +223,7 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
             set.set_props(cx, node, json!({"tint": "warning", "count": 2}));
         }));
         click(window, &mut app);
-        let after_set = trace.0.lock().unwrap().lines.len();
+        let after_set = collect_lines(trace).len();
 
         // The component resets the layout.
         let reset = host.clone();
@@ -317,7 +231,7 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
             reset.reset_layout(window, cx);
         }));
         click(window, &mut app);
-        let after_reset = trace.0.lock().unwrap().lines.len();
+        let after_reset = collect_lines(trace).len();
 
         // The component shows a named layout.
         let show = host.clone();
@@ -335,21 +249,14 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
                 ("alpha".to_string(), CardProps::new("Named", "accent", 0)),
             ]
         );
-        (after_set, after_reset)
+        let groups: Vec<TraceGroup> = trace
+            .groups()
+            .into_iter()
+            .filter(|group| group.target.starts_with("yard_shell"))
+            .collect();
+        (collect_lines(trace), groups, after_set, after_reset)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let stacks: Vec<Vec<String>> = captured
-        .span_stacks
-        .iter()
-        .map(|stack| stack.iter().map(|span| span.replace('"', "")).collect())
-        .collect();
-    let read = "props-read node=alpha component=tour.card";
+    let read = "props-read component=tour.card node=alpha";
 
     // No step is a problem: nothing above INFO is logged.
     let problems: Vec<&String> = lines
@@ -360,7 +267,7 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
 
     // The own `set_props`: `props set`, then the read, then `view told`, all
     // inside the operation's group, and it is recorded like the others.
-    let op = "layout-op op=props node=alpha extension=tour";
+    let op = "layout-op extension=tour node=alpha op=props";
     let set_lines = &lines[..after_set];
     let position = |what: &str, from: usize, predicate: &dyn Fn(&str) -> bool| {
         set_lines[from..]
@@ -388,8 +295,8 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
         "{set_lines:#?}"
     );
     assert!(
-        nested(&stacks, op, read),
-        "no props-read group inside the op in {stacks:#?}"
+        nested(&groups, op, read),
+        "no props-read group inside the op in {groups:#?}"
     );
 
     // The reset tells the view once, in its own group.
@@ -403,8 +310,8 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
         "{reset_lines:#?}"
     );
     assert!(
-        nested(&stacks, reset, read),
-        "no props-read group inside the reset in {stacks:#?}"
+        nested(&groups, reset, read),
+        "no props-read group inside the reset in {groups:#?}"
     );
 
     // The switch tells the view once, in its own group.
@@ -422,7 +329,7 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
         "{switch_lines:#?}"
     );
     assert!(
-        nested(&stacks, switch, read),
-        "no props-read group inside the switch in {stacks:#?}"
+        nested(&groups, switch, read),
+        "no props-read group inside the switch in {groups:#?}"
     );
 }

@@ -5,14 +5,14 @@ use std::{
     fs,
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_layout::{NodeId, Operation, Props, decode};
+use yard_log_capture::Trace;
 use yard_shell as shell;
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -42,43 +42,13 @@ impl Drop for TempDir {
     }
 }
 
-// Every test in this file shares one process-wide logger and runs under one
-// lock, so a test never sees another test's diagnostic records.
-static WARNINGS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            WARNINGS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    WARNINGS.lock().unwrap().clear();
-    guard
-}
-
-fn warnings() -> Vec<(log::Level, String)> {
-    WARNINGS.lock().unwrap().clone()
+fn shell_records(trace: &Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| record.target.starts_with("yard_shell"))
+        .map(|record| (record.level, record.message))
+        .collect()
 }
 
 fn id(value: &str) -> NodeId {
@@ -288,7 +258,6 @@ fn setup(app: &mut TestAppContext) -> (shell::Extension, shell::Extension, Creat
 
 #[gpui::test]
 fn views_are_created_from_the_nodes_props(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (_host, _guest, created, _told, shown) = setup(&mut app);
     let _window = open_and_draw(&mut app, &shown);
@@ -315,82 +284,83 @@ fn views_are_created_from_the_nodes_props(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_bad_value_keeps_its_default_warns_and_costs_no_other_key(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest, created, told, shown) = setup(&mut app);
-    let _window = open_and_draw(&mut app, &shown);
-    assert_eq!(
-        created_props(&created, "bad"),
-        Some(CardProps::new("", "accent", 0))
-    );
-    let read_warnings = || -> Vec<String> {
-        warnings()
-            .into_iter()
-            .filter(|(level, message)| {
-                *level == log::Level::Warn && message.contains("cannot be read")
-            })
-            .map(|(_, message)| message)
-            .collect()
-    };
-    let bad_reads = read_warnings();
-    assert_eq!(bad_reads.len(), 1, "{bad_reads:?}");
-    assert!(
-        bad_reads[0].starts_with("prop title of node bad cannot be read:"),
-        "{}",
-        bad_reads[0]
-    );
-    assert!(
-        bad_reads[0].ends_with("the default is used"),
-        "{}",
-        bad_reads[0]
-    );
-    // The props are read again each time they change, with the same rule.
-    app.update(|cx| host.set_props(cx, "bad", json!({"title": 9})));
-    assert_eq!(read_warnings().len(), 2);
-    assert_eq!(told_props(&told, "bad"), [CardProps::new("", "accent", 0)]);
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest, created, told, shown) = setup(&mut app);
+        let _window = open_and_draw(&mut app, &shown);
+        assert_eq!(
+            created_props(&created, "bad"),
+            Some(CardProps::new("", "accent", 0))
+        );
+        let read_warnings = || -> Vec<String> {
+            shell_records(trace)
+                .into_iter()
+                .filter(|(level, message)| {
+                    *level == log::Level::Warn && message.contains("cannot be read")
+                })
+                .map(|(_, message)| message)
+                .collect()
+        };
+        let bad_reads = read_warnings();
+        assert_eq!(bad_reads.len(), 1, "{bad_reads:?}");
+        assert!(
+            bad_reads[0].starts_with("prop title of node bad cannot be read:"),
+            "{}",
+            bad_reads[0]
+        );
+        assert!(
+            bad_reads[0].ends_with("the default is used"),
+            "{}",
+            bad_reads[0]
+        );
+        // The props are read again each time they change, with the same rule.
+        app.update(|cx| host.set_props(cx, "bad", json!({"title": 9})));
+        assert_eq!(read_warnings().len(), 2);
+        assert_eq!(told_props(&told, "bad"), [CardProps::new("", "accent", 0)]);
+    });
 }
 
 #[gpui::test]
 fn an_unknown_prop_is_ignored_with_a_warn(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest, created, told, shown) = setup(&mut app);
-    let _window = open_and_draw(&mut app, &shown);
-    assert_eq!(
-        created_props(&created, "odd"),
-        Some(CardProps::new("Odd", "", 0))
-    );
-    let unknown_warnings = || -> Vec<String> {
-        warnings()
-            .into_iter()
-            .filter(|(level, message)| {
-                *level == log::Level::Warn && message.contains("unknown prop")
-            })
-            .map(|(_, message)| message)
-            .collect()
-    };
-    assert_eq!(
-        unknown_warnings(),
-        ["node odd has an unknown prop mystery".to_string()]
-    );
-    // A set_props is read key by key too: each unknown key warns once.
-    app.update(|cx| host.set_props(cx, "odd", json!({"title": "O2", "extra": true})));
-    assert_eq!(told_props(&told, "odd"), [CardProps::new("O2", "", 0)]);
-    let warns = unknown_warnings();
-    assert_eq!(warns.len(), 3, "{warns:?}");
-    for key in ["mystery", "extra"] {
-        assert!(
-            warns[1..]
-                .iter()
-                .any(|message| message == &format!("node odd has an unknown prop {key}")),
-            "missing an unknown-prop warning for {key} in {warns:?}"
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest, created, told, shown) = setup(&mut app);
+        let _window = open_and_draw(&mut app, &shown);
+        assert_eq!(
+            created_props(&created, "odd"),
+            Some(CardProps::new("Odd", "", 0))
         );
-    }
+        let unknown_warnings = || -> Vec<String> {
+            shell_records(trace)
+                .into_iter()
+                .filter(|(level, message)| {
+                    *level == log::Level::Warn && message.contains("unknown prop")
+                })
+                .map(|(_, message)| message)
+                .collect()
+        };
+        assert_eq!(
+            unknown_warnings(),
+            ["node odd has an unknown prop mystery".to_string()]
+        );
+        // A set_props is read key by key too: each unknown key warns once.
+        app.update(|cx| host.set_props(cx, "odd", json!({"title": "O2", "extra": true})));
+        assert_eq!(told_props(&told, "odd"), [CardProps::new("O2", "", 0)]);
+        let warns = unknown_warnings();
+        assert_eq!(warns.len(), 3, "{warns:?}");
+        for key in ["mystery", "extra"] {
+            assert!(
+                warns[1..]
+                    .iter()
+                    .any(|message| message == &format!("node odd has an unknown prop {key}")),
+                "missing an unknown-prop warning for {key} in {warns:?}"
+            );
+        }
+    });
 }
 
 #[gpui::test]
 fn set_props_tells_the_view_the_merged_props(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (host, guest, _created, told, shown) = setup(&mut app);
     let _window = open_and_draw(&mut app, &shown);
@@ -425,7 +395,6 @@ fn set_props_tells_the_view_the_merged_props(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_reset_tells_each_changed_view_its_default_props(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (host, guest, _created, told, shown) = setup(&mut app);
     let window = open_and_draw(&mut app, &shown);
@@ -458,80 +427,80 @@ fn a_reset_tells_each_changed_view_its_default_props(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn props_that_do_not_encode_as_an_object_are_an_error(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let created = Created::default();
-    let told = Told::default();
-    let shown = Shown::default();
-    let host = app.update(|cx| {
-        yard_ui::init(cx);
-        let host = shell::Extension::new(cx, "tour").unwrap();
-        let created = created.clone();
-        let told = told.clone();
-        let shown = shown.clone();
-        host.register_with_props::<CardProps, Card>(
-            cx,
-            "tour.card",
-            &["body"],
-            move |props, node, slots, _, _| {
-                created.borrow_mut().push((node.to_string(), props));
-                Card {
-                    node: node.to_string(),
-                    slots,
-                    shown: shown.clone(),
-                    told: told.clone(),
-                }
-            },
-        );
-        host.place_root(cx, "root", "yard.row");
-        host.place_with_props(
-            cx,
-            "alpha",
-            "tour.card",
-            "root",
-            "children",
-            json!({"title": "Alpha"}),
-        );
-        // An extension bug: the props do not encode as a JSON object.
-        host.place_with_props(cx, "badplace", "tour.card", "root", "children", vec![1, 2]);
-        host
-    });
-    let window = open_and_draw(&mut app, &shown);
-    // The node is not placed.
-    assert_eq!(*shown.borrow(), ["alpha"]);
-    assert_eq!(created_props(&created, "badplace"), None);
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.add_with_props(
-                window,
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let created = Created::default();
+        let told = Told::default();
+        let shown = Shown::default();
+        let host = app.update(|cx| {
+            yard_ui::init(cx);
+            let host = shell::Extension::new(cx, "tour").unwrap();
+            let created = created.clone();
+            let told = told.clone();
+            let shown = shown.clone();
+            host.register_with_props::<CardProps, Card>(
                 cx,
-                "badadd",
+                "tour.card",
+                &["body"],
+                move |props, node, slots, _, _| {
+                    created.borrow_mut().push((node.to_string(), props));
+                    Card {
+                        node: node.to_string(),
+                        slots,
+                        shown: shown.clone(),
+                        told: told.clone(),
+                    }
+                },
+            );
+            host.place_root(cx, "root", "yard.row");
+            host.place_with_props(
+                cx,
+                "alpha",
                 "tour.card",
                 "root",
                 "children",
-                json!("text"),
+                json!({"title": "Alpha"}),
             );
-        })
-        .unwrap();
-    app.update(|cx| host.set_props(cx, "alpha", json!(7)));
-    assert_eq!(*shown.borrow(), ["alpha"]);
-    assert_eq!(created_props(&created, "badadd"), None);
-    assert!(told.borrow().is_empty());
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-    // Nothing changed: a good set_props still works afterwards.
-    app.update(|cx| host.set_props(cx, "alpha", json!({"count": 9})));
-    assert_eq!(told_props(&told, "alpha"), [CardProps::new("Alpha", "", 9)]);
-    let errors: Vec<String> = warnings()
-        .into_iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message)
-        .collect();
-    assert_eq!(errors.len(), 3, "{errors:?}");
+            // An extension bug: the props do not encode as a JSON object.
+            host.place_with_props(cx, "badplace", "tour.card", "root", "children", vec![1, 2]);
+            host
+        });
+        let window = open_and_draw(&mut app, &shown);
+        // The node is not placed.
+        assert_eq!(*shown.borrow(), ["alpha"]);
+        assert_eq!(created_props(&created, "badplace"), None);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.add_with_props(
+                    window,
+                    cx,
+                    "badadd",
+                    "tour.card",
+                    "root",
+                    "children",
+                    json!("text"),
+                );
+            })
+            .unwrap();
+        app.update(|cx| host.set_props(cx, "alpha", json!(7)));
+        assert_eq!(*shown.borrow(), ["alpha"]);
+        assert_eq!(created_props(&created, "badadd"), None);
+        assert!(told.borrow().is_empty());
+        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        // Nothing changed: a good set_props still works afterwards.
+        app.update(|cx| host.set_props(cx, "alpha", json!({"count": 9})));
+        assert_eq!(told_props(&told, "alpha"), [CardProps::new("Alpha", "", 9)]);
+        let errors: Vec<String> = shell_records(trace)
+            .into_iter()
+            .filter(|(level, _)| *level == log::Level::Error)
+            .map(|(_, message)| message)
+            .collect();
+        assert_eq!(errors.len(), 3, "{errors:?}");
+    });
 }
 
 #[gpui::test]
 fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
-    let _guard = lock();
     let temp = TempDir::new();
     let layout_path = temp.path().join("data/layout.json");
     {
@@ -672,7 +641,6 @@ fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn place_root_with_props_sets_the_root_nodes_props(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let created = Created::default();
     let shown = Shown::default();

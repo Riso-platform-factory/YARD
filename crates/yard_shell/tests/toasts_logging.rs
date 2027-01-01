@@ -1,91 +1,38 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
+use yard_log_capture::Trace;
 use yard_ui::{Toast, ToastKind};
 
-#[derive(Clone, Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+yard_log_capture::install_before_main!();
+
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &[],
+            min_level: tracing::Level::TRACE,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::StripAll,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::AssertError,
+                message_quotes: trace_text::Quotes::StripAll,
+            }),
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "toasts_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_spans(trace: &Trace) -> Vec<String> {
+    trace
+        .groups()
+        .iter()
+        .map(|group| trace_text::group_label(group, trace_text::GroupFormat::NAME_STRIP_ALL))
+        .collect()
 }
 
 struct Card {
@@ -152,21 +99,16 @@ fn bounds_of(
 
 /// The lines captured while `run` executes.
 fn lines_of(trace: &Trace, run: impl FnOnce()) -> Vec<String> {
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = collect_lines(trace).len();
     run();
-    trace.0.lock().unwrap().lines[before..].to_vec()
+    collect_lines(trace)[before..].to_vec()
 }
 
 /// The spans ever created whose name starts with `prefix`, quotes stripped for
 /// field-value checks.
 fn spans_named(trace: &Trace, prefix: &str) -> Vec<String> {
-    trace
-        .0
-        .lock()
-        .unwrap()
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
+    collect_spans(trace)
+        .into_iter()
         .filter(|span| span.starts_with(prefix))
         .collect()
 }
@@ -193,7 +135,6 @@ fn token_kind(token: &str) -> Option<String> {
 fn is_toast_draw(line: &str) -> bool {
     line.contains(": TRACE")
         && line
-            .replace('"', "")
             .split_whitespace()
             .any(|token| token_kind(token).is_some())
 }
@@ -211,7 +152,6 @@ fn drawn_toast_kind(lines: &[String]) -> Option<String> {
         "a draw must log exactly one trace line about the toast layer, in {lines:#?}"
     );
     let kind = about[0]
-        .replace('"', "")
         .split_whitespace()
         .find_map(token_kind)
         .expect("the draw line names the toast's kind");
@@ -240,11 +180,9 @@ fn advance(app: &mut TestAppContext, duration: Duration) {
     app.run_until_parked();
 }
 
-// Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    let captured = tracing::subscriber::with_default(trace.clone(), || {
+    let (ordered, lines) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         {
             // The startup binds the default keys in `app-init`, before extensions run.
@@ -297,14 +235,14 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &mut app,
             Toast::new(ToastKind::Info, "private-toast-gone-soon"),
         );
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(
             drawn_toast_kind(&drawn).as_deref(),
             Some("info"),
             "one draw line names the toast's kind"
         );
         advance(&mut app, Duration::from_secs(10));
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_toast_kind(&drawn), None, "closed: no draw line");
         // The close button.
         show_toast(
@@ -320,7 +258,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             None,
             gpui::Modifiers::default(),
         );
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_toast_kind(&drawn), None);
         // The button: its handler's own lines are inside `toast-action`.
         show_toast(
@@ -376,7 +314,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         );
         draw(window, &mut app);
         hide_toast(&ext, window, &mut app);
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_toast_kind(&drawn), None);
         // The second toast waits while the first is visible.
         show_toast(
@@ -392,14 +330,14 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &mut app,
             Toast::new(ToastKind::Error, "private-toast-second"),
         );
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(
             drawn_toast_kind(&drawn).as_deref(),
             Some("info"),
             "the first toast is still drawn while the second waits"
         );
         hide_toast(&ext, window, &mut app);
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_toast_kind(&drawn).as_deref(), Some("error"));
         advance(&mut app, Duration::from_secs(30));
         draw(window, &mut app);
@@ -450,10 +388,10 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         draw(window, &mut app);
         // `hide_toast` with no toast logs nothing: no group opens and no
         // captured line at any level mentions the layer's work.
-        let before = toast_spans(&trace);
-        let quiet = lines_of(&trace, || hide_toast(&ext, window, &mut app));
+        let before = toast_spans(trace);
+        let quiet = lines_of(trace, || hide_toast(&ext, window, &mut app));
         assert_eq!(
-            toast_spans(&trace),
+            toast_spans(trace),
             before,
             "hide_toast with no toast opens no `toast-*` group"
         );
@@ -461,7 +399,8 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             quiet.iter().all(|line| !line.contains("toast")),
             "no captured line mentions `toast`: {quiet:#?}"
         );
-        let baseline = trace.0.lock().unwrap().clone();
+        let baseline_spans = collect_spans(trace);
+        let baseline_lines = collect_lines(trace);
         for index in 0..25 {
             show_toast(
                 &ext,
@@ -471,11 +410,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             );
         }
         {
-            let captured = trace.0.lock().unwrap();
-            let drops: Vec<String> = captured.lines[baseline.lines.len()..]
-                .iter()
-                .map(|line| line.replace('"', ""))
-                .collect();
+            let drops = collect_lines(trace)[baseline_lines.len()..].to_vec();
             let info_drops: Vec<&String> = drops
                 .iter()
                 .filter(|line| line.contains(": INFO") && line.contains("dropp"))
@@ -489,12 +424,9 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
                 info_drops.iter().all(|line| line.contains("kind=info")),
                 "each dropped info toast logs its kind: {info_drops:#?}"
             );
-            assert!(
-                captured
-                    .spans
-                    .values()
-                    .chain(&captured.lines)
-                    .all(|line| !line.contains("private-burst-message-"))
+            trace.assert_absent(
+                &["private-burst-message-"],
+                "toast payload leaked into captured tracing",
             );
         }
         // Drain the visible toast and the 20 waiting info toasts.
@@ -516,7 +448,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
                 Toast::new(ToastKind::Error, format!("private-error-burst-{index}")),
             );
         }
-        let refuse_start = trace.0.lock().unwrap().lines.len();
+        let refuse_start = collect_lines(trace).len();
         show_toast(
             &ext,
             window,
@@ -535,11 +467,7 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
             &mut app,
             Toast::new(ToastKind::Error, "private-error-overflow"),
         );
-        let captured = trace.0.lock().unwrap();
-        let error_queue_lines: Vec<String> = captured.lines[refuse_start..]
-            .iter()
-            .map(|line| line.replace('"', ""))
-            .collect();
+        let error_queue_lines = collect_lines(trace)[refuse_start..].to_vec();
         for kind in ["warning", "info"] {
             assert_eq!(
                 error_queue_lines
@@ -570,30 +498,20 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
                 .all(|line| !line.contains(": ERROR")),
             "drops and refusals never log at ERROR: {error_queue_lines:#?}"
         );
-        assert!(
-            captured.spans.values().chain(&captured.lines).all(|line| {
-                !line.contains("private-error-queue-holder")
-                    && !line.contains("private-error-burst-")
-                    && !line.contains("private-refused-warning")
-                    && !line.contains("private-refused-info")
-                    && !line.contains("private-error-overflow")
-            }),
-            "toast payload leaked into captured tracing"
+        trace.assert_absent(
+            &[
+                "private-error-queue-holder",
+                "private-error-burst-",
+                "private-refused-warning",
+                "private-refused-info",
+                "private-error-overflow",
+                "private-toast-",
+                "private-action-label",
+            ],
+            "toast payload leaked into captured tracing",
         );
-        baseline
+        (baseline_spans, baseline_lines)
     });
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    // Span creation order is group-open order.
-    let ordered: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
     // `toast-show{kind}` is logged per shown toast, with `timer started` at
     // DEBUG inside it: 10000 ms for info/warning, 30000 ms for error.
     let shows_of = |kind: &str| {
@@ -749,13 +667,6 @@ fn the_toast_layer_logs_shows_hides_reasons_pause_resume_and_draws(cx: &mut Test
         resumed,
         [8000, 800],
         "the resumed values match the time advanced and are never below 800: {lines:#?}"
-    );
-    assert!(
-        ordered
-            .iter()
-            .chain(&lines)
-            .all(|line| !line.contains("private-toast-") && !line.contains("private-action-label")),
-        "toast payload leaked into captured tracing"
     );
     assert_eq!(
         lines.iter().filter(|line| line.contains(": ERROR")).count(),

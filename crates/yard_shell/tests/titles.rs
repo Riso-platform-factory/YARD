@@ -1,51 +1,18 @@
 use gpui::{AppContext, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
-use std::sync::Mutex;
 use yard_layout::NodeId;
 use yard_shell as shell;
 
-// Every test in this file shares one process-wide logger and runs under one
-// lock, so a test never sees another test's diagnostic records.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn diag_errors(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
@@ -237,7 +204,6 @@ fn setup(app: &mut TestAppContext) -> (shell::Extension, shell::Extension) {
 
 #[gpui::test]
 fn a_titled_nodes_tab_shows_the_title_as_wide_as_the_same_text_as_an_id(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (_host, _guest) = setup(&mut app);
     let window = open_and_draw(&mut app);
@@ -261,7 +227,6 @@ fn a_titled_nodes_tab_shows_the_title_as_wide_as_the_same_text_as_an_id(cx: &mut
 
 #[gpui::test]
 fn an_untitled_nodes_tab_shows_its_node_id(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (_host, _guest) = setup(&mut app);
     let window = open_and_draw(&mut app);
@@ -280,7 +245,6 @@ fn an_untitled_nodes_tab_shows_its_node_id(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_title_change_is_shown_on_the_next_frame(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (host, _guest) = setup(&mut app);
     let window = open_and_draw(&mut app);
@@ -299,7 +263,6 @@ fn a_title_change_is_shown_on_the_next_frame(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_titled_tab_with_an_icon_shows_the_icon_and_the_title(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (_host, _guest) = setup(&mut app);
     let window = open_and_draw(&mut app);
@@ -329,21 +292,22 @@ fn a_titled_tab_with_an_icon_shows_the_icon_and_the_title(cx: &mut TestAppContex
 
 #[gpui::test]
 fn a_view_of_another_type_shows_the_node_id_and_logs_one_error(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest) = setup(&mut app);
-    app.update(|cx| host.place(cx, "mismatch", "tour.wrong", "tabs", "children"));
-    let window = open_and_draw(&mut app);
-    draw(window, &mut app);
-    draw(window, &mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // mismatch shows "mismatch", its node ID: as wide as mismatch-twin, whose
-    // view gives the same text as a title.
-    assert_eq!(
-        tab_width(&mut visual, "TAB-mismatch"),
-        tab_width(&mut visual, "TAB-mismatch-twin")
-    );
-    let errors = errors();
+    let errors = yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest) = setup(&mut app);
+        app.update(|cx| host.place(cx, "mismatch", "tour.wrong", "tabs", "children"));
+        let window = open_and_draw(&mut app);
+        draw(window, &mut app);
+        draw(window, &mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // mismatch shows "mismatch", its node ID: as wide as mismatch-twin, whose
+        // view gives the same text as a title.
+        assert_eq!(
+            tab_width(&mut visual, "TAB-mismatch"),
+            tab_width(&mut visual, "TAB-mismatch-twin")
+        );
+        diag_errors(trace)
+    });
     let wrong_view: Vec<&String> = errors
         .iter()
         .filter(|message| message.contains("view of node mismatch"))
@@ -361,55 +325,58 @@ fn a_view_of_another_type_shows_the_node_id_and_logs_one_error(cx: &mut TestAppC
 
 #[gpui::test]
 fn register_title_before_and_after_register_both_work(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest) = setup(&mut app);
-    app.update(|cx| {
-        // tour.early says so before registering, tour.late after.
-        host.register_title::<TitledCard>(cx, "tour.early");
-        host.register(cx, "tour.early", &[], |_, _, _, cx| {
-            cx.new(|_| TitledCard {
-                title: "early-one".into(),
-            })
-            .into()
+    let errors = yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest) = setup(&mut app);
+        app.update(|cx| {
+            // tour.early says so before registering, tour.late after.
+            host.register_title::<TitledCard>(cx, "tour.early");
+            host.register(cx, "tour.early", &[], |_, _, _, cx| {
+                cx.new(|_| TitledCard {
+                    title: "early-one".into(),
+                })
+                .into()
+            });
+            host.register(cx, "tour.late", &[], |_, _, _, cx| {
+                cx.new(|_| TitledCard {
+                    title: "late-one".into(),
+                })
+                .into()
+            });
+            host.register_title::<TitledCard>(cx, "tour.late");
+            host.place(cx, "early", "tour.early", "tabs", "children");
+            host.place(cx, "late", "tour.late", "tabs", "children");
         });
-        host.register(cx, "tour.late", &[], |_, _, _, cx| {
-            cx.new(|_| TitledCard {
-                title: "late-one".into(),
-            })
-            .into()
-        });
-        host.register_title::<TitledCard>(cx, "tour.late");
-        host.place(cx, "early", "tour.early", "tabs", "children");
-        host.place(cx, "late", "tour.late", "tabs", "children");
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        assert_eq!(
+            tab_width(&mut visual, "TAB-early"),
+            tab_width(&mut visual, "TAB-early-one")
+        );
+        assert_eq!(
+            tab_width(&mut visual, "TAB-late"),
+            tab_width(&mut visual, "TAB-late-one")
+        );
+        diag_errors(trace)
     });
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    assert_eq!(
-        tab_width(&mut visual, "TAB-early"),
-        tab_width(&mut visual, "TAB-early-one")
-    );
-    assert_eq!(
-        tab_width(&mut visual, "TAB-late"),
-        tab_width(&mut visual, "TAB-late-one")
-    );
-    assert!(errors().is_empty(), "no ERRORs: {:?}", errors());
+    assert!(errors.is_empty(), "no ERRORs: {errors:?}");
 }
 
 #[gpui::test]
 fn register_title_is_refused_for_another_extensions_component_an_invalid_id_and_a_second_time(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest) = setup(&mut app);
-    app.update(|cx| {
-        host.register_title::<TitledCard>(cx, "bad component");
-        host.register_title::<TitledCard>(cx, "guest.card");
-        // tour.card already gives titles from the setup.
-        host.register_title::<Card>(cx, "tour.card");
+    let (errors, mut app) = yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest) = setup(&mut app);
+        app.update(|cx| {
+            host.register_title::<TitledCard>(cx, "bad component");
+            host.register_title::<TitledCard>(cx, "guest.card");
+            // tour.card already gives titles from the setup.
+            host.register_title::<Card>(cx, "tour.card");
+        });
+        (diag_errors(trace), app)
     });
-    let errors = errors();
     assert_eq!(errors.len(), 3, "{errors:?}");
     assert!(
         errors
@@ -436,7 +403,6 @@ fn register_title_is_refused_for_another_extensions_component_an_invalid_id_and_
 
 #[gpui::test]
 fn selecting_and_dropping_a_titled_tab_works_on_its_node_id(cx: &mut TestAppContext) {
-    let _guard = lock();
     let mut app = cx.new_app();
     let (_host, _guest) = setup(&mut app);
     let window = open_and_draw(&mut app);
@@ -492,25 +458,26 @@ fn selecting_and_dropping_a_titled_tab_works_on_its_node_id(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_node_removed_and_added_again_logs_its_wrong_title_again(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
-        })
-        .unwrap();
-    draw(window, &mut app);
-    app.update(|cx| host.remove(cx, "mismatch"));
-    draw(window, &mut app);
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
-        })
-        .unwrap();
-    draw(window, &mut app);
-    let errors = errors();
+    let errors = yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        app.update(|cx| host.remove(cx, "mismatch"));
+        draw(window, &mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        diag_errors(trace)
+    });
     let wrong_view: Vec<&String> = errors
         .iter()
         .filter(|message| message == &"view of node mismatch is not the type that gives its title")
@@ -524,29 +491,30 @@ fn a_node_removed_and_added_again_logs_its_wrong_title_again(cx: &mut TestAppCon
 
 #[gpui::test]
 fn a_node_reset_and_added_again_logs_its_wrong_title_again(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let (host, _guest) = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
-        })
-        .unwrap();
-    draw(window, &mut app);
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.reset_layout(window, cx);
-        })
-        .unwrap();
-    draw(window, &mut app);
-    gpui::AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| {
-            host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
-        })
-        .unwrap();
-    draw(window, &mut app);
-    let errors = errors();
+    let errors = yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let (host, _guest) = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.reset_layout(window, cx);
+            })
+            .unwrap();
+        draw(window, &mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.add(window, cx, "mismatch", "tour.wrong", "tabs", "children");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        diag_errors(trace)
+    });
     let wrong_view: Vec<&String> = errors
         .iter()
         .filter(|message| message == &"view of node mismatch is not the type that gives its title")

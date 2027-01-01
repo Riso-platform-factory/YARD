@@ -2,51 +2,18 @@ use gpui::{
     AppContext, InteractiveElement, IntoElement, ScrollDelta, ScrollEvent, Styled, TestAppContext,
     point, px,
 };
-use std::sync::Mutex;
 use yard_shell as shell;
 
-// Every test in this file shares one process-wide logger and runs under one
-// lock, so a test never sees another test's diagnostic records.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap()
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap();
-    RECORDS.lock().unwrap().clear();
-    guard
-}
-
-fn errors() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(level, _)| *level == log::Level::Error)
-        .map(|(_, message)| message.clone())
+fn diag_errors(trace: &yard_log_capture::Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level == log::Level::Error
+        })
+        .map(|record| record.message)
         .collect()
 }
 
@@ -179,188 +146,198 @@ fn last_in_view(
 fn selecting_the_last_tab_by_click_after_scrolling_scrolls_it_fully_into_view(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let _host = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // The bar shows the first tabs; the rest are past its end.
-    let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
-    assert!(!in_view(last), "t20 starts past the bar's end: {last:?}");
-    // Scroll the row until t20's leading edge shows, then click that edge.
-    let over = visual
-        .debug_bounds("TAB-t01")
-        .expect("t01's tab draws")
-        .center();
-    let needed = px(WINDOW_WIDTH) - px(20.) - last.origin.x;
-    visual.simulate_event(ScrollEvent {
-        position: over,
-        delta: ScrollDelta::Pixels(point(needed, px(0.))),
-        ..Default::default()
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let _host = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // The bar shows the first tabs; the rest are past its end.
+        let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
+        assert!(!in_view(last), "t20 starts past the bar's end: {last:?}");
+        // Scroll the row until t20's leading edge shows, then click that edge.
+        let over = visual
+            .debug_bounds("TAB-t01")
+            .expect("t01's tab draws")
+            .center();
+        let needed = px(WINDOW_WIDTH) - px(20.) - last.origin.x;
+        visual.simulate_event(ScrollEvent {
+            position: over,
+            delta: ScrollDelta::Pixels(point(needed, px(0.))),
+            ..Default::default()
+        });
+        draw(window, &mut app);
+        let sliver = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
+        assert!(
+            sliver.origin.x < px(WINDOW_WIDTH) && sliver.right() > px(WINDOW_WIDTH),
+            "t20 shows a leading edge after the scroll: {sliver:?}"
+        );
+        visual.simulate_click(
+            point((sliver.origin.x + px(WINDOW_WIDTH)) / 2., sliver.center().y),
+            gpui::Modifiers::default(),
+        );
+        draw(window, &mut app);
+        assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
+        let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
+        assert!(
+            in_view(last),
+            "selecting t20 scrolled it into view whole: {last:?}"
+        );
+        assert!(
+            last.right() >= px(WINDOW_WIDTH - 0.5),
+            "scrolled just enough: t20 is whole at the bar's end: {last:?}"
+        );
+        let errs = diag_errors(trace);
+        assert!(errs.is_empty(), "{errs:?}");
     });
-    draw(window, &mut app);
-    let sliver = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
-    assert!(
-        sliver.origin.x < px(WINDOW_WIDTH) && sliver.right() > px(WINDOW_WIDTH),
-        "t20 shows a leading edge after the scroll: {sliver:?}"
-    );
-    visual.simulate_click(
-        point((sliver.origin.x + px(WINDOW_WIDTH)) / 2., sliver.center().y),
-        gpui::Modifiers::default(),
-    );
-    draw(window, &mut app);
-    assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
-    let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
-    assert!(
-        in_view(last),
-        "selecting t20 scrolled it into view whole: {last:?}"
-    );
-    assert!(
-        last.right() >= px(WINDOW_WIDTH - 0.5),
-        "scrolled just enough: t20 is whole at the bar's end: {last:?}"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
 }
 
 #[gpui::test]
 fn select_next_tab_from_the_first_to_the_last_tab_scrolls_it_fully_into_view(
     cx: &mut TestAppContext,
 ) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let _host = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
-    assert!(!in_view(last), "t20 starts past the bar's end: {last:?}");
-    assert_eq!(selected(&mut visual).as_deref(), Some("t01"));
-    // Focus a card in the container so the action reaches it, then step to t20.
-    click(&mut visual, "CARD-t01");
-    draw(window, &mut app);
-    for _ in 1..TABS.len() {
-        visual.dispatch_action(shell::SelectNextTab);
-    }
-    draw(window, &mut app);
-    assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
-    let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
-    assert!(
-        in_view(last),
-        "SelectNextTab scrolled t20 into view whole: {last:?}"
-    );
-    assert!(
-        last.right() >= px(WINDOW_WIDTH - 0.5),
-        "scrolled just enough: t20 is whole at the bar's end: {last:?}"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let _host = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
+        assert!(!in_view(last), "t20 starts past the bar's end: {last:?}");
+        assert_eq!(selected(&mut visual).as_deref(), Some("t01"));
+        // Focus a card in the container so the action reaches it, then step to t20.
+        click(&mut visual, "CARD-t01");
+        draw(window, &mut app);
+        for _ in 1..TABS.len() {
+            visual.dispatch_action(shell::SelectNextTab);
+        }
+        draw(window, &mut app);
+        assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
+        let last = visual.debug_bounds("TAB-t20").expect("t20's tab draws");
+        assert!(
+            in_view(last),
+            "SelectNextTab scrolled t20 into view whole: {last:?}"
+        );
+        assert!(
+            last.right() >= px(WINDOW_WIDTH - 0.5),
+            "scrolled just enough: t20 is whole at the bar's end: {last:?}"
+        );
+        let errs = diag_errors(trace);
+        assert!(errs.is_empty(), "{errs:?}");
+    });
 }
 
 #[gpui::test]
 fn selecting_a_tab_that_is_already_in_view_does_not_scroll(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let _host = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    let first = visual.debug_bounds("TAB-t01").expect("t01's tab draws");
-    let (selector, before) = last_in_view(&mut visual);
-    click(&mut visual, selector);
-    draw(window, &mut app);
-    assert_eq!(
-        selected(&mut visual).as_deref(),
-        Some(selector.strip_prefix("TAB-").unwrap())
-    );
-    assert_eq!(
-        visual.debug_bounds("TAB-t01").expect("t01's tab draws"),
-        first,
-        "the row did not move"
-    );
-    assert_eq!(
-        visual
-            .debug_bounds(selector)
-            .expect("the selected tab draws"),
-        before,
-        "the selected tab did not move"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let _host = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        let first = visual.debug_bounds("TAB-t01").expect("t01's tab draws");
+        let (selector, before) = last_in_view(&mut visual);
+        click(&mut visual, selector);
+        draw(window, &mut app);
+        assert_eq!(
+            selected(&mut visual).as_deref(),
+            Some(selector.strip_prefix("TAB-").unwrap())
+        );
+        assert_eq!(
+            visual.debug_bounds("TAB-t01").expect("t01's tab draws"),
+            first,
+            "the row did not move"
+        );
+        assert_eq!(
+            visual
+                .debug_bounds(selector)
+                .expect("the selected tab draws"),
+            before,
+            "the selected tab did not move"
+        );
+        let errs = diag_errors(trace);
+        assert!(errs.is_empty(), "{errs:?}");
+    });
 }
 
 #[gpui::test]
 fn closing_the_selected_last_tab_scrolls_the_newly_selected_tab_into_view(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let _host = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // Select t20, stepping to it from the first tab.
-    click(&mut visual, "CARD-t01");
-    draw(window, &mut app);
-    for _ in 1..TABS.len() {
-        visual.dispatch_action(shell::SelectNextTab);
-    }
-    draw(window, &mut app);
-    assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
-    let t20 = visual
-        .debug_bounds("TAB-t20")
-        .expect("t20's tab draws")
-        .center();
-    // The button is drawn only while the pointer is over the tab.
-    visual.simulate_mouse_move(t20, None, gpui::Modifiers::default());
-    draw(window, &mut app);
-    let button = visual
-        .debug_bounds("CLOSE-t20")
-        .expect("t20's close button is drawn")
-        .center();
-    visual.simulate_click(button, gpui::Modifiers::default());
-    draw(window, &mut app);
-    assert!(
-        visual.debug_bounds("TAB-t20").is_none(),
-        "t20's tab is gone"
-    );
-    let selected = selected(&mut visual).expect("a tab is selected");
-    let bounds = tab_bounds(&mut visual, &selected);
-    assert!(
-        in_view(bounds),
-        "the newly selected {selected} is scrolled into view: {bounds:?}"
-    );
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        1,
-        "the close is the only thing recorded"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let _host = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // Select t20, stepping to it from the first tab.
+        click(&mut visual, "CARD-t01");
+        draw(window, &mut app);
+        for _ in 1..TABS.len() {
+            visual.dispatch_action(shell::SelectNextTab);
+        }
+        draw(window, &mut app);
+        assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
+        let t20 = visual
+            .debug_bounds("TAB-t20")
+            .expect("t20's tab draws")
+            .center();
+        // The button is drawn only while the pointer is over the tab.
+        visual.simulate_mouse_move(t20, None, gpui::Modifiers::default());
+        draw(window, &mut app);
+        let button = visual
+            .debug_bounds("CLOSE-t20")
+            .expect("t20's close button is drawn")
+            .center();
+        visual.simulate_click(button, gpui::Modifiers::default());
+        draw(window, &mut app);
+        assert!(
+            visual.debug_bounds("TAB-t20").is_none(),
+            "t20's tab is gone"
+        );
+        let selected = selected(&mut visual).expect("a tab is selected");
+        let bounds = tab_bounds(&mut visual, &selected);
+        assert!(
+            in_view(bounds),
+            "the newly selected {selected} is scrolled into view: {bounds:?}"
+        );
+        assert_eq!(
+            app.update(|cx| shell::user_layer_len(cx)),
+            1,
+            "the close is the only thing recorded"
+        );
+        let errs = diag_errors(trace);
+        assert!(errs.is_empty(), "{errs:?}");
+    });
 }
 
 #[gpui::test]
 fn the_scroll_position_is_view_state_and_is_not_recorded(cx: &mut TestAppContext) {
-    let _guard = lock();
-    let mut app = cx.new_app();
-    let _host = setup(&mut app);
-    let window = open_and_draw(&mut app);
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-    // Wheel the row itself.
-    let over = visual
-        .debug_bounds("TAB-t01")
-        .expect("t01's tab draws")
-        .center();
-    visual.simulate_event(ScrollEvent {
-        position: over,
-        delta: ScrollDelta::Pixels(point(px(-160.), px(0.))),
-        ..Default::default()
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let _host = setup(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        // Wheel the row itself.
+        let over = visual
+            .debug_bounds("TAB-t01")
+            .expect("t01's tab draws")
+            .center();
+        visual.simulate_event(ScrollEvent {
+            position: over,
+            delta: ScrollDelta::Pixels(point(px(-160.), px(0.))),
+            ..Default::default()
+        });
+        draw(window, &mut app);
+        // Select to the last tab: the row scrolls it into view; both are view
+        // state, nothing is recorded.
+        click(&mut visual, "CARD-t01");
+        draw(window, &mut app);
+        for _ in 1..TABS.len() {
+            visual.dispatch_action(shell::SelectNextTab);
+        }
+        draw(window, &mut app);
+        assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
+        assert_eq!(
+            app.update(|cx| shell::user_layer_len(cx)),
+            0,
+            "scrolling and selecting record nothing"
+        );
+        let errs = diag_errors(trace);
+        assert!(errs.is_empty(), "{errs:?}");
     });
-    draw(window, &mut app);
-    // Select to the last tab: the row scrolls it into view; both are view
-    // state, nothing is recorded.
-    click(&mut visual, "CARD-t01");
-    draw(window, &mut app);
-    for _ in 1..TABS.len() {
-        visual.dispatch_action(shell::SelectNextTab);
-    }
-    draw(window, &mut app);
-    assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
-    assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
-        0,
-        "scrolling and selecting record nothing"
-    );
-    assert!(errors().is_empty(), "{:?}", errors());
 }

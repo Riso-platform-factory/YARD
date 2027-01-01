@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, ParentElement, SharedString, Styled, TestAppContext, px};
 use yard_log_capture::{TraceGroup, TraceLine};
 use yard_shell as shell;
@@ -5,17 +8,7 @@ use yard_shell as shell;
 yard_log_capture::install_before_main!();
 
 fn group_label(group: &TraceGroup) -> String {
-    let mut s = group.name.clone();
-    for (k, v) in &group.fields {
-        use std::fmt::Write;
-        let rendered = v.replace('"', "");
-        let rendered = match k.as_str() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(s, " {k}={rendered}").unwrap();
-    }
-    s
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_STRIP_ALL_PATHS)
 }
 
 fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {

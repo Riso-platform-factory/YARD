@@ -1,15 +1,18 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext};
 use std::{
     collections::BTreeMap,
     fs,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::{Bar, Item, Side};
+
+yard_log_capture::install_before_main!();
 
 struct TempDir(PathBuf);
 
@@ -35,100 +38,49 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-    targets: Vec<&'static str>,
-    span_stacks: Vec<Vec<String>>,
+const LINE_OPTIONS: trace_text::LineOptions = trace_text::LineOptions {
+    targets: &[],
+    min_level: tracing::Level::TRACE,
+    group: trace_text::GroupFormat::NAME_STRIP_ALL_PATHS,
+    fields: trace_text::FieldFormat::STRIP_ALL_PATHS,
+    message_quotes: trace_text::Quotes::StripAll,
+    records: Some(trace_text::RecordFilter {
+        targets: &["yard"],
+        min_level: log::Level::Trace,
+        levels: trace_text::RecordLevels::AssertError,
+        message_quotes: trace_text::Quotes::StripAll,
+    }),
+};
+
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(trace, &LINE_OPTIONS)
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let label = format!("{}{}", attributes.metadata().name(), fields.0);
-        let mut stack: Vec<String> = captured
-            .entered
-            .iter()
-            .map(|entered| captured.spans[entered].clone())
-            .collect();
-        stack.push(label.clone());
-        captured.span_stacks.push(stack);
-        captured.spans.insert(id, label);
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-        captured.targets.push(event.metadata().target());
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "status_bar_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_stacks(trace: &Trace) -> Vec<Vec<String>> {
+    let groups = trace.groups();
+    let by_id: BTreeMap<u64, &TraceGroup> = groups.iter().map(|group| (group.id, group)).collect();
+    groups
+        .iter()
+        .map(|group| {
+            let mut stack = vec![trace_text::group_label(
+                group,
+                trace_text::GroupFormat::NAME_STRIP_ALL_PATHS,
+            )];
+            let mut parent = group.parent;
+            while let Some(id) = parent {
+                let Some(ancestor) = by_id.get(&id) else {
+                    break;
+                };
+                stack.push(trace_text::group_label(
+                    ancestor,
+                    trace_text::GroupFormat::NAME_STRIP_ALL_PATHS,
+                ));
+                parent = ancestor.parent;
+            }
+            stack.reverse();
+            stack
+        })
+        .collect()
 }
 
 struct Card;
@@ -149,9 +101,9 @@ fn draw(window: gpui::WindowHandle<yard_shell::Shell>, cx: &mut TestAppContext) 
 
 /// The lines captured while `run` executes.
 fn lines_of(trace: &Trace, run: impl FnOnce()) -> Vec<String> {
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = collect_lines(trace).len();
     run();
-    trace.0.lock().unwrap().lines[before..].to_vec()
+    collect_lines(trace)[before..].to_vec()
 }
 
 /// A trace line about the status bar's draw: the bar's own line, or any other
@@ -210,7 +162,6 @@ fn assert_no_bar_draw(lines: &[String], when: &str) {
     );
 }
 
-// Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
     let temp = TempDir::new();
@@ -228,8 +179,7 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
 }"#,
     )
     .unwrap();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, stacks, yard_ui_lines) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
         let ext = app.update(|cx| {
@@ -274,7 +224,7 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
                 .unwrap()
         };
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 1), "one item shown in each slot");
         app.update(|cx| {
             for node in ["window", "title_bar", "body", "status_bar"] {
@@ -311,57 +261,60 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
                 );
             })
             .unwrap();
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 1));
         app.update(|cx| ext.set_item_hidden(cx, "in_left", true));
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (0, 1), "a hidden item leaves the count");
         app.update(|cx| ext.set_item_hidden(cx, "in_right", true));
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_no_bar_draw(&drawn, "no item of either slot is shown");
         app.update(|cx| ext.set_item_hidden(cx, "in_left", false));
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 0), "a shown item is counted again");
+        let yard_ui_lines = trace_text::collect_lines(
+            trace,
+            &trace_text::LineOptions {
+                targets: &["yard_ui"],
+                records: None,
+                ..LINE_OPTIONS
+            },
+        );
+        (collect_lines(trace), collect_stacks(trace), yard_ui_lines)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
     // The frame's four nodes are placed inside `window-frame`, as any placement.
     for expected in [
-        r#"root-place node="window" component="yard.window""#,
-        r#"node-place node="title_bar" component="yard.title_bar" parent="window" slot="title_bar""#,
-        r#"node-place node="body" component="yard.body" parent="window" slot="body""#,
-        r#"node-place node="status_bar" component="yard.status_bar" parent="window" slot="status_bar""#,
+        "root-place component=yard.window node=window",
+        "node-place component=yard.title_bar node=title_bar parent=window slot=title_bar",
+        "node-place component=yard.body node=body parent=window slot=body",
+        "node-place component=yard.status_bar node=status_bar parent=window slot=status_bar",
     ] {
         assert!(
-            captured.span_stacks.iter().any(|stack| {
+            stacks.iter().any(|stack| {
                 stack.windows(2).any(|pair| {
                     pair[0].split_whitespace().next() == Some("window-frame")
                         && pair[1].as_str() == expected
                 })
             }),
-            "missing {expected:?} inside window-frame in {:#?}",
-            captured.span_stacks
+            "missing {expected:?} inside window-frame in {stacks:#?}"
         );
     }
     for line in [
-        r#"root-place node="window" component="yard.window": DEBUG message=root placed node=window component=yard.window extension=yard"#,
-        r#"node-place node="title_bar" component="yard.title_bar" parent="window" slot="title_bar": DEBUG message=node placed node=title_bar component=yard.title_bar extension=yard parent=window slot=title_bar"#,
-        r#"node-place node="body" component="yard.body" parent="window" slot="body": DEBUG message=node placed node=body component=yard.body extension=yard parent=window slot=body"#,
-        r#"node-place node="status_bar" component="yard.status_bar" parent="window" slot="status_bar": DEBUG message=node placed node=status_bar component=yard.status_bar extension=yard parent=window slot=status_bar"#,
+        "root-place component=yard.window node=window: DEBUG message=root placed component=yard.window extension=yard node=window",
+        "node-place component=yard.title_bar node=title_bar parent=window slot=title_bar: DEBUG message=node placed component=yard.title_bar extension=yard node=title_bar parent=window slot=title_bar",
+        "node-place component=yard.body node=body parent=window slot=body: DEBUG message=node placed component=yard.body extension=yard node=body parent=window slot=body",
+        "node-place component=yard.status_bar node=status_bar parent=window slot=status_bar: DEBUG message=node placed component=yard.status_bar extension=yard node=status_bar parent=window slot=status_bar",
     ] {
         assert!(
-            captured.lines.iter().any(|actual| actual.as_str() == line),
-            "missing {line:?} in {:#?}",
-            captured.lines
+            lines.iter().any(|actual| actual.as_str() == line),
+            "missing {line:?} in {lines:#?}"
         );
     }
     assert!(
-        captured
-            .lines
+        lines
             .iter()
             .any(|line| line.as_str() == "none: DEBUG message=layout file set path=layout.json"),
-        "missing the layout-file line in {:#?}",
-        captured.lines
+        "missing the layout-file line in {lines:#?}"
     );
     // Startup placements into the frame's new slot, and of its component, are
     // refused inside their `node-place` group.
@@ -370,72 +323,65 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
         ("p_frame_comp", "yard.status_bar", "root", "children"),
     ] {
         let prefix = format!(
-            r#"node-place node="{node}" component="{component}" parent="{parent}" slot="{slot}": INFO"#
+            "node-place component={component} node={node} parent={parent} slot={slot}: INFO"
         );
         assert!(
-            captured.lines.iter().any(|line| {
+            lines.iter().any(|line| {
                 line.starts_with(&prefix)
                     && line.contains("the window's frame belongs to the shell")
             }),
-            "missing {prefix:?} frame refusal in {:#?}",
-            captured.lines
+            "missing {prefix:?} frame refusal in {lines:#?}"
         );
     }
     // Every refused change of a frame node is an INFO with the frame's reason.
     for node in ["window", "title_bar", "body", "status_bar"] {
         for op in ["remove", "move", "hide", "show"] {
-            let prefix = format!(r#"layout-op op="{op}" node="{node}" extension="tour": INFO"#);
+            let prefix = format!("layout-op extension=tour node={node} op={op}: INFO");
             assert!(
-                captured.lines.iter().any(|line| {
+                lines.iter().any(|line| {
                     line.starts_with(&prefix)
                         && line.contains("the window's frame belongs to the shell")
                 }),
-                "missing {prefix:?} frame refusal in {:#?}",
-                captured.lines
+                "missing {prefix:?} frame refusal in {lines:#?}"
             );
         }
-        let prefix = format!(r#"zoom node="{node}" extension="tour": INFO"#);
+        let prefix = format!("zoom extension=tour node={node}: INFO");
         assert!(
-            captured.lines.iter().any(|line| {
+            lines.iter().any(|line| {
                 line.starts_with(&prefix)
                     && line.contains("the window's frame belongs to the shell")
             }),
-            "missing {prefix:?} frame refusal in {:#?}",
-            captured.lines
+            "missing {prefix:?} frame refusal in {lines:#?}"
         );
     }
     assert!(
-        captured.lines.iter().any(|line| {
-            line.starts_with(r#"zoom node="root" extension="tour": INFO"#)
+        lines.iter().any(|line| {
+            line.starts_with("zoom extension=tour node=root: INFO")
                 && line.contains("the root already fills the body")
         }),
-        "missing the zoomed-root refusal in {:#?}",
-        captured.lines
+        "missing the zoomed-root refusal in {lines:#?}"
     );
     // Each move into a frame slot logs the frame's reason inside its layout-op.
     assert_eq!(
-        captured
-            .lines
+        lines
             .iter()
             .filter(|line| {
-                line.starts_with(r#"layout-op op="move" node="a" extension="tour": INFO"#)
+                line.starts_with("layout-op extension=tour node=a op=move: INFO")
                     && line.contains("the window's frame belongs to the shell")
             })
             .count(),
         4,
-        "each move into a frame slot logs the frame's reason in {:#?}",
-        captured.lines
+        "each move into a frame slot logs the frame's reason in {lines:#?}"
     );
     // Adds into the frame's slots, and of a frame component, are refused.
     for node in ["add_body", "add_status", "add_frame"] {
-        let prefix = format!(r#"layout-op op="add" node="{node}" extension="tour": INFO"#);
+        let prefix = format!("layout-op extension=tour node={node} op=add: INFO");
         assert!(
-            captured.lines.iter().any(|line| {
+            lines.iter().any(|line| {
                 line.starts_with(&prefix)
                     && line.contains("the window's frame belongs to the shell")
             }),
-            "missing {prefix:?} frame refusal in {:#?}",
-            captured.lines
+            "missing {prefix:?} frame refusal in {lines:#?}"
         );
     }
     // Frame changes from the saved layout are skipped inside `layout-restore`.
@@ -446,41 +392,31 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
         ("remove", "status_bar"),
     ] {
         let expected = format!(
-            r#"layout-restore file=layout.json: INFO message=skipped op="{op}" node="{node}" reason="the window's frame belongs to the shell""#
+            "layout-restore file=layout.json: INFO message=skipped node={node} op={op} reason=the window's frame belongs to the shell"
         );
         assert!(
-            captured.lines.iter().any(|line| line.as_str() == expected),
-            "missing {expected} in {:#?}",
-            captured.lines
+            lines.iter().any(|line| line.as_str() == expected),
+            "missing {expected} in {lines:#?}"
         );
     }
     assert!(
-        captured.lines.iter().any(|line| {
+        lines.iter().any(|line| {
             line.as_str()
-                == "layout-restore file=layout.json: DEBUG message=restored applied=0 skipped=4 kept=0"
+                == "layout-restore file=layout.json: DEBUG message=restored applied=0 kept=0 skipped=4"
         }),
-        "missing the restore summary in {:#?}",
-        captured.lines
+        "missing the restore summary in {lines:#?}"
     );
     // yard_ui's `StatusBar` logs nothing of its own: no yard_ui line may
     // mention the bar, so the draw line above counted the shell's line alone.
-    for (line, target) in captured.lines.iter().zip(&captured.targets) {
+    for line in &yard_ui_lines {
         assert!(
-            !(target.starts_with("yard_ui")
-                && (is_bar_draw(line)
-                    || line.contains("status bar")
-                    || line.contains("status_bar"))),
+            !(is_bar_draw(line) || line.contains("status bar") || line.contains("status_bar")),
             "a yard_ui line mentions the status bar: {line}"
         );
     }
     assert_eq!(
-        captured
-            .lines
-            .iter()
-            .filter(|line| line.contains(": ERROR"))
-            .count(),
+        lines.iter().filter(|line| line.contains(": ERROR")).count(),
         0,
-        "nothing at ERROR in {:#?}",
-        captured.lines
+        "nothing at ERROR in {lines:#?}"
     );
 }

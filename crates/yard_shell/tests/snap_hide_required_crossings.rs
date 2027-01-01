@@ -1,46 +1,10 @@
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, px};
 use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::fmt::Write as _;
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Vec<String>>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("{}{}", event.metadata().level(), fields.0));
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
+yard_log_capture::install_before_main!();
 
 // A card fills the zone its split gives it and is found as `CARD-<node>`.
 struct Card {
@@ -96,18 +60,25 @@ fn handle(visual: &mut gpui::VisualTestContext, before: &'static str) -> gpui::P
     gpui::point(bounds.right(), bounds.center().y)
 }
 
-// Capture locally in this isolated test binary, including across redraws.
 fn lines_since(trace: &Trace, mark: usize) -> Vec<String> {
-    trace.0.lock().unwrap()[mark..]
+    trace.lines()[mark..]
         .iter()
-        .map(|line| line.replace('"', ""))
+        .map(|line| {
+            let mut text = format!("{}", line.level);
+            if !line.message.is_empty() {
+                write!(text, " message={}", line.message).unwrap();
+            }
+            for (key, value) in &line.fields {
+                write!(text, " {key}={}", value.trim_matches('"')).unwrap();
+            }
+            text
+        })
         .collect()
 }
 
 #[gpui::test]
 fn required_refusals_log_once_per_threshold_entry_and_gesture(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(|cx| {
             yard_ui::init(cx);
@@ -126,9 +97,9 @@ fn required_refusals_log_once_per_threshold_entry_and_gesture(cx: &mut TestAppCo
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         let at = handle(&mut visual, "CARD-side");
-        let start = trace.0.lock().unwrap().len();
+        let start = trace.lines().len();
         let count = || {
-            lines_since(&trace, start)
+            lines_since(trace, start)
                 .iter()
                 .filter(|line| line.contains("required child kept"))
                 .count()
@@ -166,7 +137,7 @@ fn required_refusals_log_once_per_threshold_entry_and_gesture(cx: &mut TestAppCo
             visual.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
             draw(window, &mut app);
         }
-        let lines = lines_since(&trace, start);
+        let lines = lines_since(trace, start);
         let kept: Vec<_> = lines
             .iter()
             .filter(|line| line.contains("required child kept"))

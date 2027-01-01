@@ -1,52 +1,27 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, InteractiveElement, IntoElement, SharedString, Styled, TestAppContext, px};
 use serde_json::json;
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeSet, fs, path::Path, sync::Mutex, time::Duration};
 use yard_layout::NodeId;
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-// Every test of this file captures the lifecycle trace and shares one
-// process-wide diagnostic logger, so they all take one lock: no test reaches
-// the shell's log lines, or sees another's records, beside another.
-static LOCK: Mutex<()> = Mutex::new(());
-static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+yard_log_capture::install_before_main!();
+
 // The cards that say they are empty.
 static EMPTY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) && record.level() <= log::Level::Warn {
-            WARNINGS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn warnings() -> Vec<String> {
-    WARNINGS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+fn warnings(trace: &Trace) -> Vec<String> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|record| {
+            record.target.starts_with("yard_shell") && record.level <= log::Level::Warn
+        })
+        .map(|record| format!("{} {}", record.level, record.message))
+        .collect()
 }
 
 fn set_empty(node: &str, empty: bool) {
@@ -58,93 +33,48 @@ fn set_empty(node: &str, empty: bool) {
     }
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: Vec<String>,
-    lines: Vec<String>,
+fn trace_lines(trace: &Trace) -> Vec<String> {
+    trace
+        .lines()
+        .into_iter()
+        .filter(|line| line.target.starts_with("yard_shell"))
+        .map(|line| {
+            let mut out = format!("{}", line.level);
+            if !line.message.is_empty() {
+                out.push_str(&format!(
+                    " message={}",
+                    trace_text::Quotes::StripAll.apply(&line.message)
+                ));
+            }
+            for (k, v) in &line.fields {
+                out.push(' ');
+                out.push_str(&trace_text::format_field(
+                    k,
+                    v,
+                    trace_text::FieldFormat::STRIP_ALL,
+                ));
+            }
+            out
+        })
+        .collect()
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured
-            .spans
-            .push(attributes.metadata().name().to_string());
-        tracing::span::Id::from_u64(captured.spans.len() as u64)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if !event.metadata().target().starts_with("yard_shell") {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let line = format!("{}{}", event.metadata().level(), fields.0).replace('"', "");
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .push(line);
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-impl Trace {
-    fn lines(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .lines
-            .clone()
-    }
-    // One `state-save` group is one write of the file.
-    fn state_saves(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .iter()
-            .filter(|name| *name == "state-save")
-            .count()
-    }
+fn state_saves(trace: &Trace) -> usize {
+    trace
+        .groups()
+        .iter()
+        .filter(|group| group.name == "state-save")
+        .count()
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    WARNINGS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    EMPTY
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || test(cx, &trace));
+    yard_log_capture::capture_logs(|trace| {
+        EMPTY
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        test(cx, trace);
+    });
 }
 
 struct Card {
@@ -311,12 +241,12 @@ fn a_named_layout_switch_clears_the_zoom_and_tabs_start_from_defaults(cx: &mut T
             Some(id("b")),
             "the recreated tabs container did not start from its default"
         );
-        let given = trace
-            .lines()
+        let lines = trace_lines(trace);
+        let given = lines
             .iter()
             .filter(|line| line.contains("tab given"))
             .count();
-        assert_eq!(given, 1, "{:#?}", trace.lines());
+        assert_eq!(given, 1, "{lines:#?}");
         app.quit();
         app.run_until_parked();
         let saved = saved_view_state(&file);
@@ -368,7 +298,7 @@ fn a_saved_tab_for_a_node_of_another_component_is_skipped(cx: &mut TestAppContex
         let mut app = cx.new_app();
         let _host = extension(&mut app, "yard.column", &file);
         let _window = open_and_draw(&mut app);
-        let lines = trace.lines();
+        let lines = trace_lines(trace);
         assert!(
             lines.iter().any(|line| {
                 line.starts_with("DEBUG")
@@ -406,7 +336,7 @@ fn clicking_the_selected_tab_does_not_save(cx: &mut TestAppContext) {
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         settle(&mut app);
-        let saves = trace.state_saves();
+        let saves = state_saves(trace);
 
         click(&mut visual, "TAB-b");
         draw(window, &mut app);
@@ -415,13 +345,13 @@ fn clicking_the_selected_tab_does_not_save(cx: &mut TestAppContext) {
             app.update(|cx| shell::selected_tab(cx, "right")),
             Some(id("b"))
         );
-        assert_eq!(trace.state_saves(), saves, "the selected tab's click saved");
+        assert_eq!(state_saves(trace), saves, "the selected tab's click saved");
 
         click(&mut visual, "TAB-c");
         draw(window, &mut app);
         settle(&mut app);
         assert_eq!(
-            trace.state_saves(),
+            state_saves(trace),
             saves + 1,
             "a new selection did not save"
         );
@@ -478,15 +408,15 @@ fn a_selected_item_tab_is_selected_again_at_the_next_run(cx: &mut TestAppContext
         items(&mut restart);
         let _window = open_and_draw(&mut restart);
         assert_eq!(selected(&mut restart).as_deref(), Some("name@bob"));
+        let lines = trace_lines(trace);
         assert!(
-            trace
-                .lines()
+            lines
                 .iter()
                 .any(|line| line.contains("tab given") && line.contains("tab=name@bob")),
-            "{:#?}",
-            trace.lines()
+            "{lines:#?}"
         );
-        assert!(warnings().is_empty(), "{:?}", warnings());
+        let warns = warnings(trace);
+        assert!(warns.is_empty(), "{warns:?}");
     });
 }
 
@@ -532,14 +462,15 @@ fn a_saved_tab_with_no_tab_at_start_waits_for_the_first_layout(cx: &mut TestAppC
             app.update(|cx| shell::selected_tab(cx, "right")),
             Some(id("d"))
         );
-        let lines = trace.lines();
+        let lines = trace_lines(trace);
         let decisions = lines
             .iter()
             .filter(|line| line.contains("tab given") || line.contains("saved tab has no tab"))
             .collect::<Vec<_>>();
         assert_eq!(decisions.len(), 1, "{lines:#?}");
         assert!(decisions[0].contains("tab given"), "{lines:#?}");
-        assert!(warnings().is_empty(), "{:?}", warnings());
+        let warns = warnings(trace);
+        assert!(warns.is_empty(), "{warns:?}");
     });
 }
 
@@ -560,14 +491,14 @@ fn a_layout_switch_that_clears_the_zoom_saves(cx: &mut TestAppContext) {
             saved_view_state(&file)["window"]["state"],
             json!({"zoomed": "a"})
         );
-        let saves = trace.state_saves();
+        let saves = state_saves(trace);
         window
             .update(&mut app, |_, window, cx| {
                 host.show_layout(window, cx, "tour.other")
             })
             .unwrap();
         settle(&mut app);
-        assert_eq!(trace.state_saves(), saves + 1);
+        assert_eq!(state_saves(trace), saves + 1);
         assert_eq!(
             saved_view_state(&file)["window"]["state"],
             json!({"zoomed": null})
@@ -586,13 +517,13 @@ fn zooming_the_zoomed_node_again_does_not_save(cx: &mut TestAppContext) {
         let _window = open_and_draw(&mut app);
         app.update(|cx| host.set_zoomed(cx, "a"));
         settle(&mut app);
-        let saves = trace.state_saves();
+        let saves = state_saves(trace);
         app.update(|cx| host.set_zoomed(cx, "a"));
         settle(&mut app);
-        assert_eq!(trace.state_saves(), saves, "zooming the zoomed node saved");
+        assert_eq!(state_saves(trace), saves, "zooming the zoomed node saved");
         app.update(|cx| host.set_zoomed(cx, "b"));
         settle(&mut app);
-        assert_eq!(trace.state_saves(), saves + 1, "a new zoom did not save");
+        assert_eq!(state_saves(trace), saves + 1, "a new zoom did not save");
     });
 }
 
@@ -655,13 +586,13 @@ fn a_reset_with_nothing_to_clear_saves_nothing(cx: &mut TestAppContext) {
         let host = extension(&mut app, "yard.tabs", &file);
         let window = open_and_draw(&mut app);
         settle(&mut app);
-        let saves = trace.state_saves();
+        let saves = state_saves(trace);
 
         window
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
         settle(&mut app);
-        assert_eq!(trace.state_saves(), saves, "an empty reset must not save");
+        assert_eq!(state_saves(trace), saves, "an empty reset must not save");
     });
 }
 
@@ -727,14 +658,14 @@ fn a_reset_with_nothing_to_clear_on_a_named_layout_saves_nothing(cx: &mut TestAp
             .unwrap();
         draw_without_refresh(window, &mut app);
         settle(&mut app);
-        let saves = trace.state_saves();
+        let saves = state_saves(trace);
 
         window
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
         settle(&mut app);
         assert_eq!(
-            trace.state_saves(),
+            state_saves(trace),
             saves,
             "an empty reset on a named layout must not save"
         );

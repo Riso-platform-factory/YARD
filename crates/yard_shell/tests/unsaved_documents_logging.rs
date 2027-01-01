@@ -26,31 +26,21 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
-    fmt,
     rc::Rc,
-    sync::{
-        Mutex, Once,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    thread::{self, ThreadId},
 };
-use tracing::{
-    Event, Level, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
-    subscriber::Interest,
-};
+use tracing::Level;
+use yard_log_capture::{Trace, TraceGroup};
 use yard_shell::{
     CloseDecision, Extension, Quit, SaveResult, Shell, TrackedDocument, bind_default_keys,
     dispatch_action, handle_quit, new_shell,
 };
 
+yard_log_capture::install_before_main!();
+
 const SAVE_ALL: &str = "Save All";
 const DISCARD_ALL: &str = "Discard All";
 const CANCEL: &str = "Cancel";
 const FAILED_SAVE_WARNING: &str = "document save failed: save-failed";
-const DIAGNOSTIC_BRIDGE: &str = "diagnostic_bridge";
 
 const CANARY_TITLE_A: &str = "CANARY_UNSAVED_ALPHA_9f3a.note";
 const CANARY_USER: &str = "canary-private-user-7c21";
@@ -63,323 +53,8 @@ const CANARY_DISCARD: &str = "CANARY_DISCARD_DOC_2b7f.note";
 const CANARY_QUIT_A: &str = "CANARY_QUIT_DISCARD_A_5c9d.md";
 const CANARY_QUIT_B: &str = "CANARY_QUIT_CANCEL_B_8e1a.md";
 
-#[derive(Clone, Debug)]
-struct TraceGroup {
-    id: u64,
-    parent: Option<u64>,
-    name: String,
-    level: Level,
-    target: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct TraceLine {
-    group: Option<u64>,
-    level: Level,
-    target: String,
-    message: String,
-    fields: BTreeMap<String, String>,
-    forwarded: bool,
-}
-
-#[derive(Clone, Debug)]
-struct DiagnosticRecord {
-    level: log::Level,
-    target: String,
-    message: String,
-}
-
-#[derive(Default)]
-struct Recorded {
-    owner: Option<ThreadId>,
-    groups: Vec<TraceGroup>,
-    lines: Vec<TraceLine>,
-    diagnostics: Vec<DiagnosticRecord>,
-}
-
-impl Recorded {
-    fn owns_current_thread(&self) -> bool {
-        self.owner == Some(thread::current().id())
-    }
-
-    fn group_index(&self, id: u64) -> Option<usize> {
-        self.groups.binary_search_by_key(&id, |group| group.id).ok()
-    }
-}
-
-struct Trace;
-
-impl Trace {
-    fn groups(&self) -> Vec<TraceGroup> {
-        let guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|recorded| recorded.groups.clone())
-            .unwrap_or_default()
-    }
-
-    fn lines(&self) -> Vec<TraceLine> {
-        let guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|recorded| recorded.lines.clone())
-            .unwrap_or_default()
-    }
-
-    fn records(&self) -> Vec<DiagnosticRecord> {
-        let guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|recorded| recorded.diagnostics.clone())
-            .unwrap_or_default()
-    }
-
-    fn lines_in(&self, group: &TraceGroup) -> Vec<TraceLine> {
-        self.lines()
-            .into_iter()
-            .filter(|line| line.group == Some(group.id))
-            .collect()
-    }
-
-    fn assert_no_errors(&self) {
-        let trace_errors: Vec<_> = self
-            .lines()
-            .into_iter()
-            .filter(|line| line.level == Level::ERROR)
-            .collect();
-        let diag_errors: Vec<_> = self
-            .records()
-            .into_iter()
-            .filter(|record| record.level == log::Level::Error)
-            .collect();
-        assert!(
-            trace_errors.is_empty() && diag_errors.is_empty(),
-            "unexpected errors: trace={trace_errors:#?}, diagnostics={diag_errors:#?}"
-        );
-    }
-}
-
-static INIT_LOGGING: Once = Once::new();
-static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-static NEXT_GROUP_ID: AtomicU64 = AtomicU64::new(1);
-static CAPTURED: Mutex<Option<Recorded>> = Mutex::new(None);
-
-thread_local! {
-    static ENTERED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-#[derive(Default)]
-struct Fields(BTreeMap<String, String>);
-
-impl Visit for Fields {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.record_str(field, &format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_owned(), value.to_owned());
-    }
-}
-
-struct TracingBridge;
-
-impl Subscriber for TracingBridge {
-    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
-        Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        ACTIVE.load(Ordering::Acquire)
-    }
-
-    fn new_span(&self, attributes: &Attributes<'_>) -> Id {
-        let id = NEXT_GROUP_ID.fetch_add(1, Ordering::Relaxed);
-        if !ACTIVE.load(Ordering::Acquire) {
-            return Id::from_u64(id);
-        }
-        let metadata = attributes.metadata();
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(recorded) = guard
-            .as_mut()
-            .filter(|recorded| recorded.owns_current_thread())
-        {
-            let parent = if let Some(explicit) = attributes.parent() {
-                let raw = explicit.into_u64();
-                recorded.group_index(raw).map(|_| raw)
-            } else if attributes.is_contextual() {
-                ENTERED.with(|stack| stack.borrow().last().copied())
-            } else {
-                None
-            };
-            recorded.groups.push(TraceGroup {
-                id,
-                parent,
-                name: metadata.name().to_owned(),
-                level: *metadata.level(),
-                target: metadata.target().to_owned(),
-                fields: fields.0,
-            });
-        }
-        Id::from_u64(id)
-    }
-
-    fn record(&self, span: &Id, values: &Record<'_>) {
-        if !ACTIVE.load(Ordering::Acquire) {
-            return;
-        }
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(recorded) = guard
-            .as_mut()
-            .filter(|recorded| recorded.owns_current_thread())
-            && let Some(index) = recorded.group_index(span.into_u64())
-        {
-            recorded.groups[index].fields.extend(fields.0);
-        }
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        if !ACTIVE.load(Ordering::Acquire) {
-            return;
-        }
-        let metadata = event.metadata();
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let message = fields.0.remove("message").unwrap_or_default();
-        let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(recorded) = guard
-            .as_mut()
-            .filter(|recorded| recorded.owns_current_thread())
-        {
-            let group = if let Some(explicit) = event.parent() {
-                let raw = explicit.into_u64();
-                recorded.group_index(raw).map(|_| raw)
-            } else if event.is_contextual() {
-                ENTERED.with(|stack| stack.borrow().last().copied())
-            } else {
-                None
-            };
-            recorded.lines.push(TraceLine {
-                group,
-                level: *metadata.level(),
-                target: metadata.target().to_owned(),
-                message,
-                fields: fields.0,
-                forwarded: metadata.target() == DIAGNOSTIC_BRIDGE,
-            });
-        }
-    }
-
-    fn enter(&self, span: &Id) {
-        if !ACTIVE.load(Ordering::Acquire) {
-            return;
-        }
-        let raw = span.into_u64();
-        let known = {
-            let guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().is_some_and(|recorded| {
-                recorded.owns_current_thread() && recorded.group_index(raw).is_some()
-            })
-        };
-        if known {
-            ENTERED.with(|stack| stack.borrow_mut().push(raw));
-        }
-    }
-
-    fn exit(&self, span: &Id) {
-        let raw = span.into_u64();
-        ENTERED.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            if let Some(pos) = stack.iter().rposition(|&id| id == raw) {
-                stack.remove(pos);
-            }
-        });
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&BridgingDiagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct BridgingDiagnostics;
-
-impl log::Log for BridgingDiagnostics {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        ACTIVE.load(Ordering::Acquire)
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !ACTIVE.load(Ordering::Acquire) {
-            return;
-        }
-        let message = record.args().to_string();
-        let captured = {
-            let mut guard = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(recorded) = guard
-                .as_mut()
-                .filter(|recorded| recorded.owns_current_thread())
-            {
-                recorded.diagnostics.push(DiagnosticRecord {
-                    level: record.level(),
-                    target: record.target().to_owned(),
-                    message: message.clone(),
-                });
-                true
-            } else {
-                false
-            }
-        };
-        if !captured {
-            return;
-        }
-        // Mirrors `yard_log::diagnostic_log::Logger::write`, which forwards each
-        // diagnostic record into the active lifecycle trace via `tracing_log::format_trace`.
-        match record.level() {
-            log::Level::Error => tracing::error!(target: DIAGNOSTIC_BRIDGE, "{message}"),
-            log::Level::Warn => tracing::warn!(target: DIAGNOSTIC_BRIDGE, "{message}"),
-            log::Level::Info => tracing::info!(target: DIAGNOSTIC_BRIDGE, "{message}"),
-            log::Level::Debug => tracing::debug!(target: DIAGNOSTIC_BRIDGE, "{message}"),
-            log::Level::Trace => tracing::trace!(target: DIAGNOSTIC_BRIDGE, "{message}"),
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-struct CaptureScope;
-
-impl Drop for CaptureScope {
-    fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
-        ENTERED.with(|stack| stack.borrow_mut().clear());
-        *CAPTURED.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-}
-
 fn capture_with_forwarding<R>(f: impl FnOnce(&Trace) -> R) -> R {
-    INIT_LOGGING.call_once(|| {
-        tracing::subscriber::set_global_default(TracingBridge).unwrap();
-        tracing::callsite::rebuild_interest_cache();
-    });
-    let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ENTERED.with(|stack| stack.borrow_mut().clear());
-    *CAPTURED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Recorded {
-        owner: Some(thread::current().id()),
-        ..Recorded::default()
-    });
-    ACTIVE.store(true, Ordering::Release);
-    let _scope = CaptureScope;
-    f(&Trace)
+    yard_log_capture::capture_logs(f)
 }
 
 fn setup(cx: &TestAppContext) -> (Extension, Extension) {
@@ -758,32 +433,31 @@ fn unsaved_documents_close_check_save_logging_and_privacy(cx: &mut TestAppContex
         );
 
         let failed_save_warns: Vec<_> = trace
-            .lines_in(failed_save)
+            .records_in(failed_save)
             .into_iter()
-            .filter(|line| line.level == Level::WARN)
+            .filter(|record| record.level == log::Level::Warn)
             .collect();
         assert_eq!(
             failed_save_warns.len(),
             1,
-            "failed document-save must contain exactly one lifecycle WARN: {failed_save_warns:#?}"
+            "failed document-save must contain exactly one diagnostic WARN: {failed_save_warns:#?}"
         );
         assert!(
-            failed_save_warns[0].forwarded && failed_save_warns[0].target == DIAGNOSTIC_BRIDGE,
-            "lifecycle WARN must be forwarded from the diagnostic log (not a second tracing::warn!): {failed_save_warns:#?}"
+            failed_save_warns[0].target.starts_with("yard_shell"),
+            "diagnostic WARN must originate from yard_shell: {failed_save_warns:#?}"
         );
         assert_eq!(
             failed_save_warns[0].message, FAILED_SAVE_WARNING,
-            "forwarded lifecycle WARN must match the fixed diagnostic text: {failed_save_warns:#?}"
+            "diagnostic WARN must match the fixed diagnostic text: {failed_save_warns:#?}"
         );
         let all_trace_warns: Vec<_> = trace
             .lines()
             .into_iter()
             .filter(|line| line.level == Level::WARN)
             .collect();
-        assert_eq!(
-            all_trace_warns.len(),
-            1,
-            "failed save must produce only the single forwarded lifecycle WARN: {all_trace_warns:#?}"
+        assert!(
+            all_trace_warns.is_empty(),
+            "failed save must not emit a duplicate tracing::warn!: {all_trace_warns:#?}"
         );
 
         // 3. Save All where the remaining dirty doc_b returns SaveResult::Cancelled -> kept-open.
@@ -853,7 +527,7 @@ fn unsaved_documents_close_check_save_logging_and_privacy(cx: &mut TestAppContex
         assert_check_finished(trace, check6, "1", "discard-all", "discarded");
         assert_eq!(saves(trace).len(), saves_before_discard);
 
-        // Still exactly one diagnostic WARN and one forwarded lifecycle WARN across the full run.
+        // Still exactly one diagnostic WARN and zero direct tracing WARNs across the full run.
         assert_eq!(
             trace
                 .records()
@@ -868,7 +542,7 @@ fn unsaved_documents_close_check_save_logging_and_privacy(cx: &mut TestAppContex
                 .iter()
                 .filter(|line| line.level == Level::WARN)
                 .count(),
-            1
+            0
         );
 
         // No ERROR anywhere in lifecycle trace or diagnostic logs.

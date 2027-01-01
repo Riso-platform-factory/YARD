@@ -1,7 +1,6 @@
-//! Acceptance tests for `app-lifecycle` (#30), part B:
-//! new standard menu actions in `yard_shell` (`Minimize`, `Zoom`, `CloseWindow`,
-//! and macOS `HideApp`, `HideOthers`, `ShowAll`), their default key bindings,
-//! and `CloseWindow` closing through the close guard.
+//! Acceptance tests for standard menu actions in `yard_shell` (`Minimize`,
+//! `Zoom`, `CloseWindow`, and macOS `HideApp`, `HideOthers`, `ShowAll`), their
+//! default key bindings, and `CloseWindow` closing through the close guard.
 
 use gpui::{
     Action, AnyWindowHandle, App, TestAppContext, VisualTestContext, WindowHandle, WindowOptions,
@@ -10,7 +9,6 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex, Once},
 };
 use yard_shell::{
     CloseDecision, CloseIntent, CloseWindow, Extension, Minimize, Shell, Zoom, bind_default_keys,
@@ -19,118 +17,34 @@ use yard_shell::{
 #[cfg(target_os = "macos")]
 use yard_shell::{HideApp, HideOthers, ShowAll};
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static DIAGNOSTIC_INIT: Once = Once::new();
-static DIAGNOSTIC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() == log::Level::Error
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            DIAGNOSTIC_ERRORS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!("{}: {}", record.target(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Clone, Default)]
-struct ErrorTrace(Arc<Mutex<Vec<String>>>);
-
-#[derive(Default)]
-struct MessageVisitor(String);
-
-impl tracing::field::Visit for MessageVisitor {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0 = value.to_owned();
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}").trim_matches('"').to_owned();
-        }
-    }
-}
-
-impl tracing::Subscriber for ErrorTrace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::ERROR {
-            let mut visitor = MessageVisitor::default();
-            event.record(&mut visitor);
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(format!("{}: {}", event.metadata().target(), visitor.0));
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
-}
+yard_log_capture::install_before_main!();
 
 fn with_error_capture(f: impl FnOnce()) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    DIAGNOSTIC_INIT.call_once(|| {
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {});
-    });
-    DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    let trace = ErrorTrace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        tracing::callsite::rebuild_interest_cache();
+    let trace = yard_log_capture::capture_logs(|trace| {
         f();
+        let trace_errors: Vec<String> = trace
+            .lines()
+            .into_iter()
+            .filter(|line| line.level == tracing::Level::ERROR)
+            .map(|line| format!("{}: {}", line.target, line.message))
+            .collect();
+        let diagnostic_errors: Vec<String> = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.level == log::Level::Error)
+            .map(|record| format!("{}: {}", record.target, record.message))
+            .collect();
+        (trace_errors, diagnostic_errors)
     });
-    let trace_errors = trace.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert!(
-        trace_errors.is_empty(),
-        "unexpected ERROR trace events: {trace_errors:#?}"
+        trace.0.is_empty(),
+        "unexpected ERROR trace events: {:#?}",
+        trace.0
     );
-    let diagnostic_errors = DIAGNOSTIC_ERRORS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
     assert!(
-        diagnostic_errors.is_empty(),
-        "unexpected ERROR diagnostic log records: {diagnostic_errors:#?}"
+        trace.1.is_empty(),
+        "unexpected ERROR diagnostic log records: {:#?}",
+        trace.1
     );
 }
 
@@ -222,7 +136,6 @@ fn new_shell_actions_keep_expected_yard_action_names() {
 
 #[gpui::test]
 fn bind_default_keys_binds_standard_menu_shortcuts(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(|cx| {
         bind_default_keys(cx);
 
@@ -265,7 +178,6 @@ fn bind_default_keys_binds_standard_menu_shortcuts(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn close_window_action_and_shortcut_close_window_without_guard(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = cx.new_app();
     setup_shell(&mut app);
 
@@ -295,7 +207,6 @@ fn close_window_action_and_shortcut_close_window_without_guard(cx: &mut TestAppC
 
 #[gpui::test]
 fn close_window_closes_through_the_close_guard(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut app = cx.new_app();
     setup_shell(&mut app);
 

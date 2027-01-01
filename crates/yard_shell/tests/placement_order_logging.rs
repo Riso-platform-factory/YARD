@@ -1,121 +1,30 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{AppContext, IntoElement, Styled, TestAppContext, px};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
 use yard_layout::{NodeId, Position};
+use yard_log_capture::Trace;
 use yard_shell as shell;
 
-// The diagnostic log's records are re-emitted as tracing events under this
-// target, so one subscriber sees both logs.
-const PROBE: &str = "placement_order_probe";
+yard_log_capture::install_before_main!();
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        let rendered = format!("{value:?}");
-        let rendered = match field.name() {
-            "path" | "file" => rendered.rsplit(['/', '\\']).next().unwrap().to_owned(),
-            _ => rendered,
-        };
-        write!(self.0, " {}={rendered}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        // The shell opens the group; the model in yard_layout logs the
-        // position's resolution and the refusal inside it.
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell") || target.starts_with("yard_layout"))
-            && target != PROBE
-        {
-            return;
-        }
-        if *event.metadata().level() == tracing::Level::TRACE {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-// The one process-wide diagnostic logger this file installs once; alone here,
-// it cannot collide with another test's logger.
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: PROBE, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: PROBE, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: PROBE, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: PROBE, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: PROBE, "{}", record.args()),
-        }
-    }
-    fn flush(&self) {}
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &["yard_shell", "yard_layout"],
+            min_level: tracing::Level::DEBUG,
+            group: trace_text::GroupFormat::NAME_TRIM_PATHS,
+            fields: trace_text::FieldFormat::TRIM_PATHS,
+            message_quotes: trace_text::Quotes::Keep,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard_shell"],
+                min_level: log::Level::Debug,
+                levels: trace_text::RecordLevels::Standard,
+                message_quotes: trace_text::Quotes::Keep,
+            }),
+        },
+    )
 }
 
 struct Card;
@@ -175,12 +84,9 @@ fn resolved(lines: &[String], group: &str, verb: &str, index: usize) -> bool {
     })
 }
 
-// Alone in this binary: every call reaching these log lines shares this one
-// subscriber and logger.
 #[gpui::test]
 fn placement_order_logs_the_resolved_index_and_each_refusal(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
+    let lines = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let host = app.update(|cx| {
             yard_ui::init(cx);
@@ -221,19 +127,13 @@ fn placement_order_logs_the_resolved_index_and_each_refusal(cx: &mut TestAppCont
             host.move_to(cx, "d", "root", "children", Position::Before(id("ghost")));
             host.move_to(cx, "d", "root", "children", Position::After(id("d")));
         });
+        collect_lines(trace)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
     // The model logs the resolved index at debug inside the change's group.
     assert!(
         resolved(
             &lines,
-            "node-place node=d component=tour.card parent=root slot=children: DEBUG",
+            "node-place component=tour.card node=d parent=root slot=children: DEBUG",
             "placed",
             1,
         ),
@@ -242,7 +142,7 @@ fn placement_order_logs_the_resolved_index_and_each_refusal(cx: &mut TestAppCont
     assert!(
         resolved(
             &lines,
-            "layout-op op=move node=a extension=tour: DEBUG",
+            "layout-op extension=tour node=a op=move: DEBUG",
             "moved",
             2,
         ),
@@ -252,20 +152,20 @@ fn placement_order_logs_the_resolved_index_and_each_refusal(cx: &mut TestAppCont
     // an INFO in the same group.
     assert!(
         lines.iter().any(|line| line.starts_with(
-            "node-place node=lost component=tour.card parent=root slot=children: INFO"
+            "node-place component=tour.card node=lost parent=root slot=children: INFO"
         ) && line.contains("ghost is not in root.children")),
         "the refused place: {lines:#?}"
     );
     assert!(
         lines.iter().any(
-            |line| line.starts_with("layout-op op=move node=d extension=tour: INFO")
+            |line| line.starts_with("layout-op extension=tour node=d op=move: INFO")
                 && line.contains("ghost is not in root.children")
         ),
         "the refused move: {lines:#?}"
     );
     assert!(
         lines.iter().any(
-            |line| line.starts_with("layout-op op=move node=d extension=tour: INFO")
+            |line| line.starts_with("layout-op extension=tour node=d op=move: INFO")
                 && line.contains("d cannot be placed beside itself")
         ),
         "the move beside itself: {lines:#?}"

@@ -1,92 +1,39 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{
     AppContext, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     TestAppContext,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::Trace;
 
-#[derive(Default)]
-struct Captured {
-    spans: BTreeMap<u64, String>,
-    entered: Vec<u64>,
-    lines: Vec<String>,
+yard_log_capture::install_before_main!();
+
+fn collect_lines(trace: &Trace) -> Vec<String> {
+    trace_text::collect_lines(
+        trace,
+        &trace_text::LineOptions {
+            targets: &[],
+            min_level: tracing::Level::TRACE,
+            group: trace_text::GroupFormat::NAME_STRIP_ALL,
+            fields: trace_text::FieldFormat::STRIP_ALL,
+            message_quotes: trace_text::Quotes::StripAll,
+            records: Some(trace_text::RecordFilter {
+                targets: &["yard"],
+                min_level: log::Level::Trace,
+                levels: trace_text::RecordLevels::AssertError,
+                message_quotes: trace_text::Quotes::StripAll,
+            }),
+        },
+    )
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct Fields(String);
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write;
-        write!(self.0, " {}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut captured = self.0.lock().unwrap();
-        let id = captured.spans.len() as u64 + 1;
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        captured
-            .spans
-            .insert(id, format!("{}{}", attributes.metadata().name(), fields.0));
-        tracing::span::Id::from_u64(id)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = self.0.lock().unwrap();
-        let group = captured
-            .entered
-            .last()
-            .map(|id| captured.spans[id].as_str())
-            .unwrap_or("none");
-        let line = format!("{group}: {}{}", event.metadata().level(), fields.0);
-        captured.lines.push(line);
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0.lock().unwrap().entered.push(id.into_u64());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.0.lock().unwrap().entered.pop(), Some(id.into_u64()));
-    }
-}
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            assert_eq!(record.level(), log::Level::Error);
-            tracing::error!(target: "modal_layer_diagnostic", "{}", record.args());
-        }
-    }
-    fn flush(&self) {}
+fn collect_spans(trace: &Trace) -> Vec<String> {
+    trace
+        .groups()
+        .iter()
+        .map(|group| trace_text::group_label(group, trace_text::GroupFormat::NAME_STRIP_ALL))
+        .collect()
 }
 
 struct Card {
@@ -255,21 +202,16 @@ fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
 
 /// The lines captured while `run` executes.
 fn lines_of(trace: &Trace, run: impl FnOnce()) -> Vec<String> {
-    let before = trace.0.lock().unwrap().lines.len();
+    let before = collect_lines(trace).len();
     run();
-    trace.0.lock().unwrap().lines[before..].to_vec()
+    collect_lines(trace)[before..].to_vec()
 }
 
 /// The spans ever created whose name starts with `prefix`, quotes stripped for
 /// field-value checks.
 fn spans_named(trace: &Trace, prefix: &str) -> Vec<String> {
-    trace
-        .0
-        .lock()
-        .unwrap()
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
+    collect_spans(trace)
+        .into_iter()
         .filter(|span| span.starts_with(prefix))
         .collect()
 }
@@ -282,7 +224,6 @@ fn modal_spans(trace: &Trace) -> usize {
 /// A trace line about the modal layer's draw: it names the shown modal, over
 /// every crate's lines whatever the target.
 fn is_modal_draw(line: &str) -> bool {
-    let line = line.replace('"', "");
     line.contains(": TRACE")
         && line
             .split_whitespace()
@@ -301,7 +242,7 @@ fn drawn_modal(lines: &[String]) -> Option<(String, bool)> {
         1,
         "a draw must log exactly one trace line about the modal layer, in {lines:#?}"
     );
-    let line = about[0].replace('"', "");
+    let line = about[0];
     let modal = line
         .split_whitespace()
         .find_map(|token| token.strip_prefix("modal="))
@@ -326,19 +267,16 @@ fn group_of(line: &str) -> &str {
     line.split_once(": ").map(|(group, _)| group).unwrap_or("")
 }
 
-// Alone in this binary: every captured callsite runs under one scoped subscriber.
 #[gpui::test]
 fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppContext) {
-    let trace = Trace::default();
-    let mut bound_keys = 0;
-    tracing::subscriber::with_default(trace.clone(), || {
+    let (lines, spans, bound_keys) = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
-        {
+        let bound_keys = {
             // The startup binds the default keys in `app-init`, before extensions run.
             let _group = tracing::info_span!("app-init").entered();
             app.update(yard_shell::bind_default_keys);
-            bound_keys = app.read(|cx| yard_keymap::binding_specs(cx).len());
-        }
+            app.read(|cx| yard_keymap::binding_specs(cx).len())
+        };
         app.update(yard_ui::init);
         let ext = app.update(|cx| {
             let ext = yard_shell::Extension::new(cx, "tour").unwrap();
@@ -384,7 +322,7 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
             });
         };
         open_test(&mut app);
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(
             drawn_modal(&drawn),
             Some(("TestModal".to_string(), false)),
@@ -392,12 +330,12 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
         );
         // The modal's own close button emits the `DismissEvent`.
         click(&mut visual, "MODAL-TEST-CLOSE");
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), None, "closed: no draw line");
         open_test(&mut app);
         draw(window, &mut app);
         visual.simulate_keystrokes("escape");
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), None);
         open_test(&mut app);
         draw(window, &mut app);
@@ -405,24 +343,24 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
             gpui::point(gpui::px(10.), gpui::px(560.)),
             gpui::Modifiers::default(),
         );
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), None);
         open_test(&mut app);
         draw(window, &mut app);
         hide(&ext, window, &mut app);
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), None);
         // A toggle that closes shows nothing.
         open_test(&mut app);
         draw(window, &mut app);
-        let shows = spans_named(&trace, "modal-show").len();
+        let shows = spans_named(trace, "modal-show").len();
         open_test(&mut app);
         assert_eq!(
-            spans_named(&trace, "modal-show").len(),
+            spans_named(trace, "modal-show").len(),
             shows,
             "a toggle that closes opens no `modal-show` group"
         );
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), None);
         // A different type replaces the open modal.
         open_test(&mut app);
@@ -431,7 +369,7 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
             tracing::debug!("other modal built");
             OtherModal::new(cx)
         });
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), Some(("OtherModal".to_string(), false)));
         visual.simulate_keystrokes("escape");
         draw(window, &mut app);
@@ -440,24 +378,24 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
             tracing::debug!("dimmed modal built");
             DimmedModal::new(cx)
         });
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(
             drawn_modal(&drawn),
             Some(("DimmedModal".to_string(), true)),
             "the draw line reports the dimmed background"
         );
         visual.simulate_keystrokes("escape");
-        let drawn = lines_of(&trace, || draw(window, &mut app));
+        let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_modal(&drawn), None);
         // `hide_modal` and escape with no modal log nothing: no group opens
         // and no captured line at any level mentions the layer's work.
-        let before = modal_spans(&trace);
-        let quiet = lines_of(&trace, || {
+        let before = modal_spans(trace);
+        let quiet = lines_of(trace, || {
             hide(&ext, window, &mut app);
             visual.simulate_keystrokes("escape");
         });
         assert_eq!(
-            modal_spans(&trace),
+            modal_spans(trace),
             before,
             "hide_modal and escape with no modal open no `modal-*` group"
         );
@@ -465,19 +403,8 @@ fn the_modal_layer_logs_shows_hides_reasons_focus_and_draws(cx: &mut TestAppCont
             quiet.iter().all(|line| !line.contains("modal")),
             "no captured line mentions `modal`: {quiet:#?}"
         );
+        (collect_lines(trace), collect_spans(trace), bound_keys)
     });
-    let captured = trace.0.lock().unwrap();
-    assert!(captured.entered.is_empty());
-    let lines: Vec<String> = captured
-        .lines
-        .iter()
-        .map(|line| line.replace('"', ""))
-        .collect();
-    let spans: Vec<String> = captured
-        .spans
-        .values()
-        .map(|span| span.replace('"', ""))
-        .collect();
     let keys_bind = format!("keys-bind count={bound_keys}");
     assert_eq!(
         spans.iter().filter(|span| **span == keys_bind).count(),

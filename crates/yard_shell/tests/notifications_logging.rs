@@ -1,262 +1,113 @@
-// Every test in this binary takes `LOCK` and runs under one scoped tracing
-// subscriber (with the process-wide diagnostic logger bridging `log` records
-// into it, as `yard_log` does in production), so no test can race on tracing's
-// callsite interest cache.
-
 use gpui::{
     App, SystemNotification, SystemNotificationAction, SystemNotificationResponse, TestAppContext,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use yard_log_capture::{Trace, TraceGroup, group_and_descendants};
+
+yard_log_capture::install_before_main!();
 
 const HANDLER_TARGET: &str = "notifications_test_handler";
-const DIAGNOSTIC_TARGET: &str = "notifications_test_diagnostic";
-
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_shell")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        match record.level() {
-            log::Level::Error => tracing::error!(target: DIAGNOSTIC_TARGET, "{}", record.args()),
-            log::Level::Warn => tracing::warn!(target: DIAGNOSTIC_TARGET, "{}", record.args()),
-            log::Level::Info => tracing::info!(target: DIAGNOSTIC_TARGET, "{}", record.args()),
-            log::Level::Debug => tracing::debug!(target: DIAGNOSTIC_TARGET, "{}", record.args()),
-            log::Level::Trace => tracing::trace!(target: DIAGNOSTIC_TARGET, "{}", record.args()),
-        }
-    }
-
-    fn flush(&self) {}
-}
 
 #[derive(Clone, Debug)]
-struct SpanRecord {
-    id: u64,
+struct CombinedEvent {
     level: tracing::Level,
     target: String,
-    name: String,
-    fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
-struct EventRecord {
-    level: tracing::Level,
-    target: String,
-    span_stack: Vec<u64>,
+    group: Option<u64>,
     message: String,
-    fields: BTreeMap<String, String>,
+    fields: std::collections::BTreeMap<String, String>,
+    is_diagnostic: bool,
 }
 
-#[derive(Default)]
-struct Captured {
-    spans: Vec<SpanRecord>,
-    entered: Vec<u64>,
-    events: Vec<EventRecord>,
+fn field<'a>(
+    fields: &'a std::collections::BTreeMap<String, String>,
+    name: &str,
+) -> Option<&'a str> {
+    fields.get(name).map(|v| v.trim_matches('"'))
 }
 
-#[derive(Clone, Default)]
-struct Trace(Arc<Mutex<Captured>>);
-
-#[derive(Default)]
-struct FieldMap(BTreeMap<String, String>);
-
-impl tracing::field::Visit for FieldMap {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(
-            field.name().to_string(),
-            format!("{value:?}").trim_matches('"').to_string(),
-        );
-    }
+fn spans_named_since(trace: &Trace, mark: usize, name: &str) -> Vec<TraceGroup> {
+    trace.groups()[mark..]
+        .iter()
+        .filter(|span| span.target.starts_with("yard_shell") && span.name == name)
+        .cloned()
+        .collect()
 }
 
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = FieldMap::default();
-        attributes.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let id = captured.spans.len() as u64 + 1;
-        captured.spans.push(SpanRecord {
-            id,
-            level: *attributes.metadata().level(),
-            target: attributes.metadata().target().to_string(),
-            name: attributes.metadata().name().to_string(),
-            fields: fields.0,
-        });
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = FieldMap::default();
-        values.record(&mut fields);
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(span) = captured
-            .spans
-            .iter_mut()
-            .find(|span| span.id == id.into_u64())
+fn all_events(trace: &Trace) -> Vec<CombinedEvent> {
+    let mut entries: Vec<(u64, CombinedEvent)> = Vec::new();
+    for line in trace.lines() {
+        if !(line.target.starts_with("yard_shell") || line.target == HANDLER_TARGET)
+            || line.level == tracing::Level::TRACE
         {
-            span.fields.extend(fields.0);
+            continue;
         }
+        entries.push((
+            line.order,
+            CombinedEvent {
+                level: line.level,
+                target: line.target,
+                group: line.group,
+                message: line.message,
+                fields: line.fields,
+                is_diagnostic: false,
+            },
+        ));
     }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let target = event.metadata().target();
-        if !(target.starts_with("yard_shell")
-            || target == HANDLER_TARGET
-            || target == DIAGNOSTIC_TARGET)
-            || *event.metadata().level() == tracing::Level::TRACE
-        {
-            return;
+    for record in trace.records() {
+        if !record.target.starts_with("yard_shell") {
+            continue;
         }
-        let mut fields = FieldMap::default();
-        event.record(&mut fields);
-        let message = fields.0.get("message").cloned().unwrap_or_default();
-        let mut captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let span_stack = captured.entered.clone();
-        captured.events.push(EventRecord {
-            level: *event.metadata().level(),
-            target: target.to_string(),
-            span_stack,
-            message,
-            fields: fields.0,
-        });
+        let level = match record.level {
+            log::Level::Error => tracing::Level::ERROR,
+            log::Level::Warn => tracing::Level::WARN,
+            log::Level::Info => tracing::Level::INFO,
+            log::Level::Debug => tracing::Level::DEBUG,
+            log::Level::Trace => continue,
+        };
+        entries.push((
+            record.order,
+            CombinedEvent {
+                level,
+                target: record.target,
+                group: record.group,
+                message: record.message,
+                fields: std::collections::BTreeMap::new(),
+                is_diagnostic: true,
+            },
+        ));
     }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entered
-            .push(id.into_u64());
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(
-            self.0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entered
-                .pop(),
-            Some(id.into_u64())
-        );
-    }
+    entries.sort_by_key(|(order, _)| *order);
+    entries.into_iter().map(|(_, event)| event).collect()
 }
 
-impl Trace {
-    fn span_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .spans
-            .len()
-    }
-
-    fn event_mark(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .events
-            .len()
-    }
-
-    fn spans_named_since(&self, mark: usize, name: &str) -> Vec<SpanRecord> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured.spans[mark..]
-            .iter()
-            .filter(|span| span.target.starts_with("yard_shell") && span.name == name)
-            .cloned()
-            .collect()
-    }
-
-    fn events_since(&self, mark: usize) -> Vec<EventRecord> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured.events[mark..].to_vec()
-    }
-
-    fn events_in_span(&self, span_id: u64) -> Vec<EventRecord> {
-        let captured = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        captured
-            .events
-            .iter()
-            .filter(|event| event.span_stack.contains(&span_id))
-            .cloned()
-            .collect()
-    }
+fn events_in_span(trace: &Trace, span_id: u64) -> Vec<CombinedEvent> {
+    let ids = group_and_descendants(&trace.groups(), span_id);
+    all_events(trace)
+        .into_iter()
+        .filter(|event| event.group.is_some_and(|id| ids.contains(&id)))
+        .collect()
 }
 
-fn is_shell_event(event: &EventRecord, level: tracing::Level, substring: &str) -> bool {
-    event.target.starts_with("yard_shell")
+fn is_shell_event(event: &CombinedEvent, level: tracing::Level, substring: &str) -> bool {
+    !event.is_diagnostic
+        && event.target.starts_with("yard_shell")
         && event.level == level
         && event.message.contains(substring)
 }
 
-fn is_shell_or_diagnostic(event: &EventRecord) -> bool {
-    event.target.starts_with("yard_shell") || event.target == DIAGNOSTIC_TARGET
+fn is_shell_or_diagnostic(event: &CombinedEvent) -> bool {
+    event.is_diagnostic || event.target.starts_with("yard_shell")
 }
 
-fn assert_span_field(span: &SpanRecord, name: &str, expected: &str) {
+fn assert_span_field(span: &TraceGroup, name: &str, expected: &str) {
     assert_eq!(
-        span.fields.get(name).map(String::as_str),
+        field(&span.fields, name),
         Some(expected),
         "expected `{name}={expected}` on span {span:#?}"
     );
 }
 
-fn assert_no_warn_or_error(events: &[EventRecord], context: &str) {
-    let bad: Vec<&EventRecord> = events
+fn assert_no_warn_or_error(events: &[CombinedEvent], context: &str) {
+    let bad: Vec<&CombinedEvent> = events
         .iter()
         .filter(|event| {
             is_shell_or_diagnostic(event)
@@ -270,16 +121,7 @@ fn assert_no_warn_or_error(events: &[EventRecord], context: &str) {
 }
 
 fn captured(cx: &mut TestAppContext, test: impl FnOnce(&mut TestAppContext, &Trace)) {
-    let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let trace = Trace::default();
-    tracing::subscriber::with_default(trace.clone(), || {
-        test(cx, &trace);
-    });
-    let captured = trace.0.lock().unwrap_or_else(|error| error.into_inner());
-    assert!(
-        captured.entered.is_empty(),
-        "every entered span must exit cleanly"
-    );
+    yard_log_capture::capture_logs(|trace| test(cx, trace));
 }
 
 #[gpui::test]
@@ -290,8 +132,8 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let _quiet = cx.update(|cx| yard_shell::Extension::new(cx, "quiet").unwrap());
 
         // 1. First handler registration: `notification-handler-register{extension}` with DEBUG `registered`.
-        let span_mark = trace.span_mark();
-        let event_mark = trace.event_mark();
+        let span_mark = trace.groups().len();
+        let event_mark = all_events(trace).len();
         cx.update(|cx| {
             alpha.on_notification_response(
                 cx,
@@ -304,7 +146,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                 },
             );
         });
-        let spans = trace.spans_named_since(span_mark, "notification-handler-register");
+        let spans = spans_named_since(trace, span_mark, "notification-handler-register");
         assert_eq!(
             spans.len(),
             1,
@@ -313,18 +155,18 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let register_span = &spans[0];
         assert_eq!(register_span.level, tracing::Level::INFO);
         assert_span_field(register_span, "extension", "alpha");
-        let events = trace.events_in_span(register_span.id);
+        let events = events_in_span(trace, register_span.id);
         assert!(
             events
                 .iter()
                 .any(|event| is_shell_event(event, tracing::Level::DEBUG, "registered")),
             "expected DEBUG `registered` in notification-handler-register: {events:#?}"
         );
-        assert_no_warn_or_error(&trace.events_since(event_mark), "first registration");
+        assert_no_warn_or_error(&all_events(trace)[event_mark..], "first registration");
 
         // 2. Post notification: `notification{extension, kind="show"}` with DEBUG `posted` carrying `actions` and no `title`.
-        let span_mark = trace.span_mark();
-        let event_mark = trace.event_mark();
+        let span_mark = trace.groups().len();
+        let event_mark = all_events(trace).len();
         cx.update(|cx| {
             alpha.show_notification(
                 SystemNotification {
@@ -345,7 +187,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                 cx,
             );
         });
-        let spans = trace.spans_named_since(span_mark, "notification");
+        let spans = spans_named_since(trace, span_mark, "notification");
         assert_eq!(
             spans.len(),
             1,
@@ -359,7 +201,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "notification groups must omit `tag`: {show_span:#?}"
         );
         assert_span_field(show_span, "kind", "show");
-        let events = trace.events_in_span(show_span.id);
+        let events = events_in_span(trace, show_span.id);
         let posted = events
             .iter()
             .find(|event| is_shell_event(event, tracing::Level::DEBUG, "posted"))
@@ -371,19 +213,19 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "`posted` must omit `title`: {posted:#?}"
         );
         assert_eq!(
-            posted.fields.get("actions").map(String::as_str),
+            field(&posted.fields, "actions"),
             Some("2"),
             "expected `actions=2` on `posted` event: {posted:#?}"
         );
-        assert_no_warn_or_error(&trace.events_since(event_mark), "show_notification");
+        assert_no_warn_or_error(&all_events(trace)[event_mark..], "show_notification");
 
         // 3. Dismiss notification: `notification{extension, kind="dismiss"}` with DEBUG `dismissed`.
-        let span_mark = trace.span_mark();
-        let event_mark = trace.event_mark();
+        let span_mark = trace.groups().len();
+        let event_mark = all_events(trace).len();
         cx.update(|cx| {
             alpha.dismiss_notification("build", cx);
         });
-        let spans = trace.spans_named_since(span_mark, "notification");
+        let spans = spans_named_since(trace, span_mark, "notification");
         assert_eq!(
             spans.len(),
             1,
@@ -397,24 +239,24 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "notification groups must omit `tag`: {dismiss_span:#?}"
         );
         assert_span_field(dismiss_span, "kind", "dismiss");
-        let events = trace.events_in_span(dismiss_span.id);
+        let events = events_in_span(trace, dismiss_span.id);
         assert!(
             events
                 .iter()
                 .any(|event| is_shell_event(event, tracing::Level::DEBUG, "dismissed")),
             "expected DEBUG `dismissed` in notification dismiss group: {events:#?}"
         );
-        assert_no_warn_or_error(&trace.events_since(event_mark), "dismiss_notification");
+        assert_no_warn_or_error(&all_events(trace)[event_mark..], "dismiss_notification");
 
         // 4. Handled body response: `notification-response{extension, action=""}` with DEBUG `handled` and handler line inside.
-        let span_mark = trace.span_mark();
-        let event_mark = trace.event_mark();
+        let span_mark = trace.groups().len();
+        let event_mark = all_events(trace).len();
         cx.simulate_system_notification_response(SystemNotificationResponse {
             tag: "alpha/build".into(),
             action_id: None,
         });
         cx.run_until_parked();
-        let spans = trace.spans_named_since(span_mark, "notification-response");
+        let spans = spans_named_since(trace, span_mark, "notification-response");
         assert_eq!(
             spans.len(),
             1,
@@ -428,7 +270,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "notification groups must omit `tag`: {body_span:#?}"
         );
         assert_span_field(body_span, "action", "");
-        let events = trace.events_in_span(body_span.id);
+        let events = events_in_span(trace, body_span.id);
         assert!(
             events
                 .iter()
@@ -437,22 +279,21 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         );
         assert!(
             events.iter().any(|event| {
-                event.target == HANDLER_TARGET
-                    && event.fields.get("tag").map(String::as_str) == Some("build")
+                event.target == HANDLER_TARGET && field(&event.fields, "tag") == Some("build")
             }),
             "expected handler's own log line inside body notification-response group: {events:#?}"
         );
-        assert_no_warn_or_error(&trace.events_since(event_mark), "handled body response");
+        assert_no_warn_or_error(&all_events(trace)[event_mark..], "handled body response");
 
         // 5. Handled action response: `notification-response{extension, action="open"}` with DEBUG `handled` and handler line inside.
-        let span_mark = trace.span_mark();
-        let event_mark = trace.event_mark();
+        let span_mark = trace.groups().len();
+        let event_mark = all_events(trace).len();
         cx.simulate_system_notification_response(SystemNotificationResponse {
             tag: "alpha/build".into(),
             action_id: Some("open".into()),
         });
         cx.run_until_parked();
-        let spans = trace.spans_named_since(span_mark, "notification-response");
+        let spans = spans_named_since(trace, span_mark, "notification-response");
         assert_eq!(
             spans.len(),
             1,
@@ -466,7 +307,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
             "notification groups must omit `tag`: {action_span:#?}"
         );
         assert_span_field(action_span, "action", "open");
-        let events = trace.events_in_span(action_span.id);
+        let events = events_in_span(trace, action_span.id);
         assert!(
             events
                 .iter()
@@ -475,12 +316,11 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         );
         assert!(
             events.iter().any(|event| {
-                event.target == HANDLER_TARGET
-                    && event.fields.get("tag").map(String::as_str) == Some("build")
+                event.target == HANDLER_TARGET && field(&event.fields, "tag") == Some("build")
             }),
             "expected handler's own log line inside action notification-response group: {events:#?}"
         );
-        assert_no_warn_or_error(&trace.events_since(event_mark), "handled action response");
+        assert_no_warn_or_error(&all_events(trace)[event_mark..], "handled action response");
 
         // 6. Unhandled response (extension with no handler) and unknown extension tags:
         //    each opens `notification-response{extension, action}` with INFO inside it and no WARN/ERROR.
@@ -513,11 +353,11 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                 "open",
             ),
         ] {
-            let span_mark = trace.span_mark();
-            let event_mark = trace.event_mark();
+            let span_mark = trace.groups().len();
+            let event_mark = all_events(trace).len();
             cx.simulate_system_notification_response(response);
             cx.run_until_parked();
-            let spans = trace.spans_named_since(span_mark, "notification-response");
+            let spans = spans_named_since(trace, span_mark, "notification-response");
             assert_eq!(
                 spans.len(),
                 1,
@@ -531,14 +371,16 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
                 "notification groups must omit `tag`: {unhandled_span:#?}"
             );
             assert_span_field(unhandled_span, "action", expected_action);
-            let in_group = trace.events_in_span(unhandled_span.id);
+            let in_group = events_in_span(trace, unhandled_span.id);
             assert!(
                 in_group.iter().any(|event| {
-                    event.target.starts_with("yard_shell") && event.level == tracing::Level::INFO
+                    !event.is_diagnostic
+                        && event.target.starts_with("yard_shell")
+                        && event.level == tracing::Level::INFO
                 }),
                 "expected INFO line inside `notification-response` for {label}, got: {in_group:#?}"
             );
-            let events = trace.events_since(event_mark);
+            let events = all_events(trace)[event_mark..].to_vec();
             assert!(
                 !events
                     .iter()
@@ -553,11 +395,11 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         }
 
         // 7. Second registration for the same extension: `notification-handler-register{extension}` with ERROR.
-        let span_mark = trace.span_mark();
+        let span_mark = trace.groups().len();
         cx.update(|cx| {
             alpha.on_notification_response(cx, |_: SystemNotificationResponse, _: &mut App| {});
         });
-        let spans = trace.spans_named_since(span_mark, "notification-handler-register");
+        let spans = spans_named_since(trace, span_mark, "notification-handler-register");
         assert_eq!(
             spans.len(),
             1,
@@ -566,7 +408,7 @@ fn notifications_log_groups_fields_and_levels(cx: &mut TestAppContext) {
         let second_span = &spans[0];
         assert_eq!(second_span.level, tracing::Level::INFO);
         assert_span_field(second_span, "extension", "alpha");
-        let events = trace.events_in_span(second_span.id);
+        let events = events_in_span(trace, second_span.id);
         assert!(
             events.iter().any(|event| {
                 is_shell_or_diagnostic(event) && event.level == tracing::Level::ERROR
@@ -600,15 +442,15 @@ fn first_show_installs_response_handler_and_logs_info_in_group(cx: &mut TestAppC
             );
         });
 
-        let span_mark = trace.span_mark();
-        let event_mark = trace.event_mark();
+        let span_mark = trace.groups().len();
+        let event_mark = all_events(trace).len();
         cx.simulate_system_notification_response(SystemNotificationResponse {
             tag: "alpha/ping".into(),
             action_id: None,
         });
         cx.run_until_parked();
 
-        let spans = trace.spans_named_since(span_mark, "notification-response");
+        let spans = spans_named_since(trace, span_mark, "notification-response");
         assert_eq!(
             spans.len(),
             1,
@@ -622,14 +464,16 @@ fn first_show_installs_response_handler_and_logs_info_in_group(cx: &mut TestAppC
             "notification groups must omit `tag`: {response_span:#?}"
         );
         assert_span_field(response_span, "action", "");
-        let in_group = trace.events_in_span(response_span.id);
+        let in_group = events_in_span(trace, response_span.id);
         assert!(
             in_group.iter().any(|event| {
-                event.target.starts_with("yard_shell") && event.level == tracing::Level::INFO
+                !event.is_diagnostic
+                    && event.target.starts_with("yard_shell")
+                    && event.level == tracing::Level::INFO
             }),
             "expected INFO line inside `notification-response` when no handler was registered: {in_group:#?}"
         );
-        let events = trace.events_since(event_mark);
+        let events = all_events(trace)[event_mark..].to_vec();
         assert!(
             !events
                 .iter()

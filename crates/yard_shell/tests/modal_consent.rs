@@ -1,3 +1,6 @@
+#[path = "support/trace_text.rs"]
+mod trace_text;
+
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, PromptButton, PromptLevel, Render, Styled,
@@ -18,12 +21,7 @@ yard_log_capture::install_before_main!();
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
 
 fn group_label(group: &TraceGroup) -> String {
-    let mut s = group.name.clone();
-    for (k, v) in &group.fields {
-        use std::fmt::Write;
-        write!(s, " {k}={v}").unwrap();
-    }
-    s.replace('"', "")
+    trace_text::group_label(group, trace_text::GroupFormat::NAME_STRIP_ALL)
 }
 
 fn line_label(groups: &[TraceGroup], line: &TraceLine) -> String {

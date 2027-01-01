@@ -15,12 +15,16 @@
 //! without text first (an empty view, then `set_text` or `append`) must have
 //! the Text interface from its first tree.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use accesskit_consumer::{FilterResult, NodeRef as ConsumerNode, Tree, common_filter};
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyUpEvent, Keystroke, ParentElement, Render, Styled, TestAppContext,
     VisualTestContext, Window,
-    accesskit::{Node, NodeId, Role, TextPosition, TextSelection, TreeId, TreeInfo, TreeUpdate},
+    accesskit::{Node, NodeId, Role, TextPosition, TextSelection, TreeUpdate},
     div, px, size,
 };
 use std::collections::{HashMap, HashSet};
@@ -70,7 +74,8 @@ struct LinuxHost {
 }
 
 impl Render for LinuxHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .p_4()
@@ -100,10 +105,10 @@ impl LinuxFixture {
             .read_with(cx, |host, _| host.markdown.clone())
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             markdown.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self { visual, markdown }
@@ -132,13 +137,11 @@ impl LinuxFixture {
 
     /// Every tree the view has handed to GPUI since the last call.
     fn take_updates(&mut self) -> Vec<TreeUpdate> {
-        self.visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        a11y::take_frames(&mut self.visual)
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn key(&mut self, key: &str) {
@@ -174,12 +177,7 @@ impl LinuxFixture {
     }
 }
 
-/// GPUI's window root: every window's tree starts at node 0, a `Window`.
-const WINDOW_ROOT: NodeId = NodeId(0);
-
-/// The tree the window publishes for the view, as far as a headless test can
-/// build it: the nodes the view hands to GPUI (recorded unchanged), under
-/// GPUI's window root. Checks that no node is missing or shared.
+/// Checks document references before reading GPUI's drawn window tree.
 fn window_tree(update: &TreeUpdate, context: &str) -> Tree {
     let map: NodeMap<'_> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
     assert_eq!(
@@ -208,18 +206,7 @@ fn window_tree(update: &TreeUpdate, context: &str) -> Tree {
         nodes.push((id, node.clone()));
         stack.extend(node.children().iter().rev().copied());
     }
-    let mut root = Node::new(Role::Window);
-    root.set_children(vec![documents[0]]);
-    nodes.push((WINDOW_ROOT, root));
-    Tree::new(
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(WINDOW_ROOT)),
-            tree_id: TreeId::ROOT,
-            focus: WINDOW_ROOT,
-        },
-        true,
-    )
+    Tree::new(update.clone(), true)
 }
 
 /// `accesskit_atspi_common::NodeWrapper::name`.

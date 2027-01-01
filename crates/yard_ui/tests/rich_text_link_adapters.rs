@@ -25,11 +25,7 @@
 //! with no name and no value, whose children are, in source order, a `Label`
 //! for each piece of text around the links, and the `Link` nodes.
 //!
-//! Two trees are read: the one recorded while the element renders
-//! (`RichText::rendered_a11y_tree`) and `RichText::debug_a11y_snapshot`. The
-//! tree GPUI publishes from the element's overlay cannot be read here: a test
-//! window never activates accessibility. It must have the same structure as
-//! the recorded tree.
+//! Tests read the AccessKit tree drawn by GPUI with accessibility activated.
 
 #[allow(dead_code)]
 #[path = "support/a11y.rs"]

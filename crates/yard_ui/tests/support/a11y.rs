@@ -3,8 +3,56 @@ use gpui::{
     accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate},
 };
 
+#[derive(Default)]
+struct WindowFrames {
+    latest_taken: bool,
+    pending: Vec<TreeUpdate>,
+}
+
+#[derive(Default)]
+struct DrawnFrames(std::collections::HashMap<gpui::WindowId, WindowFrames>);
+impl gpui::Global for DrawnFrames {}
+
+/// Called by the test host before rendering, before GPUI replaces the previous frame.
+pub fn record_frame(window: &gpui::Window, cx: &mut gpui::App) {
+    let Some(tree) = window.last_a11y_tree_update() else {
+        return;
+    };
+    let frames = cx
+        .default_global::<DrawnFrames>()
+        .0
+        .entry(window.window_handle().window_id())
+        .or_default();
+    if !frames.latest_taken {
+        frames.pending.push(tree.clone());
+    }
+    frames.latest_taken = false;
+}
+
+pub fn take_frames(visual: &mut VisualTestContext) -> Vec<TreeUpdate> {
+    visual.update(|window, cx| {
+        let frames = cx
+            .default_global::<DrawnFrames>()
+            .0
+            .entry(window.window_handle().window_id())
+            .or_default();
+        if !frames.latest_taken
+            && let Some(tree) = window.last_a11y_tree_update()
+        {
+            frames.pending.push(tree.clone());
+        }
+        frames.latest_taken = true;
+        std::mem::take(&mut frames.pending)
+    })
+}
+
 pub fn draw_tree(visual: &mut VisualTestContext) -> TreeUpdate {
     visual.simulate_accessibility_activation();
+    draw_active_tree(visual)
+}
+
+/// Draws without pumping the executor, preserving pending background work.
+pub fn draw_active_tree(visual: &mut VisualTestContext) -> TreeUpdate {
     visual.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -65,6 +113,16 @@ pub fn parent_of(tree: &TreeUpdate, target: NodeId) -> Option<NodeId> {
     tree.nodes
         .iter()
         .find_map(|(id, n)| n.children().contains(&target).then_some(*id))
+}
+
+pub fn ancestors(tree: &TreeUpdate, mut id: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    while let Some(parent) = parent_of(tree, id) {
+        assert!(!out.contains(&parent), "cycle in accessibility parents");
+        out.push(parent);
+        id = parent;
+    }
+    out
 }
 
 pub fn has_ancestor(tree: &TreeUpdate, mut current: NodeId, role: Role, label: &str) -> bool {

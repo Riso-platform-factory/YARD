@@ -3,6 +3,10 @@
 //! work and tail states, cross-block selection and copy, context menu, links,
 //! code copy button, and UI design tokens/scaling).
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 #[path = "support/forced_colors.rs"]
 mod scene_support;
 
@@ -313,6 +317,7 @@ impl MarkdownFixture {
             )
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, _| window.activate_window());
         settle_scheduled(&mut visual);
         Self {
@@ -922,12 +927,11 @@ fn drawing_task_list_checkboxes_checked_unchecked_and_read_only(cx: &mut TestApp
         "task checkboxes must sit in the marker column: task0={task0:?}, task1={task1:?}"
     );
 
-    // Enable production a11y to confirm initial checked states and that clicking never toggles.
-    fixture.visual.update(yard_ui::debug_enable_production_a11y);
+    // Activate accessibility to confirm initial checked states and that clicking never toggles.
+    fixture.visual.simulate_accessibility_activation();
     fixture.settle();
     let before_toggled = |f: &mut MarkdownFixture| -> Vec<Option<gpui::accesskit::Toggled>> {
-        let updates = f.visual.update(yard_ui::debug_take_production_a11y_updates);
-        let latest = updates.last().expect("a11y update recorded");
+        let latest = a11y::draw_active_tree(&mut f.visual);
         latest
             .nodes
             .iter()
@@ -956,9 +960,7 @@ fn drawing_task_list_checkboxes_checked_unchecked_and_read_only(cx: &mut TestApp
     assert_eq!(fixture.text(), source);
     assert_eq!(fixture.plain_text(), "Done task\nOpen task");
     let after_states = {
-        let snap = fixture
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let snap = a11y::draw_active_tree(&mut fixture.visual);
         snap.nodes
             .iter()
             .filter(|(_, node)| node.role() == Role::CheckBox)
@@ -1968,6 +1970,7 @@ fn selection_drag_past_bottom_scrolls_parent_and_drag_in_wide_code_scrolls_horiz
             }
         });
         let mut visual = VisualTestContext::from_window(window.into(), &app);
+
         visual.update(|window, _| window.activate_window());
         settle_scheduled(&mut visual);
 

@@ -1,6 +1,10 @@
 //! Acceptance tests for inline text completion accessibility (`#85 text-completion`),
 //! covering contract section 6 for both `TextInput` and `TextArea`.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyUpEvent, Keystroke, ParentElement, Pixels, Render, Size, Styled,
@@ -66,6 +70,7 @@ struct Host {
 
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .relative()
@@ -141,10 +146,10 @@ impl A11yFixture {
             .read_with(cx, |host, _| (host.field.clone(), host.outside.clone()))
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             field.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self {
@@ -156,8 +161,7 @@ impl A11yFixture {
     }
 
     fn take_all_updates(&mut self) -> Vec<TreeUpdate> {
-        self.visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        a11y::take_frames(&mut self.visual)
     }
 
     fn take_latest_update(&mut self) -> TreeUpdate {
@@ -519,6 +523,7 @@ struct TwoFieldsHost {
 
 impl Render for TwoFieldsHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .relative()
@@ -575,19 +580,18 @@ fn two_fields_in_one_window_publish_distinct_listbox_and_option_node_ids(cx: &mu
             .read_with(&app, |host, _| (host.first.clone(), host.second.clone()))
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), &app);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             first.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
-        let _ = visual.update(yard_ui::debug_take_production_a11y_updates);
+        let _ = a11y::take_frames(&mut visual);
 
         // Open list in first field.
         visual.simulate_input("@");
         settle_scheduled(&mut visual);
-        let first_update = visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        let first_update = a11y::take_frames(&mut visual)
             .pop()
             .expect("first field open update");
         let (first_listbox_id, first_listbox) = first_update
@@ -603,8 +607,7 @@ fn two_fields_in_one_window_publish_distinct_listbox_and_option_node_ids(cx: &mu
         settle_scheduled(&mut visual);
         visual.simulate_input("@");
         settle_scheduled(&mut visual);
-        let second_update = visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        let second_update = a11y::take_frames(&mut visual)
             .pop()
             .expect("second field open update");
         let (second_listbox_id, second_listbox) = second_update
@@ -726,7 +729,7 @@ fn validate_update_sequence(
 ) -> TreeUpdate {
     assert!(
         !updates.is_empty(),
-        "{kind:?} {phase}: expected at least one recorded TreeUpdate"
+        "{kind:?} {phase}: expected at least one drawn TreeUpdate"
     );
     let mut last = None;
     for (step, update) in updates.into_iter().enumerate() {
@@ -798,9 +801,9 @@ fn validate_update_sequence(
     last.expect("updates non-empty")
 }
 
-// Point 10: Every recorded TreeUpdate across open, selection move, and close has valid references.
+// Point 10: Every drawn TreeUpdate across open, selection move, and close has valid references.
 #[gpui::test]
-fn every_recorded_tree_update_has_valid_controls_and_active_descendant_references(
+fn every_drawn_tree_update_has_valid_controls_and_active_descendant_references(
     cx: &mut TestAppContext,
 ) {
     for kind in FieldKind::BOTH {
@@ -965,6 +968,7 @@ struct NarrowHost {
 
 impl Render for NarrowHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .relative()
@@ -1014,23 +1018,21 @@ fn narrow_window_too_narrow_for_popup_publishes_no_completion_a11y_nodes(cx: &mu
             .read_with(&app, |host, _| host.field.clone())
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), &app);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             field.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
 
-        let initial = visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        let initial = a11y::take_frames(&mut visual)
             .pop()
             .expect("initial live accessibility update");
         let field_id = assert_closed_a11y(&initial, kind, "");
 
         visual.simulate_input("@a");
         settle_scheduled(&mut visual);
-        let latest = visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        let latest = a11y::take_frames(&mut visual)
             .pop()
             .expect("live accessibility update after typing @a");
         let after_id = assert_closed_a11y(&latest, kind, "@a");

@@ -8,6 +8,10 @@
 //! `completion_input` is unset.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
+#[allow(dead_code)]
 #[path = "support/spellcheck_menu.rs"]
 mod spellcheck_support;
 
@@ -246,6 +250,7 @@ struct Host {
 
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .relative()
@@ -376,10 +381,10 @@ impl Fixture {
         });
         let field = window.read_with(cx, |host, _| host.field.clone()).unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             field.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         let mut fixture = Self {
@@ -395,9 +400,7 @@ impl Fixture {
     }
 
     fn sync_a11y_labels(&mut self) {
-        let updates = self
-            .visual
-            .update(yard_ui::debug_take_production_a11y_updates);
+        let updates = a11y::take_frames(&mut self.visual);
         for update in updates {
             if update
                 .nodes

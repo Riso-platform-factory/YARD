@@ -2,6 +2,10 @@
 //! selection remapping across completing tail markup, and honest `blocks_laid_out`
 //! shaping counts (findings 1–3).
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, DevicePixels, Entity, FocusHandle, Focusable, Font,
     FontId, FontMetrics, FontRun, GlyphId, InteractiveElement, IntoElement, KeyUpEvent, Keystroke,
@@ -111,10 +115,10 @@ impl AppendFixture {
         let host = window.root(cx).expect("append host root");
         let markdown = host.read_with(cx, |host, _| host.markdown.clone());
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             markdown.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self {
@@ -164,8 +168,7 @@ impl AppendFixture {
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn bounds(&mut self, selector: &str) -> Bounds<Pixels> {
@@ -338,7 +341,7 @@ fn capture_snapshot(fixture: &mut AppendFixture, context: &str) -> ViewSnapshot 
     let update = fixture.snapshot();
     assert!(
         !update.nodes.is_empty(),
-        "{context}: recorded TreeUpdate must not be empty"
+        "{context}: drawn TreeUpdate must not be empty"
     );
     let mut map: NodeMap<'_> = HashMap::with_capacity(update.nodes.len());
     for (id, node) in &update.nodes {

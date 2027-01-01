@@ -3,6 +3,10 @@
 //! with no content lost, unique ids on short table rows, 10 000-column table
 //! rows, 1 MB lines, NUL bytes, and case-insensitive bare URL schemes.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 #[path = "support/timing.rs"]
 mod timing;
 
@@ -134,7 +138,8 @@ struct HostileHost {
 }
 
 impl Render for HostileHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .p_4()
@@ -167,10 +172,10 @@ impl HostileFixture {
             .read_with(cx, |host, _| host.markdown.clone())
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             markdown.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self { visual, markdown }
@@ -201,13 +206,11 @@ impl HostileFixture {
     }
 
     fn take_updates(&mut self) -> Vec<TreeUpdate> {
-        self.visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        a11y::take_frames(&mut self.visual)
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn bounds(&mut self, selector: &str) -> Bounds<Pixels> {
@@ -232,7 +235,7 @@ impl HostileFixture {
 fn validate_tree_update(update: &TreeUpdate, context: &str) -> (NodeId, TreeUpdate) {
     assert!(
         !update.nodes.is_empty(),
-        "{context}: recorded TreeUpdate must not be empty"
+        "{context}: drawn TreeUpdate must not be empty"
     );
     let mut map: NodeMap<'_> = HashMap::with_capacity(update.nodes.len());
     for (id, node) in &update.nodes {
@@ -281,9 +284,14 @@ fn validate_tree_update(update: &TreeUpdate, context: &str) -> (NodeId, TreeUpda
         }
     }
 
+    let ancestors = a11y::ancestors(update, doc_id);
     assert_eq!(
         visited.len(),
-        update.nodes.len(),
+        update
+            .nodes
+            .iter()
+            .filter(|(id, _)| !ancestors.contains(id))
+            .count(),
         "{context}: found {} orphan a11y node(s) unreachable from Document",
         update.nodes.len() - visited.len()
     );
@@ -1027,7 +1035,8 @@ struct NarrowWrapHost {
 }
 
 impl Render for NarrowWrapHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex().size_full().track_focus(&self.root).child(
             div()
                 .id("narrow-wrap-scroll")
@@ -1076,9 +1085,9 @@ fn hostile_long_wrapped_link_past_10000_rows_does_not_collide_with_next_link_ids
         }
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| {
         window.activate_window();
-        yard_ui::debug_enable_production_a11y(window, cx);
     });
     settle_scheduled(&mut visual);
 
@@ -1099,7 +1108,7 @@ fn hostile_long_wrapped_link_past_10000_rows_does_not_collide_with_next_link_ids
     settle_scheduled(&mut visual);
 
     // Verify accessibility tree publishes both links with unique NodeIds and exact URLs.
-    let snap = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = a11y::draw_active_tree(&mut visual);
     let (_, doc) = validate_tree_update(&snap, "long wrapped link + next link");
     let link_urls: Vec<&str> = doc
         .nodes

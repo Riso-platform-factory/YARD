@@ -15,6 +15,10 @@
 //!
 //! Expected not to compile until `Markdown::parses_run(&self) -> usize` is added.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 #[path = "support/timing.rs"]
 mod timing;
 
@@ -170,10 +174,10 @@ impl BgFixture {
         let markdown = host.read_with(cx, |host, _| host.markdown.clone());
         let any_window: AnyWindowHandle = window.into();
         let mut visual = VisualTestContext::from_window(any_window, cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             markdown.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self {
@@ -287,8 +291,7 @@ impl BgFixture {
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn bounds(&mut self, selector: &str) -> Bounds<Pixels> {
@@ -441,7 +444,7 @@ fn capture_snapshot(fixture: &mut BgFixture, context: &str) -> ViewSnapshot {
     let update = fixture.snapshot();
     assert!(
         !update.nodes.is_empty(),
-        "{context}: recorded TreeUpdate must not be empty"
+        "{context}: drawn TreeUpdate must not be empty"
     );
     let mut map: NodeMap<'_> = HashMap::with_capacity(update.nodes.len());
     for (id, node) in &update.nodes {

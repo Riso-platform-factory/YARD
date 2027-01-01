@@ -2,6 +2,10 @@
 //! rules, context menu, escape propagation, keyboard selection across
 //! separators, and drawing rules (findings 5–13 + verbatim code copy).
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 #[path = "support/forced_colors.rs"]
 mod scene_support;
 
@@ -225,6 +229,7 @@ impl Fixture {
             )
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, _| window.activate_window());
         settle_scheduled(&mut visual);
         Self {
@@ -1914,7 +1919,7 @@ fn inline_html_inside_link_is_one_link_tab_stop_and_node_keeping_enclosing_style
                 .label(name)
                 .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
         });
-        fixture.visual.update(yard_ui::debug_enable_production_a11y);
+        fixture.visual.simulate_accessibility_activation();
         fixture.settle();
 
         assert_eq!(
@@ -1933,9 +1938,7 @@ fn inline_html_inside_link_is_one_link_tab_stop_and_node_keeping_enclosing_style
             "{name}: inline HTML inside link must produce exactly 1 tab stop"
         );
 
-        let snap = fixture
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let snap = a11y::draw_active_tree(&mut fixture.visual);
         let links: Vec<(Option<&str>, Option<&str>)> = snap
             .nodes
             .iter()
@@ -1977,7 +1980,7 @@ fn inline_html_inside_link_is_one_link_tab_stop_and_node_keeping_enclosing_style
 
 **<a href=\"https://example.com/no-bold\">x</a>** and *<span data-url=\"https://example.com/no-italic\">y</span>*";
         let mut fixture = Fixture::open_text(&mut app, 700., source);
-        fixture.visual.update(yard_ui::debug_enable_production_a11y);
+        fixture.visual.simulate_accessibility_activation();
         fixture.settle();
 
         let runs = recorder.snapshot();
@@ -2006,9 +2009,7 @@ fn inline_html_inside_link_is_one_link_tab_stop_and_node_keeping_enclosing_style
             "standalone italic inline HTML must keep FontStyle::Italic"
         );
 
-        let snap = fixture
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let snap = a11y::draw_active_tree(&mut fixture.visual);
         let links: Vec<(Option<&str>, Option<&str>)> = snap
             .nodes
             .iter()
@@ -2455,6 +2456,7 @@ fn context_menu_right_click_across_two_views_and_unrelated_input_focuses_target_
         (host.view_a.clone(), host.view_b.clone(), host.input.clone())
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
 
@@ -2738,6 +2740,7 @@ fn open_in_card_scroll(
         }
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
     visual
@@ -3148,7 +3151,7 @@ fn link_followed_by_same_bare_url_is_two_links_tab_stops_and_nodes(cx: &mut Test
             .label("Link plus bare URL")
             .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
     });
-    fixture.visual.update(yard_ui::debug_enable_production_a11y);
+    fixture.visual.simulate_accessibility_activation();
     fixture.settle();
 
     assert_eq!(fixture.plain_text(), "foohttps://x.com");
@@ -3164,9 +3167,7 @@ fn link_followed_by_same_bare_url_is_two_links_tab_stops_and_nodes(cx: &mut Test
         "[foo](https://x.com)https://x.com must expose 2 link tab stops"
     );
 
-    let snap = fixture
-        .visual
-        .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = a11y::draw_active_tree(&mut fixture.visual);
     let links: Vec<LinkNodeSummary<'_>> = snap
         .nodes
         .iter()
@@ -3202,7 +3203,7 @@ fn adjacent_links_with_trailing_soft_break_keep_break_in_first_link(cx: &mut Tes
             .label("Adjacent links with soft break")
             .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
     });
-    fixture.visual.update(yard_ui::debug_enable_production_a11y);
+    fixture.visual.simulate_accessibility_activation();
     fixture.settle();
 
     assert_eq!(fixture.plain_text(), "a b");
@@ -3218,9 +3219,7 @@ fn adjacent_links_with_trailing_soft_break_keep_break_in_first_link(cx: &mut Tes
         "[a\\n](https://x.com)[b](https://x.com) must expose 2 link tab stops"
     );
 
-    let snap = fixture
-        .visual
-        .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = a11y::draw_active_tree(&mut fixture.visual);
     let links: Vec<LinkNodeSummary<'_>> = snap
         .nodes
         .iter()
@@ -3359,7 +3358,7 @@ fn bare_urls_separated_by_emphasis_markers_are_two_links_tab_stops_and_nodes(
                 .label("Adjacent bare URLs")
                 .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
         });
-        fixture.visual.update(yard_ui::debug_enable_production_a11y);
+        fixture.visual.simulate_accessibility_activation();
         fixture.settle();
 
         assert_eq!(
@@ -3379,9 +3378,7 @@ fn bare_urls_separated_by_emphasis_markers_are_two_links_tab_stops_and_nodes(
             "{name} ({source}): must expose 2 link tab stops"
         );
 
-        let snap = fixture
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let snap = a11y::draw_active_tree(&mut fixture.visual);
         let links: Vec<LinkNodeSummary<'_>> = snap
             .nodes
             .iter()
@@ -3422,13 +3419,11 @@ fn link_inside_same_url_image_alt_is_two_links_tab_stops_and_nodes(cx: &mut Test
             .label("Link inside image alt")
             .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
     });
-    fixture.visual.update(yard_ui::debug_enable_production_a11y);
+    fixture.visual.simulate_accessibility_activation();
     fixture.settle();
 
     assert_eq!(fixture.plain_text(), "a bar");
-    let snap = fixture
-        .visual
-        .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = a11y::draw_active_tree(&mut fixture.visual);
     let links: Vec<LinkNodeSummary<'_>> = snap
         .nodes
         .iter()

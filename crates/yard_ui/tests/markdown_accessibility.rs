@@ -1,8 +1,12 @@
 //! Acceptance tests for `#86 markdown` accessibility (`yard_ui::Markdown`),
 //! covering contract section 6: document tree roles and properties, TextRuns,
 //! bidirectional TextSelection (`SetTextSelection`), stable NodeIds on append,
-//! referential integrity of every recorded TreeUpdate, and localized Copy code
+//! referential integrity of every drawn TreeUpdate, and localized Copy code
 //! button labeling.
+
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 
 use accesskit_consumer::{Tree, common_filter};
 use gpui::{
@@ -67,7 +71,8 @@ struct A11yHost {
 }
 
 impl Render for A11yHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
         v_flex()
             .size_full()
             .p_4()
@@ -103,10 +108,10 @@ impl A11yFixture {
             .read_with(cx, |host, _| host.markdown.clone())
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             markdown.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self { visual, markdown }
@@ -117,13 +122,11 @@ impl A11yFixture {
     }
 
     fn take_updates(&mut self) -> Vec<TreeUpdate> {
-        self.visual
-            .update(yard_ui::debug_take_production_a11y_updates)
+        a11y::take_frames(&mut self.visual)
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn append(&mut self, chunk: &str) {
@@ -199,7 +202,7 @@ fn node_map(update: &TreeUpdate) -> NodeMap<'_> {
         let prev = map.insert(*id, node);
         assert!(
             prev.is_none(),
-            "duplicate NodeId {id:?} in recorded TreeUpdate (role={:?})",
+            "duplicate NodeId {id:?} in drawn TreeUpdate (role={:?})",
             node.role()
         );
     }
@@ -212,7 +215,7 @@ fn node_map(update: &TreeUpdate) -> NodeMap<'_> {
 fn validate_and_extract_document(update: &TreeUpdate, context: &str) -> (NodeId, TreeUpdate) {
     assert!(
         !update.nodes.is_empty(),
-        "{context}: recorded TreeUpdate must not be empty"
+        "{context}: drawn TreeUpdate must not be empty"
     );
     let map = node_map(update);
 
@@ -387,7 +390,7 @@ let answer = 42;
 fn sample_document_publishes_full_semantic_tree_and_text_runs(cx: &mut TestAppContext) {
     let mut fixture = A11yFixture::open(cx, 560., "Sample report", SAMPLE_DOC);
     let updates = fixture.take_updates();
-    let latest = updates.last().expect("recorded production a11y update");
+    let latest = updates.last().expect("drawn accessibility update");
     let (doc_id, doc_update) = validate_and_extract_document(latest, "sample document");
     let map = node_map(&doc_update);
 
@@ -689,7 +692,7 @@ fn document_text_selection_round_trips_between_view_and_set_text_selection(
         .expect("SetTextSelection must update the view's selection for Copy");
     assert_eq!(copied, "Alpha Heading\n\nSecond");
 
-    // Next recorded TreeUpdate reflects the AT-applied selection.
+    // Next drawn TreeUpdate reflects the AT-applied selection.
     let after_snap = fixture.snapshot();
     let (_, after_doc) = validate_and_extract_document(&after_snap, "after SetTextSelection");
     let after_consumer = Tree::new(after_doc, true);
@@ -910,13 +913,15 @@ fn validate_document_no_orphans(update: &TreeUpdate, context: &str) -> (NodeId, 
     let (doc_id, doc_update) = validate_and_extract_document(update, context);
     if doc_update.nodes.len() != update.nodes.len() {
         let reachable: HashSet<NodeId> = doc_update.nodes.iter().map(|(id, _)| *id).collect();
+        let ancestors = a11y::ancestors(update, doc_id);
         let orphans: Vec<(NodeId, Role, Option<&str>)> = update
             .nodes
             .iter()
-            .filter(|(id, _)| !reachable.contains(id))
+            .filter(|(id, _)| !reachable.contains(id) && !ancestors.contains(id))
             .map(|(id, node)| (*id, node.role(), node.label()))
             .collect();
-        panic!(
+        assert!(
+            orphans.is_empty(),
             "{context}: found {} orphan a11y node(s) unreachable from Document: {orphans:?}",
             orphans.len()
         );

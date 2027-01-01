@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, Role, ScrollDelta, ScrollEvent, Styled, TestAppContext, TouchPhase,
@@ -62,6 +66,15 @@ fn draw_settled(cx: &mut TestAppContext, visual: &mut VisualTestContext) {
     draw(visual);
 }
 
+struct ToastHost(gpui::Entity<ToastLayer>);
+
+impl Render for ToastHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        a11y::record_frame(window, cx);
+        self.0.clone()
+    }
+}
+
 fn open_layer(
     cx: &mut TestAppContext,
     win_width: f32,
@@ -75,14 +88,16 @@ fn open_layer(
         yard_ui::init(cx);
     });
     let window = cx.open_window(size(px(win_width), px(win_height)), |window, cx| {
-        ToastLayer::for_window(window, cx)
+        ToastHost(cx.new(|cx| ToastLayer::for_window(window, cx)))
     });
-    let layer = window.root(&mut *cx).expect("toast layer root");
+    let layer = window
+        .read_with(cx, |host, _| host.0.clone())
+        .expect("toast layer");
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| {
         window.activate_window();
         window.set_rem_size(px(font_size));
-        yard_ui::debug_enable_production_a11y(window, cx);
     });
     draw(&mut visual);
     (layer, visual)
@@ -240,6 +255,7 @@ fn wheel_over_long_message_does_not_reach_below(cx: &mut TestAppContext) {
     });
     let layer = layer_out.expect("layer created");
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+
     visual.update(|window, cx| {
         window.activate_window();
         window.set_rem_size(px(22.));
@@ -563,8 +579,7 @@ fn error_toast_announces_once_labels_whole_text_and_names_copy_button(cx: &mut T
         });
     });
     draw_settled(cx, &mut visual);
-
-    let updates = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let updates = a11y::take_frames(&mut visual);
     let assertive_announcements: Vec<_> = updates
         .iter()
         .flat_map(|update| update.nodes.iter())
@@ -581,7 +596,7 @@ fn error_toast_announces_once_labels_whole_text_and_names_copy_button(cx: &mut T
         "toast accessible label is the whole message"
     );
 
-    let snapshot = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_active_tree(&mut visual);
     let copy_node = snapshot
         .nodes
         .iter()
@@ -591,10 +606,11 @@ fn error_toast_announces_once_labels_whole_text_and_names_copy_button(cx: &mut T
     assert_eq!(copy_node.role(), Role::Button);
 
     // Pressing Copy must not announce the toast again.
+    a11y::take_frames(&mut visual);
     let copy = bounds_of(&mut visual, "TOAST-COPY");
     visual.simulate_click(copy.center(), Default::default());
     draw(&mut visual);
-    let after_copy = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let after_copy = a11y::take_frames(&mut visual);
     let reannounced = after_copy
         .iter()
         .flat_map(|update| update.nodes.iter())
@@ -632,8 +648,7 @@ fn long_action_label_stays_inside_toast_and_window_and_keeps_a11y_name(cx: &mut 
                 draw_settled(&mut app, &mut visual);
                 assert_toast_geometry(&mut visual, width, height, font, &context);
 
-                let snapshot =
-                    visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+                let snapshot = a11y::draw_active_tree(&mut visual);
                 assert!(
                     snapshot
                         .nodes
@@ -645,4 +660,52 @@ fn long_action_label_stays_inside_toast_and_window_and_keeps_a11y_name(cx: &mut 
             }
         }
     }
+}
+
+#[gpui::test]
+fn info_toast_announces_politely_once_then_turns_live_region_off(cx: &mut TestAppContext) {
+    let (layer, mut visual) = open_layer(cx, 800., 600., 16.);
+    let message = "Configuration saved";
+    visual.update(|_, cx| {
+        layer.update(cx, |layer, cx| {
+            layer.show_toast(Toast::new(ToastKind::Info, message), cx);
+        });
+    });
+    draw_settled(cx, &mut visual);
+    let frames = a11y::take_frames(&mut visual);
+    let announcements: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .flat_map(|(index, frame)| frame.nodes.iter().map(move |(_, node)| (index, node)))
+        .filter(|(_, node)| node.live() == Some(Live::Polite))
+        .collect();
+    assert_eq!(
+        announcements.len(),
+        1,
+        "Info toast announces politely once across the drawn frames"
+    );
+    let (announced_at, announcement) = announcements[0];
+    assert_eq!(announcement.label(), Some(message));
+    assert_eq!(announcement.value(), Some(message));
+    let later: Vec<_> = frames[announced_at + 1..]
+        .iter()
+        .flat_map(|frame| &frame.nodes)
+        .filter(|(_, node)| node.label() == Some(message))
+        .collect();
+    assert!(
+        !later.is_empty(),
+        "the announcement is followed by a quiet frame"
+    );
+    for (_, node) in later {
+        assert_eq!(node.live(), Some(Live::Off));
+    }
+    draw(&mut visual);
+    let redrawn = a11y::take_frames(&mut visual);
+    assert!(!redrawn.is_empty(), "redraw publishes a frame");
+    assert!(
+        redrawn
+            .iter()
+            .flat_map(|frame| &frame.nodes)
+            .all(|(_, node)| !matches!(node.live(), Some(Live::Polite | Live::Assertive)))
+    );
 }

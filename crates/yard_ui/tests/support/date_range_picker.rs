@@ -13,7 +13,6 @@
 //!     `disabled(bool)`,
 //!     `help(impl Into<SharedString>)`,
 //!     `on_change(impl Fn(Option<DateRange>, &mut Window, &mut App) + 'static)`,
-//!     `#[doc(hidden)] debug_a11y_snapshot(id, window, cx) -> Option<TreeUpdate>`,
 //!     `#[doc(hidden)] dispatch_a11y_action(id, node, action, data, window, cx) -> bool`
 //! - Debug selectors:
 //!   `{id}/field`, `{id}/trigger`, `{id}/clear`, `{id}/error`, `{id}/help`,

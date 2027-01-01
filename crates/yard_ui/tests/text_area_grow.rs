@@ -1,4 +1,8 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
+#[allow(dead_code)]
 #[path = "support/text_area_text_system.rs"]
 mod text_system;
 
@@ -173,6 +177,7 @@ impl GrowFixture {
         let host = window.root(cx).expect("grow fixture window has a root");
         let area = host.read_with(cx, |host, _| host.area.clone());
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         let changed: Counter = Rc::default();
         let changes = changed.clone();
         visual.update(|window, cx| {
@@ -437,19 +442,13 @@ impl Drop for ThemeFixture {
 }
 
 fn a11y_multiline_node(f: &mut GrowFixture) -> (Node, f32) {
-    f.cx.update(yard_ui::debug_enable_production_a11y);
-    f.draw();
-    let (frames, scale) = f.cx.update(|window, cx| {
-        (
-            yard_ui::debug_take_production_a11y_updates(window, cx),
-            window.scale_factor(),
-        )
-    });
-    let node = frames
+    let tree = a11y::draw_active_tree(&mut f.cx);
+    let scale = f.cx.update(|window, _| window.scale_factor());
+    let node = tree
+        .nodes
         .into_iter()
-        .flat_map(|update| update.nodes)
         .find_map(|(_, node)| (node.role() == Role::MultilineTextInput).then_some(node))
-        .expect("MultilineTextInput node recorded in production a11y snapshot");
+        .expect("drawn MultilineTextInput node");
     (node, scale)
 }
 
@@ -1924,6 +1923,7 @@ fn accessibility_node_bounds_and_value_follow_auto_height(cx: &mut TestAppContex
     );
     ro.set_text("r1\nr2\nr3\nr4");
     let (node, scale) = a11y_multiline_node(&mut ro);
+    assert!(node.is_read_only(), "read-only TextArea exposes its state");
     assert!(!node.supports_action(Action::SetValue));
     let rect = node.bounds().expect("read-only node has bounds");
     let node_height = px(((rect.y1 - rect.y0) / scale as f64) as f32);

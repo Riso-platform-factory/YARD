@@ -1,6 +1,10 @@
 //! Acceptance tests for inline text completion (`#85 text-completion`),
 //! covering contract sections 2–5 on both `TextInput` and `TextArea`.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 #[path = "support/forced_colors.rs"]
 mod scene_support;
 
@@ -711,6 +715,7 @@ impl Fixture {
             })
             .unwrap();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         let changed = Rc::new(Cell::new(0));
         let confirmed = Rc::new(Cell::new(0));
         let (ch, cf) = (changed.clone(), confirmed.clone());
@@ -733,7 +738,6 @@ impl Fixture {
             }
             window.activate_window();
             field.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self {
@@ -967,9 +971,7 @@ impl Fixture {
     }
 
     fn listbox_option_labels(&mut self) -> Vec<String> {
-        let update = self
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let update = a11y::draw_active_tree(&mut self.visual);
         let Some((_, listbox)) = update
             .nodes
             .iter()
@@ -2220,6 +2222,7 @@ fn placement_above_popover_clickable_and_escape_closes_list_before_popover(
         input_slot: slot_for_host,
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
 
@@ -3524,6 +3527,7 @@ fn removing_or_dropping_field_while_list_open_clears_surface_without_panic(
             });
             let host = window.entity(&app).unwrap();
             let mut visual = VisualTestContext::from_window(window.into(), &app);
+
             visual.update(|window, cx| {
                 window.activate_window();
                 let focus = host
@@ -4836,9 +4840,7 @@ fn tiny_window_with_less_than_one_row_hides_list_omits_a11y_and_routes_keys_to_f
         );
 
         // 2. No accessibility nodes, active_descendant, controls, or expanded state.
-        let update = f
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let update = a11y::draw_active_tree(&mut f.visual);
         let expected_role = match kind {
             FieldKind::Input => Role::TextInput,
             FieldKind::Area => Role::MultilineTextInput,
@@ -5292,9 +5294,7 @@ fn narrow_window_with_visible_trigger_hides_list_omits_a11y_and_routes_enter_to_
         );
 
         // 2. Field accessibility node has no controls, expanded, or active_descendant.
-        let update = f
-            .visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let update = a11y::draw_active_tree(&mut f.visual);
         let expected_role = match kind {
             FieldKind::Input => Role::TextInput,
             FieldKind::Area => Role::MultilineTextInput,

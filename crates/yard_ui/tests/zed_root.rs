@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 yard_log_capture::install_before_main!();
 
 #[path = "../src/button/zed_root.rs"]
@@ -22,8 +26,7 @@ use tracing::Level;
 use yard_log_capture::{DiagnosticRecord, Trace, TraceLine};
 use yard_ui::{
     A11yPreferences, Button, ButtonStyle, Dropdown, IconButton, IconName, Label, List,
-    ListBoxState, ListItem, Tab, TabBar, ToggleButtonGroup, debug_enable_production_a11y,
-    debug_production_a11y_snapshot, debug_render_list_item_with_root,
+    ListBoxState, ListItem, Tab, TabBar, ToggleButtonGroup, debug_render_list_item_with_root,
     debug_render_toggle_option_with_root,
     forced_colors::{PaletteSource, SystemColorRole},
     forced_colors_active, production_a11y_element, set_system_a11y_preferences_for_test,
@@ -289,17 +292,17 @@ fn assert_fixture_layout_and_click(
         "{selector} bounds changed"
     );
 
-    let snapshot = visual.update(|window, cx| debug_production_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_active_tree(visual);
     let snapshot_targets = count_target_nodes(&snapshot, SENTINEL);
     assert_eq!(
         snapshot_targets.len(),
         1,
-        "{selector}: expected one published target in producer snapshot, got {snapshot_targets:?}"
+        "{selector}: expected one published target in drawn tree, got {snapshot_targets:?}"
     );
     assert_eq!(
         snapshot_targets[0].role(),
         expected_role,
-        "{selector}: role changed in producer snapshot"
+        "{selector}: role changed in drawn tree"
     );
 
     let live_targets = visual.update(|window, _| {
@@ -359,7 +362,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 *result_for_render.borrow_mut() = Some(check_erased_root(&mut erased, matched));
                 erased
             });
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);
@@ -411,7 +413,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 *result_for_render.borrow_mut() = Some(check_erased_root(&mut erased, matched));
                 erased
             });
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);
@@ -485,7 +486,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                     .child(erased_raw)
                     .into_any_element()
             });
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);
@@ -532,7 +532,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 *result_for_render.borrow_mut() = Some(check_erased_root(&mut rendered, false));
                 rendered
             });
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);
@@ -592,7 +591,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 *result_for_render.borrow_mut() = Some(check_erased_root(&mut rendered, false));
                 rendered
             });
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);
@@ -649,7 +647,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 debug_render_list_item_with_root(item, fixture, window, cx)
             });
             enable_forced_colors(cx);
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);
@@ -695,7 +692,6 @@ fn changed_roots_keep_identity_layout_and_click_and_log_once(cx: &mut TestAppCon
                 *result_for_render.borrow_mut() = Some(check_erased_root(&mut rendered, false));
                 rendered
             });
-            visual.update(debug_enable_production_a11y);
             visual.simulate_accessibility_activation();
             draw_frame(&mut visual);
             draw_frame(&mut visual);

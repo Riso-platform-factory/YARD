@@ -3,6 +3,10 @@
 //! a focused link in a growing block and a selection inside a reference that
 //! shows several characters (#208), and code spans with line breaks (#156).
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, KeyUpEvent, Keystroke, ParentElement, Pixels,
@@ -162,10 +166,10 @@ impl FixFixture {
         let (markdown, before) =
             host.read_with(cx, |host, _| (host.markdown.clone(), host.before.clone()));
         let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
         visual.update(|window, cx| {
             window.activate_window();
             markdown.focus_handle(cx).focus(window, cx);
-            yard_ui::debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self {
@@ -221,8 +225,7 @@ impl FixFixture {
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn bounds(&mut self, selector: &str) -> gpui::Bounds<Pixels> {

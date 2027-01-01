@@ -1,6 +1,10 @@
 //! Production accessibility tests for `yard_ui::IconButton` compared directly
 //! against `yard_ui::Button` (no `dev` feature required).
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyUpEvent, Keystroke,
     Modifiers, MouseButton, ParentElement, Render, Styled, TestAppContext, VisualTestContext,
@@ -9,10 +13,7 @@ use gpui::{
     div, px, size,
 };
 use std::{cell::Cell, rc::Rc};
-use yard_ui::{
-    Button, IconButton, IconName, debug_enable_production_a11y, debug_production_a11y_snapshot,
-    v_flex,
-};
+use yard_ui::{Button, IconButton, IconName, v_flex};
 
 type Counter = Rc<Cell<u32>>;
 
@@ -200,9 +201,9 @@ impl Fixture {
         let (before, after) =
             host.read_with(cx, |host, _| (host.before.clone(), host.after.clone()));
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        visual.update(|window, cx| {
+        visual.simulate_accessibility_activation();
+        visual.update(|window, _| {
             window.activate_window();
-            debug_enable_production_a11y(window, cx);
         });
         settle_scheduled(&mut visual);
         Self {
@@ -217,8 +218,7 @@ impl Fixture {
     }
 
     fn snapshot(&mut self) -> TreeUpdate {
-        self.visual
-            .update(|window, cx| debug_production_a11y_snapshot(window, cx))
+        a11y::draw_active_tree(&mut self.visual)
     }
 
     fn click(&mut self, selector: &'static str) {

@@ -62,7 +62,7 @@ pub(crate) fn in_row() -> bool {
     ROW.with_borrow(|row| row.is_some())
 }
 
-type WrapControl = Box<dyn FnOnce(gpui::Div) -> gpui::Div>;
+pub(crate) type WrapControl = Box<dyn FnOnce(gpui::Div) -> gpui::Div>;
 
 pub(crate) fn register(
     id: &ElementId,

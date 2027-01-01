@@ -1,7 +1,7 @@
 mod navigation;
 mod roving;
 
-pub(crate) use navigation::toolbar_control;
+pub(crate) use navigation::{ToolbarMember, toolbar_control};
 pub(crate) use roving::{Activate, RovingGroup, RovingKind, WithoutRoving, roving_member};
 
 use gpui::{

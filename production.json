@@ -654,10 +654,10 @@
   },
   "yard_ui/button": {
     "files": {
-      "crates/yard_ui/src/button.rs": "91aba1b971096d51",
+      "crates/yard_ui/src/button.rs": "a30332aa4b4cad6d",
       "crates/yard_ui/src/button/zed_root.rs": "9efc37797e87f669"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/card": {
     "files": {
@@ -667,9 +667,9 @@
   },
   "yard_ui/checkbox": {
     "files": {
-      "crates/yard_ui/src/checkbox.rs": "398edeacb0509fe2"
+      "crates/yard_ui/src/checkbox.rs": "e2105765caff799c"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/client_decorations": {
     "files": {
@@ -679,18 +679,24 @@
   },
   "yard_ui/colors": {
     "files": {
-      "crates/yard_ui/src/colors.rs": "1d44d17bb29b8ac8",
+      "crates/yard_ui/src/colors.rs": "5c8047c2db89f23a",
       "crates/yard_ui/src/colors/builtin.rs": "5bd6673244104bb2",
-      "crates/yard_ui/src/colors/controls.rs": "e0580fb9e871cc38",
+      "crates/yard_ui/src/colors/controls.rs": "5ab815f31eb38a79",
       "crates/yard_ui/src/colors/customizations.rs": "5ad3e0256a178210"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
+  },
+  "yard_ui/control_shell": {
+    "files": {
+      "crates/yard_ui/src/control_shell.rs": "704832b975aa7686"
+    },
+    "promoted": "2027-01-01"
   },
   "yard_ui/custom_control": {
     "files": {
-      "crates/yard_ui/src/custom_control.rs": "5ea33782db654ed1"
+      "crates/yard_ui/src/custom_control.rs": "a87682825b0b6af0"
     },
-    "promoted": "2026-12-25"
+    "promoted": "2027-01-01"
   },
   "yard_ui/data_table": {
     "files": {
@@ -796,9 +802,9 @@
       "crates/yard_ui/src/markdown.rs": "5487df21f94c6e92",
       "crates/yard_ui/src/markdown/model.rs": "e199428f83d2c354",
       "crates/yard_ui/src/markdown/model/background.rs": "ae8a24b7842eb4a0",
-      "crates/yard_ui/src/markdown/view.rs": "8a1b9fc0e3b02d22"
+      "crates/yard_ui/src/markdown/view.rs": "b736bde1df6d0fa2"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/menu": {
     "files": {
@@ -847,16 +853,16 @@
   },
   "yard_ui/radio_group": {
     "files": {
-      "crates/yard_ui/src/radio_group.rs": "f9fe90d53d8a680a"
+      "crates/yard_ui/src/radio_group.rs": "d93b1ffc197d36f2"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/rich_text": {
     "files": {
-      "crates/yard_ui/src/rich_text.rs": "eb23a79b045edd36",
-      "crates/yard_ui/src/rich_text/selectable.rs": "43c065c412c1b0ff"
+      "crates/yard_ui/src/rich_text.rs": "721904e441f1b9ab",
+      "crates/yard_ui/src/rich_text/selectable.rs": "3b5a93ca05c29e3d"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/row_selection": {
     "files": {
@@ -906,9 +912,9 @@
   },
   "yard_ui/switch": {
     "files": {
-      "crates/yard_ui/src/switch.rs": "c2be1ab07c1034bc"
+      "crates/yard_ui/src/switch.rs": "937a8b9b3cde2ccc"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/tabs": {
     "files": {
@@ -1016,11 +1022,11 @@
   },
   "yard_ui/toolbar": {
     "files": {
-      "crates/yard_ui/src/toolbar.rs": "cd81783abd5c3590",
+      "crates/yard_ui/src/toolbar.rs": "bf799848af2bb0e1",
       "crates/yard_ui/src/toolbar/navigation.rs": "527cc090689b4f90",
       "crates/yard_ui/src/toolbar/roving.rs": "eac7362c3683912c"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2027-01-01"
   },
   "yard_ui/tooltip": {
     "files": {
@@ -1054,10 +1060,10 @@
     "files": {
       "crates/yard_ui/src/virtual_list.rs": "3bd014895c3f3cb8",
       "crates/yard_ui/src/virtual_list/accessibility.rs": "7ea625cd6a52f8db",
-      "crates/yard_ui/src/virtual_list/controls.rs": "0c686e84296e648b",
+      "crates/yard_ui/src/virtual_list/controls.rs": "f91bcfbed7095148",
       "crates/yard_ui/src/virtual_list/heights.rs": "9782f5e12cf8f0b6"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/window_controls": {
     "files": {

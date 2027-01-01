@@ -1,10 +1,11 @@
 //! A controlled group of mutually exclusive choices.
 
 use crate::button::{FieldAccessibility, TooltipBuilder};
+use crate::control_shell::{ControlShell, FormInteraction, control_row_focus_ring};
 use crate::{
     Label, Space,
     button::control_focus,
-    colors::{ToggleRole, ToggleState, indicator_surface, toggle_colors},
+    colors::{ToggleRole, ToggleState, indicator_box, toggle_colors},
     h_flex,
     toolbar::{Activate, RovingGroup, RovingKind, roving_member},
     v_flex,
@@ -313,24 +314,17 @@ impl RenderOnce for RadioOption {
             window,
             cx,
         );
-        let row_control = crate::virtual_list::controls::register(
-            &option.id,
-            &focus,
-            enabled,
-            self.entry || focus.is_focused(window),
-            window,
-            || {
-                let mut node = Node::new(Role::RadioButton);
-                group.write_option_a11y(index, &mut node);
-                (
-                    node,
-                    Some((
-                        group.id.clone(),
-                        row_group_node.clone().expect("radio group in row scope"),
-                    )),
-                )
-            },
-        );
+        let shell = ControlShell::roving(&option.id, focus, enabled, entry, window, || {
+            let mut node = Node::new(Role::RadioButton);
+            group.write_option_a11y(index, &mut node);
+            (
+                node,
+                Some((
+                    group.id.clone(),
+                    row_group_node.clone().expect("radio group in row scope"),
+                )),
+            )
+        });
         let selected = group.selected == Some(index);
         let look = toggle_colors(
             ToggleState {
@@ -340,35 +334,15 @@ impl RenderOnce for RadioOption {
             },
             cx,
         );
+        let show_ring = shell.show_focus_ring(window);
         let element = h_flex()
             .id(option.id.clone())
             .debug_selector(|| option.id.to_string())
             .role(Role::RadioButton)
-            .track_focus(&focus)
+            .track_focus(shell.focus())
             .a11y_synthetic_children({
                 let group = group.clone();
                 move |builder| group.write_option_a11y(index, builder.parent_node())
-            })
-            .on_a11y_action(Action::Click, {
-                let activate = activate.clone();
-                move |_, window, cx| {
-                    if !enabled {
-                        tracing::trace!(
-                            control = "radio_group",
-                            action = "click",
-                            reason = "disabled",
-                            "form control action refused"
-                        );
-                        return;
-                    }
-                    let _span = tracing::info_span!(
-                        "form-control-a11y",
-                        control = "radio_group",
-                        action = "click"
-                    )
-                    .entered();
-                    activate(window, cx);
-                }
             })
             .gap(Space::S6.rems(cx))
             .relative()
@@ -377,52 +351,13 @@ impl RenderOnce for RadioOption {
                     .hover(move |s| s.border_1().border_color(forced.row_border))
                     .active(move |s| s.border_b_2().border_color(forced.row_border))
             })
-            .when(enabled, |element| {
-                element.cursor_pointer().on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    activate(window, cx);
-                })
-            })
-            .when(!enabled, |element| {
-                element
-                    .opacity(look.row_opacity)
-                    .capture_any_mouse_down(|_, window, _| {
-                        window.prevent_default();
-                        tracing::trace!(
-                            control = "radio_group",
-                            action = "pointer",
-                            reason = "disabled",
-                            "form control action refused"
-                        );
-                    })
-                    .on_a11y_action(Action::Focus, |_, _, _| {
-                        tracing::trace!(
-                            control = "radio_group",
-                            action = "focus",
-                            reason = "disabled",
-                            "form control action refused"
-                        );
-                    })
-            })
+            .when(!enabled, |element| element.opacity(look.row_opacity))
             .child(
-                h_flex()
+                indicator_box(&look, |bounds, _, _| bounds.size.height / 2.)
                     .size(Space::S16.rems(cx))
                     .flex_none()
                     .justify_center()
                     .rounded_full()
-                    .relative()
-                    .map(|indicator| match look.forced {
-                        Some(_) => indicator.child(indicator_surface(
-                            look.fill,
-                            look.border,
-                            gpui::px(1.), // ui-rules: 1 px radio outline
-                            |bounds, _, _| bounds.size.height / 2.,
-                        )),
-                        // ui-rules: 1 px radio outline
-                        None => indicator.border_1(),
-                    })
-                    .border_color(look.border)
-                    .bg(look.fill)
                     .when_some(
                         look.forced
                             .and_then(|forced| forced.indicator_hover_border)
@@ -446,13 +381,10 @@ impl RenderOnce for RadioOption {
                     }),
             )
             .child(Label::new(option.label.clone()).when(!enabled, |label| label.color(look.label)))
-            .when(
-                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
-                |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
-            );
-        match row_control {
-            Some(wrap) => wrap(div().child(element)).into_any_element(),
-            None => element.into_any_element(),
-        }
+            .when(show_ring, |element| {
+                element.child(control_row_focus_ring(cx))
+            });
+        let element = FormInteraction::new("radio_group", !enabled, Some(activate)).attach(element);
+        shell.wrap_child(element)
     }
 }

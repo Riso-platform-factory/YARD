@@ -14,7 +14,7 @@ use std::{
 use theme::{Appearance, GlobalTheme};
 
 pub(crate) use builtin::canonical_name;
-pub(crate) use controls::{ToggleRole, ToggleState, indicator_surface, toggle_colors};
+pub(crate) use controls::{ToggleRole, ToggleState, indicator_box, toggle_colors};
 pub(crate) use customizations::parse_hex;
 
 use crate::forced_colors::SystemPalette;

@@ -2,6 +2,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::control_shell::ControlShell;
 use crate::feedback::Spinner;
 use crate::{
     Icon, IconId, IconName, IconSize, KeyHint, KeyHintStyle, TextColor, icon::resolved_svg,
@@ -42,7 +43,6 @@ impl FieldAccessibility {
     }
 }
 
-type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type ClickEventHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -361,28 +361,14 @@ impl Button {
         self
     }
 
-    // GPUI routes pointer, Enter and Space to on_click. Accessibility Click
-    // must take the same path even if loading was set after on_click.
-    fn activation(&self) -> impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + use<> {
-        let handler = self.click_handler.clone();
-        let id = self.id.clone();
-        let loading = self.loading;
-        let disabled = self.disabled;
-        move |event, window, cx| {
-            if loading {
-                tracing::trace!(reason = "loading", "button action refused");
-            } else if disabled {
-                tracing::trace!(reason = "disabled", "button action refused");
-            } else if let Some(handler) = &handler {
-                let _group = tracing::debug_span!("button-click", id = %id).entered();
-                handler(event, window, cx);
-            }
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn a11y_click_for_test(&self, window: &mut Window, cx: &mut App) {
-        self.activation()(&ClickEvent::default(), window, cx);
+        button_activation(
+            self.id.clone(),
+            self.click_handler.clone(),
+            self.disabled,
+            self.loading,
+        )(&ClickEvent::default(), window, cx);
     }
 
     /// Uses a caller-owned handle for this control's keyboard focus.
@@ -414,12 +400,7 @@ impl Button {
             "rendering button",
         );
         let clickable = self.click_handler.is_some() || self.loading;
-        let (focus, toolbar) = crate::toolbar::toolbar_control(
-            self.control_focus(window, cx),
-            clickable && !self.disabled,
-            window,
-            cx,
-        );
+        let focus = self.control_focus(window, cx);
         let label_color = match (self.disabled, self.toggled) {
             (true, _) => ui::Color::Disabled,
             (false, true) => ui::Color::Selected,
@@ -441,12 +422,12 @@ impl Button {
                 Some((hint, crate::menu::binding_shortcut_text(&binding, cx)))
             })
             .unzip();
-        let row_control = crate::virtual_list::controls::register(
+        let shell = ControlShell::new(
             &self.id,
-            &focus,
+            Some(focus),
             clickable && !self.disabled,
-            true,
             window,
+            cx,
             || {
                 let mut node =
                     row_button_node(self.row_control_label.as_ref(), self.disabled, &self.field);
@@ -462,13 +443,13 @@ impl Button {
             TextColor::Default
         };
         let inner = if clickable {
-            let click = self.activation();
-            let a11y_click = click.clone();
-            self.inner
-                .on_click(click)
-                .on_a11y_action(Action::Click, move |_, window, cx| {
-                    a11y_click(&ClickEvent::default(), window, cx)
-                })
+            attach_button_click(
+                self.inner,
+                self.id.clone(),
+                self.click_handler,
+                self.disabled,
+                self.loading,
+            )
         } else {
             self.inner
         };
@@ -490,20 +471,18 @@ impl Button {
             inner: inner
                 .when_some(shortcut, |button, keys| button.aria_keyshortcuts(keys))
                 .when(self.full_width, |button| button.full_width())
-                .track_focus(&focus)
+                .track_focus(shell.focus())
                 .child(content),
             disabled: self.disabled,
             style: self.style,
             selected: self.toggled,
         };
-        toolbar.wrap(
-            with_focus_ring(decorate(control, window, cx), &focus, window, cx)
-                .when(self.full_width, |element| element.w_full())
-                .when(self.truncate, |element| {
-                    element.flex_initial().min_w_0().max_w_full()
-                })
-                .when_some(row_control, |element, wrap| wrap(element)),
-        )
+        let button = with_focus_ring(decorate(control, window, cx), shell.focus(), window, cx)
+            .when(self.full_width, |element| element.w_full())
+            .when(self.truncate, |element| {
+                element.flex_initial().min_w_0().max_w_full()
+            });
+        shell.wrap(button)
     }
 }
 
@@ -743,8 +722,7 @@ pub struct IconButton {
     size: ButtonSize,
     layer: Option<ElevationIndex>,
     disabled: bool,
-    clickable: bool,
-    click_handler: Option<ClickHandler>,
+    click_handler: Option<ClickEventHandler>,
     toggled: bool,
 }
 
@@ -767,7 +745,6 @@ impl IconButton {
             size: ButtonSize::default(),
             layer: None,
             disabled: false,
-            clickable: false,
             click_handler: None,
             toggled: false,
         }
@@ -861,14 +838,7 @@ impl IconButton {
     }
 
     pub fn on_click(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.clickable = true;
-        let callback = Rc::new(callback);
-        self.click_handler = Some(callback.clone());
-        let id = self.id.clone();
-        self.inner = self.inner.on_click(move |_, window, cx| {
-            let _group = tracing::debug_span!("button-click", id = %id).entered();
-            callback(window, cx)
-        });
+        self.click_handler = Some(Rc::new(move |_, window, cx| callback(window, cx)));
         self
     }
 
@@ -906,13 +876,18 @@ impl RenderOnce for IconButton {
         let size = self.icon_size.rems().to_pixels(window.rem_size());
         let bytes = self.icon.bytes(cx);
         let row_label = self.row_control_label.clone();
-        let row_id = self.id.clone();
-        let button = a11y_click(
-            self.inner,
-            self.click_handler,
-            self.disabled,
-            self.id.clone(),
-        )
+        let clickable = self.click_handler.is_some();
+        let button = if clickable {
+            attach_button_click(
+                self.inner,
+                self.id.clone(),
+                self.click_handler,
+                self.disabled,
+                false,
+            )
+        } else {
+            self.inner
+        }
         .when(self.shape == IconButtonShape::Square, |button| {
             let square = self.icon_size.zed().square(window, cx);
             button.width(square).height(square.into())
@@ -936,19 +911,12 @@ impl RenderOnce for IconButton {
             .render(window, cx)
             .into_any_element();
         }
-        let (focus, toolbar) = crate::toolbar::toolbar_control(
-            self.focus
-                .unwrap_or_else(|| control_focus(&self.id, window, cx)),
-            self.clickable && !self.disabled,
+        let shell = ControlShell::new(
+            &self.id,
+            self.focus,
+            clickable && !self.disabled,
             window,
             cx,
-        );
-        let row_control = crate::virtual_list::controls::register(
-            &row_id,
-            &focus,
-            self.clickable && !self.disabled,
-            true,
-            window,
             || {
                 (
                     row_button_node(row_label.as_ref(), self.disabled, &self.field),
@@ -958,23 +926,21 @@ impl RenderOnce for IconButton {
         );
         let button = ButtonControl {
             field: self.field,
-            inner: button.track_focus(&focus),
+            inner: button.track_focus(shell.focus()),
             disabled: self.disabled,
             style: self.style,
             selected: self.toggled,
         }
         .render(window, cx)
         .into_any_element();
-        let button = with_focus_ring(button, &focus, window, cx).debug_selector(|| {
+        let button = with_focus_ring(button, shell.focus(), window, cx).debug_selector(|| {
             let id = self.icon.as_str();
             match IconName::from_id(id) {
                 Some(name) => format!("ICON-{name:?}"),
                 None => format!("ICON-{id}"),
             }
         });
-        toolbar
-            .wrap(button.when_some(row_control, |element, wrap| wrap(element)))
-            .into_any_element()
+        shell.wrap(button).into_any_element()
     }
 }
 
@@ -1042,23 +1008,40 @@ pub(crate) fn style_forced_button(
     }
 }
 
-fn a11y_click(
-    button: ui::ButtonLike,
-    handler: Option<ClickHandler>,
-    disabled: bool,
+// GPUI routes pointer, Enter and Space to on_click. Accessibility Click
+// must take the same path even if loading was set after on_click.
+fn button_activation(
     id: ElementId,
-) -> ui::ButtonLike {
-    let Some(handler) = handler else {
-        return button;
-    };
-    button.on_a11y_action(Action::Click, move |_, window, cx| {
-        if disabled {
+    handler: Option<ClickEventHandler>,
+    disabled: bool,
+    loading: bool,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + use<> {
+    move |event, window, cx| {
+        if loading {
+            tracing::trace!(reason = "loading", "button action refused");
+        } else if disabled {
             tracing::trace!(reason = "disabled", "button action refused");
-            return;
+        } else if let Some(handler) = &handler {
+            let _group = tracing::debug_span!("button-click", id = %id).entered();
+            handler(event, window, cx);
         }
-        let _group = tracing::debug_span!("button-click", id = %id).entered();
-        handler(window, cx);
-    })
+    }
+}
+
+fn attach_button_click(
+    button: ui::ButtonLike,
+    id: ElementId,
+    handler: Option<ClickEventHandler>,
+    disabled: bool,
+    loading: bool,
+) -> ui::ButtonLike {
+    let click = button_activation(id, handler, disabled, loading);
+    let a11y_click = click.clone();
+    button
+        .on_click(click)
+        .on_a11y_action(Action::Click, move |_, window, cx| {
+            a11y_click(&ClickEvent::default(), window, cx)
+        })
 }
 
 #[cfg(test)]

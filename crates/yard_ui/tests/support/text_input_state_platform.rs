@@ -18,7 +18,8 @@ use gpui::{
     PlatformWindow, Point, Priority, PromptButton, PromptLevel, RequestFrameOptions,
     RunnableVariant, Scene, Size, Task, TextInputStateChange, ThermalState, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
-    accesskit::TreeUpdate, px, size,
+    accesskit::{ActionRequest, TreeUpdate},
+    px, size,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::{
@@ -115,7 +116,13 @@ impl ManualDispatcher {
     }
 
     fn pump_until(&self, done: &AtomicBool) {
+        const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+        let deadline = Instant::now() + RUN_TIMEOUT;
         loop {
+            assert!(
+                Instant::now() < deadline,
+                "text_input_state_platform timed out after {RUN_TIMEOUT:?}"
+            );
             self.drain_due_timers();
             let next = self
                 .main_queue
@@ -208,6 +215,8 @@ pub struct WindowProbe {
     dispatcher: Arc<ManualDispatcher>,
     mouse_position: Arc<Mutex<Point<Pixels>>>,
     modifiers: Arc<Mutex<Modifiers>>,
+    a11y_callbacks: Arc<Mutex<Option<A11yCallbacks>>>,
+    latest_tree: Arc<Mutex<Option<TreeUpdate>>>,
 }
 
 impl WindowProbe {
@@ -320,6 +329,37 @@ impl WindowProbe {
         self.dispatcher.advance_clock(duration);
         let _ = self.dispatcher.wait_until_idle().await;
     }
+
+    /// Activates GPUI's accessibility callbacks registered on the stub window.
+    pub fn activate_a11y(&self) {
+        let guard = self
+            .a11y_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let callbacks = guard
+            .as_ref()
+            .expect("a11y_init called when opening window");
+        let _ = (callbacks.activation)();
+    }
+
+    /// Returns the most recent AccessKit [`TreeUpdate`] published by GPUI.
+    pub fn a11y_tree(&self) -> TreeUpdate {
+        self.latest_tree
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .expect("drawing with a11y active publishes an AccessKit TreeUpdate")
+    }
+
+    /// Sends an AccessKit [`ActionRequest`] through GPUI's real action callback.
+    pub fn dispatch_a11y_action(&self, request: ActionRequest) {
+        let guard = self
+            .a11y_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let callbacks = guard.as_ref().expect("a11y callbacks present");
+        (callbacks.action)(request);
+    }
 }
 
 struct StubWindow {
@@ -330,6 +370,8 @@ struct StubWindow {
     input_callback: Rc<RefCell<Option<InputCallback>>>,
     mouse_position: Arc<Mutex<Point<Pixels>>>,
     modifiers: Arc<Mutex<Modifiers>>,
+    a11y_callbacks: Arc<Mutex<Option<A11yCallbacks>>>,
+    latest_tree: Arc<Mutex<Option<TreeUpdate>>>,
 }
 
 impl HasWindowHandle for StubWindow {
@@ -486,8 +528,15 @@ impl PlatformWindow for StubWindow {
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
-    fn a11y_init(&self, _callbacks: A11yCallbacks) {}
-    fn a11y_tree_update(&self, _tree_update: TreeUpdate) {}
+    fn a11y_init(&self, callbacks: A11yCallbacks) {
+        *self
+            .a11y_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(callbacks);
+    }
+    fn a11y_tree_update(&self, tree_update: TreeUpdate) {
+        *self.latest_tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree_update);
+    }
 }
 
 struct StubPlatform {
@@ -500,6 +549,8 @@ struct StubPlatform {
     input_callback: Rc<RefCell<Option<InputCallback>>>,
     mouse_position: Arc<Mutex<Point<Pixels>>>,
     modifiers: Arc<Mutex<Modifiers>>,
+    a11y_callbacks: Arc<Mutex<Option<A11yCallbacks>>>,
+    latest_tree: Arc<Mutex<Option<TreeUpdate>>>,
 }
 
 impl Platform for StubPlatform {
@@ -576,6 +627,8 @@ impl Platform for StubPlatform {
             input_callback: self.input_callback.clone(),
             mouse_position: self.mouse_position.clone(),
             modifiers: self.modifiers.clone(),
+            a11y_callbacks: self.a11y_callbacks.clone(),
+            latest_tree: self.latest_tree.clone(),
         }))
     }
 
@@ -711,6 +764,8 @@ where
     let input_callback = Rc::new(RefCell::new(None));
     let mouse_position = Arc::new(Mutex::new(Point::default()));
     let modifiers = Arc::new(Mutex::new(Modifiers::none()));
+    let a11y_callbacks = Arc::new(Mutex::new(None));
+    let latest_tree = Arc::new(Mutex::new(None));
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let probe = WindowProbe {
@@ -719,6 +774,8 @@ where
         dispatcher: dispatcher.clone(),
         mouse_position: mouse_position.clone(),
         modifiers: modifiers.clone(),
+        a11y_callbacks: a11y_callbacks.clone(),
+        latest_tree: latest_tree.clone(),
     };
 
     let platform = Rc::new(StubPlatform {
@@ -731,6 +788,8 @@ where
         input_callback,
         mouse_position,
         modifiers,
+        a11y_callbacks,
+        latest_tree,
     });
 
     let failure_out = failure.clone();

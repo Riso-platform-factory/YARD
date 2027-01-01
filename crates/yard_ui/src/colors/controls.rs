@@ -1,6 +1,7 @@
-use crate::TextColor;
+use crate::{TextColor, h_flex};
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Hsla, IntoElement, Pixels, Styled, Window, canvas, quad,
+    App, BorderStyle, Bounds, Corners, Div, Hsla, IntoElement, ParentElement, Pixels, Styled,
+    Window, canvas, prelude::FluentBuilder, quad,
 };
 use theme::{ActiveTheme, Appearance};
 
@@ -156,7 +157,23 @@ pub(crate) fn toggle_colors(state: ToggleState, cx: &App) -> ToggleColors {
     }
 }
 
-pub(crate) fn indicator_surface(
+pub(crate) fn indicator_box(
+    look: &ToggleColors,
+    radius: impl Fn(Bounds<Pixels>, &Window, &App) -> Pixels + 'static,
+) -> Div {
+    h_flex().relative().map(|indicator| match look.forced {
+        Some(_) => indicator.text_color(look.mark).child(indicator_surface(
+            look.fill,
+            look.border,
+            gpui::px(1.), // ui-rules: 1 px control outline
+            radius,
+        )),
+        // ui-rules: 1 px control outline
+        None => indicator.bg(look.fill).border_1().border_color(look.border),
+    })
+}
+
+fn indicator_surface(
     fill: Hsla,
     border: Hsla,
     width: Pixels,

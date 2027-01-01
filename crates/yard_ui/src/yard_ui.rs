@@ -17,6 +17,7 @@ mod card;
 mod checkbox;
 mod client_decorations;
 mod colors;
+mod control_shell;
 mod custom_control;
 mod data_table;
 mod date_pickers;

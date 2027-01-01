@@ -1146,7 +1146,7 @@ impl RichText {
         if let Some(focus) = focus {
             fragment = fragment.track_focus(focus).when(
                 focus.is_focused(window) && window.last_input_was_keyboard(),
-                |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
+                |element| element.child(crate::control_shell::control_row_focus_ring(cx)),
             );
         }
         fragment

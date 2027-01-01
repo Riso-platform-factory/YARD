@@ -637,7 +637,7 @@ impl SelectableRichText {
             })
             .when(
                 self.focus.is_focused(window) && window.last_input_was_keyboard(),
-                |element| element.child(crate::checkbox::control_row_focus_ring(cx)),
+                |element| element.child(crate::control_shell::control_row_focus_ring(cx)),
             );
         overlay = motions!(overlay,
             SelectLeft => Left,
@@ -685,7 +685,7 @@ impl SelectableRichText {
                     .role(Role::Link)
                     .track_focus(&action.focus)
                     .when(action.focus.is_focused(window) && window.last_input_was_keyboard(), |element| {
-                        element.child(crate::checkbox::control_row_focus_ring(cx))
+                        element.child(crate::control_shell::control_row_focus_ring(cx))
                     })
                     .a11y_synthetic_children({
                         let url = action.url.clone();

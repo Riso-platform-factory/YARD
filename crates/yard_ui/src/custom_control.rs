@@ -1,6 +1,7 @@
 //! Button behavior for content drawn by the application.
 
-use crate::toolbar::{Activate, toolbar_control};
+use crate::control_shell::ControlShell;
+use crate::toolbar::Activate;
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
@@ -86,7 +87,6 @@ impl RenderOnce for CustomControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let click = self.activation();
         let enabled = !self.disabled;
-        let (focus, toolbar) = toolbar_control(self.focus, enabled, window, cx);
         let write_a11y = move |node: &mut Node| {
             node.set_label(self.label.to_string());
             if enabled {
@@ -98,23 +98,17 @@ impl RenderOnce for CustomControl {
                 node.remove_action(Action::Click);
             }
         };
-        let row_control = crate::virtual_list::controls::register(
-            &self.id,
-            &focus,
-            enabled,
-            true,
-            window,
-            || {
-                let mut node = Node::new(Role::Button);
-                write_a11y(&mut node);
-                (node, None)
-            },
-        );
+        let shell = ControlShell::new(&self.id, Some(self.focus), enabled, window, cx, || {
+            let mut node = Node::new(Role::Button);
+            write_a11y(&mut node);
+            (node, None)
+        });
+        let show_ring = shell.show_focus_ring(window);
         let control = self
             .base
             .id(self.id)
             .role(Role::Button)
-            .track_focus(&focus)
+            .track_focus(shell.focus())
             .on_a11y_action(Action::Click, {
                 let click = click.clone();
                 move |_, window, cx| click(window, cx)
@@ -136,18 +130,13 @@ impl RenderOnce for CustomControl {
                     click(window, cx);
                 })
             })
-            .when(
-                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
-                |control| control.child(crate::button::focus_ring(cx)),
-            );
+            .when(show_ring, |control| {
+                control.child(crate::button::focus_ring(cx))
+            });
         let control = crate::a11y_producer::produce(control, move |_, node, _, _| {
             write_a11y(node);
             Vec::new()
         });
-        toolbar.wrap(
-            div()
-                .child(control)
-                .when_some(row_control, |div, wrap| wrap(div)),
-        )
+        shell.wrap(div().child(control))
     }
 }

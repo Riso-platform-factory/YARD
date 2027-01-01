@@ -179,7 +179,7 @@ impl Render for Markdown {
             });
         }
         if self.focus.is_focused(window) && window.last_input_was_keyboard() {
-            root = root.child(crate::checkbox::control_row_focus_ring(cx));
+            root = root.child(crate::control_shell::control_row_focus_ring(cx));
         }
         let keys: Vec<_> = self.blocks.iter().map(|block| block.key).collect();
         let ids = self.ids.clone();
@@ -1028,7 +1028,7 @@ impl Element for TextElement {
                     .on_a11y_action(Action::Click, move |_, window, cx| activate("a11y", window, cx))
                     .on_a11y_action(Action::Focus, move |_, window, cx| focus_action.focus(window, cx));
                 if focus.is_focused(window) && window.last_input_was_keyboard() {
-                    target = target.child(crate::checkbox::control_row_focus_ring(cx));
+                    target = target.child(crate::control_shell::control_row_focus_ring(cx));
                 }
                 let ids = self.entity.read(cx).ids.clone();
                 let link_key = synthetic(NodeId(self.leaf.key), ("link", index)).0;

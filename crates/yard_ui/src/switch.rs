@@ -3,7 +3,8 @@
 
 use crate::{
     button::TooltipBuilder,
-    colors::{ToggleRole, ToggleState, indicator_surface, toggle_colors},
+    colors::{ToggleRole, ToggleState, indicator_box, toggle_colors},
+    control_shell::{ControlShell, FormInteraction, control_row_focus_ring},
 };
 use gpui::{
     AnyView, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
@@ -131,22 +132,9 @@ impl RenderOnce for Switch {
         let tooltip = self.tooltip.take();
         tracing::trace!(id = %self.id, "rendering switch");
         let enabled = self.on_toggle.is_some() && !self.disabled;
-        let (focus, toolbar) = crate::toolbar::toolbar_control(
-            self.focus
-                .clone()
-                .unwrap_or_else(|| crate::button::control_focus(&self.id, window, cx)),
-            enabled,
-            window,
-            cx,
-        );
-        let row_control = crate::virtual_list::controls::register(
-            &self.id,
-            &focus,
-            enabled,
-            true,
-            window,
-            || (self.a11y_node(), None),
-        );
+        let shell = ControlShell::new(&self.id, self.focus.clone(), enabled, window, cx, || {
+            (self.a11y_node(), None)
+        });
         let look = toggle_colors(
             ToggleState {
                 role: ToggleRole::Switch,
@@ -157,54 +145,18 @@ impl RenderOnce for Switch {
         );
         let group = format!("switch_group_{:?}", self.id);
         let on = self.on;
+        let show_ring = shell.show_focus_ring(window);
 
         let control = Rc::new(self);
+        let activate = control.on_toggle.is_some().then(|| {
+            let control = control.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| control.change(window, cx)) as _
+        });
         let switch = crate::h_flex()
             .id(control.id.clone())
             .role(Role::Switch)
             .when_some(tooltip, |control, tooltip| control.tooltip(tooltip))
-            .on_a11y_action(Action::Click, {
-                let control = control.clone();
-                move |_, window, cx| {
-                    if control.disabled {
-                        tracing::trace!(
-                            control = "switch",
-                            action = "click",
-                            reason = "disabled",
-                            "form control action refused"
-                        );
-                        return;
-                    }
-                    let _span = tracing::info_span!(
-                        "form-control-a11y",
-                        control = "switch",
-                        action = "click"
-                    )
-                    .entered();
-                    control.change(window, cx);
-                }
-            })
-            .when(control.disabled, |switch| {
-                switch
-                    .capture_any_mouse_down(|_, window, _| {
-                        window.prevent_default();
-                        tracing::trace!(
-                            control = "switch",
-                            action = "pointer",
-                            reason = "disabled",
-                            "form control action refused"
-                        );
-                    })
-                    .on_a11y_action(Action::Focus, |_, _, _| {
-                        tracing::trace!(
-                            control = "switch",
-                            action = "focus",
-                            reason = "disabled",
-                            "form control action refused"
-                        );
-                    })
-            })
-            .track_focus(&focus)
+            .track_focus(shell.focus())
             .group(group.clone())
             .relative()
             .when_some(look.forced, |e, forced| {
@@ -215,31 +167,13 @@ impl RenderOnce for Switch {
                 .when_some(forced.row_text, |s, color| s.text_color(color))
             })
             .when(control.show_label, |switch| switch.gap_2())
-            .when(enabled, |switch| {
-                let control = control.clone();
-                switch.cursor_pointer().on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    control.change(window, cx);
-                })
-            })
             .child(
-                crate::h_flex()
+                indicator_box(&look, |bounds, _, _| bounds.size.height / 2.)
                     .w(DynamicSpacing::Base32.rems(cx))
                     .h(DynamicSpacing::Base20.rems(cx))
                     .when(on, |track| track.justify_end())
                     .rounded_full()
                     .px(DynamicSpacing::Base02.px(cx))
-                    .relative()
-                    .map(|track| match look.forced {
-                        Some(_) => track.text_color(look.mark).child(indicator_surface(
-                            look.fill,
-                            look.border,
-                            gpui::px(1.), // ui-rules: 1 px control outline
-                            |bounds, _, _| bounds.size.height / 2.,
-                        )),
-                        // ui-rules: 1 px control outline
-                        None => track.bg(look.fill).border_1().border_color(look.border),
-                    })
                     .when_some(look.hover_fill.filter(|_| enabled), |track, hover| {
                         track.group_hover(group, move |style| style.bg(hover))
                     })
@@ -259,23 +193,20 @@ impl RenderOnce for Switch {
                     ),
                 )
             })
-            .when(
-                enabled && focus.is_focused(window) && window.last_input_was_keyboard(),
-                |switch| {
-                    let ring = crate::checkbox::control_row_focus_ring(cx);
-                    switch.child(ring.when(!control.show_label, |ring| ring.rounded_full()))
-                },
-            );
+            .when(show_ring, |switch| {
+                let ring = control_row_focus_ring(cx);
+                switch.child(ring.when(!control.show_label, |ring| ring.rounded_full()))
+            });
+        let switch = FormInteraction::new("switch", control.disabled, activate).attach(switch);
         let metadata = control.clone();
         let switch = crate::a11y_producer::produce(switch.into_element(), move |_, node, _, _| {
             metadata.write_a11y(node);
             Vec::new()
         });
-        toolbar.wrap(
+        shell.wrap(
             div()
                 .debug_selector(|| control.id.to_string())
-                .child(switch)
-                .when_some(row_control, |element, wrap| wrap(element)),
+                .child(switch),
         )
     }
 }

@@ -533,7 +533,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "4f5b246c2515d1bd",
+      "crates/yard_shell/src/shell.rs": "b3035b0077753c0c",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "ea84be523c44146e",

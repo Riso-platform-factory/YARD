@@ -1779,25 +1779,48 @@ struct Component {
 #[derive(Clone)]
 pub struct Slots {
     node: NodeId,
-    pub(super) tree: Rc<RefCell<Layers>>,
+    tree: Weak<RefCell<Layers>>,
+    nodes: Weak<NodeMap>,
+    items: Weak<RefCell<ItemChildren>>,
+}
+
+struct LiveSlots {
+    tree: Rc<RefCell<Layers>>,
     nodes: Rc<NodeMap>,
     items: Rc<RefCell<ItemChildren>>,
 }
 
 impl Slots {
+    fn live(&self) -> Option<LiveSlots> {
+        Some(LiveSlots {
+            tree: self.tree.upgrade()?,
+            nodes: self.nodes.upgrade()?,
+            items: self.items.upgrade()?,
+        })
+    }
+
     pub fn nodes(&self, slot: &str) -> Vec<NodeId> {
-        let layers = self.tree.borrow();
+        let Some(live) = self.live() else {
+            return Vec::new();
+        };
+        let layers = live.tree.borrow();
         let tree = layers.current();
-        slot_nodes(tree, &self.items.borrow(), &self.node, slot)
+        slot_nodes(tree, &live.items.borrow(), &self.node, slot)
             .into_iter()
-            .filter(|node| !hidden(tree, node) && self.nodes.has_view(node))
+            .filter(|node| !hidden(tree, node) && live.nodes.has_view(node))
             .collect()
     }
 
     pub fn views(&self, slot: &str) -> Vec<AnyView> {
-        self.nodes(slot)
-            .iter()
-            .filter_map(|node| self.nodes.view(node))
+        let Some(live) = self.live() else {
+            return Vec::new();
+        };
+        let layers = live.tree.borrow();
+        let tree = layers.current();
+        slot_nodes(tree, &live.items.borrow(), &self.node, slot)
+            .into_iter()
+            .filter(|node| !hidden(tree, node))
+            .filter_map(|node| live.nodes.view(&node))
             .collect()
     }
 }
@@ -1979,7 +2002,11 @@ impl Default for Registry {
             Component {
                 slots: vec![SlotName::parse("children").unwrap()],
                 create: Rc::new(|node, slots, _, cx| {
-                    let focus = slots.nodes.focus(&node.id).expect("tabs node focus");
+                    let focus = slots
+                        .nodes
+                        .upgrade()
+                        .and_then(|nodes| nodes.focus(&node.id))
+                        .expect("tabs node focus");
                     let tabs = cx.new(|cx| TabsView {
                         node: node.id.clone(),
                         focus: focus.handle.clone(),
@@ -3046,11 +3073,14 @@ impl Split {
         // Entries of children that left the split, are hidden, or are empty
         // are kept, so that such a child has its share again when it is shown.
         // An empty child gets no room, no handle, and no collapsed line.
+        let Some(tree) = self.slots.tree.upgrade() else {
+            return;
+        };
         let nodes = {
             let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             let registry = cx.global::<Registry>();
-            let layers = self.slots.tree.borrow();
+            let layers = tree.borrow();
             let tree = layers.current();
             let nodes: Vec<_> = slot_nodes(
                 tree,
@@ -3159,11 +3189,12 @@ impl Render for Split {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         self.prepare(window, cx);
+        let nodes = self.slots.nodes.upgrade();
         let children = self
             .shown_nodes
             .iter()
             .cloned()
-            .filter_map(|id| self.slots.nodes.view(&id).map(|view| (id, view)))
+            .filter_map(|id| nodes.as_ref()?.view(&id).map(|view| (id, view)))
             .enumerate()
             .map(|(index, (child_id, view))| {
                 div()
@@ -3375,11 +3406,15 @@ impl TabsView {
         .entered();
         // A nested tabs container owns focus when its selected card has no control.
         let remembered = self.history.remembered(id).filter(|handle| {
-            !self.slots.nodes.records.borrow().iter().any(|(id, node)| {
+            let Some(live) = self.slots.live() else {
+                return false;
+            };
+            let layers = live.tree.borrow();
+            !live.nodes.records.borrow().iter().any(|(id, node)| {
                 node.focus
                     .as_ref()
                     .is_some_and(|focus| !focus.taken.get() && focus.handle == *handle)
-                    && component_of(self.slots.tree.borrow().current(), id)
+                    && component_of(layers.current(), id)
                         .is_none_or(|component| component.as_str() != "yard.tabs")
             })
         });
@@ -3677,7 +3712,7 @@ impl Render for TabsView {
             .children(
                 selected_index
                     .and_then(|index| nodes.get(index))
-                    .and_then(|node| self.slots.nodes.view(node))
+                    .and_then(|node| self.slots.nodes.upgrade()?.view(node))
                     .map(|view| {
                         tab_region(1, div().flex_1().min_h_0())
                             .track_focus(&self.content)
@@ -5073,13 +5108,15 @@ fn reconcile_containers(cx: &mut App, mode: ContainerMode<'_>) {
                     split.shown_given.clear();
                 }
                 split.reconcile(cx, Emptiness::Remembered);
-                let layers = split.slots.tree.borrow();
-                for (node, child) in split
-                    .shown_nodes
-                    .iter()
-                    .zip(split.shown_shares.borrow_mut().iter_mut())
-                {
-                    child.collapsed = hidden(layers.current(), node);
+                if let Some(tree) = split.slots.tree.upgrade() {
+                    let layers = tree.borrow();
+                    for (node, child) in split
+                        .shown_nodes
+                        .iter()
+                        .zip(split.shown_shares.borrow_mut().iter_mut())
+                    {
+                        child.collapsed = hidden(layers.current(), node);
+                    }
                 }
             })
             .ok(); // A previous update may have released the split.
@@ -9660,9 +9697,9 @@ fn create_node(
         };
         let slots = Slots {
             node: node.id.clone(),
-            tree: layout_state.tree.clone(),
-            nodes: nodes.clone(),
-            items: layout_state.item_children.clone(),
+            tree: Rc::downgrade(&layout_state.tree),
+            nodes: Rc::downgrade(&nodes),
+            items: Rc::downgrade(&layout_state.item_children),
         };
         (component, children, slots)
     };

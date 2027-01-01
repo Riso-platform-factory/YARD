@@ -352,6 +352,9 @@ impl Tab {
                 .end_slot(
                     div()
                         .mr_0p5()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default()
+                        })
                         .debug_selector(move || close_selector)
                         .child(button),
                 )
@@ -416,8 +419,10 @@ impl RenderOnce for BarTab {
             .element(self.position, self.index, palette, window, cx);
         let tab = tab
             .track_focus(&focus)
-            .on_any_mouse_down(move |_, window, cx| {
-                if !window.default_prevented() {
+            .on_any_mouse_down(move |event, window, cx| {
+                if event.button == gpui::MouseButton::Middle {
+                    window.prevent_default();
+                } else if !window.default_prevented() {
                     if let Some(focus) = &self.mouse_focus {
                         focus.focus(window, cx);
                     }

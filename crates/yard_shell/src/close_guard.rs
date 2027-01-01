@@ -1153,26 +1153,14 @@ async fn evaluate_guards(
         }) else {
             return GuardResult::WindowClosed;
         };
-        let outcome = match decision {
-            CloseDecision::Allow => CloseOutcome::Allow,
-            CloseDecision::Cancel => CloseOutcome::Cancel,
-            CloseDecision::Wait(task) => CloseOutcome::Wait(task),
-            CloseDecision::Prompt { prompt, on_answer } => {
-                tracing::debug!(extension, "prompted");
-                let outcome = answer_prompt(window, owner, prompt, on_answer, cx).await;
-                cx.update(|cx| allowances.revalidate(guards, round, cx));
-                outcome
-            }
-        };
-        let allowed = match outcome {
-            CloseOutcome::Allow => true,
-            CloseOutcome::Cancel => false,
-            CloseOutcome::Wait(task) => {
-                tracing::debug!(extension, "waiting");
-                let allowed = task.await;
-                cx.update(|cx| allowances.revalidate(guards, round, cx));
-                allowed
-            }
+        let allowed = match decision.answer(
+            window,
+            owner.clone(),
+            cx.clone(),
+            Some(&mut |cx| allowances.revalidate(guards, round, cx)),
+        ) {
+            Answer::Now(allowed) => allowed,
+            Answer::Later(answer) => answer.await,
         };
         if !cx.update(|cx| cx.windows().contains(&window)) {
             return GuardResult::WindowClosed;
@@ -1189,15 +1177,88 @@ async fn evaluate_guards(
     GuardResult::Allowed(ready)
 }
 
+pub(crate) enum Answer<F> {
+    Now(bool),
+    Later(F),
+}
+
+impl CloseDecision {
+    pub(crate) fn answer(
+        self,
+        window: AnyWindowHandle,
+        owner: Extension,
+        mut cx: AsyncApp,
+        mut revalidate: Option<&mut dyn FnMut(&mut App)>,
+    ) -> Answer<impl Future<Output = bool>> {
+        let pending = match self {
+            Self::Allow => return Answer::Now(true),
+            Self::Cancel => return Answer::Now(false),
+            Self::Wait(task) => Either::Left(task),
+            Self::Prompt { prompt, on_answer } => Either::Right((prompt, on_answer)),
+        };
+        Answer::Later(async move {
+            let extension = owner.name.as_str();
+            let task = match pending {
+                Either::Left(task) => task,
+                Either::Right((prompt, on_answer)) => {
+                    tracing::debug!(extension, "prompted");
+                    let outcome = answer_prompt(
+                        window,
+                        &owner,
+                        prompt,
+                        on_answer,
+                        revalidate.is_some(),
+                        &mut cx,
+                    )
+                    .await;
+                    if let Some(check) = &mut revalidate {
+                        cx.update(check);
+                    }
+                    match outcome {
+                        CloseOutcome::Allow => return true,
+                        CloseOutcome::Cancel => return false,
+                        CloseOutcome::Wait(task) => task,
+                    }
+                }
+            };
+            tracing::debug!(extension, "waiting");
+            let allowed = task.await;
+            if let Some(check) = revalidate {
+                cx.update(check);
+            }
+            allowed
+        })
+    }
+}
+
 async fn answer_prompt(
     handle: AnyWindowHandle,
     owner: &Extension,
     prompt: Prompt,
     on_answer: PromptAnswer,
+    closing_window: bool,
     cx: &mut AsyncApp,
 ) -> CloseOutcome {
-    let answer = prompt_answer(handle, owner, prompt, cx).await;
-    if let Some((answer, _)) = answer
+    let answer = if closing_window {
+        prompt_answer(handle, owner, prompt, cx)
+            .await
+            .map(|(index, _)| index)
+    } else {
+        // A tab prompt must not advance or reset a window's pending close attempt.
+        let (send, receive) = oneshot::channel();
+        if handle
+            .update(cx, |_, window, cx| {
+                owner.prompt(prompt, window, cx, move |answer, _| {
+                    send.send(answer).ok(); // The request can outlive its window.
+                });
+            })
+            .is_err()
+        {
+            return CloseOutcome::Cancel;
+        }
+        receive.await.unwrap_or(None)
+    };
+    if let Some(answer) = answer
         && let Ok(outcome) = handle.update(cx, |_, window, cx| on_answer(Some(answer), window, cx))
     {
         return outcome;

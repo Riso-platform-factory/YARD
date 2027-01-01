@@ -25,6 +25,7 @@ pub use pages::{
 pub(super) mod side_bars;
 pub use side_bars::*;
 mod system_info;
+mod tab_close;
 mod tab_history;
 pub use system_info::set_product;
 use tab_history::TabHistory;
@@ -1843,6 +1844,7 @@ pub(super) struct Registry {
     action_handlers: Vec<ActionHandler>,
     pub(super) states: BTreeMap<ComponentId, StateRegistration>,
     titles: BTreeMap<ComponentId, TitleReader>,
+    tab_guards: BTreeMap<ComponentId, tab_close::Guard>,
     required: BTreeSet<ComponentId>,
     slots_for_one: Vec<(ComponentId, SlotName)>,
     item_slots: BTreeMap<(NodeId, String), ItemDeclaration>,
@@ -1891,6 +1893,7 @@ pub(super) struct WindowState {
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<TabsView>>,
     tab_drag: Option<WeakEntity<DraggedNode>>,
+    closing_tabs: BTreeSet<gpui::EntityId>,
     extension_root: Option<NodeId>,
     pub(super) zoomed: Option<NodeId>,
     shown_layout: SharedString,
@@ -2171,6 +2174,7 @@ impl Default for Registry {
             action_handlers: Vec::new(),
             states: BTreeMap::new(),
             titles: BTreeMap::new(),
+            tab_guards: BTreeMap::new(),
             required: BTreeSet::new(),
             slots_for_one: Vec::new(),
             item_slots: BTreeMap::new(),
@@ -2250,6 +2254,7 @@ impl WindowState {
             splits: Vec::new(),
             tabs: Vec::new(),
             tab_drag: None,
+            closing_tabs: BTreeSet::new(),
             extension_root: None,
             zoomed: None,
             shown_layout: "yard.default".into(),
@@ -3471,6 +3476,8 @@ impl Render for TabsView {
         let parent = self.node.clone();
 
         let item_tabs = cx.global::<Registry>().item_tabs.contains_key(&self.node);
+        // Tab::on_close serves both mouse gestures. Capture which one dispatched it.
+        let middle = Rc::new(Cell::new(false));
         let tabs = nodes
             .iter()
             .map(|node| {
@@ -3512,10 +3519,14 @@ impl Render for TabsView {
                     tab
                 } else {
                     let node = node.clone();
+                    let middle = middle.clone();
                     tab.on_close(move |window, cx| {
-                        let _window_scope = window_context(window, cx);
-                        tracing::debug!(node = %node, "tab close");
-                        tab_operation(cx, Some(window), Operation::Remove { node: node.clone() });
+                        let by = if middle.replace(false) {
+                            "middle"
+                        } else {
+                            "button"
+                        };
+                        tab_close::request(&node, by, window, cx);
                     })
                 };
                 tab.selected(Some(node) == self.selected.as_ref())
@@ -3632,6 +3643,9 @@ impl Render for TabsView {
                     .w_full()
                     .tab_group()
                     .key_context("LayoutTabBar")
+                    .capture_any_mouse_up(move |event, _, _| {
+                        middle.set(event.button == gpui::MouseButton::Middle);
+                    })
                     .child(bar),
             )
             .children(
@@ -7260,6 +7274,7 @@ impl Extension {
                 .saved_layers
                 .insert(from.to_string(), operations);
             let registry = cx.global::<Registry>();
+            layout_state.closing_tabs.clear();
             layout_state.shown_layout = name.to_string().into();
             layout_state.unavailable_layout = None;
             layout_state.kept_operations.clear();
@@ -7571,6 +7586,7 @@ impl Extension {
             let has_applied = !state.tree.borrow().user_layer().is_empty();
             let before = (has_applied || !state.kept_operations.is_empty())
                 .then(|| LayoutBefore::capture(&state));
+            state.closing_tabs.clear();
             state.item_new_pending.clear();
             let Some(before) = before else {
                 state.tree.borrow_mut().reset();

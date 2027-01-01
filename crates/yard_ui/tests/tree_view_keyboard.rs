@@ -302,7 +302,7 @@ fn type_to_find_wraps_cycles_matches_and_ignores_hidden_or_synthetic_rows(cx: &m
     // The 'az' prefix exists only inside the closed branch.
     steps(&mut visual, &[("home", 0), ("a", 2), ("z", 2)]);
     press_key(&mut visual, "escape");
-    steps(&mut visual, &[("home", 0), ("a", 2), ("p", 3)]);
+    steps(&mut visual, &[("home", 0), ("a", 2), ("p", 2)]);
     advance(cx, &mut visual, Duration::from_secs(1));
     steps(&mut visual, &[("m", 5)]);
     // A navigation key or Escape clears the prefix even without waiting.
@@ -322,4 +322,162 @@ fn type_to_find_wraps_cycles_matches_and_ignores_hidden_or_synthetic_rows(cx: &m
         ],
     );
     assert_eq!(leaked.get(), 0);
+}
+
+#[gpui::test]
+fn second_letter_keeps_matching_row_and_fresh_letter_moves_on(cx: &mut TestAppContext) {
+    let named = |id, label: &'static str| support::TestNode {
+        label: label.into(),
+        ..leaf(id)
+    };
+    let roots = vec![
+        named(0, "Alpha"),
+        named(1, "Share"),
+        named(2, "Show"),
+        named(3, "Shut"),
+    ];
+    let (tree, _, _subscription) = fixture(cx, roots, Multiple, None);
+    let Host { mut visual, .. } = host(cx, &tree, 160.);
+    focus(&mut visual, &tree);
+
+    press_key(&mut visual, "home");
+    press_key(&mut visual, "s");
+    assert_eq!(active(&visual, &tree), Some(1));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "h");
+    assert_eq!(active(&visual, &tree), Some(1));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "o");
+    assert_eq!(active(&visual, &tree), Some(2));
+    advance(cx, &mut visual, Duration::from_millis(700));
+    press_key(&mut visual, "s");
+    assert_eq!(active(&visual, &tree), Some(3));
+}
+
+#[gpui::test]
+fn longer_prefix_moves_to_next_match_below_and_wraps_round_the_end(cx: &mut TestAppContext) {
+    let named = |id, label: &'static str| support::TestNode {
+        label: label.into(),
+        ..leaf(id)
+    };
+    let roots = vec![
+        named(0, "Shot"),
+        named(1, "Alpha"),
+        named(2, "Share"),
+        named(3, "Show"),
+    ];
+    let (tree, _, _subscription) = fixture(cx, roots, Multiple, None);
+    let Host { mut visual, .. } = host(cx, &tree, 160.);
+    focus(&mut visual, &tree);
+
+    press_key(&mut visual, "home");
+    press_key(&mut visual, "down");
+    assert_eq!(active(&visual, &tree), Some(1));
+    press_key(&mut visual, "s");
+    assert_eq!(active(&visual, &tree), Some(2));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "h");
+    assert_eq!(active(&visual, &tree), Some(2));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "o");
+    assert_eq!(active(&visual, &tree), Some(3));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "t");
+    assert_eq!(active(&visual, &tree), Some(0));
+}
+
+#[gpui::test]
+fn same_letter_twice_quickly_moves_to_next_match(cx: &mut TestAppContext) {
+    let named = |id, label: &'static str| support::TestNode {
+        label: label.into(),
+        ..leaf(id)
+    };
+    let roots = vec![
+        named(0, "Alpha"),
+        named(1, "Share"),
+        named(2, "Show"),
+        named(3, "Shut"),
+    ];
+    let (tree, _, _subscription) = fixture(cx, roots, Multiple, None);
+    let Host { mut visual, .. } = host(cx, &tree, 160.);
+    focus(&mut visual, &tree);
+
+    press_key(&mut visual, "home");
+    for expected in [1, 2, 3, 1] {
+        press_key(&mut visual, "s");
+        assert_eq!(active(&visual, &tree), Some(expected));
+        advance(cx, &mut visual, Duration::from_millis(100));
+    }
+}
+
+#[gpui::test]
+fn two_quick_letters_without_active_row_choose_first_match_from_top(cx: &mut TestAppContext) {
+    let named = |id, label: &'static str| support::TestNode {
+        label: label.into(),
+        ..leaf(id)
+    };
+    let roots = vec![named(0, "Share"), named(1, "Show"), named(2, "Shut")];
+    let (tree, _, _subscription) = fixture(cx, roots, Multiple, None);
+    let Host { mut visual, .. } = host(cx, &tree, 160.);
+    focus(&mut visual, &tree);
+    assert_eq!(active(&visual, &tree), None);
+
+    press_key(&mut visual, "s");
+    assert_eq!(active(&visual, &tree), Some(0));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "h");
+    assert_eq!(active(&visual, &tree), Some(0));
+}
+
+#[gpui::test]
+fn placeholder_rows_are_neither_kept_nor_chosen_by_multi_letter_search(cx: &mut TestAppContext) {
+    let named = |id, label: &'static str| support::TestNode {
+        label: label.into(),
+        ..leaf(id)
+    };
+    let slow = Duration::from_secs(10);
+    let (loader, _) = scripted_loader([
+        (slow, Ok(vec![])),
+        (Duration::ZERO, Err("ErrorSearchOnly".into())),
+    ]);
+    let roots = vec![
+        named(0, "Alpha"),
+        support::TestNode {
+            label: "Queued".into(),
+            ..lazy(1)
+        },
+        support::TestNode {
+            label: "Broken".into(),
+            ..lazy(2)
+        },
+        named(3, "Erased"),
+    ];
+    let (tree, _, _subscription) = fixture(cx, roots, Multiple, Some(loader));
+    cx.update(|cx| {
+        tree.update(cx, |tree, cx| {
+            tree.expand(&1, cx);
+            tree.expand(&2, cx);
+        })
+    });
+    let Host { mut visual, .. } = host(cx, &tree, 240.);
+    focus(&mut visual, &tree);
+    advance(cx, &mut visual, Duration::from_millis(1));
+
+    press_key(&mut visual, "home");
+    press_key(&mut visual, "l");
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "o");
+    assert_eq!(active(&visual, &tree), Some(0));
+
+    // Move onto the error placeholder row under node 2.
+    advance(cx, &mut visual, Duration::from_millis(700));
+    press_key(&mut visual, "down");
+    press_key(&mut visual, "down");
+    press_key(&mut visual, "down");
+    assert_eq!(active(&visual, &tree), None);
+    press_key(&mut visual, "e");
+    assert_eq!(active(&visual, &tree), Some(3));
+    advance(cx, &mut visual, Duration::from_millis(100));
+    press_key(&mut visual, "r");
+    assert_eq!(active(&visual, &tree), Some(3));
 }

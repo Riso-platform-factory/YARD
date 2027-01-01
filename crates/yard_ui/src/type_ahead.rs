@@ -23,8 +23,20 @@ impl TypeAhead {
         }
     }
 
-    pub(crate) fn prefix(&self) -> &str {
-        &self.prefix
+    pub(crate) fn find(
+        &self,
+        len: usize,
+        active: Option<usize>,
+        matches: impl Fn(usize, &str) -> bool,
+    ) -> Option<usize> {
+        let start = match active {
+            None => 0,
+            Some(index) if self.prefix.chars().nth(1).is_some() => index,
+            Some(index) => index + 1,
+        };
+        (start..len)
+            .chain(0..start)
+            .find(|&index| matches(index, &self.prefix))
     }
 
     pub(crate) fn reset(&mut self) {

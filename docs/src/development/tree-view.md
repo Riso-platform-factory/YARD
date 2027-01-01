@@ -81,7 +81,7 @@ It follows `ui-design-rules.md`:
 - `up`/`down` move; `right` opens a closed branch, or moves to the first child of an open one; `left` closes an open branch, or moves to the parent; `home`/`end` (and each system's corner keys, as `DataTable` binds them) go to the first and last visible row; `pageup`/`pagedown` move by a page.
 - `enter` activates the node (`Activated`); double-click opens or closes a branch, and activates a leaf.
 - `*` opens every sibling branch of the active node, lazy ones starting to load.
-- **Type-to-find:** typing letters moves to the next visible node whose label starts with them (case-insensitive), wrapping; the typed text resets after a short pause; typing one letter again cycles through the matches. Hidden descendants of closed branches, loading rows, and error rows are skipped. Each key costs at most one pass over the visible rows, comparing labels normalized once when they are set.
+- **Type-to-find:** typing letters moves to the next visible node whose label starts with them (case-insensitive), wrapping; the typed text resets after a short pause; a node that still matches a longer text stays active; typing one letter again cycles through the matches. Hidden descendants of closed branches, loading rows, and error rows are skipped. Each key costs at most one pass over the visible rows, comparing labels normalized once when they are set.
 - Keys bound for the tree do not reach the window around it.
 
 ## Row menu

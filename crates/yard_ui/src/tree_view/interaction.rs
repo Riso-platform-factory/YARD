@@ -492,8 +492,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             return;
         };
         cx.stop_propagation();
-        self.ensure_keyboard_active(cx);
         if text == "*" {
+            self.ensure_keyboard_active(cx);
             self.reset_search();
             self.expand_siblings(cx);
             return;
@@ -501,12 +501,13 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
 
         let now = cx.background_executor().now();
         self.selection.search.push(text, now);
-        let start = self.active_index().map_or(0, |index| index + 1);
-        let prefix = self.selection.search.prefix();
-        let matching = (start..self.visible.len()).chain(0..start).find(|&index| {
-            self.visible_id_at(index)
-                .is_some_and(|id| self.locations[id].search_label.starts_with(prefix))
-        });
+        let matching =
+            self.selection
+                .search
+                .find(self.visible.len(), self.active_index(), |index, prefix| {
+                    self.visible_id_at(index)
+                        .is_some_and(|id| self.locations[id].search_label.starts_with(prefix))
+                });
         if let Some(index) = matching {
             tracing::trace!("tree type-to-find matched");
             self.move_to(index, false, Reveal::Nearest, cx);

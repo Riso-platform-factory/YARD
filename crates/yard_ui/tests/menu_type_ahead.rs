@@ -7,20 +7,21 @@ use gpui::{
 };
 use std::time::Duration;
 use support::Fixture;
-use yard_ui::{Dropdown, Menu};
+use yard_ui::{Dropdown, Menu, MenuButton};
 
-fn selected(fixture: &mut Fixture) -> String {
+fn active_label(fixture: &mut Fixture) -> Option<String> {
     let (_, root, rows) = fixture
         .visual
         .update(|window, cx| Menu::a11y_nodes(window, cx).expect("open menu"));
-    let id = root.active_descendant().expect("selected row");
+    let id = root.active_descendant()?;
     rows.iter()
         .find(|(row_id, _)| *row_id == id)
-        .unwrap()
-        .1
-        .label()
-        .unwrap()
-        .to_owned()
+        .and_then(|(_, node)| node.label())
+        .map(str::to_owned)
+}
+
+fn selected(fixture: &mut Fixture) -> String {
+    active_label(fixture).expect("selected row")
 }
 
 fn open_menu(fixture: &mut Fixture, menu: Menu) {
@@ -326,4 +327,150 @@ fn dropdown_uses_same_type_ahead_rules(cx: &mut TestAppContext) {
     open(&mut fixture);
     fixture.key("b");
     assert_eq!(selected(&mut fixture), "Banana");
+}
+
+#[gpui::test]
+fn second_letter_keeps_matching_row_and_fresh_letter_moves_on(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    open_menu(
+        &mut fixture,
+        Menu::new("share-menu")
+            .entry("Alpha", |_, _| {})
+            .entry("Share", |_, _| {})
+            .entry("Show", |_, _| {})
+            .entry("Shut", |_, _| {}),
+    );
+    assert_eq!(selected(&mut fixture), "Alpha");
+
+    fixture.key("s");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("h");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("o");
+    assert_eq!(selected(&mut fixture), "Show");
+    cx.dispatcher.advance_clock(Duration::from_millis(700));
+    fixture.key("s");
+    assert_eq!(selected(&mut fixture), "Shut");
+}
+
+#[gpui::test]
+fn longer_prefix_moves_to_next_match_below_and_wraps_round_the_end(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    open_menu(
+        &mut fixture,
+        Menu::new("wrap-menu")
+            .entry("Shot", |_, _| {})
+            .entry("Alpha", |_, _| {})
+            .entry("Share", |_, _| {})
+            .entry("Show", |_, _| {}),
+    );
+    fixture.key("down");
+    assert_eq!(selected(&mut fixture), "Alpha");
+
+    fixture.key("s");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("h");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("o");
+    assert_eq!(selected(&mut fixture), "Show");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("t");
+    assert_eq!(selected(&mut fixture), "Shot");
+}
+
+#[gpui::test]
+fn same_letter_twice_quickly_moves_to_next_match(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| div().into_any_element());
+    open_menu(
+        &mut fixture,
+        Menu::new("repeat-menu")
+            .entry("Alpha", |_, _| {})
+            .entry("Share", |_, _| {})
+            .entry("Show", |_, _| {})
+            .entry("Shut", |_, _| {}),
+    );
+    for expected in ["Share", "Show", "Shut", "Share"] {
+        fixture.key("s");
+        assert_eq!(selected(&mut fixture), expected);
+        cx.dispatcher.advance_clock(Duration::from_millis(100));
+    }
+}
+
+#[gpui::test]
+fn two_quick_letters_in_pointer_opened_menu_choose_first_match_from_top(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| {
+        div()
+            .absolute()
+            .top(px(12.))
+            .left(px(35.))
+            .debug_selector(|| "pointer-menu-button".into())
+            .child(
+                MenuButton::new("pointer-menu-button", "Actions").menu(|_, _| {
+                    Menu::new("pointer-share-menu")
+                        .entry("Share", |_, _| {})
+                        .entry("Show", |_, _| {})
+                        .entry("Shut", |_, _| {})
+                }),
+            )
+            .into_any_element()
+    });
+    fixture.click("pointer-menu-button");
+    assert_eq!(active_label(&mut fixture), None);
+
+    fixture.key("s");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("h");
+    assert_eq!(selected(&mut fixture), "Share");
+}
+
+#[gpui::test]
+fn unselectable_rows_are_not_chosen_by_multi_letter_search(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::open(cx, |_, _, _| {
+        div()
+            .absolute()
+            .top(px(12.))
+            .left(px(35.))
+            .debug_selector(|| "disabled-menu-button".into())
+            .child(
+                MenuButton::new("disabled-menu-button", "Actions").menu(|_, _| {
+                    Menu::new("disabled-share-menu")
+                        .header("Shell")
+                        .entry("Shadow", |_, _| {})
+                        .disabled(true)
+                        .separator()
+                        .entry("Share", |_, _| {})
+                        .entry("Show", |_, _| {})
+                }),
+            )
+            .into_any_element()
+    });
+    fixture.click("disabled-menu-button");
+    assert_eq!(active_label(&mut fixture), None);
+
+    fixture.key("s");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("h");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("a");
+    assert_eq!(selected(&mut fixture), "Share");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("d");
+    assert_eq!(selected(&mut fixture), "Share");
+
+    cx.dispatcher.advance_clock(Duration::from_millis(700));
+    fixture.key("s");
+    assert_eq!(selected(&mut fixture), "Show");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("h");
+    assert_eq!(selected(&mut fixture), "Show");
+    cx.dispatcher.advance_clock(Duration::from_millis(100));
+    fixture.key("e");
+    assert_eq!(selected(&mut fixture), "Show");
 }

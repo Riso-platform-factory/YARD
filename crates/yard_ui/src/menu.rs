@@ -1243,8 +1243,7 @@ fn letter(state: &Rc<RefCell<OpenMenu>>, text: &str, window: &mut Window, cx: &m
             });
         let Some(index) = matches.next() else {
             type_ahead.push(text, now);
-            let prefix = type_ahead.prefix();
-            if let Some(index) = (1..=len).map(|step| (current + step) % len).find(|&index| {
+            if let Some(index) = type_ahead.find(len, *selected, |index, prefix| {
                 items[index].selectable() && items[index].label.to_lowercase().starts_with(prefix)
             }) {
                 *selected = Some(index);

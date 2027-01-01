@@ -56,7 +56,7 @@ Menu::new("file-actions")
 - `home`/`end` go to the first or last item.
 - `enter` and `space` run the item and close the menu, or open a submenu.
 - `right` opens a submenu, and `left` closes it.
-- Letters move to the next item whose label starts with them, without regard to case. Letters typed within 700 ms of each other are one prefix, as in the tree; the same letter again goes to the next match; any other move drops the prefix. `space` always runs the item.
+- Letters move to the next item whose label starts with them, without regard to case. Letters typed within 700 ms of each other are one prefix, as in the tree: a row that still matches the longer prefix stays selected, else the next match below it is chosen; the same letter again goes to the next match; any other move drops the prefix. `space` always runs the item.
 - In a menu opened with the pointer no row is selected: `down`, `home`, and the letters start at the first item, `up` and `end` at the last, and `enter`, `space`, and `right` do nothing until a row is selected.
 - `escape` closes the submenu or the menu without reaching an enclosing modal.
 - `tab` closes the menu.

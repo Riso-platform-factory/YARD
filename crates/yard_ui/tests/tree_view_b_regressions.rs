@@ -353,7 +353,7 @@ fn unmatched_type_to_find_does_not_allocate_per_visible_row(cx: &mut TestAppCont
     let mut visual = show(cx, &tree, 130.);
     focus(&mut visual, &tree);
     press_key(&mut visual, "n");
-    assert_eq!(active(&visual, &tree), Some(1));
+    assert_eq!(active(&visual, &tree), Some(0));
     press_key(&mut visual, "home");
     assert_eq!(active(&visual, &tree), Some(0));
 

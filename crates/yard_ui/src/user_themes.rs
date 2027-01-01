@@ -12,7 +12,9 @@ use std::{
 use tracing::Instrument;
 
 use crate::{
-    theme_catalog::{Catalog, Format, Source, ThemeEntry, WarningKey, Warnings, vscode},
+    theme_catalog::{
+        Catalog, Format, Source, ThemeEntry, WarningKey, Warnings, low_contrast, vscode,
+    },
     theming::themes::family,
 };
 
@@ -240,6 +242,14 @@ impl<'a> Scan<'a> {
             let entries = load_file(&root, &path, file, &mut read, bases, &mut warnings);
             let mut diagnostics = Vec::new();
             let mut active_warnings = BTreeMap::new();
+            let mut record = |warning: WarningKey, version, message| {
+                if previous_warnings.get(&warning).copied() != Some(&version)
+                    && reported.insert(warning.clone())
+                {
+                    diagnostics.push(message);
+                }
+                active_warnings.insert(warning, version);
+            };
             for ((file, reason), message) in warnings.into_entries() {
                 // A child can report a problem in an included file. Its version
                 // is the included file's observation, independent of this root.
@@ -256,13 +266,18 @@ impl<'a> Scan<'a> {
                         (key.path == lexical).then(|| (owner.clone(), Some(read.clone())))
                     })
                     .unwrap_or((owner, None));
-                let warning = (owner, reason);
-                if previous_warnings.get(&warning).copied() != Some(&version)
-                    && reported.insert(warning.clone())
-                {
-                    diagnostics.push(message);
+                record((owner, reason), version, message);
+            }
+            if let Some((entries, _)) = &entries {
+                let mut contrast = Warnings::default();
+                for entry in entries {
+                    if let Some(ratio) = low_contrast(&entry.theme) {
+                        contrast.low_contrast(file, &entry.theme.name, ratio);
+                    }
                 }
-                active_warnings.insert(warning, version);
+                for ((file, reason), message) in contrast.into_entries() {
+                    record((root.join(file), reason), None, message);
+                }
             }
             batch.loaded.push((
                 file.to_owned(),

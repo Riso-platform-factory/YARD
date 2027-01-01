@@ -68,3 +68,38 @@ fn bundled_recoverable_problem_warns_and_broken_asset_errors(cx: &mut TestAppCon
         assert_eq!(yard_ui::color("background", cx), Some(rgb(0x2468ac).into()));
     });
 }
+
+#[gpui::test]
+fn bundled_themes_log_no_contrast_warning_at_startup(cx: &mut TestAppContext) {
+    capture_logs(|trace| {
+        let _app = TestApp::builder().boot(cx);
+        trace.assert_no_errors();
+        let contrast_warnings: Vec<_> = trace
+            .warnings()
+            .into_iter()
+            .filter(|warning| warning.contains("hard to read"))
+            .collect();
+        assert!(
+            contrast_warnings.is_empty(),
+            "bundled themes must not warn for contrast: {contrast_warnings:?}"
+        );
+    });
+    cx.read(|cx| {
+        let list = yard_ui::theme_list(cx);
+        for name in [
+            "One Dark",
+            "One Light",
+            "Dark+",
+            "Light+",
+            "Dark Modern",
+            "Light Modern",
+            "Dark High Contrast",
+            "Light High Contrast",
+        ] {
+            assert!(
+                list.iter().any(|entry| entry.name == name),
+                "missing bundled theme {name}"
+            );
+        }
+    });
+}

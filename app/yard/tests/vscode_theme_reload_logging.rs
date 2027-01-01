@@ -192,3 +192,110 @@ fn unchanged_include_warning_is_only_logged_again_after_the_include_changes(
         );
     });
 }
+
+fn assert_contrast_warning(warnings: &[String], file: &str, name: &str, ratio: &str) {
+    let [warning] = warnings else {
+        panic!("expected 1 warning, got {warnings:?}");
+    };
+    for part in [
+        file,
+        "hard to read",
+        &format!("\"{name}\""),
+        &format!("{ratio}:1"),
+        "4.5:1",
+    ] {
+        assert!(warning.contains(part), "{warning}");
+    }
+    assert!(!warning.contains('#'), "{warning}");
+}
+
+#[gpui::test]
+fn low_contrast_warning_follows_changes_repairs_and_includes(cx: &mut TestAppContext) {
+    let app = TestApp::builder().boot(cx);
+    let dir = app.paths().themes_dir();
+    let base = dir.join("includes/base.json");
+    let child = dir.join("child.json");
+    fs::create_dir_all(base.parent().unwrap()).unwrap();
+    let write_base = |background| {
+        let document = json!({"colors": {"editor.background": background}});
+        fs::write(&base, document.to_string()).unwrap();
+    };
+    let write_child = |foreground, muted| {
+        let document = json!({
+            "name": "Reload Contrast",
+            "type": "dark",
+            "include": "./includes/base.json",
+            "colors": {"foreground": foreground, "descriptionForeground": muted}
+        });
+        fs::write(&child, document.to_string()).unwrap();
+    };
+
+    // WCAG 2.0: #555555 on #000000 is 2.8168:1 -> 2.8; on #111111 is 2.5329:1 -> 2.5;
+    // #cccccc on #000000 is 13.0765:1 (readable).
+    write_base("#000000");
+    write_child("#555555", "#aaaaaa");
+    capture_logs(|trace| {
+        tick(cx);
+        assert_contrast_warning(&trace.warnings(), "child.json", "Reload Contrast", "2.8");
+        let output = format!(
+            "{:?} {:?} {:?}",
+            trace.groups(),
+            trace.lines(),
+            trace.records()
+        );
+        for value in ["555555", "000000", "aaaaaa"] {
+            assert!(!output.contains(value), "color value leaked: {output}");
+        }
+    });
+    cx.update(|cx| yard_ui::choose_theme(cx, "Reload Contrast"));
+    cx.run_until_parked();
+
+    // Nothing changed.
+    capture_logs(|trace| {
+        tick(cx);
+        assert!(trace.warnings().is_empty(), "{:?}", trace.warnings());
+    });
+
+    // Unrelated change in the same file.
+    write_child("#555555", "#bbbbbb");
+    capture_logs(|trace| {
+        tick(cx);
+        assert!(trace.warnings().is_empty(), "{:?}", trace.warnings());
+        cx.read(|cx| {
+            assert_eq!(
+                yard_ui::color("text_muted", cx),
+                Some(gpui::rgb(0xbbbbbb).into())
+            );
+        });
+    });
+
+    // Repair logs nothing.
+    write_child("#cccccc", "#bbbbbb");
+    capture_logs(|trace| {
+        tick(cx);
+        assert!(trace.warnings().is_empty(), "{:?}", trace.warnings());
+        cx.read(|cx| {
+            assert_eq!(yard_ui::color("text", cx), Some(gpui::rgb(0xcccccc).into()));
+        });
+    });
+
+    // Fault again after repair logs again.
+    write_child("#555555", "#bbbbbb");
+    capture_logs(|trace| {
+        tick(cx);
+        assert_contrast_warning(&trace.warnings(), "child.json", "Reload Contrast", "2.8");
+    });
+
+    // Included file changes the ratio, so the new ratio is logged.
+    write_base("#111111");
+    capture_logs(|trace| {
+        tick(cx);
+        assert_contrast_warning(&trace.warnings(), "child.json", "Reload Contrast", "2.5");
+        cx.read(|cx| {
+            assert_eq!(
+                yard_ui::color("background", cx),
+                Some(gpui::rgb(0x111111).into())
+            );
+        });
+    });
+}

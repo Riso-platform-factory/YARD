@@ -5,7 +5,7 @@ use gpui::TestAppContext;
 use std::{
     collections::BTreeMap,
     sync::{
-        Mutex,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -34,7 +34,14 @@ struct Capture {
     diagnostics: Vec<(log::Level, String, bool)>,
 }
 
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
+
+fn lock() -> MutexGuard<'static, ()> {
+    let guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    *CAPTURE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    guard
+}
 
 #[ctor::ctor(unsafe)]
 fn install_logger() {
@@ -130,6 +137,7 @@ impl Subscriber for Trace {
 // Kept alone in this integration binary because the diagnostic logger is process-wide.
 #[gpui::test]
 fn user_load_groups_counts_and_warns_once_without_logging_color_values(cx: &mut TestAppContext) {
+    let _guard = lock();
     let home = ThemeHome::new();
     home.add_refused_themes();
     home.add("invalid.json", include_str!("fixtures/vscode/invalid.json"));
@@ -216,7 +224,7 @@ fn user_load_groups_counts_and_warns_once_without_logging_color_values(cx: &mut 
         "{:?} {:?} {:?}",
         capture.diagnostics, capture.events, capture.spans
     );
-    for value in ["private-invalid-color", "d11a39", "e12b47", "f13b57"] {
+    for value in ["private-invalid-color", "711a39", "e12b47", "f13b57"] {
         assert!(
             !output.contains(value),
             "sensitive color value logged: {output}"
@@ -318,4 +326,118 @@ fn assert_unreadable_folder_logs_zero_count(cx: &mut TestAppContext) {
         "expected a DEBUG count=0 inside theme-load, got {:?}",
         capture.events
     );
+}
+
+fn rgba_bytes(color: gpui::Hsla) -> [u8; 4] {
+    let rgba = gpui::Rgba::from(color);
+    [rgba.r, rgba.g, rgba.b, rgba.a].map(|v| (v * 255.).round() as u8)
+}
+
+#[gpui::test]
+fn low_contrast_user_vscode_theme_warns_without_color_values_and_loads_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let _guard = lock();
+    let home = ThemeHome::new();
+    // WCAG 2.0 on #ffffff: #777777 is 4.4781:1 -> cut to 4.4 (not rounded to 4.5).
+    home.add(
+        "low-vscode.json",
+        r##"{"name":"Low VS Code","type":"light","colors":{"foreground":"#777777","editor.background":"#ffffff"}}"##,
+    );
+    cx.update(yard_ui::init);
+    *CAPTURE.lock().unwrap() = Some(Capture::default());
+    let count = cx.update(|cx| {
+        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
+            yard_ui::load_user_themes(cx, &home.themes())
+        })
+    });
+    assert_eq!(count, 1);
+    let capture = CAPTURE.lock().unwrap().take().unwrap();
+    let [(level, message, in_load)] = capture.diagnostics.as_slice() else {
+        panic!("expected 1 warning, got {:?}", capture.diagnostics);
+    };
+    assert_eq!(*level, log::Level::Warn, "{message}");
+    assert!(*in_load, "{message} must be logged within theme-load");
+    for part in [
+        "low-vscode.json",
+        "hard to read",
+        "\"Low VS Code\"",
+        "4.4:1",
+        "4.5:1",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(!message.contains('#'), "{message}");
+    let output = format!(
+        "{:?} {:?} {:?}",
+        capture.diagnostics, capture.events, capture.spans
+    );
+    for value in ["777777", "ffffff"] {
+        assert!(!output.contains(value), "color value logged: {output}");
+    }
+    cx.read(|cx| {
+        let theme = theme::ThemeRegistry::global(cx)
+            .get("Low VS Code")
+            .expect("low-contrast theme must still be registered");
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.text),
+            [0x77, 0x77, 0x77, 0xff]
+        );
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.background),
+            [0xff, 0xff, 0xff, 0xff]
+        );
+    });
+}
+
+#[gpui::test]
+fn vscode_contrast_limit_and_translucent_text(cx: &mut TestAppContext) {
+    let _guard = lock();
+    let home = ThemeHome::new();
+    // WCAG 2.0 on #ffffff: #767676 is 4.5422:1 (over 4.5); #00000070 composites to 3.2340:1 -> 3.2.
+    home.add(
+        "just-over.json",
+        r##"{"name":"Just Over VS Code","type":"light","colors":{"foreground":"#767676","editor.background":"#ffffff"}}"##,
+    );
+    home.add(
+        "translucent.json",
+        r##"{"name":"Translucent VS Code","type":"light","colors":{"foreground":"#00000070","editor.background":"#ffffff"}}"##,
+    );
+    cx.update(yard_ui::init);
+    *CAPTURE.lock().unwrap() = Some(Capture::default());
+    let count = cx.update(|cx| {
+        tracing::subscriber::with_default(Trace(AtomicU64::new(1)), || {
+            yard_ui::load_user_themes(cx, &home.themes())
+        })
+    });
+    assert_eq!(count, 2);
+    let capture = CAPTURE.lock().unwrap().take().unwrap();
+    let [(level, message, in_load)] = capture.diagnostics.as_slice() else {
+        panic!("expected 1 warning, got {:?}", capture.diagnostics);
+    };
+    assert_eq!(*level, log::Level::Warn, "{message}");
+    assert!(*in_load, "{message} must be logged within theme-load");
+    for part in [
+        "translucent.json",
+        "hard to read",
+        "\"Translucent VS Code\"",
+        "3.2:1",
+        "4.5:1",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(!message.contains('#'), "{message}");
+    cx.read(|cx| {
+        let theme = theme::ThemeRegistry::global(cx)
+            .get("Translucent VS Code")
+            .expect("translucent theme must still be registered");
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.text),
+            [0x00, 0x00, 0x00, 0x70]
+        );
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.background),
+            [0xff, 0xff, 0xff, 0xff]
+        );
+    });
 }

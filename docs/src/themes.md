@@ -49,6 +49,7 @@ To add your own, put theme files directly inside `<config>/themes/` (see [Produc
 - Themes load when the application starts, and the folder is watched while it runs: add, change, or remove a file and the theme list and the active theme follow, without a restart.
 - For the same name, a file in your folder wins over an extension's theme, which wins over a built-in one. When two of your files define the same name, the later file in sorted order wins.
 - An unreadable or invalid file logs a `WARN` and is skipped without affecting the others.
+- A theme whose text is hard to read on its background (a contrast under 4.5:1) works as it is, and logs a `WARN` with its name and the ratio.
 - A theme need not name every color: see [Colors and Themes](./building/colors-and-themes.md#shipping-a-theme).
 
 ## UI Font

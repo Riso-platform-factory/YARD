@@ -177,6 +177,7 @@ In `cargo run -p yard dev` it is the **Registered themes** tab, opened from the 
 
 - **Groups:** `theme-load{source, count}` (bundled, an extension, the folder; the count is known only when loading ends, so it is also in the group's `debug!` line, which the lifecycle trace shows), `theme-register{extension}`, `themes-watch`, `themes-reconcile{added, changed, removed}`, and `theme-apply` (as today) surround their work.
 - **`WARN`:** a recoverable problem (a broken file, a cycle, an escaping include, an invalid value) is a `WARN`, once per file and error until that file changes or the error goes away, across reloads. A recoverable problem in a bundled theme is a `WARN` too.
+- **Hard to read:** a theme of the user or of an extension whose `text` on its `background` has a contrast under 4.5:1 (WCAG AA) is loaded as it is, with a `WARN` that names the file, the theme, and the ratio. It is checked once the theme is complete (inherited and derived colors, a translucent text laid over the background), before customizations and the system's high contrast. It is repeated only when the ratio changes, or comes back after a repair. Bundled themes are checked by tests, not here.
 - **`ERROR`:** only a broken bundled theme or an internal failure is an `ERROR`.
 - **No color values in logs.**
 

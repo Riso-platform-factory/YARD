@@ -51,7 +51,7 @@ fn configured_extension_theme_is_ready_at_startup(cx: &mut TestAppContext) {
         cx.read(|cx| {
             assert_eq!(active_theme(cx), "Extension Dark");
             expect(cx, "background", 0x123456);
-            expect(cx, "text", 0x345678);
+            expect(cx, "text", 0xc6d4e2);
             expect(cx, "theme_lab.badge", 0x2468ac);
             expect(cx, "theme_lab.inherited", 0x13579b);
             let list = theme_list(cx);
@@ -103,7 +103,7 @@ fn configured_extension_theme_is_ready_at_startup(cx: &mut TestAppContext) {
             );
         }
         let output = format!("{:?} {:?} {:?}", groups, trace.lines(), trace.records());
-        for value in ["#123456", "#345678", "#2468ac", "#13579b"] {
+        for value in ["#123456", "#c6d4e2", "#2468ac", "#13579b"] {
             assert!(
                 !output.contains(value),
                 "raw theme color leaked in startup logs"
@@ -160,4 +160,95 @@ fn user_theme_shadows_extension_and_removal_restores_it_over_bundled(cx: &mut Te
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     cx.read(|cx| expect(cx, "background", 0x516273));
+}
+
+fn contribute_low_contrast(cx: &mut App, ext: &Extension) {
+    // WCAG 2.0: #555555 on #000000 is 2.8168:1 -> 2.8; #888888 on #ffffff is 3.5449:1 -> 3.5.
+    ext.register_theme(
+        cx,
+        ThemeAsset::vscode(
+            "Dim Extension VS Code",
+            br##"{"type":"dark","colors":{"foreground":"#555555","editor.background":"#000000"}}"##,
+        )
+        .appearance(ThemeAppearance::Dark),
+    );
+    ext.register_theme(
+        cx,
+        ThemeAsset::zed(
+            br##"{
+                "name": "Dim Extension Family",
+                "author": "yard's tests",
+                "themes": [
+                    {
+                        "name": "Dim Extension Zed",
+                        "appearance": "light",
+                        "style": {"text": "#888888ff", "background": "#ffffffff"}
+                    }
+                ]
+            }"##,
+        ),
+    );
+}
+
+#[gpui::test]
+fn low_contrast_extension_themes_warn_at_registration(cx: &mut TestAppContext) {
+    let _app = capture_logs(|trace| {
+        let app = TestApp::builder()
+            .extension("dim_ext", contribute_low_contrast)
+            .boot(cx);
+        trace.assert_no_errors();
+        let warnings = trace.warnings();
+        for (name, ratio) in [
+            ("Dim Extension VS Code", "2.8"),
+            ("Dim Extension Zed", "3.5"),
+        ] {
+            let matching: Vec<_> = warnings
+                .iter()
+                .filter(|warning| warning.contains(&format!("\"{name}\"")))
+                .collect();
+            assert_eq!(matching.len(), 1, "{name}: {warnings:?}");
+            let warning = matching[0];
+            for part in [
+                "the theme file ",
+                "hard to read",
+                &format!("{ratio}:1"),
+                "4.5:1",
+            ] {
+                assert!(warning.contains(part), "{warning}");
+            }
+            assert!(!warning.contains('#'), "{warning}");
+        }
+        let output = format!(
+            "{:?} {:?} {:?}",
+            trace.groups(),
+            trace.lines(),
+            trace.records()
+        );
+        for value in ["555555", "000000", "888888", "ffffff"] {
+            assert!(!output.contains(value), "color value leaked: {output}");
+        }
+        let groups = trace.groups();
+        let registrations: Vec<_> = groups
+            .iter()
+            .filter(|group| {
+                group.name == "theme-register"
+                    && group.fields.get("extension").map(String::as_str) == Some("dim_ext")
+            })
+            .collect();
+        assert_eq!(registrations.len(), 2, "{groups:?}");
+        app
+    });
+
+    for (name, fg, bg) in [
+        ("Dim Extension VS Code", 0x555555, 0x000000),
+        ("Dim Extension Zed", 0x888888, 0xffffff),
+    ] {
+        cx.update(|cx| yard_ui::choose_theme(cx, name));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(active_theme(cx), name);
+            expect(cx, "text", fg);
+            expect(cx, "background", bg);
+        });
+    }
 }

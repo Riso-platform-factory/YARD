@@ -959,11 +959,11 @@
   },
   "yard_ui/theme_catalog": {
     "files": {
-      "crates/yard_ui/src/theme_catalog.rs": "73b94101141dfc7b",
-      "crates/yard_ui/src/theme_catalog/asset.rs": "2c10cde55396d989",
+      "crates/yard_ui/src/theme_catalog.rs": "3bf1e36dec555225",
+      "crates/yard_ui/src/theme_catalog/asset.rs": "1b31d7a13647e575",
       "crates/yard_ui/src/theme_catalog/vscode.rs": "ae0770c7ee87b790"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/theme_description": {
     "files": {
@@ -1045,9 +1045,9 @@
   },
   "yard_ui/user_themes": {
     "files": {
-      "crates/yard_ui/src/user_themes.rs": "5580fe83ff2be7bc"
+      "crates/yard_ui/src/user_themes.rs": "d9d300ade8ae958f"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/virtual_list": {
     "files": {

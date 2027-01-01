@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Catalog, Format, Source, ThemeEntry, WarningKey, Warnings, vscode};
+use super::{Catalog, Format, Source, ThemeEntry, WarningKey, Warnings, low_contrast, vscode};
 use crate::{ThemeAppearance, theming::themes::family};
 
 /// A theme and its optional VS Code includes, compiled into an extension.
@@ -120,7 +120,7 @@ pub fn register_theme_asset(cx: &mut App, extension: &str, order: usize, asset: 
     );
     let _load = span.enter();
     let mut warnings = Warnings::default();
-    let (entries, ignored) = match asset.format {
+    let (file, entries, ignored) = match asset.format {
         AssetFormat::Zed => {
             let file = Path::new(extension);
             let entries = match vscode::parse_document(asset.bytes) {
@@ -136,7 +136,7 @@ pub fn register_theme_asset(cx: &mut App, extension: &str, order: usize, asset: 
                     Vec::new()
                 }
             };
-            (entries, 0)
+            (file, entries, 0)
         }
         AssetFormat::VsCode {
             name,
@@ -160,9 +160,14 @@ pub fn register_theme_asset(cx: &mut App, extension: &str, order: usize, asset: 
                     log::error!("the bundled base theme for {name} is unavailable");
                 }
             }
-            (entries, ignored)
+            (file, entries, ignored)
         }
     };
+    for entry in &entries {
+        if let Some(ratio) = low_contrast(&entry.theme) {
+            warnings.low_contrast(file, &entry.theme.name, ratio);
+        }
+    }
     warnings.emit(log::Level::Warn);
     let count = entries.len();
     Catalog::insert(cx, Source::Extension(order), entries);

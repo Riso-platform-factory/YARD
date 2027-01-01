@@ -93,7 +93,7 @@ fn invalid_values_are_ignored_without_losing_valid_colors(cx: &mut TestAppContex
         yard_ui::load_user_themes(cx, &home.themes());
         yard_ui::apply_theme_setting(cx);
         assert_eq!(yard_ui::active_theme(cx), "Invalid Values");
-        expect_rgb(cx, "background", 0xd11a39);
+        expect_rgb(cx, "background", 0x711a39);
         assert_eq!(color("text", cx), original);
     });
 }

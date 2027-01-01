@@ -6,7 +6,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -117,7 +117,14 @@ fn watched(target: &str) -> bool {
     !target.starts_with("yard_ui::colors") && crate_of(target) == "yard_ui"
 }
 
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
+
+fn lock() -> MutexGuard<'static, ()> {
+    let guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    *CAPTURED.lock().unwrap_or_else(PoisonError::into_inner) = Captured::new();
+    guard
+}
 
 #[ctor::ctor(unsafe)]
 fn install_logger() {
@@ -376,6 +383,7 @@ fn events_in_group(captured: &Captured, cursor: usize, group: u64) -> Vec<&Event
 
 #[gpui::test]
 fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut TestAppContext) {
+    let _guard = lock();
     let temp = TempDir::new();
 
     tracing::subscriber::with_default(Trace, || {
@@ -500,4 +508,299 @@ fn load_user_themes_opens_themes_load_and_logs_every_contract_line(cx: &mut Test
         "spans still entered: {:?}",
         captured.entered
     );
+}
+
+fn rgba_bytes(color: gpui::Hsla) -> [u8; 4] {
+    let rgba = gpui::Rgba::from(color);
+    [rgba.r, rgba.g, rgba.b, rgba.a].map(|v| (v * 255.).round() as u8)
+}
+
+fn load_themes(cx: &mut TestAppContext, dir: &Path) -> usize {
+    cx.update(|cx| {
+        yard_ui::init(cx);
+        tracing::subscriber::with_default(Trace, || load_user_themes(cx, dir))
+    })
+}
+
+fn assert_contrast_warning(diagnostic: &Diagnostic, file: &str, name: &str, ratio: &str) {
+    assert_eq!(diagnostic.level, log::Level::Warn, "{}", diagnostic.message);
+    assert!(diagnostic.group.is_some(), "{}", diagnostic.message);
+    let message = &diagnostic.message;
+    assert!(message.contains(file), "{message}");
+    assert!(message.contains("hard to read"), "{message}");
+    assert!(message.contains(&format!("\"{name}\"")), "{message}");
+    assert!(message.contains(&format!("{ratio}:1")), "{message}");
+    assert!(message.contains("4.5:1"), "{message}");
+    assert!(!message.contains('#'), "{message}");
+}
+
+#[gpui::test]
+fn low_contrast_user_zed_theme_warns_without_color_values_and_loads_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let _guard = lock();
+    let temp = TempDir::new();
+    let dir = temp.path().join("themes");
+    fs::create_dir_all(&dir).unwrap();
+    // WCAG 2.0 relative luminance: L = 0.2126*R + 0.7152*G + 0.0722*B (c/12.92 for
+    // c <= 0.03928, else ((c + 0.055) / 1.055)^2.4); ratio = (L1 + 0.05) / (L2 + 0.05).
+    // #555555 on #000000 is 2.8168:1 -> cut to 2.8.
+    fs::write(
+        dir.join("low-dark.json"),
+        r##"{
+            "name": "Low Family",
+            "author": "yard's tests",
+            "themes": [
+                {
+                    "name": "Low Dark",
+                    "appearance": "dark",
+                    "style": {"text": "#555555ff", "background": "#000000ff"}
+                }
+            ]
+        }"##,
+    )
+    .unwrap();
+
+    assert_eq!(load_themes(cx, &dir), 1);
+    let (diagnostics, output) = {
+        let captured = CAPTURED.lock().unwrap();
+        let output = format!(
+            "{:?} {:?} {:?}",
+            captured.diagnostics, captured.events, captured.groups
+        );
+        (
+            captured
+                .diagnostics
+                .iter()
+                .map(|d| (d.level, d.group, d.message.clone()))
+                .collect::<Vec<_>>(),
+            output,
+        )
+    };
+    let [(level, group, message)] = diagnostics.as_slice() else {
+        panic!("expected 1 warning, got {diagnostics:#?}");
+    };
+    assert_contrast_warning(
+        &Diagnostic {
+            seq: 0,
+            level: *level,
+            group: *group,
+            message: message.clone(),
+        },
+        "low-dark.json",
+        "Low Dark",
+        "2.8",
+    );
+    for value in ["555555", "000000"] {
+        assert!(!output.contains(value), "color value logged: {output}");
+    }
+
+    cx.read(|cx| {
+        let theme = theme::ThemeRegistry::global(cx)
+            .get("Low Dark")
+            .expect("low-contrast theme must still be registered");
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.text),
+            [0x55, 0x55, 0x55, 0xff]
+        );
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.background),
+            [0x00, 0x00, 0x00, 0xff]
+        );
+    });
+}
+
+#[gpui::test]
+fn contrast_limit_warns_just_under_and_stays_silent_just_over(cx: &mut TestAppContext) {
+    let _guard = lock();
+    let temp = TempDir::new();
+    let dir = temp.path().join("themes");
+    fs::create_dir_all(&dir).unwrap();
+    // WCAG 2.0 on #ffffff: #767676 is 4.5422:1 (over 4.5); #777777 is 4.4781:1 (cut to 4.4, not rounded to 4.5).
+    fs::write(
+        dir.join("just-over.json"),
+        r##"{
+            "name": "Over",
+            "author": "yard's tests",
+            "themes": [
+                {
+                    "name": "Just Over",
+                    "appearance": "light",
+                    "style": {"text": "#767676ff", "background": "#ffffffff"}
+                }
+            ]
+        }"##,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("just-under.json"),
+        r##"{
+            "name": "Under",
+            "author": "yard's tests",
+            "themes": [
+                {
+                    "name": "Just Under",
+                    "appearance": "light",
+                    "style": {"text": "#777777ff", "background": "#ffffffff"}
+                }
+            ]
+        }"##,
+    )
+    .unwrap();
+
+    assert_eq!(load_themes(cx, &dir), 2);
+    let diagnostics = {
+        let captured = CAPTURED.lock().unwrap();
+        captured
+            .diagnostics
+            .iter()
+            .map(|d| (d.level, d.group, d.message.clone()))
+            .collect::<Vec<_>>()
+    };
+    let [(level, group, message)] = diagnostics.as_slice() else {
+        panic!("expected 1 warning, got {diagnostics:#?}");
+    };
+    assert_contrast_warning(
+        &Diagnostic {
+            seq: 0,
+            level: *level,
+            group: *group,
+            message: message.clone(),
+        },
+        "just-under.json",
+        "Just Under",
+        "4.4",
+    );
+}
+
+#[gpui::test]
+fn translucent_text_is_composited_over_background_for_contrast(cx: &mut TestAppContext) {
+    let _guard = lock();
+    let temp = TempDir::new();
+    let dir = temp.path().join("themes");
+    fs::create_dir_all(&dir).unwrap();
+    // Opaque #000000 on #ffffff is 21.0:1; at alpha 0x70 it composites to gray 143/255, 3.2340:1 -> 3.2.
+    fs::write(
+        dir.join("translucent.json"),
+        r##"{
+            "name": "Translucent",
+            "author": "yard's tests",
+            "themes": [
+                {
+                    "name": "Translucent Text",
+                    "appearance": "light",
+                    "style": {"text": "#00000070", "background": "#ffffffff"}
+                }
+            ]
+        }"##,
+    )
+    .unwrap();
+
+    assert_eq!(load_themes(cx, &dir), 1);
+    let (diagnostics, output) = {
+        let captured = CAPTURED.lock().unwrap();
+        let output = format!(
+            "{:?} {:?} {:?}",
+            captured.diagnostics, captured.events, captured.groups
+        );
+        (
+            captured
+                .diagnostics
+                .iter()
+                .map(|d| (d.level, d.group, d.message.clone()))
+                .collect::<Vec<_>>(),
+            output,
+        )
+    };
+    let [(level, group, message)] = diagnostics.as_slice() else {
+        panic!("expected 1 warning, got {diagnostics:#?}");
+    };
+    assert_contrast_warning(
+        &Diagnostic {
+            seq: 0,
+            level: *level,
+            group: *group,
+            message: message.clone(),
+        },
+        "translucent.json",
+        "Translucent Text",
+        "3.2",
+    );
+    for value in ["000000", "ffffff"] {
+        assert!(!output.contains(value), "color value logged: {output}");
+    }
+
+    cx.read(|cx| {
+        let theme = theme::ThemeRegistry::global(cx)
+            .get("Translucent Text")
+            .expect("translucent theme must still be registered");
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.text),
+            [0x00, 0x00, 0x00, 0x70]
+        );
+        assert_eq!(
+            rgba_bytes(theme.styles.colors.background),
+            [0xff, 0xff, 0xff, 0xff]
+        );
+    });
+}
+
+#[gpui::test]
+fn family_with_one_low_contrast_theme_warns_only_for_that_theme(cx: &mut TestAppContext) {
+    let _guard = lock();
+    let temp = TempDir::new();
+    let dir = temp.path().join("themes");
+    fs::create_dir_all(&dir).unwrap();
+    // #dce0e5 on #101010 is 14.3497:1; #888888 on #ffffff is 3.5449:1 -> 3.5.
+    fs::write(
+        dir.join("mixed.json"),
+        r##"{
+            "name": "Mixed Family",
+            "author": "yard's tests",
+            "themes": [
+                {
+                    "name": "Readable Pair",
+                    "appearance": "dark",
+                    "style": {"text": "#dce0e5ff", "background": "#101010ff"}
+                },
+                {
+                    "name": "Dim Pair",
+                    "appearance": "light",
+                    "style": {"text": "#888888ff", "background": "#ffffffff"}
+                }
+            ]
+        }"##,
+    )
+    .unwrap();
+
+    assert_eq!(load_themes(cx, &dir), 2);
+    let diagnostics = {
+        let captured = CAPTURED.lock().unwrap();
+        captured
+            .diagnostics
+            .iter()
+            .map(|d| (d.level, d.group, d.message.clone()))
+            .collect::<Vec<_>>()
+    };
+    let [(level, group, message)] = diagnostics.as_slice() else {
+        panic!("expected 1 warning, got {diagnostics:#?}");
+    };
+    assert_contrast_warning(
+        &Diagnostic {
+            seq: 0,
+            level: *level,
+            group: *group,
+            message: message.clone(),
+        },
+        "mixed.json",
+        "Dim Pair",
+        "3.5",
+    );
+    assert!(!message.contains("Readable Pair"), "{message}");
+
+    cx.read(|cx| {
+        let registry = theme::ThemeRegistry::global(cx);
+        assert!(registry.get("Readable Pair").is_ok());
+        assert!(registry.get("Dim Pair").is_ok());
+    });
 }

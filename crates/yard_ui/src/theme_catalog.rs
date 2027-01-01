@@ -175,6 +175,13 @@ impl Catalog {
     }
 }
 
+pub(crate) fn low_contrast(theme: &Theme) -> Option<f32> {
+    let background = theme.styles.colors.background;
+    let text = background.blend(theme.styles.colors.text);
+    let ratio = ui::utils::calculate_contrast_ratio(text, background);
+    (ratio < 4.5).then_some(ratio)
+}
+
 pub(crate) type WarningKey = (PathBuf, String);
 
 #[derive(Default)]
@@ -190,6 +197,20 @@ impl Warnings {
     pub fn invalid_color(&mut self, file: &Path, section: &str, key: &str) {
         let reason = format!("invalid color for {section} key {key:?}");
         let message = format!("the theme file {} has an {reason}", file.display());
+        self.0.insert((file.to_owned(), reason), message);
+    }
+
+    pub fn low_contrast(&mut self, file: &Path, name: &str, ratio: f32) {
+        let tenths = (ratio * 10.).floor() as u32;
+        let reason = format!(
+            "the text of theme \"{name}\" has a contrast of {}.{}:1 on its background, under 4.5:1",
+            tenths / 10,
+            tenths % 10
+        );
+        let message = format!(
+            "the theme file {} is hard to read: {reason}",
+            file.display()
+        );
         self.0.insert((file.to_owned(), reason), message);
     }
 

@@ -2,7 +2,7 @@
   "name": "Invalid Values",
   "colors": {
     "foreground": "private-invalid-color",
-    "editor.background": "#d11a39",
+    "editor.background": "#711a39",
     "activityBar.foreground": "#e12b47",
     "terminal.background": "#f13b57"
   }

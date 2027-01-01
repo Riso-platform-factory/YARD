@@ -643,3 +643,89 @@ fn missing_configured_theme_keeps_the_pristine_last_valid_base(cx: &mut gpui::Te
         assert_eq!(crate::color("background", cx), Some(original));
     });
 }
+
+#[test]
+fn resolution_from_settings_and_catalog_needs_no_app() {
+    use crate::theme_catalog::Source;
+    use Appearance::{Dark, Light};
+
+    let mut catalog = Catalog::default();
+    let prototype = theme::ThemeRegistry::default().get("One Dark").unwrap();
+    for (name, appearance, contrast) in [
+        ("One Dark", Dark, false),
+        ("One Light", Light, false),
+        ("Light High Contrast", Light, true),
+        ("Custom", Dark, true),
+    ] {
+        let mut theme = (*prototype).clone();
+        theme.name = name.into();
+        theme.appearance = appearance;
+        catalog.add(
+            Source::Bundled,
+            ThemeEntry::new(theme, contrast, Default::default()),
+        );
+    }
+    let previous = catalog.lookup("One Dark").unwrap();
+    let normal = (false, None);
+    let contrast = (true, None);
+    let forced = (true, Some(SystemPalette::from([gpui::Rgba::default(); 8])));
+    let early = Some(&previous);
+    let hc = "Light High Contrast";
+    for (mode, system, light, fallback, (requested, forced_palette), expected) in [
+        (Mode::System, Dark, "One Light", None, normal, "One Dark"),
+        (Mode::Light, Dark, "Missing", early, normal, "One Dark"),
+        (Mode::System, Light, "Missing", None, normal, "One Light"),
+        (Mode::Dark, Light, "Missing", None, normal, "One Dark"),
+        (Mode::Light, Dark, "One Light", None, contrast, hc),
+        (Mode::System, Light, "One Light", None, forced, "One Light"),
+        (Mode::Light, Dark, "Custom", None, contrast, "Custom"),
+    ] {
+        let settings = ThemeSettings {
+            mode,
+            light: light.into(),
+            ..Default::default()
+        };
+        let resolved = resolve(Inputs {
+            settings: &settings,
+            system,
+            catalog: &catalog,
+            requested,
+            forced_palette,
+            previous_base: fallback,
+            fonts: &[],
+            cached_font: None,
+        });
+        assert_eq!(resolved.colors.base.theme.name, expected);
+        assert_eq!(resolved.missing, light == "Missing" && mode != Mode::Dark);
+        assert_eq!(resolved.colors.forced_palette, forced_palette);
+    }
+    let default = DEFAULT_UI_FONT_FAMILY;
+    for (family, raw_size, expected, size, missing) in [
+        (None, None, DEFAULT_UI_FONT_FAMILY, 16., false),
+        (Some("Installed"), Some(13.5), "Installed", 13.5, false),
+        (Some("Absent"), Some(2.), DEFAULT_UI_FONT_FAMILY, 6., true),
+        (Some(default), Some(101.), default, 100., true),
+    ] {
+        let settings = ThemeSettings {
+            ui_font_family: family.map(String::from),
+            ui_font_size: raw_size,
+            ui_density: Some(Density::Compact),
+            ..Default::default()
+        };
+        let resolved = resolve(Inputs {
+            settings: &settings,
+            system: Dark,
+            catalog: &catalog,
+            requested: false,
+            forced_palette: None,
+            previous_base: None,
+            fonts: &["Installed".into()],
+            cached_font: None,
+        });
+        assert_eq!(resolved.font.face.family, expected);
+        assert_eq!(resolved.font.size, size);
+        assert_eq!(resolved.font.missing, missing);
+        assert_eq!(resolved.font.raw_size, raw_size.unwrap_or(16.));
+        assert_eq!(resolved.density, theme::UiDensity::Compact);
+    }
+}

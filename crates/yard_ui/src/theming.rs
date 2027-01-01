@@ -15,7 +15,8 @@ pub(crate) mod virtual_list_keys;
 pub use raised_frame::raised_frame;
 pub use spacing::Space;
 
-use gpui::{App, Font, Global, Hsla, Pixels, SharedString, font, px};
+use crate::theme_setting::AppliedTheme;
+use gpui::{App, Font, Hsla, Pixels, font, px};
 use std::borrow::Cow;
 use theme::ActiveTheme;
 
@@ -23,24 +24,15 @@ pub(crate) const DEFAULT_UI_FONT_FAMILY: &str = "IBM Plex Sans";
 const CODE_FONT_FAMILY: &str = "Lilex";
 pub(crate) const DEFAULT_UI_FONT_SIZE: f32 = 16.;
 
-struct UiFont {
-    font: Font,
-    code: Font,
-    size: Pixels,
-    density: theme::UiDensity,
-}
-
-impl Global for UiFont {}
-
 struct Provider;
 
 impl theme::ThemeSettingsProvider for Provider {
     fn ui_font<'a>(&'a self, cx: &'a App) -> &'a Font {
-        &cx.global::<UiFont>().font
+        &cx.global::<AppliedTheme>().font.face
     }
 
     fn buffer_font<'a>(&'a self, cx: &'a App) -> &'a Font {
-        &cx.global::<UiFont>().code
+        &cx.global::<AppliedTheme>().code
     }
 
     fn ui_font_size(&self, cx: &App) -> Pixels {
@@ -97,15 +89,12 @@ pub fn init(cx: &mut App) {
     theme::init(theme::LoadThemes::JustBase, cx);
     cx.set_global(crate::theme_catalog::Catalog::default());
     themes::load_bundled(cx);
+    let base =
+        crate::theme_catalog::Catalog::get(cx, "One Dark").expect("One Dark in theme catalog");
+    cx.set_global(AppliedTheme::new(base, font(CODE_FONT_FAMILY)));
     crate::colors::init(cx);
     crate::register_text_menu_provider(cx);
     tracing::debug!(theme = %cx.theme().name, "theme active");
-    cx.set_global(UiFont {
-        font: font(DEFAULT_UI_FONT_FAMILY),
-        code: font(CODE_FONT_FAMILY),
-        size: px(DEFAULT_UI_FONT_SIZE),
-        density: theme::UiDensity::Default,
-    });
     theme::set_theme_settings_provider(Box::new(Provider), cx);
     tracing::debug!("theme settings provider installed");
     bind_menu_keys(cx);
@@ -198,37 +187,23 @@ fn bind_menu_keys(cx: &mut App) {
     yard_keymap::register_bindings(cx, specs);
 }
 
-pub(crate) fn set_ui_font(cx: &mut App, family: impl Into<SharedString>, size: Pixels) {
-    let ui = cx.global_mut::<UiFont>();
-    ui.font = font(family);
-    ui.size = size;
-}
-
-pub(crate) fn set_ui_density(cx: &mut App, density: theme::UiDensity) {
-    cx.global_mut::<UiFont>().density = density;
-}
-
 pub(crate) fn ui_density(cx: &App) -> theme::UiDensity {
-    cx.global::<UiFont>().density
+    cx.global::<AppliedTheme>().density
 }
 
 /// The bundled buffer font for code.
 pub fn code_font(cx: &App) -> Font {
-    cx.global::<UiFont>().code.clone()
+    cx.global::<AppliedTheme>().code.clone()
 }
 
 /// The font for UI text.
 pub fn ui_font(cx: &App) -> Font {
-    cx.global::<UiFont>().font.clone()
+    cx.global::<AppliedTheme>().font.face.clone()
 }
 
 /// The size of UI text, used as a window's rem size.
 pub fn ui_font_size(cx: &App) -> Pixels {
-    unscaled_ui_font_size(cx) * crate::a11y_preferences::text_scale(cx)
-}
-
-pub(crate) fn unscaled_ui_font_size(cx: &App) -> Pixels {
-    cx.global::<UiFont>().size
+    px(cx.global::<AppliedTheme>().font.size) * crate::a11y_preferences::text_scale(cx)
 }
 
 /// Colors by name, for components drawn with GPUI.

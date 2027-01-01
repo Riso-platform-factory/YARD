@@ -1,27 +1,17 @@
-use gpui::{App, Global, Window, WindowAppearance, px};
+use gpui::{App, Font, Global, Window, WindowAppearance, font};
 use std::sync::Arc;
 use theme::{ActiveTheme, Appearance, SystemAppearance};
 
 use crate::{
-    a11y_preferences, colors, icon_registry,
+    a11y_preferences, colors,
+    forced_colors::SystemPalette,
+    icon_registry,
     theme_catalog::{Catalog, ThemeEntry},
-};
-
-use super::theming::{
-    DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, set_ui_density, set_ui_font, ui_density, ui_font,
-    unscaled_ui_font_size,
+    theming::{DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE},
 };
 
 const MIN_UI_FONT_SIZE: f32 = 6.;
 const MAX_UI_FONT_SIZE: f32 = 100.;
-
-#[derive(PartialEq)]
-struct ConfiguredUiFont {
-    family: String,
-    size: f32,
-}
-
-impl Global for ConfiguredUiFont {}
 
 #[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -31,12 +21,12 @@ pub(crate) enum Mode {
     Light,
 }
 
-impl std::fmt::Display for Mode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Mode {
+    fn name(self) -> &'static str {
         match self {
-            Self::System => f.write_str("system"),
-            Self::Dark => f.write_str("dark"),
-            Self::Light => f.write_str("light"),
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
         }
     }
 }
@@ -48,16 +38,6 @@ enum Density {
     #[default]
     Default,
     Comfortable,
-}
-
-impl std::fmt::Display for Density {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Compact => f.write_str("compact"),
-            Self::Default => f.write_str("default"),
-            Self::Comfortable => f.write_str("comfortable"),
-        }
-    }
 }
 
 impl From<Density> for theme::UiDensity {
@@ -114,7 +94,8 @@ impl yard_settings::Settings for ThemeSettings {
 /// Registers the `theme` section, applies the chosen theme, UI font, and density, and switches on changes.
 pub fn apply_theme_setting(cx: &mut App) {
     register_theme_setting(cx);
-    activate(cx, false);
+    apply(cx, Reason::Startup);
+    observe_settings(cx);
 }
 
 /// Makes the theme settings available during extension initialization.
@@ -135,31 +116,17 @@ pub fn finish_theme_startup(cx: &mut App) {
     crate::theming::themes::load_bundled_vscode(cx);
     icon_registry::finish_product_icon_registration(cx);
     crate::theme_description::describe_theme_settings(cx);
+    if !cx.global::<AppliedTheme>().activated {
+        observe_settings(cx);
+    }
     a11y_preferences::start(cx);
-    activate(cx, true);
 }
 
-fn activate(cx: &mut App, fallback_by_appearance: bool) {
-    if cx.try_global::<Frame>().is_none() {
-        apply(cx, false, fallback_by_appearance);
-    }
-    apply_ui_font(cx, false);
-    apply_density(cx, false);
-    apply_product_icons(cx);
-    yard_settings::observe::<ThemeSettings>(cx, move |cx| {
-        apply(cx, true, fallback_by_appearance);
-        apply_ui_font(cx, true);
-        apply_density(cx, true);
-        apply_product_icons(cx);
+fn observe_settings(cx: &mut App) {
+    yard_settings::observe::<ThemeSettings>(cx, |cx| {
+        apply(cx, Reason::Settings);
     })
     .detach();
-}
-
-fn apply_product_icons(cx: &mut App) {
-    let name = yard_settings::get::<ThemeSettings>(cx)
-        .product_icon_theme
-        .clone();
-    icon_registry::apply_product_icon_theme(cx, &name);
 }
 
 /// Follows `window`'s appearance, recording it and switching the theme when `mode` is `system`.
@@ -177,44 +144,10 @@ pub fn follow_appearance(window: &mut Window, _cx: &mut App) {
             let _group =
                 tracing::info_span!("appearance-change", appearance = %light_or_dark).entered();
             SystemAppearance::global_mut(cx).0 = appearance;
-            if matches!(yard_settings::get::<ThemeSettings>(cx).mode, Mode::System) {
-                let fallback_by_appearance = cx.global::<Catalog>().extension_registration_closed;
-                apply(cx, true, fallback_by_appearance);
-            } else {
-                tracing::debug!("mode is not system");
-            }
+            apply(cx, Reason::Appearance);
         })
         .detach();
 }
-
-impl ThemeSettings {
-    fn selection(&self, cx: &App) -> (Appearance, &str) {
-        let appearance = match self.mode {
-            Mode::System => SystemAppearance::global(cx).0,
-            Mode::Dark => Appearance::Dark,
-            Mode::Light => Appearance::Light,
-        };
-        let name = match appearance {
-            Appearance::Light => &self.light,
-            Appearance::Dark => &self.dark,
-        };
-        (appearance, name)
-    }
-}
-
-#[derive(Default)]
-struct MissingTheme(Option<String>);
-impl Global for MissingTheme {}
-
-struct Frame {
-    mode: Mode,
-    choice: String,
-    requested: bool,
-    forced_palette: Option<crate::forced_colors::SystemPalette>,
-    high_contrast: bool,
-}
-
-impl Global for Frame {}
 
 #[cfg(feature = "test-support")]
 type SetAppearance = Box<dyn Fn(Option<WindowAppearance>, &App)>;
@@ -261,223 +194,306 @@ fn update_native_frame(cx: &mut App, mode: Mode) {
     }
 }
 
-struct Selection {
-    appearance: Appearance,
+#[derive(Clone)]
+pub(crate) struct ColorInputs {
+    pub base: Arc<ThemeEntry>,
+    pub requested: bool,
+    pub forced_palette: Option<SystemPalette>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ResolvedFont {
+    pub face: Font,
+    pub size: f32,
+    family: String,
+    raw_size: f32,
+    missing: bool,
+}
+
+pub(crate) struct AppliedTheme {
+    pub colors: ColorInputs,
+    pub font: ResolvedFont,
+    pub code: Font,
+    pub density: theme::UiDensity,
+    frame: Option<Mode>,
     name: String,
-    configured: Option<Arc<ThemeEntry>>,
+    missing: bool,
+    activated: bool,
 }
 
-impl Selection {
-    fn read(cx: &App) -> Self {
-        let (appearance, name) = yard_settings::get::<ThemeSettings>(cx).selection(cx);
+impl Global for AppliedTheme {}
+
+impl AppliedTheme {
+    pub fn new(base: Arc<ThemeEntry>, code: Font) -> Self {
         Self {
-            appearance,
-            name: name.to_owned(),
-            configured: Catalog::get(cx, name),
+            colors: ColorInputs {
+                base,
+                requested: false,
+                forced_palette: None,
+            },
+            font: ThemeSettings::default().resolve_font(&[]),
+            code,
+            density: theme::UiDensity::Default,
+            frame: None,
+            name: String::new(),
+            missing: false,
+            activated: false,
         }
     }
+}
 
-    fn effective_base(
-        &self,
-        cx: &App,
-        contrast: bool,
-        fallback_by_appearance: bool,
-    ) -> Arc<ThemeEntry> {
-        let selected = self.configured.clone().unwrap_or_else(|| {
-            if fallback_by_appearance {
-                Catalog::bundled_base(cx, self.appearance).expect("bundled fallback theme")
-            } else {
-                colors::base_theme(cx)
-            }
-        });
-        if contrast && crate::forced_colors::active_palette(cx).is_none() && !selected.high_contrast
-        {
-            Catalog::bundled_high_contrast(cx, selected.theme.appearance()).unwrap_or(selected)
+enum Reason {
+    Startup,
+    Settings,
+    Appearance,
+    Accessibility,
+    ThemesLoaded,
+}
+
+struct Inputs<'a> {
+    settings: &'a ThemeSettings,
+    system: Appearance,
+    catalog: &'a Catalog,
+    requested: bool,
+    forced_palette: Option<SystemPalette>,
+    previous_base: Option<&'a Arc<ThemeEntry>>,
+    fonts: &'a [String],
+    cached_font: Option<&'a ResolvedFont>,
+}
+
+struct ResolvedTheme {
+    mode: Mode,
+    name: String,
+    missing: bool,
+    colors: ColorInputs,
+    font: ResolvedFont,
+    density: theme::UiDensity,
+}
+
+impl ThemeSettings {
+    fn family(&self) -> &str {
+        self.ui_font_family
+            .as_deref()
+            .unwrap_or(DEFAULT_UI_FONT_FAMILY)
+    }
+
+    fn resolve_font(&self, fonts: &[String]) -> ResolvedFont {
+        let family = self.family();
+        let missing = self.ui_font_family.is_some() && !fonts.iter().any(|name| name == family);
+        let raw_size = self.ui_font_size.unwrap_or(DEFAULT_UI_FONT_SIZE);
+        let installed = if missing {
+            DEFAULT_UI_FONT_FAMILY
         } else {
-            selected
+            family
+        };
+        ResolvedFont {
+            face: font(installed.to_owned()),
+            size: raw_size.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE),
+            family: family.to_owned(),
+            raw_size,
+            missing,
         }
     }
 }
 
-fn apply(cx: &mut App, switch: bool, fallback_by_appearance: bool) -> bool {
-    apply_theme(cx, switch, fallback_by_appearance, false)
-}
-
-fn apply_theme(
-    cx: &mut App,
-    switch: bool,
-    fallback_by_appearance: bool,
-    from_accessibility: bool,
-) -> bool {
-    let mode = yard_settings::get::<ThemeSettings>(cx).mode;
-    let requested = a11y_preferences::contrast_requested(cx);
-    let mut selection = Selection::read(cx);
-    let mut base = selection.effective_base(cx, requested, fallback_by_appearance);
-    if a11y_preferences::started(cx) {
-        if cx.try_global::<Frame>().is_none_or(|frame| {
-            frame.mode != mode
-                || frame.choice != selection.name
-                || frame.high_contrast != (requested || base.high_contrast)
-                || !Arc::ptr_eq(&base, &colors::base_theme(cx))
-        }) {
-            update_native_frame(cx, mode);
-            if mode == Mode::System {
-                selection = Selection::read(cx);
-                base = selection.effective_base(cx, requested, fallback_by_appearance);
-            }
-        }
-        cx.set_global(Frame {
-            mode,
-            choice: selection.name.clone(),
-            requested,
-            forced_palette: crate::forced_colors::active_palette(cx),
-            high_contrast: requested || base.high_contrast,
-        });
-    }
-
-    let _accessibility = if from_accessibility {
-        let high_contrast = colors::contrast_for(cx, &base, requested);
-        Some(a11y_preferences::apply(cx, high_contrast))
-    } else {
-        None
+fn resolve(input: Inputs<'_>) -> ResolvedTheme {
+    let settings = input.settings;
+    let appearance = match settings.mode {
+        Mode::System => input.system,
+        Mode::Dark => Appearance::Dark,
+        Mode::Light => Appearance::Light,
     };
-    let overrides = yard_settings::get::<ThemeSettings>(cx)
-        .color_customizations
-        .clone();
-    let name = selection.name;
-    let managed = yard_settings::is_managed(cx, "theme", "mode");
-    let logged_mode = if managed {
-        String::from("managed")
-    } else {
-        mode.to_string()
+    let name = match appearance {
+        Appearance::Dark => &settings.dark,
+        Appearance::Light => &settings.light,
     };
-    let logged_theme = if managed { "managed" } else { name.as_ref() };
-    let _group =
-        tracing::info_span!("theme-apply", mode = %logged_mode, theme = %logged_theme).entered();
-    let found = selection.configured.is_some();
-    let missing = cx.default_global::<MissingTheme>();
-    if found {
-        missing.0 = None;
-    } else if missing.0.as_ref() != Some(&name) {
-        log::warn!("theme {name} is not registered");
-        missing.0 = Some(name);
+    let configured = input.catalog.lookup(name);
+    let missing = configured.is_none();
+    let mut base = configured
+        .or_else(|| input.previous_base.cloned())
+        .or_else(|| input.catalog.base_for(appearance))
+        .expect("bundled fallback theme");
+    if input.requested
+        && input.forced_palette.is_none()
+        && !base.high_contrast
+        && let Some(contrast) = input.catalog.bundled_high_contrast(base.theme.appearance())
+    {
+        base = contrast;
     }
-    let rebuilt = colors::apply(cx, base, overrides, requested);
-    if rebuilt && switch {
-        cx.refresh_windows();
+    ResolvedTheme {
+        mode: settings.mode,
+        name: name.clone(),
+        missing,
+        colors: ColorInputs {
+            base,
+            requested: input.requested,
+            forced_palette: input.forced_palette,
+        },
+        font: input
+            .cached_font
+            .cloned()
+            .unwrap_or_else(|| settings.resolve_font(input.fonts)),
+        density: settings.ui_density.unwrap_or_default().into(),
     }
-    if rebuilt || (found && !switch) {
-        tracing::debug!("applied");
-    } else if found {
-        tracing::debug!("unchanged");
-    }
-    rebuilt
 }
 
 pub(crate) fn accessibility_changed(cx: &mut App) {
-    let previous = cx.try_global::<Frame>();
-    if previous.is_none_or(|frame| {
-        frame.requested != a11y_preferences::contrast_requested(cx)
-            || frame.forced_palette != crate::forced_colors::active_palette(cx)
-    }) {
-        apply_theme(cx, previous.is_some(), true, true);
-    } else {
-        let high_contrast = colors::high_contrast(cx);
-        let _group = a11y_preferences::apply(cx, high_contrast);
-    }
+    apply(cx, Reason::Accessibility);
 }
 
-/// Applies newly loaded definitions if they change the active theme.
 pub(crate) fn themes_reloaded(cx: &mut App) -> bool {
-    if !colors::theme_settings_applied(cx) {
-        return false;
-    }
-    let selection = Selection::read(cx);
-    let was_missing = cx
-        .try_global::<MissingTheme>()
-        .is_some_and(|missing| missing.0.is_some());
-    let base = selection.effective_base(cx, a11y_preferences::contrast_requested(cx), true);
-    if was_missing == selection.configured.is_none() && Arc::ptr_eq(&base, &colors::base_theme(cx))
-    {
-        return false;
-    }
-    apply(cx, true, true)
+    cx.global::<AppliedTheme>().activated && apply(cx, Reason::ThemesLoaded)
 }
 
-fn apply_ui_font(cx: &mut App, switch: bool) {
+fn configured_theme(cx: &App, previous_base: Option<&Arc<ThemeEntry>>) -> ResolvedTheme {
     let settings = yard_settings::get::<ThemeSettings>(cx);
-    let configured_family = settings.ui_font_family.clone();
-    let raw_size = settings.ui_font_size.unwrap_or(DEFAULT_UI_FONT_SIZE);
-    let span_family = configured_family
-        .as_deref()
-        .unwrap_or(DEFAULT_UI_FONT_FAMILY);
-    let _group = tracing::info_span!(
-        "ui-font-apply",
-        family = %span_family,
-        size = %raw_size,
-    )
-    .entered();
-
-    let configured = ConfiguredUiFont {
-        family: span_family.to_owned(),
-        size: raw_size,
+    let applied = cx.global::<AppliedTheme>();
+    let cached_font = (applied.activated
+        && settings.family() == applied.font.family
+        && settings.ui_font_size.unwrap_or(DEFAULT_UI_FONT_SIZE) == applied.font.raw_size)
+        .then_some(&applied.font);
+    let fonts = if cached_font.is_none() && settings.ui_font_family.is_some() {
+        cx.text_system().all_font_names()
+    } else {
+        Vec::new()
     };
-    if switch && cx.try_global::<ConfiguredUiFont>() == Some(&configured) {
-        tracing::debug!("unchanged");
-        return;
-    }
-    cx.set_global(configured);
+    resolve(Inputs {
+        settings,
+        system: SystemAppearance::global(cx).0,
+        catalog: cx.global::<Catalog>(),
+        requested: a11y_preferences::contrast_requested(cx),
+        forced_palette: colors::forced_palette(cx),
+        previous_base,
+        fonts: &fonts,
+        cached_font,
+    })
+}
 
-    let clamped = raw_size.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE);
-    if clamped != raw_size {
-        log::warn!("ui_font_size {raw_size} is clamped to {clamped}");
+fn apply(cx: &mut App, reason: Reason) -> bool {
+    let mode = yard_settings::get::<ThemeSettings>(cx).mode;
+    let frame = a11y_preferences::started(cx).then_some(mode);
+    if matches!(reason, Reason::Appearance) && mode != Mode::System {
+        tracing::debug!("mode is not system");
+        return false;
     }
-    let size = px(clamped);
 
-    let family = match configured_family {
-        Some(family) => {
-            if cx
-                .text_system()
-                .all_font_names()
-                .iter()
-                .any(|name| name == &family)
-            {
-                family
+    let previous = cx.global::<AppliedTheme>();
+    let startup = !previous.activated || (previous.frame.is_none() && frame.is_some());
+    let apply_settings = startup || matches!(reason, Reason::Startup | Reason::Settings);
+    let fallback = (!cx.global::<Catalog>().extension_registration_closed
+        && !matches!(reason, Reason::Accessibility | Reason::ThemesLoaded))
+    .then_some(&previous.colors.base);
+    let mut resolved = configured_theme(cx, fallback);
+    let theme_changed = previous.name != resolved.name
+        || previous.missing != resolved.missing
+        || !Arc::ptr_eq(&previous.colors.base, &resolved.colors.base);
+    let contrast_changed = previous.colors.requested != resolved.colors.requested;
+    let apply_theme = match reason {
+        Reason::Accessibility => {
+            startup
+                || contrast_changed
+                || previous.colors.forced_palette != resolved.colors.forced_palette
+        }
+        Reason::ThemesLoaded => theme_changed,
+        _ => true,
+    };
+
+    if apply_theme
+        && frame.is_some()
+        && (previous.frame != frame || theme_changed || contrast_changed)
+    {
+        let appearance = SystemAppearance::global(cx).0;
+        update_native_frame(cx, mode);
+        if mode == Mode::System && appearance != SystemAppearance::global(cx).0 {
+            resolved = configured_theme(cx, None);
+        }
+    }
+    let (preferences, refreshed) = if matches!(reason, Reason::Accessibility) {
+        let colors = &resolved.colors;
+        let contrast = colors::contrast_for(cx, &colors.base, colors.requested);
+        let (group, did_refresh) = a11y_preferences::apply(cx, contrast);
+        (Some(group), did_refresh)
+    } else {
+        (None, false)
+    };
+    if !apply_theme {
+        return refreshed;
+    }
+    let mut changed = {
+        let managed = yard_settings::is_managed(cx, "theme", "mode");
+        let (mode, name) = if managed {
+            ("managed", "managed")
+        } else {
+            (resolved.mode.name(), resolved.name.as_str())
+        };
+        let _group = tracing::info_span!("theme-apply", mode = %mode, theme = %name).entered();
+        let previous = cx.global::<AppliedTheme>();
+        if resolved.missing && (!previous.missing || previous.name != resolved.name) {
+            log::warn!("theme {} is not registered", resolved.name);
+        }
+        let overrides = yard_settings::get::<ThemeSettings>(cx)
+            .color_customizations
+            .clone();
+        let rebuilt = colors::apply(cx, &resolved.colors, overrides);
+        let applied = cx.global_mut::<AppliedTheme>();
+        applied.colors = resolved.colors;
+        applied.frame = frame;
+        applied.name = resolved.name;
+        applied.missing = resolved.missing;
+        applied.activated = true;
+        if rebuilt || (startup && !resolved.missing) {
+            tracing::debug!("applied");
+        } else if !resolved.missing {
+            tracing::debug!("unchanged");
+        }
+        rebuilt
+    };
+    drop(preferences);
+    if apply_settings {
+        let applied = cx.global_mut::<AppliedTheme>();
+        let font = resolved.font;
+        {
+            let _group =
+                tracing::info_span!("ui-font-apply", family = %font.family, size = %font.raw_size)
+                    .entered();
+            let visible = font.face != applied.font.face || font.size != applied.font.size;
+            if startup || font != applied.font {
+                if font.raw_size != font.size {
+                    log::warn!("ui_font_size {} is clamped to {}", font.raw_size, font.size);
+                }
+                if font.missing {
+                    log::warn!("font {} is not installed", font.family);
+                }
+                applied.font = font;
+            }
+            if startup || visible {
+                changed = true;
+                tracing::debug!("applied");
             } else {
-                log::warn!("font {family} is not installed");
-                DEFAULT_UI_FONT_FAMILY.to_owned()
+                tracing::debug!("unchanged");
             }
         }
-        None => DEFAULT_UI_FONT_FAMILY.to_owned(),
-    };
-
-    if switch && ui_font(cx).family == family && unscaled_ui_font_size(cx) == size {
-        tracing::debug!("unchanged");
-        return;
+        {
+            let density = resolved.density;
+            let _group =
+                tracing::info_span!("density-apply", density = %String::from(density)).entered();
+            if startup || applied.density != density {
+                applied.density = density;
+                changed = true;
+                tracing::debug!("applied");
+            } else {
+                tracing::debug!("unchanged");
+            }
+        }
+        let icons = yard_settings::get::<ThemeSettings>(cx)
+            .product_icon_theme
+            .clone();
+        icon_registry::apply_product_icon_theme(cx, &icons);
     }
-
-    set_ui_font(cx, family, size);
-    if switch {
+    if changed && !startup && !refreshed {
         cx.refresh_windows();
     }
-    tracing::debug!("applied");
-}
-
-fn apply_density(cx: &mut App, switch: bool) {
-    let density = yard_settings::get::<ThemeSettings>(cx)
-        .ui_density
-        .unwrap_or_default();
-    let _group = tracing::info_span!("density-apply", density = %density).entered();
-    let target = theme::UiDensity::from(density);
-    if switch && ui_density(cx) == target {
-        tracing::debug!("unchanged");
-        return;
-    }
-    set_ui_density(cx, target);
-    if switch {
-        cx.refresh_windows();
-    }
-    tracing::debug!("applied");
+    changed || refreshed
 }
 
 /// Returns the active theme's name.

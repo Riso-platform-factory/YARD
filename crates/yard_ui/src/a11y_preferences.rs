@@ -121,7 +121,7 @@ pub fn text_scale(cx: &App) -> f32 {
         .unwrap_or(1.0)
 }
 
-pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> EnteredSpan {
+pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> (EnteredSpan, bool) {
     let settings = yard_settings::get::<Accessibility>(cx);
     let provider = cx.global::<Provider>();
     let detected = provider.detected.unwrap_or_default();
@@ -143,12 +143,17 @@ pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> EnteredSpan {
     )
     .entered();
 
-    cx.set_reduce_motion(reduce_motion);
-    if text_scale(cx) != scale {
+    let scale_changed = text_scale(cx) != scale;
+    if scale_changed {
         cx.global_mut::<Provider>().applied_text_scale = Some(scale);
+    }
+    let motion_changed = cx.reduce_motion() != reduce_motion;
+    if motion_changed {
+        cx.set_reduce_motion(reduce_motion);
+    } else if scale_changed {
         cx.refresh_windows();
     }
-    group
+    (group, motion_changed || scale_changed)
 }
 
 /// Registers the accessibility preferences section and its schema.

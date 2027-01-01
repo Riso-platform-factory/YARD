@@ -113,11 +113,7 @@ impl Catalog {
                 }
             }
             for entry in entries {
-                catalog
-                    .entries
-                    .entry(entry.theme.name.clone())
-                    .or_default()
-                    .insert(source.clone(), Arc::new(entry));
+                catalog.add(source.clone(), entry);
             }
         }
         let mut removed = Vec::new();
@@ -145,33 +141,43 @@ impl Catalog {
         }
     }
 
+    pub fn add(&mut self, source: Source, entry: ThemeEntry) {
+        self.entries
+            .entry(entry.theme.name.clone())
+            .or_default()
+            .insert(source, Arc::new(entry));
+    }
+
     pub fn get(cx: &App, name: &str) -> Option<Arc<ThemeEntry>> {
-        let (_, entry) = cx.global::<Self>().entries.get(name)?.last_key_value()?;
-        Some(entry.clone())
+        cx.global::<Self>().lookup(name)
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<Arc<ThemeEntry>> {
+        Some(self.entries.get(name)?.last_key_value()?.1.clone())
     }
 
     pub fn bundled_base(cx: &App, appearance: Appearance) -> Option<Arc<ThemeEntry>> {
+        cx.global::<Self>().base_for(appearance)
+    }
+
+    pub fn base_for(&self, appearance: Appearance) -> Option<Arc<ThemeEntry>> {
         let name = match appearance {
             Appearance::Dark => "One Dark",
             Appearance::Light => "One Light",
         };
-        Self::bundled(cx, name)
+        self.bundled(name)
     }
 
-    pub fn bundled_high_contrast(cx: &App, appearance: Appearance) -> Option<Arc<ThemeEntry>> {
+    pub fn bundled_high_contrast(&self, appearance: Appearance) -> Option<Arc<ThemeEntry>> {
         let name = match appearance {
             Appearance::Dark => "Dark High Contrast",
             Appearance::Light => "Light High Contrast",
         };
-        Self::bundled(cx, name)
+        self.bundled(name)
     }
 
-    fn bundled(cx: &App, name: &str) -> Option<Arc<ThemeEntry>> {
-        cx.global::<Self>()
-            .entries
-            .get(name)?
-            .get(&Source::Bundled)
-            .cloned()
+    fn bundled(&self, name: &str) -> Option<Arc<ThemeEntry>> {
+        self.entries.get(name)?.get(&Source::Bundled).cloned()
     }
 }
 

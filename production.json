@@ -632,13 +632,13 @@
   },
   "yard_ui/a11y_preferences": {
     "files": {
-      "crates/yard_ui/src/a11y_preferences.rs": "1faf67676aafaeb6",
+      "crates/yard_ui/src/a11y_preferences.rs": "eb19307479fa59dc",
       "crates/yard_ui/src/a11y_preferences/linux.rs": "953dcd1d318e168c",
       "crates/yard_ui/src/a11y_preferences/macos.rs": "ea4a6eacb663f0c7",
       "crates/yard_ui/src/a11y_preferences/signal.rs": "6583f0f56e0dd845",
       "crates/yard_ui/src/a11y_preferences/windows.rs": "ad1530a53de6775d"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/a11y_producer": {
     "files": {
@@ -679,7 +679,7 @@
   },
   "yard_ui/colors": {
     "files": {
-      "crates/yard_ui/src/colors.rs": "5c8047c2db89f23a",
+      "crates/yard_ui/src/colors.rs": "a7ea3e2a938b59d9",
       "crates/yard_ui/src/colors/builtin.rs": "5bd6673244104bb2",
       "crates/yard_ui/src/colors/controls.rs": "5ab815f31eb38a79",
       "crates/yard_ui/src/colors/customizations.rs": "5ad3e0256a178210"
@@ -966,7 +966,7 @@
   },
   "yard_ui/theme_catalog": {
     "files": {
-      "crates/yard_ui/src/theme_catalog.rs": "3bf1e36dec555225",
+      "crates/yard_ui/src/theme_catalog.rs": "1ec94d51cd5e511a",
       "crates/yard_ui/src/theme_catalog/asset.rs": "1b31d7a13647e575",
       "crates/yard_ui/src/theme_catalog/vscode.rs": "ae0770c7ee87b790"
     },
@@ -986,13 +986,13 @@
   },
   "yard_ui/theme_setting": {
     "files": {
-      "crates/yard_ui/src/theme_setting.rs": "0a04c1697eec1e6f"
+      "crates/yard_ui/src/theme_setting.rs": "ff1283cc874cd522"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/theming": {
     "files": {
-      "crates/yard_ui/src/theming.rs": "8fae5dd1f82a9663",
+      "crates/yard_ui/src/theming.rs": "565695d0f7074095",
       "crates/yard_ui/src/theming/raised_frame.rs": "8ba6efd01e885bf5",
       "crates/yard_ui/src/theming/rich_text_keys.rs": "f68188ebb1276bab",
       "crates/yard_ui/src/theming/spacing.rs": "1c7a7b8cb6da4cca",
@@ -1000,7 +1000,7 @@
       "crates/yard_ui/src/theming/tree_view_keys.rs": "9e03aacf82a73c20",
       "crates/yard_ui/src/theming/virtual_list_keys.rs": "9b48669b094a2d3d"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-01"
   },
   "yard_ui/title_bar": {
     "files": {

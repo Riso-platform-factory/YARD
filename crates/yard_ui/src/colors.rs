@@ -18,7 +18,8 @@ pub(crate) use controls::{ToggleRole, ToggleState, indicator_box, toggle_colors}
 pub(crate) use customizations::parse_hex;
 
 use crate::forced_colors::SystemPalette;
-use crate::theme_catalog::{Catalog, ThemeEntry};
+use crate::theme_catalog::ThemeEntry;
+use crate::theme_setting::{AppliedTheme, ColorInputs};
 
 pub(crate) struct ThemeOverlay {
     pub read: fn(&App) -> Option<SystemPalette>,
@@ -119,7 +120,6 @@ struct Registry {
     revision: usize,
     registration_finished: bool,
     high_contrast: bool,
-    preference_contrast: bool,
     raw_overrides: Option<Value>,
     overrides: Customizations,
     warned_aliases: HashSet<String>,
@@ -137,8 +137,6 @@ impl Registry {
 }
 
 struct Snapshot {
-    forced_palette: Option<SystemPalette>,
-    base: Arc<ThemeEntry>,
     revision: Option<usize>,
     high_contrast: bool,
     colors: HashMap<String, Hsla>,
@@ -403,32 +401,12 @@ pub fn register_window_bar_colors(cx: &mut App) {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    let base = Catalog::get(cx, "One Dark").expect("One Dark in theme catalog");
-    rebuild(cx, base, false);
+    let input = cx.global::<AppliedTheme>().colors.clone();
+    rebuild(cx, &input, false);
 }
 
-pub(crate) fn theme_settings_applied(cx: &App) -> bool {
-    cx.try_global::<Registry>()
-        .is_some_and(|registry| registry.raw_overrides.is_some())
-}
-
-pub(crate) fn base_theme(cx: &App) -> Arc<ThemeEntry> {
-    cx.global::<Registry>()
-        .snapshot
-        .as_ref()
-        .expect("color snapshot initialized")
-        .base
-        .clone()
-}
-
-pub(crate) fn apply(
-    cx: &mut App,
-    base: Arc<ThemeEntry>,
-    raw_overrides: Value,
-    preference_contrast: bool,
-) -> bool {
+pub(crate) fn apply(cx: &mut App, input: &ColorInputs, raw_overrides: Value) -> bool {
     let registry = cx.global_mut::<Registry>();
-    registry.preference_contrast = preference_contrast;
     let mut changed = false;
     if registry.raw_overrides.as_ref() != Some(&raw_overrides) {
         let overrides = Customizations::parse(&raw_overrides, &mut registry.warned_aliases);
@@ -436,7 +414,7 @@ pub(crate) fn apply(
         registry.overrides = overrides;
         registry.raw_overrides = Some(raw_overrides);
     }
-    rebuild(cx, base, changed)
+    rebuild(cx, input, changed)
 }
 
 pub(crate) fn finish_registration(cx: &mut App) {
@@ -448,32 +426,38 @@ pub(crate) fn finish_registration(cx: &mut App) {
 }
 
 fn refresh(cx: &mut App) {
-    let registry = cx.global::<Registry>();
-    if let Some(snapshot) = &registry.snapshot
-        && rebuild(cx, snapshot.base.clone(), false)
+    if let Some(input) = cx
+        .try_global::<AppliedTheme>()
+        .map(|applied| applied.colors.clone())
+        && rebuild(cx, &input, false)
     {
         cx.refresh_windows();
     }
 }
 
-fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool {
+pub(crate) fn forced_palette(cx: &App) -> Option<SystemPalette> {
+    cx.try_global::<ThemeOverlay>()
+        .and_then(|hook| (hook.read)(cx))
+}
+
+fn rebuild(cx: &mut App, input: &ColorInputs, overrides_changed: bool) -> bool {
+    let previous = &cx.global::<AppliedTheme>().colors;
+    let base = &input.base;
+    let base_changed = !Arc::ptr_eq(&previous.base, base);
+    let forced_palette = input.forced_palette;
+    let palette_changed = previous.forced_palette != forced_palette;
     let forced = cx
         .try_global::<ThemeOverlay>()
-        .and_then(|hook| (hook.read)(cx).map(|palette| (palette, hook.resolve, hook.apply)));
-    let forced_palette = forced.map(|(palette, _, _)| palette);
+        .and_then(|hook| forced_palette.map(|palette| (palette, hook.resolve, hook.apply)));
     let registry = cx.default_global::<Registry>();
+    let base_changed = base_changed || registry.snapshot.is_none();
     let revision = registry.registration_finished.then_some(registry.revision);
-    let high_contrast = registry.contrast_for(&base, registry.preference_contrast);
-    let same_base = registry
-        .snapshot
-        .as_ref()
-        .is_some_and(|previous| Arc::ptr_eq(&previous.base, &base));
-    if same_base
+    let high_contrast = registry.contrast_for(base, input.requested);
+    if !base_changed
         && !overrides_changed
+        && !palette_changed
         && registry.snapshot.as_ref().is_some_and(|previous| {
-            previous.revision == revision
-                && previous.high_contrast == high_contrast
-                && previous.forced_palette == forced_palette
+            previous.revision == revision && previous.high_contrast == high_contrast
         })
     {
         return false;
@@ -526,7 +510,7 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
                 tracing::debug!(id, "unknown color customization key");
             }
         }
-        resolve_registered(&mut colors, registry, &base, high_contrast, overrides);
+        resolve_registered(&mut colors, registry, base, high_contrast, overrides);
         if let Some((palette, resolve, _)) = forced {
             // Aliases of a system role inherit its precedence over customizations.
             // Literal extension colors and aliases without a system role stay resolved above.
@@ -555,14 +539,12 @@ fn rebuild(cx: &mut App, base: Arc<ThemeEntry>, overrides_changed: bool) -> bool
         "rebuilt colors"
     );
     registry.snapshot = Some(Snapshot {
-        forced_palette,
-        base,
         revision,
         high_contrast,
         colors,
     });
 
-    if !same_base || theme.styles != GlobalTheme::theme(cx).styles {
+    if base_changed || theme.styles != GlobalTheme::theme(cx).styles {
         GlobalTheme::update_theme(cx, theme);
     }
     true

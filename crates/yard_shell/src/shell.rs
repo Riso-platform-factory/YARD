@@ -58,7 +58,8 @@ gpui::actions!(
         SelectNextPage,
         SelectPreviousPage,
         ClosePage,
-        CloseTab
+        CloseTab,
+        ReopenClosedTab
     ]
 );
 gpui::actions!(yard, [Quit]);
@@ -1899,7 +1900,8 @@ pub(super) struct WindowState {
     splits: Vec<WeakEntity<Split>>,
     tabs: Vec<WeakEntity<TabsView>>,
     tab_drag: Option<WeakEntity<DraggedNode>>,
-    closing_tabs: BTreeSet<gpui::EntityId>,
+    closing_tabs: BTreeMap<gpui::EntityId, Rc<()>>,
+    closed_tabs: VecDeque<tab_close::ClosedTab>,
     extension_root: Option<NodeId>,
     pub(super) zoomed: Option<NodeId>,
     shown_layout: SharedString,
@@ -2260,7 +2262,8 @@ impl WindowState {
             splits: Vec::new(),
             tabs: Vec::new(),
             tab_drag: None,
-            closing_tabs: BTreeSet::new(),
+            closing_tabs: BTreeMap::new(),
+            closed_tabs: VecDeque::new(),
             extension_root: None,
             zoomed: None,
             shown_layout: "yard.default".into(),
@@ -3482,8 +3485,6 @@ impl Render for TabsView {
         let parent = self.node.clone();
 
         let item_tabs = cx.global::<Registry>().item_tabs.contains_key(&self.node);
-        // Tab::on_close serves both mouse gestures. Capture which one dispatched it.
-        let middle = Rc::new(Cell::new(false));
         let tabs = nodes
             .iter()
             .map(|node| {
@@ -3520,15 +3521,7 @@ impl Render for TabsView {
                     tab
                 } else {
                     let node = node.clone();
-                    let middle = middle.clone();
-                    tab.on_close(move |window, cx| {
-                        let by = if middle.replace(false) {
-                            "middle"
-                        } else {
-                            "button"
-                        };
-                        tab_close::request(&node, by, window, cx);
-                    })
+                    tab.on_close(move |window, cx| tab_close::request(&node, "tab", window, cx))
                 };
                 tab.selected(Some(node) == self.selected.as_ref())
                     .on_click(move |window, cx| {
@@ -3644,9 +3637,6 @@ impl Render for TabsView {
                     .w_full()
                     .tab_group()
                     .key_context("LayoutTabBar")
-                    .capture_any_mouse_up(move |event, _, _| {
-                        middle.set(event.button == gpui::MouseButton::Middle);
-                    })
                     .child(bar),
             )
             .children(
@@ -4017,7 +4007,7 @@ fn apply_tab_change(
     span: &tracing::Span,
 ) {
     let state = window_state(cx);
-    let (applied, closed, focus) = {
+    let (applied, closed, focus, snapshot) = {
         let state = state.borrow();
         let check = |tree: &Tree, operation: &Operation| {
             layout_rule(cx.global::<Registry>(), &state, tree, "yard", operation)
@@ -4033,11 +4023,17 @@ fn apply_tab_change(
         let focus = closed
             .as_ref()
             .and_then(|node| FocusAfterHide::before_close(node, &operations, cx));
+        let snapshot = closed
+            .as_ref()
+            .and_then(|node| tab_close::ClosedTab::capture(node, &state, cx));
         let Ok(applied) = state.tree.borrow_mut().apply_all(operations, check) else {
             return;
         };
-        (applied, closed, focus)
+        (applied, closed, focus, snapshot)
     };
+    if let Some(snapshot) = snapshot {
+        snapshot.remember(&mut state.borrow_mut());
+    }
     layout_changed(
         LayoutChange::Tabs {
             applied,
@@ -4212,7 +4208,7 @@ pub fn init(cx: &mut App) {
 
 /// Binds the shell's default keys, including the application-wide quit key.
 pub fn bind_default_keys(cx: &mut App) {
-    let tab_keys: [(&str, Box<dyn Action>, Option<&str>); 3] = [
+    let tab_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
         ("ctrl-tab", Box::new(SelectNextPage), Some("Shell")),
         (
             "ctrl-shift-tab",
@@ -4226,6 +4222,15 @@ pub fn bind_default_keys(cx: &mut App) {
                 "ctrl-w"
             },
             Box::new(CloseTab),
+            Some("Shell"),
+        ),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-shift-t"
+            } else {
+                "ctrl-shift-t"
+            },
+            Box::new(ReopenClosedTab),
             Some("Shell"),
         ),
     ];
@@ -5966,7 +5971,7 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                         .cloned()
                 });
             match first_added {
-                Some(copy) => select_new_item(window, cx, &owner, copy),
+                Some(copy) => select_tab(window, cx, &owner, copy),
                 None => tracing::debug!(tabs = %owner, "no new item to select"),
             }
         }
@@ -6134,8 +6139,7 @@ fn item_model_notified(model: gpui::EntityId, window: &mut Window, cx: &mut App)
     window.refresh();
 }
 
-/// Selects `copy` in the item tabs `tabs`, as Zed activates a newly added item.
-fn select_new_item(window: &mut Window, cx: &mut App, tabs: &NodeId, copy: NodeId) {
+fn select_tab(window: &mut Window, cx: &mut App, tabs: &NodeId, node: NodeId) {
     let containers = window_state(cx).borrow().tabs.clone();
     let entity = containers
         .iter()
@@ -6143,7 +6147,7 @@ fn select_new_item(window: &mut Window, cx: &mut App, tabs: &NodeId, copy: NodeI
         .find(|entity| entity.read(cx).node == *tabs);
     if let Some(entity) = entity {
         entity.update(cx, |tabs, cx| {
-            tabs.select(copy, window, cx);
+            tabs.select(node, window, cx);
         });
     }
 }
@@ -7279,6 +7283,7 @@ impl Extension {
                 .insert(from.to_string(), operations);
             let registry = cx.global::<Registry>();
             layout_state.closing_tabs.clear();
+            layout_state.closed_tabs.clear();
             layout_state.shown_layout = name.to_string().into();
             layout_state.unavailable_layout = None;
             layout_state.kept_operations.clear();
@@ -7591,6 +7596,7 @@ impl Extension {
             let before = (has_applied || !state.kept_operations.is_empty())
                 .then(|| LayoutBefore::capture(&state));
             state.closing_tabs.clear();
+            state.closed_tabs.clear();
             state.item_new_pending.clear();
             let Some(before) = before else {
                 state.tree.borrow_mut().reset();
@@ -9826,6 +9832,7 @@ impl Render for Shell {
             .on_action(|_: &SelectPreviousPage, window, cx| pages::adjacent(window, cx, false))
             .on_action(|_: &ClosePage, window, cx| pages::close_selected(window, cx))
             .on_action(|_: &CloseTab, window, cx| tab_close::close_selected(window, cx))
+            .on_action(|_: &ReopenClosedTab, window, cx| tab_close::reopen(window, cx))
             .on_action(|_: &SelectNextTab, window, cx| {
                 let _window_scope = window_scope(window, cx);
                 layout_action(LayoutAction::SelectNextTab, None, window, cx);

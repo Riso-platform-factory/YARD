@@ -9,6 +9,7 @@
   "action.toggle_zoom": "yard: toggle zoom",
   "action.hide": "yard: hide",
   "action.close_tab": "Close Tab",
+  "action.reopen_closed_tab": "Reopen Closed Tab",
   "action.next_tab": "yard: select next tab",
   "action.previous_tab": "yard: select previous tab",
   "action.focus_left": "yard: focus left",

@@ -373,12 +373,65 @@ fn sample_app_menus_include_standard_menus_actions_os_actions_and_keys(cx: &mut 
             #[cfg(not(target_os = "macos"))]
             let minimize_keys: &[&str] = &[];
             #[cfg(target_os = "macos")]
-            let close_key = "cmd-w";
+            let (close_key, reopen_key) = ("cmd-w", "cmd-shift-t");
             #[cfg(not(target_os = "macos"))]
-            let close_key = "ctrl-w";
-            for entry in [action("Select Next Page", "yard::SelectNextPage", None, &["ctrl-tab"]), action("Select Previous Page", "yard::SelectPreviousPage", None, &["ctrl-shift-tab"]), action("Close Page", "yard::ClosePage", None, &[close_key])] { assert!(window_entries.contains(&entry), "missing {entry:?}"); }
+            let (close_key, reopen_key) = ("ctrl-w", "ctrl-shift-t");
+            for entry in [
+                action("Select Next Page", "yard::SelectNextPage", None, &["ctrl-tab"]),
+                action(
+                    "Select Previous Page",
+                    "yard::SelectPreviousPage",
+                    None,
+                    &["ctrl-shift-tab"],
+                ),
+                action("Close Tab", "yard::CloseTab", None, &[close_key]),
+                action(
+                    "Reopen Closed Tab",
+                    "yard::ReopenClosedTab",
+                    None,
+                    &[reopen_key],
+                ),
+            ] {
+                assert!(window_entries.contains(&entry), "missing {entry:?}");
+            }
+            let close_pos = window_entries
+                .iter()
+                .position(|entry| {
+                    matches!(entry, MenuEntry::Action { action, .. } if *action == "yard::CloseTab")
+                })
+                .expect("Close Tab entry");
+            let reopen_pos = window_entries
+                .iter()
+                .position(|entry| {
+                    matches!(entry, MenuEntry::Action { action, .. } if *action == "yard::ReopenClosedTab")
+                })
+                .expect("Reopen Closed Tab entry");
             assert_eq!(
-                action_entries(&window_entries).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action { action, .. } if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::ClosePage"].contains(action))).collect::<Vec<_>>(),
+                reopen_pos,
+                close_pos + 1,
+                "Reopen Closed Tab must appear immediately after Close Tab"
+            );
+            assert!(
+                !window_entries.iter().any(|entry| {
+                    matches!(entry, MenuEntry::Action { action, .. } if *action == "yard::ClosePage")
+                }),
+                "Close Page must be replaced by Close Tab in the Window menu"
+            );
+            assert_eq!(
+                action_entries(&window_entries)
+                    .into_iter()
+                    .filter(|entry| !matches!(
+                        entry,
+                        MenuEntry::Action { action, .. }
+                            if [
+                                "yard::SelectNextPage",
+                                "yard::SelectPreviousPage",
+                                "yard::CloseTab",
+                                "yard::ReopenClosedTab",
+                            ]
+                            .contains(action)
+                    ))
+                    .collect::<Vec<_>>(),
                 vec![
                     action("Minimize", "yard::Minimize", None, minimize_keys),
                     action("Zoom", "yard::Zoom", None, &[]),

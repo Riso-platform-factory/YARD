@@ -583,7 +583,14 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
     if let Some(to) = &to {
         let remembered = window_pages(cx, window_id).history.remembered(to);
         let container = container(cx, window_id);
-        let result = focus_content(&container, remembered, None, |_| true, window, cx);
+        let result = focus_content(
+            &container,
+            remembered,
+            fallback.as_ref(),
+            |_| true,
+            window,
+            cx,
+        );
         remember_focus(window, cx);
         tracing::debug!(?result, "focus moved into the page");
         return;

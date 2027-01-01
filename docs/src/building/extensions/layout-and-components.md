@@ -122,6 +122,30 @@ A component can provide a shared GPUI model (`Entity<M>`) to its entire subtree,
 - `ext.require_context::<M>(cx, component)`: refuses placing, adding, or moving a node of `component` anywhere without an ancestor (or window) providing `M`. When moving a container, context requirements are verified for the entire moved subtree, including all descendants.
 - `yard_shell::context::<M>(cx, node) -> Option<Entity<M>>`: resolves the nearest ancestor model of type `M`, falling back to the window model.
 
+## Asking Before a Tab Closes
+
+A layout tab closes with its close button, a middle click, or `yard::CloseTab`. An extension can refuse, or ask first, for its own components:
+
+```rust
+ext.on_tab_close(cx, "docs.editor", |node, _window, cx| {
+    if !is_dirty(node, cx) {
+        return CloseDecision::Allow;
+    }
+    CloseDecision::prompt(
+        Prompt::new(PromptLevel::Warning, "Discard the changes?", &["Discard", "Cancel"]),
+        |answer, _window, _cx| match answer {
+            Some(0) => CloseOutcome::Allow,
+            _ => CloseOutcome::Cancel,
+        },
+    )
+});
+```
+
+- `CloseDecision` and `CloseOutcome` are the types of the [window's close guard](../windows-and-quitting.md): `Allow`, `Cancel`, a prompt, or `Wait(task)`.
+- Closing a tab that holds several guarded nodes asks each of them, in the order of the tree, and stops at the first that refuses. A refusal changes nothing.
+- One guard per component. It is not asked when the extension removes the node itself, when a window closes or the application quits (`on_close_request`), or when the user resets or switches the layout. Item tabs ask their model instead, and pages have `Page::on_close`.
+- A closed tab can be [reopened](../../layout.md#tab-bar-behavior) with `yard::ReopenClosedTab`, as a new view with its props and its `NodeState`.
+
 ## Item Slots and Item Tabs
 
 An item slot repeats its template children once per item in a dynamic model without recording layout operations:
@@ -191,5 +215,7 @@ Switch a window's active layout with `ext.show_layout(window, cx, "my_ext.focus"
 | `item-slot-declare` | `node`, `slot`, `model` | Declaring an item slot or item tabs |
 | `items-changed` | `slot`, `added`, `removed` | Reconciling changed item-slot keys |
 | `item-copy` | `slot`, `key` | Instantiating a new item-slot copy |
+| `tab-close` | `node`, `by` | A user's request to close a layout tab: its guards' answers, then the change (`by`: `tab`, `key`) |
+| `tab-reopen` | | Putting the last closed tab back |
 | `item-close` | `tabs`, `key` | Asking an `ItemTabs` model to close a tab |
 | `item-new` | `tabs` | Asking an `ItemTabs` model to create a new item |

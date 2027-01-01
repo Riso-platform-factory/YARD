@@ -93,7 +93,7 @@ ext.close_page(window, cx, "workspace");
 - The application's root (`place_root`, with its layout tree) has no tab: the body shows it while no page is open, and closing the last page shows it again ([tours-sidebar](./tours-sidebar.md)).
 - `open_page` adds the page's tab right after the selected tab and selects it. Opening a page that is already open selects its tab.
 - `close_page`, the tab's close button, a middle click and `yard::ClosePage` close it; the tab selected before it is selected again, else its left neighbour.
-- `yard::SelectNextPage` / `yard::SelectPreviousPage` (`ctrl-tab` / `ctrl-shift-tab`) switch tabs; `yard::ClosePage` is `cmd-w` on macOS and `ctrl-w` elsewhere. They do nothing while a modal is open.
+- `yard::SelectNextPage` / `yard::SelectPreviousPage` (`ctrl-tab` / `ctrl-shift-tab`) switch tabs; `yard::CloseTab` (`cmd-w` on macOS and `ctrl-w` elsewhere) closes the selected page, and with no page open the layout tab in use. They do nothing while a modal is open.
 - A page's view is created the first time it opens in a window, and kept while the window lives, so its state survives closing and opening.
 - The root's layout tree stays alive while a page is shown. Zoom and layout actions refuse with an `INFO` meanwhile.
 

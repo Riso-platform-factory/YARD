@@ -177,14 +177,14 @@ The card `layout_tour.tinted` takes props `title` (default `Untitled`) and `tint
 
 ### Feature 14: titles
 
-The card `layout_tour.tinted` gives its tab a title from its `title` prop and an icon from its `icon` prop (`none`, `info`, or `warning`). The case places a tabs container with `alpha` (`title: Alpha`, `icon: info`), `beta` (`title: Beta`), and `gamma`, a plain card that gives no title. Use a fresh home: `YARD_HOME=/tmp/yard-titles`.
+The card `layout_tour.tinted` gives its tab a title from its `title` prop and an icon from its `icon` prop (`none`, `info`, or `warning`). The case places a tabs container with `alpha` (`title: Alpha`, `icon: info`), `beta` (`title: Beta`), and `gamma`, a plain card that gives no title. The three after them, `Ask first`, `Keep open`, and one with a long title, belong to feature 24. Use a fresh home: `YARD_HOME=/tmp/yard-titles`.
 
 | Command and action | What to look for |
 |---|---|
 | `YARD_HOME=/tmp/yard-titles LAYOUT_TOUR=titles cargo run dev` | Tabs `ⓘ Alpha`, `Beta`, and `gamma`; the selected tab's title in the default color, the others muted. `title-register{component=layout_tour.tinted}` with `gives titles`. |
 | Click `rename beta` | The tab reads `Bravo`. |
 | Drag tab `Alpha` to the end of the bar | It moves, with its title and icon. |
-| `reset layout` | `Alpha`, `Beta`, `gamma` again. |
+| `reset layout` | `Alpha`, `Beta`, `gamma`, and the three others again. |
 
 ### Feature 15: required-nodes
 
@@ -305,7 +305,13 @@ A tab has a close button, shown when the pointer is over the tab, as in Zed; a m
 | Click `Beta`'s close button | `Beta` goes; `tab close {node=beta}`, `layout-op{op=remove, node=beta, extension=yard}`, `view dropped {node=beta}`. |
 | Middle-click tab `Alpha` | `Alpha` goes, and `gamma` is selected. |
 | Rest on `gamma` | No close button: it is required. |
-| Quit and start again, then `reset layout` | The closed tabs are still closed; after the reset, all three are back. |
+| Click `gamma`, then press `cmd-w` (`ctrl-w` on Linux and Windows) | Refused with an `INFO` in `tab-close{node=gamma, by=key}`: it is required. |
+| Select `Ask first` and press `cmd-w`, then answer `Cancel` | A prompt asks `Close this tab?`; the tab stays, and its close button works again. |
+| Close it again and answer `Close` | It goes; `tab-close{node=ask}` holds `prompted`, `guard answered {allowed=true}` and `tab close`. |
+| Close `Keep open`, with its button, a middle click, and `cmd-w` | It stays each time: `tab close refused`. |
+| Rest on the long title | It is cut with an ellipsis, with its close button in place; a tooltip shows all of it. |
+| Press `cmd-shift-t` (`ctrl-shift-t`), or **Window > Reopen Closed Tab**, several times | `Ask first`, `Alpha` (with its icon), then `Beta` come back at their places, each selected; then `no closed tabs`. |
+| Close one tab, quit and start again, then `reset layout` | The tab is still closed; after the reset, all are back. |
 
 ### Feature 25: tab-overflow
 

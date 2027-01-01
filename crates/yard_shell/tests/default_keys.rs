@@ -160,7 +160,7 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         let table: [(&dyn gpui::Action, &[&str]); 13] = [
             (&yard_shell::SelectNextPage, &["ctrl-tab"]),
             (&yard_shell::SelectPreviousPage, &["ctrl-shift-tab"]),
-            (&yard_shell::ClosePage, &["cmd-w"]),
+            (&yard_shell::ClosePage, &[]),
             (&ToggleZoom, &["shift-escape"]),
             (&SelectNextTab, &["cmd-}", "alt-cmd-right"]),
             (&SelectPreviousTab, &["cmd-{", "alt-cmd-left"]),
@@ -198,11 +198,40 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
                 );
             }
         }
+        for (name, expected) in [
+            ("yard::CloseTab", &["cmd-w"][..]),
+            ("yard::ReopenClosedTab", &["cmd-shift-t"][..]),
+        ] {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("missing action {name}"));
+            let bindings: Vec<_> = keymap.bindings_for_action(action.as_ref()).collect();
+            let mut keys: Vec<String> = bindings
+                .iter()
+                .map(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|keystroke| keystroke.unparse(os))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            keys.sort();
+            assert_eq!(keys, expected, "keys bound for {name}");
+            for binding in &bindings {
+                assert_eq!(
+                    binding.predicate().as_deref(),
+                    Some(&shell),
+                    "context of a {name} binding"
+                );
+            }
+        }
         let modal_layer = gpui::KeyBindingContextPredicate::parse("ModalLayer").unwrap();
         let bindings: Vec<_> = keymap.bindings_for_action(&yard_shell::Dismiss).collect();
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].keystrokes()[0].unparse(os), "escape");
         assert_eq!(bindings[0].predicate().as_deref(), Some(&modal_layer));
-        assert_eq!(keymap.bindings().len(), 24, "every bound key");
+        assert_eq!(keymap.bindings().len(), 25, "every bound key");
     });
 }

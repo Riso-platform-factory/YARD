@@ -135,6 +135,7 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::SelectPreviousPage" => t(cx, "yard_shell.action.previous_page"),
         "yard::ClosePage" => t(cx, "yard_shell.action.close_page"),
         "yard::CloseTab" => t(cx, "command_palette.action.close_tab"),
+        "yard::ReopenClosedTab" => t(cx, "command_palette.action.reopen_closed_tab"),
         "yard::SelectNextTab" => t(cx, "command_palette.action.next_tab"),
         "yard::SelectPreviousTab" => t(cx, "command_palette.action.previous_tab"),
         "yard::FocusLeft" => t(cx, "command_palette.action.focus_left"),

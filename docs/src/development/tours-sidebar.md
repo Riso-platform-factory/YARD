@@ -137,7 +137,7 @@ Search is not logged, as before.
 - Opening a page shows its tab and hides the title. Closing the last page shows the root and the title again, and focus returns to the root's control.
 - Closing order: before, else the left neighbour, else the right neighbour.
 - `ctrl-tab` and `ctrl-shift-tab` cycle through pages only and do nothing with no page.
-- `cmd-w` / `ctrl-w` with no page is refused with an `INFO`.
+- `cmd-w` / `ctrl-w` with no page closes the layout tab in use; with none, it is refused with an `INFO`.
 - Center items: in the middle after the title with no page, and moved to the left group while a page is open.
 - Session: a new session restores pages and selection. A pre-S47 session with the root selected restores its pages with the last one selected.
 - Accessibility: no "Pages" tab list with no page; the body is named by the window's title with no page.

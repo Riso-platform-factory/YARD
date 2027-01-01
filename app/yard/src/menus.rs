@@ -106,6 +106,10 @@ pub fn menus(product: &yard_product::Product, cx: &App) -> Vec<Menu> {
                 yard_shell::SelectPreviousPage,
             ),
             MenuItem::action(t(cx, "app.menu.close_tab"), yard_shell::CloseTab),
+            MenuItem::action(
+                t(cx, "app.menu.reopen_closed_tab"),
+                yard_shell::ReopenClosedTab,
+            ),
             MenuItem::separator(),
             MenuItem::action(t(cx, "app.menu.minimize"), yard_shell::Minimize),
             MenuItem::action(t(cx, "app.menu.zoom_window"), yard_shell::Zoom),
@@ -209,6 +213,7 @@ mod tests {
                     ("Select Next Page", "yard::SelectNextPage"),
                     ("Select Previous Page", "yard::SelectPreviousPage"),
                     ("Close Tab", "yard::CloseTab"),
+                    ("Reopen Closed Tab", "yard::ReopenClosedTab"),
                     ("", ""),
                     ("Minimize", "yard::Minimize"),
                     ("Zoom", "yard::Zoom"),

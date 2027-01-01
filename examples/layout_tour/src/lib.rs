@@ -32,7 +32,7 @@
 //! `LAYOUT_TOUR=user-layer cargo run dev`: rearrange, hide, and reset to the default layout.
 //! `LAYOUT_TOUR=actions cargo run dev`: send layout actions to the focused card.
 //! `LAYOUT_TOUR=props cargo run dev`: configure cards with props, change them, and reset.
-//! `LAYOUT_TOUR=titles cargo run dev`: show tab titles and icons, rename a card, and reset.
+//! `LAYOUT_TOUR=titles cargo run dev`: rename, close, and reopen cards, and inspect a long title.
 //! `LAYOUT_TOUR=tab-overflow cargo run dev`: twenty tabs that scroll along their bar, and select the last.
 //! `LAYOUT_TOUR=required cargo run dev`: a required editor cannot be hidden or removed, only moved.
 //! `LAYOUT_TOUR=slot-count cargo run dev`: a frame whose content slot holds one node.
@@ -392,6 +392,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                 serde_json::json!({"title": "Beta"}),
             );
             ext.place(cx, "gamma", "layout_tour.card", "cards", "children");
+            close_cards(cx, ext);
         }
         "props" => {
             ext.register_with_props::<TintedProps, TintedCard>(
@@ -813,6 +814,72 @@ fn place_root(ext: &shell::Extension, cx: &mut App, node: &str, component: &str)
         }
     } else {
         ext.place_root(cx, node, component);
+    }
+}
+
+fn close_cards(cx: &mut App, ext: &shell::Extension) {
+    use shell::{CloseDecision, CloseOutcome, Prompt};
+    use yard_ui::CardScroll;
+
+    for (node, component, title, hint) in [
+        (
+            "ask",
+            "layout_tour.ask",
+            "Ask first",
+            "Choose Close or Cancel. Reopen from the Window menu.",
+        ),
+        (
+            "refuse",
+            "layout_tour.refuse",
+            "Keep open",
+            "Try closing this tab. Its guard always refuses.",
+        ),
+        (
+            "long",
+            "layout_tour.long",
+            "A tab title that is too long to fit in the tab bar",
+            "Hover over the tab to read its full title.",
+        ),
+    ] {
+        ext.register(cx, component, &[], move |_, _, _, cx| {
+            let card = cx.new(|_| CloseCard { title, hint });
+            cx.new(|_| CardScroll::new(card).with_title(move |_| title.into()))
+                .into()
+        });
+        ext.register_title::<CardScroll>(cx, component);
+        ext.place(cx, node, component, "cards", "children");
+    }
+    ext.on_tab_close(cx, "layout_tour.ask", |_, _, _| {
+        CloseDecision::prompt(
+            Prompt::new(
+                gpui::PromptLevel::Info,
+                "Close this tab?",
+                &["Close", "Cancel"],
+            ),
+            |answer, _, _| match answer {
+                Some(0) => CloseOutcome::Allow,
+                _ => CloseOutcome::Cancel,
+            },
+        )
+    });
+    ext.on_tab_close(cx, "layout_tour.refuse", |_, _, _| CloseDecision::Cancel);
+}
+
+struct CloseCard {
+    title: &'static str,
+    hint: &'static str,
+}
+
+impl Render for CloseCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        tracing::trace!("rendering tab close card");
+        yard_ui::Card::new()
+            .child(
+                yard_ui::Headline::new(self.title)
+                    .id(self.title)
+                    .size(yard_ui::HeadlineSize::Small),
+            )
+            .child(yard_ui::Label::caption(self.hint))
     }
 }
 

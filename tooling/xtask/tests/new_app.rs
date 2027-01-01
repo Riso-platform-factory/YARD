@@ -1996,6 +1996,7 @@ fn new_app_includes_standard_menus_and_complete_en_catalog() {
         "SelectNextPage",
         "SelectPreviousPage",
         "CloseTab",
+        "ReopenClosedTab",
         "FocusLeft",
         "FocusRight",
         "FocusUp",
@@ -2061,6 +2062,7 @@ fn new_app_includes_standard_menus_and_complete_en_catalog() {
         "Select Next Page",
         "Select Previous Page",
         "Close Tab",
+        "Reopen Closed Tab",
     ] {
         assert!(
             values.contains(&required_label),

@@ -102,7 +102,16 @@ fn shell_keys() -> Vec<Key> {
             } else {
                 "ctrl-w"
             },
-            "ClosePage",
+            "CloseTab",
+            Some("Shell"),
+        ),
+        (
+            if cfg!(target_os = "macos") {
+                "cmd-shift-t"
+            } else {
+                "ctrl-shift-t"
+            },
+            "ReopenClosedTab",
             Some("Shell"),
         ),
     ]);

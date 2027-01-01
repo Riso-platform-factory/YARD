@@ -27,11 +27,11 @@ Stability row S43. YARD's design is tabs everywhere (the user's direction), so S
 4. **Switching.**
    - A click on a tab selects it.
    - `yard::SelectNextPage` and `yard::SelectPreviousPage` select the next and previous tab, wrapping around: `ctrl-tab` and `ctrl-shift-tab` on every system.
-   - `yard::ClosePage`: `cmd-w` on macOS, `ctrl-w` on Linux and Windows. These keys are not taken today (closing the window stays on `cmd-shift-w` / `ctrl-shift-w`).
+   - `cmd-w` on macOS, `ctrl-w` on Linux and Windows run `yard::CloseTab`, which closes the selected page and, with no page open, the layout tab in use ([Tab Bar Behavior](../layout.md#tab-bar-behavior), #198). `yard::ClosePage` closes only a page and has no default key. Closing the window stays on `cmd-shift-w` / `ctrl-shift-w`.
    - The layout's own `yard::SelectNextTab` and `yard::SelectPreviousTab` are unchanged: they act on the focused `yard.tabs` container of the root, not on page tabs.
-   - The sample application's Window menu (`app/yard/src/menus.rs`), and the menus `cargo xtask new-app` generates, list the three actions.
-   - While a modal is open, the three actions do nothing: the modal keeps the keys, and the pages under it do not change.
-   - The command palette lists the three actions by their translated names (en and vi), the same names the Window menu shows.
+   - The sample application's Window menu (`app/yard/src/menus.rs`), and the menus `cargo xtask new-app` generates, list Select Next Page, Select Previous Page, Close Tab, and Reopen Closed Tab.
+   - While a modal is open, these actions do nothing: the modal keeps the keys, and the pages under it do not change.
+   - The command palette lists them by their translated names (en and vi), the same names the Window menu shows.
 5. **Escape no longer closes a page.** Escape belongs to the controls inside it (a popup, a search field). Settings closes with its tab.
 6. **The title bar claim goes away.** `PageBars::title_bar` is removed: the middle of the title bar belongs to the page tabs. `PageBars::status_bar` stays as it is: the selected page may still claim the middle of the status bar, and the claim follows the selected tab.
 7. **Focus.**
@@ -53,7 +53,7 @@ Stability row S43. YARD's design is tabs everywhere (the user's direction), so S
 
 - A window with only the root shows no tab list and shows the window's title in the title bar's middle.
 - `open_page` adds a tab after the selected one and selects it; opening it again only selects it.
-- Closing the selected tab selects the open page used most recently before it, else the left, else the right neighbour; closing an unselected tab keeps the selection; closing the last page shows the root, the title, and the root's remembered control; `cmd-w` / `ctrl-w` with no page is refused.
+- Closing the selected tab selects the open page used most recently before it, else the left, else the right neighbour; closing an unselected tab keeps the selection; closing the last page shows the root, the title, and the root's remembered control; `yard::ClosePage` with no page is refused.
 - `ctrl-tab` / `ctrl-shift-tab` wrap through the pages only; `cmd-w` / `ctrl-w` close the selected page; the layout's `cmd-}` still switches the root's own `yard.tabs`.
 - Escape inside Settings does not close it.
 - Focus returns to the control that had it when a tab is selected again; focus in a side bar is not moved.

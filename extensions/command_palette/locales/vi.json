@@ -9,6 +9,7 @@
   "action.toggle_zoom": "yard: bật/tắt thu phóng",
   "action.hide": "yard: ẩn khung",
   "action.close_tab": "Đóng tab",
+  "action.reopen_closed_tab": "Mở lại tab vừa đóng",
   "action.next_tab": "yard: chọn thẻ tiếp theo",
   "action.previous_tab": "yard: chọn thẻ trước",
   "action.focus_left": "yard: chuyển tiêu điểm sang trái",

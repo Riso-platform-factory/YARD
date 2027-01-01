@@ -164,6 +164,7 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
             ("Select Next Page", "yard::SelectNextPage"),
             ("Select Previous Page", "yard::SelectPreviousPage"),
             ("Close Tab", "yard::CloseTab"),
+            ("Reopen Closed Tab", "yard::ReopenClosedTab"),
         ] {
             assert!(window_entries.contains(&MenuEntry::Action(
                 expected.to_owned(),
@@ -172,7 +173,7 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
             )));
         }
         assert_eq!(
-            action_entries(&window_entries).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action(_, action, _) if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::CloseTab"].contains(action))).collect::<Vec<_>>(),
+            action_entries(&window_entries).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action(_, action, _) if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::CloseTab", "yard::ReopenClosedTab"].contains(action))).collect::<Vec<_>>(),
             vec![
                 MenuEntry::Action("Minimize".to_owned(), "yard::Minimize", None),
                 MenuEntry::Action("Zoom".to_owned(), "yard::Zoom", None),
@@ -304,11 +305,12 @@ fn opens_one_window_without_errors(cx: &mut TestAppContext) {
             "yard::SelectNextPage",
             "yard::SelectPreviousPage",
             "yard::CloseTab",
+            "yard::ReopenClosedTab",
         ] {
             assert!(vi_window.iter().any(|entry| matches!(entry, MenuEntry::Action(label, action, _) if *action == action_name && !label.is_empty() && !label.starts_with("app."))));
         }
         assert_eq!(
-            action_entries(&vi_window).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action(_, action, _) if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::CloseTab"].contains(action))).collect::<Vec<_>>(),
+            action_entries(&vi_window).into_iter().filter(|entry| !matches!(entry, MenuEntry::Action(_, action, _) if ["yard::SelectNextPage", "yard::SelectPreviousPage", "yard::CloseTab", "yard::ReopenClosedTab"].contains(action))).collect::<Vec<_>>(),
             vec![
                 MenuEntry::Action("Thu nhỏ".to_owned(), "yard::Minimize", None),
                 MenuEntry::Action("Phóng to".to_owned(), "yard::Zoom", None),

@@ -15,7 +15,7 @@ On Windows, set `$env:YARD_HOME = "$env:TEMP\yard-close"` and `$env:CLOSE_TOUR =
 - Click **Edit**. The card reads `edited`, and on macOS a dot appears in the red close button. Click **Save** on the card. It reads `saved` and the dot clears. On Linux and Windows, check the card for the edited state.
 - Try each answer with the red close button. Start each case with an edited window. **Save** waits one second, clears the edited state, and closes the window. **Don't Save** closes immediately. **Cancel** keeps the window open and edited.
 - Close an unedited window. It closes without a prompt.
-- With just one edited window open, close it and choose **Save** or **Don't Save**. The app quits after that window closes. The trace shows one guard pass with `intent=CloseWindow`.
+- With just one edited window open, close it and choose **Save** or **Don't Save**. On Linux and Windows the app quits after that window closes; on macOS it stays open without a window. The trace shows one guard pass with `intent=CloseWindow`.
 
 ## Quit two windows
 

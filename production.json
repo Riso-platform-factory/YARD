@@ -1,7 +1,7 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "1998daecb7d6155b",
+      "extensions/command_palette/src/palette.rs": "ec0cf8f12de57db3",
       "extensions/command_palette/src/palette/matching.rs": "8ac258c89d72a0c0"
     },
     "promoted": "2026-12-31"
@@ -18,7 +18,7 @@
   },
   "yard/menus": {
     "files": {
-      "app/yard/src/menus.rs": "6646e6369c4be5e4"
+      "app/yard/src/menus.rs": "c889894ed2526ceb"
     },
     "promoted": "2026-12-31"
   },
@@ -530,15 +530,15 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "3be0f2ef83b0a271",
+      "crates/yard_shell/src/shell.rs": "9803b4dfafeb3bd8",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "ea84be523c44146e",
-      "crates/yard_shell/src/shell/pages.rs": "186fb1b709dda9f4",
+      "crates/yard_shell/src/shell/pages.rs": "f819ebba1f97dee3",
       "crates/yard_shell/src/shell/pane_cleanup.rs": "81af43e853919b6d",
       "crates/yard_shell/src/shell/side_bars.rs": "374986932eacc28d",
       "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6",
-      "crates/yard_shell/src/shell/tab_close.rs": "fdbf65488a478e98",
+      "crates/yard_shell/src/shell/tab_close.rs": "2ddac9b577b38c0b",
       "crates/yard_shell/src/shell/tab_history.rs": "c9a26c28ef60ac76"
     },
     "promoted": "2026-12-31"

@@ -883,10 +883,21 @@ fn command_palette_with_focused_text_input_hides_internal_markers_and_localizes_
 }
 
 fn page_action_uses_searchable_vietnamese_name(key: &str, action_name: &str) {
-    let en = parse_flat_json_object(include_str!("../../../app/yard/locales/en.json"));
-    let vi = parse_flat_json_object(include_str!("../../../app/yard/locales/vi.json"));
-    let english = en.get(key).expect("English Window menu label");
-    let vietnamese = vi.get(key).expect("Vietnamese Window menu label");
+    let (en, vi) = if key.starts_with("action.") {
+        (
+            include_str!("../../../crates/yard_shell/locales/en.json"),
+            include_str!("../../../crates/yard_shell/locales/vi.json"),
+        )
+    } else {
+        (
+            include_str!("../../../app/yard/locales/en.json"),
+            include_str!("../../../app/yard/locales/vi.json"),
+        )
+    };
+    let en = parse_flat_json_object(en);
+    let vi = parse_flat_json_object(vi);
+    let english = en.get(key).expect("English action label");
+    let vietnamese = vi.get(key).expect("Vietnamese action label");
     assert_ne!(vietnamese, english);
     let recorder = RecordingTextSystem::default();
     let mut cx = TestAppContext::build_with_text_system(
@@ -938,5 +949,5 @@ fn previous_page_has_a_searchable_vietnamese_name() {
 }
 #[test]
 fn close_page_has_a_searchable_vietnamese_name() {
-    page_action_uses_searchable_vietnamese_name("menu.close_page", "yard::ClosePage");
+    page_action_uses_searchable_vietnamese_name("action.close_page", "yard::ClosePage");
 }

@@ -1260,3 +1260,447 @@ fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut Te
         );
     });
 }
+
+#[gpui::test]
+fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
+    cx: &mut TestAppContext,
+) {
+    // Switching layouts ends an earlier wait so its late true cannot close a later request.
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let senders: Rc<RefCell<Vec<oneshot::Sender<bool>>>> = Rc::default();
+        let senders_in_guard = senders.clone();
+        let ext = app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |_: &str, _: &mut Window, cx: &mut App| {
+                    let (tx, rx) = oneshot::channel::<bool>();
+                    senders_in_guard.borrow_mut().push(tx);
+                    CloseDecision::Wait(cx.spawn(async move |_| rx.await.unwrap_or(false)))
+                },
+            );
+            ext.named_layout(cx, "tour.alt", |layout| {
+                layout.set_hidden("beta", true);
+            });
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "alpha", "tour.guarded", "tabs", "children");
+            ext.place(cx, "beta", "tour.card", "tabs", "children");
+            ext
+        });
+        let window = open_window(&mut app);
+        let wid = window.window_id().as_u64();
+        let initial_view = views.borrow()[&(wid, "alpha".into())]
+            .upgrade()
+            .unwrap()
+            .entity_id();
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(senders.borrow().len(), 1);
+
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.show_layout(window, cx, "tour.alt");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        assert_eq!(
+            views.borrow()[&(wid, "alpha".into())]
+                .upgrade()
+                .unwrap()
+                .entity_id(),
+            initial_view,
+            "layout switch keeps alpha's view"
+        );
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(senders.borrow().len(), 2);
+
+        let first = senders.borrow_mut().remove(0);
+        first.send(true).unwrap();
+        draw(window, &mut app);
+        assert!(
+            app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            "an answer from before a layout switch must not close the tab for a later request"
+        );
+
+        let second = senders.borrow_mut().remove(0);
+        second.send(true).unwrap();
+        draw(window, &mut app);
+        assert!(
+            app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            "the later request must still close the tab when it resolves true"
+        );
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+
+    // Reset Layout ends an earlier wait so its late false cannot cancel a later request.
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let senders: Rc<RefCell<Vec<oneshot::Sender<bool>>>> = Rc::default();
+        let senders_in_guard = senders.clone();
+        let ext = app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |_: &str, _: &mut Window, cx: &mut App| {
+                    let (tx, rx) = oneshot::channel::<bool>();
+                    senders_in_guard.borrow_mut().push(tx);
+                    CloseDecision::Wait(cx.spawn(async move |_| rx.await.unwrap_or(false)))
+                },
+            );
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "alpha", "tour.guarded", "tabs", "children");
+            ext.place(cx, "beta", "tour.card", "tabs", "children");
+            ext
+        });
+        let window = open_window(&mut app);
+        let wid = window.window_id().as_u64();
+        let initial_view = views.borrow()[&(wid, "alpha".into())]
+            .upgrade()
+            .unwrap()
+            .entity_id();
+
+        app.update(|cx| ext.set_hidden(cx, "beta", true));
+        draw(window, &mut app);
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(senders.borrow().len(), 1);
+
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| ext.reset_layout(window, cx))
+            .unwrap();
+        draw(window, &mut app);
+        assert_eq!(
+            views.borrow()[&(wid, "alpha".into())]
+                .upgrade()
+                .unwrap()
+                .entity_id(),
+            initial_view,
+            "reset layout keeps alpha's view"
+        );
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(senders.borrow().len(), 2);
+
+        let first = senders.borrow_mut().remove(0);
+        first.send(false).unwrap();
+        draw(window, &mut app);
+
+        let second = senders.borrow_mut().remove(0);
+        second.send(true).unwrap();
+        draw(window, &mut app);
+        assert!(
+            app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            "an answer from before reset layout must not clear a later request for the same view"
+        );
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}
+
+#[gpui::test]
+fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
+    cx: &mut TestAppContext,
+) {
+    // Removing its own tab before returning a prompt opens no prompt and lets a re-added tab close.
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let calls = Rc::new(Cell::new(0usize));
+        let calls_in_guard = calls.clone();
+        let ext_slot: Rc<RefCell<Option<Extension>>> = Rc::default();
+        let ext_in_guard = ext_slot.clone();
+        let ext = app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            *ext_slot.borrow_mut() = Some(ext.clone());
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |_: &str, _: &mut Window, cx: &mut App| {
+                    let count = calls_in_guard.get() + 1;
+                    calls_in_guard.set(count);
+                    if count == 1 {
+                        ext_in_guard.borrow().as_ref().unwrap().remove(cx, "alpha");
+                        CloseDecision::prompt(save_prompt(), |_, _, _| CloseOutcome::Allow)
+                    } else {
+                        CloseDecision::Allow
+                    }
+                },
+            );
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "alpha", "tour.guarded", "tabs", "children");
+            ext.place(cx, "beta", "tour.card", "tabs", "children");
+            ext
+        });
+        let window = open_window(&mut app);
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert!(
+            !app.has_pending_prompt(),
+            "no prompt may open after the guard removes its own tab"
+        );
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.add(window, cx, "alpha", "tour.guarded", "tabs", "children");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(calls.get(), 2);
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+
+    // Removing its own tab before returning a wait keeps nothing marked as closing.
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let calls = Rc::new(Cell::new(0usize));
+        let calls_in_guard = calls.clone();
+        let pending_tx: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::default();
+        let tx_in_guard = pending_tx.clone();
+        let ext_slot: Rc<RefCell<Option<Extension>>> = Rc::default();
+        let ext_in_guard = ext_slot.clone();
+        let ext = app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            *ext_slot.borrow_mut() = Some(ext.clone());
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |_: &str, _: &mut Window, cx: &mut App| {
+                    let count = calls_in_guard.get() + 1;
+                    calls_in_guard.set(count);
+                    if count == 1 {
+                        ext_in_guard.borrow().as_ref().unwrap().remove(cx, "alpha");
+                        let (tx, rx) = oneshot::channel::<bool>();
+                        *tx_in_guard.borrow_mut() = Some(tx);
+                        CloseDecision::Wait(cx.spawn(async move |_| rx.await.unwrap_or(false)))
+                    } else {
+                        CloseDecision::Allow
+                    }
+                },
+            );
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "alpha", "tour.guarded", "tabs", "children");
+            ext.place(cx, "beta", "tour.card", "tabs", "children");
+            ext
+        });
+        let window = open_window(&mut app);
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.add(window, cx, "alpha", "tour.guarded", "tabs", "children");
+            })
+            .unwrap();
+        draw(window, &mut app);
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(calls.get(), 2);
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+
+    // Switching layouts before returning a prompt opens no prompt and leaves the tab closable.
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let calls = Rc::new(Cell::new(0usize));
+        let calls_in_guard = calls.clone();
+        let ext_slot: Rc<RefCell<Option<Extension>>> = Rc::default();
+        let ext_in_guard = ext_slot.clone();
+        app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            *ext_slot.borrow_mut() = Some(ext.clone());
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |_: &str, window: &mut Window, cx: &mut App| {
+                    let count = calls_in_guard.get() + 1;
+                    calls_in_guard.set(count);
+                    if count == 1 {
+                        ext_in_guard
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .show_layout(window, cx, "tour.alt");
+                        CloseDecision::prompt(save_prompt(), |_, _, _| CloseOutcome::Allow)
+                    } else {
+                        CloseDecision::Allow
+                    }
+                },
+            );
+            ext.named_layout(cx, "tour.alt", |layout| {
+                layout.set_hidden("beta", true);
+            });
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "alpha", "tour.guarded", "tabs", "children");
+            ext.place(cx, "beta", "tour.card", "tabs", "children");
+        });
+        let window = open_window(&mut app);
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert!(
+            !app.has_pending_prompt(),
+            "no prompt may open after the guard switches layouts"
+        );
+        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(calls.get(), 2);
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+
+    // Switching layouts before returning a wait must not leave the kept view marked as closing.
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let calls = Rc::new(Cell::new(0usize));
+        let calls_in_guard = calls.clone();
+        let pending_tx: Rc<RefCell<Option<oneshot::Sender<bool>>>> = Rc::default();
+        let tx_in_guard = pending_tx.clone();
+        let ext_slot: Rc<RefCell<Option<Extension>>> = Rc::default();
+        let ext_in_guard = ext_slot.clone();
+        app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            *ext_slot.borrow_mut() = Some(ext.clone());
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |_: &str, window: &mut Window, cx: &mut App| {
+                    let count = calls_in_guard.get() + 1;
+                    calls_in_guard.set(count);
+                    if count == 1 {
+                        ext_in_guard
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .show_layout(window, cx, "tour.alt");
+                        let (tx, rx) = oneshot::channel::<bool>();
+                        *tx_in_guard.borrow_mut() = Some(tx);
+                        CloseDecision::Wait(cx.spawn(async move |_| rx.await.unwrap_or(false)))
+                    } else {
+                        CloseDecision::Allow
+                    }
+                },
+            );
+            ext.named_layout(cx, "tour.alt", |layout| {
+                layout.set_hidden("beta", true);
+            });
+            ext.place_root(cx, "tabs", "yard.tabs");
+            ext.place(cx, "alpha", "tour.guarded", "tabs", "children");
+            ext.place(cx, "beta", "tour.card", "tabs", "children");
+        });
+        let window = open_window(&mut app);
+
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+
+        // While the discarded wait is unresolved, alpha must still be closable.
+        trigger_close(window, &mut app, "alpha", CloseBy::Middle);
+        assert_eq!(
+            calls.get(),
+            2,
+            "switching layouts inside a guard before returning Wait must not block closing the tab"
+        );
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}
+
+#[gpui::test]
+fn subtree_guards_follow_current_subtree_without_repeating_nodes(cx: &mut TestAppContext) {
+    captured(cx, |cx, _| {
+        let mut app = cx.new_app();
+        let views = Views::default();
+        let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+        let rearrange = Rc::new(Cell::new(true));
+        let refuse_moved_in = Rc::new(Cell::new(true));
+        let asked_in_guard = asked.clone();
+        let rearrange_in_guard = rearrange.clone();
+        let refuse_in_guard = refuse_moved_in.clone();
+        let ext_slot: Rc<RefCell<Option<Extension>>> = Rc::default();
+        let ext_in_guard = ext_slot.clone();
+        app.update(|cx| {
+            yard_ui::init(cx);
+            bind_default_keys(cx);
+            let ext = Extension::new(cx, "tour").unwrap();
+            register_cards(cx, &ext, &views);
+            *ext_slot.borrow_mut() = Some(ext.clone());
+            ext.on_tab_close(
+                cx,
+                "tour.guarded",
+                move |node: &str, _: &mut Window, cx: &mut App| {
+                    asked_in_guard.borrow_mut().push(node.to_owned());
+                    if node == "first" && rearrange_in_guard.replace(false) {
+                        let ext = ext_in_guard.borrow();
+                        let ext = ext.as_ref().unwrap();
+                        ext.move_node(cx, "second", "other_tabs", "children", 0);
+                        ext.move_node(cx, "moved_in", "panel", "children", 0);
+                        CloseDecision::Allow
+                    } else if node == "moved_in" && refuse_in_guard.get() {
+                        CloseDecision::Cancel
+                    } else {
+                        CloseDecision::Allow
+                    }
+                },
+            );
+            ext.place_root(cx, "root", "yard.row");
+            ext.place(cx, "tabs", "yard.tabs", "root", "children");
+            ext.place(cx, "other_tabs", "yard.tabs", "root", "children");
+            ext.place(cx, "panel", "yard.row", "tabs", "children");
+            ext.place(cx, "first", "tour.guarded", "panel", "children");
+            ext.place(cx, "second", "tour.guarded", "panel", "children");
+            ext.place(cx, "keeper", "tour.card", "tabs", "children");
+            ext.place(cx, "moved_in", "tour.guarded", "other_tabs", "children");
+        });
+        let window = open_window(&mut app);
+
+        trigger_close(window, &mut app, "panel", CloseBy::Middle);
+        assert_eq!(
+            *asked.borrow(),
+            vec!["first", "moved_in"],
+            "a node moved out before its turn must not be asked, a node moved in must be asked, and none may be asked twice"
+        );
+        assert!(
+            app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "panel")),
+            "refusal from the node moved into the subtree must keep the tab open"
+        );
+        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "second")));
+
+        asked.borrow_mut().clear();
+        refuse_moved_in.set(false);
+        trigger_close(window, &mut app, "panel", CloseBy::Middle);
+        assert_eq!(*asked.borrow(), vec!["moved_in", "first"]);
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
+        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "moved_in")));
+        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "second")));
+        assert!(errors().is_empty(), "{:?}", errors());
+    });
+}

@@ -51,8 +51,12 @@ impl RenderOnce for Line {
             move |bounds, line, window, cx| {
                 let align = window.text_style().text_align;
                 let width = Some(bounds.size.width);
-                let _ = line.paint_background(bounds.origin, height, align, width, window, cx);
-                let _ = line.paint(bounds.origin, height, align, width, window, cx);
+                // A failed line is painted again with the next frame.
+                line.paint_background(bounds.origin, height, align, width, window, cx)
+                    .ok();
+                // A failed line is painted again with the next frame.
+                line.paint(bounds.origin, height, align, width, window, cx)
+                    .ok();
             },
         )
         .w(width)

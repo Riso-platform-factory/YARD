@@ -1238,9 +1238,12 @@ impl<Row: 'static, RowId: Clone + Eq + Hash + 'static> DataTable<Row, RowId> {
                             table.click_header(&column_id, schema_revision, window, cx);
                         }))
                         .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
-                            let _ = table.update(cx, |table, cx| {
-                                table.click_header(&accessible_id, schema_revision, window, cx);
-                            });
+                            // Fails only when the view or window has gone.
+                            table
+                                .update(cx, |table, cx| {
+                                    table.click_header(&accessible_id, schema_revision, window, cx);
+                                })
+                                .ok();
                         })
                         .when(column.resizable, |cell| {
                             cell.child(

@@ -371,11 +371,13 @@ impl VirtualList {
 
     pub fn push(&mut self, added: usize, cx: &mut Context<Self>) {
         let count = self.count();
-        let _ = self.splice(count..count, added, cx);
+        // splice reports an item-count overflow.
+        self.splice(count..count, added, cx).ok();
     }
 
     pub fn prepend_keeping_position(&mut self, added: usize, cx: &mut Context<Self>) {
-        let _ = self.splice_inner(0..0, added, true, cx);
+        // splice reports an item-count overflow.
+        self.splice_inner(0..0, added, true, cx).ok();
     }
 
     fn splice_inner(
@@ -628,7 +630,8 @@ fn transition(follow: &Cell<FollowState>, state: &ListState, event: FollowEvent)
 
 fn defer_follow_update(list: WeakEntity<VirtualList>, cx: &mut App) {
     cx.defer(move |cx| {
-        let _ = list.update(cx, |list, cx| list.report_following(cx));
+        // Fails only when the view or window has gone.
+        list.update(cx, |list, cx| list.report_following(cx)).ok();
     });
 }
 
@@ -712,18 +715,21 @@ impl Render for VirtualList {
                 .min_h(minimum)
                 .when_some(hover, |row, hover| row.hover(|style| style.bg(hover)))
                 .on_click(move |_, window, cx| {
-                    let _ = entity.update(cx, |list, cx| {
-                        if index < list.count() {
-                            list.focus.focus(window, cx);
-                            let reveal = if list.visible_range() == (index..index + 1) {
-                                Reveal::Keep
-                            } else {
-                                Reveal::Nearest
-                            };
-                            list.set_active(Some(index), reveal, cx);
-                            list.activate(index, "click", cx);
-                        }
-                    });
+                    // Fails only when the view or window has gone.
+                    entity
+                        .update(cx, |list, cx| {
+                            if index < list.count() {
+                                list.focus.focus(window, cx);
+                                let reveal = if list.visible_range() == (index..index + 1) {
+                                    Reveal::Keep
+                                } else {
+                                    Reveal::Nearest
+                                };
+                                list.set_active(Some(index), reveal, cx);
+                                list.activate(index, "click", cx);
+                            }
+                        })
+                        .ok();
                 })
                 .child(row.content)
                 .when(is_active && keyboard_focus, |row| row.child(focus_ring(cx)));
@@ -1282,9 +1288,12 @@ impl Element for ListViewport {
         let entity = self.scroll.entity.clone();
         let warning_frame = self.frame.borrow().control_warning.clone();
         window.defer(cx, move |window, cx| {
-            let _ = entity.update(cx, |list, cx| {
-                list.reconcile_controls(window, cx, &warning_frame)
-            });
+            // Fails only when the view or window has gone.
+            entity
+                .update(cx, |list, cx| {
+                    list.reconcile_controls(window, cx, &warning_frame)
+                })
+                .ok();
         });
         hitbox
     }

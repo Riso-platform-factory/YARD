@@ -55,7 +55,8 @@ pub fn init(cx: &mut App) {
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
-        let _ = yard_i18n::register(cx, "yard_ui", locale, catalog);
+        // register logs a catalog it cannot read.
+        yard_i18n::register(cx, "yard_ui", locale, catalog).ok();
     }
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!(

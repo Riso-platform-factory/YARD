@@ -197,7 +197,9 @@ impl State {
         let view = cx.weak_entity();
         let closed = cx.on_window_closed(move |cx, id| {
             if id == window_id {
-                let _ = view.update(cx, |this, cx| this.completion().close("blur", cx));
+                // Fails only when the view or window has gone.
+                view.update(cx, |this, cx| this.completion().close("blur", cx))
+                    .ok();
             }
         });
         let release = cx.on_release(|this, cx| this.completion().close("blur", cx));
@@ -424,7 +426,8 @@ impl State {
                 let task = cx.spawn(async move |this, cx| {
                     async move {
                         let result = task.fallible().await;
-                        let _ = this.update(cx, |this, cx| {
+                        // Fails only when the view or window has gone.
+                        this.update(cx, |this, cx| {
                             let reason = if this.completion_editing().marked().is_some() {
                                 Some("composition")
                             } else if !this.completion_editing().selection().is_empty() {
@@ -453,7 +456,8 @@ impl State {
                             });
                             state.receive(items, cx);
                             cx.notify();
-                        });
+                        })
+                        .ok();
                     }
                     .instrument(span)
                     .await

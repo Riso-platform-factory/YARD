@@ -117,7 +117,8 @@ impl PendingSpellcheckCheck {
     }
 
     pub fn reply_utf16(self, ranges: Vec<Range<usize>>) {
-        let _ = self.reply.send(Ok(ranges));
+        // Fails only when the caller stopped waiting.
+        self.reply.send(Ok(ranges)).ok();
     }
 }
 
@@ -222,7 +223,8 @@ impl SpellcheckBackend {
         assert!(self.0.memory.is_some(), "memory spellcheck backend");
         let (resume, paused) = mpsc::channel();
         self.queue(move |_| {
-            let _ = paused.recv();
+            // Fails only when the test gate sender has gone.
+            paused.recv().ok();
         })
         .expect("queue spellcheck worker pause");
         resume
@@ -377,7 +379,8 @@ impl SpellcheckBackend {
             );
             let result = languages.and_then(|languages| resolve(driver, languages));
             backend.report(&result);
-            let _ = reply.send(result);
+            // Fails only when the caller stopped waiting.
+            reply.send(result).ok();
         }) {
             let result = Err(reason);
             self.report(&result);
@@ -410,7 +413,8 @@ impl SpellcheckBackend {
                     count = result.as_ref().map_or(0, Vec::len),
                     "spellcheck check finished"
                 );
-                let _ = reply.send(result);
+                // Fails only when the caller stopped waiting.
+                reply.send(result).ok();
             }
         }) {
             let result = Err(reason);
@@ -454,7 +458,8 @@ impl SpellcheckBackend {
                 }
             }
             tracing::debug!(count = ranked.len(), "spellcheck suggestions finished");
-            let _ = reply.send(ranked);
+            // Fails only when the caller stopped waiting.
+            reply.send(ranked).ok();
         }) {
             self.report::<()>(&Err(reason));
             return Vec::new();
@@ -463,8 +468,13 @@ impl SpellcheckBackend {
     }
 
     pub(super) fn close_document(&self, field: isize) {
-        if self.0.worker.get().is_some() && (cfg!(target_os = "macos") || self.0.memory.is_some()) {
-            let _ = self.queue(move |driver| driver.close_document(field));
+        if self.0.worker.get().is_some()
+            && (cfg!(target_os = "macos") || self.0.memory.is_some())
+            && self
+                .queue(move |driver| driver.close_document(field))
+                .is_err()
+        {
+            log::warn!("could not queue spellcheck document close");
         }
     }
 }

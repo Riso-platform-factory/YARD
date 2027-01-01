@@ -1557,7 +1557,8 @@ impl OpenMenu {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
-                let _ = this.update_in(cx, |this, window, cx| {
+                // Fails only when the view or window has gone.
+                this.update_in(cx, |this, window, cx| {
                     this.hover_task = None;
                     let Some(index) = this.row_index(item_id) else {
                         return;
@@ -1569,7 +1570,8 @@ impl OpenMenu {
                             this.close_sub(false, window, cx);
                         }
                     }
-                });
+                })
+                .ok();
             }));
         }
         tracing::trace!("hovered menu row");
@@ -2153,14 +2155,17 @@ fn render_surface(
         .when_some(view.parent.clone(), |surface, parent| {
             surface.on_hover(move |entered, _, cx| {
                 if *entered {
-                    let _ = parent.update(cx, |parent, cx| {
-                        parent.hover_task = None;
-                        if let Some(row) = parent.submenu.as_ref().map(|sub| sub.row) {
-                            parent.type_ahead.reset();
-                            parent.selected = Some(row);
-                            cx.notify();
-                        }
-                    });
+                    // Fails only when the view or window has gone.
+                    parent
+                        .update(cx, |parent, cx| {
+                            parent.hover_task = None;
+                            if let Some(row) = parent.submenu.as_ref().map(|sub| sub.row) {
+                                parent.type_ahead.reset();
+                                parent.selected = Some(row);
+                                cx.notify();
+                            }
+                        })
+                        .ok();
                 }
             })
         })
@@ -2229,9 +2234,12 @@ fn render_surface(
                 .when(item.selectable(), |row| {
                     row.on_click(move |_, w, cx| activate_item(&click, row_id, w, cx))
                         .on_hover(move |over, w, cx| {
-                            let _ = hover.update(cx, |this, cx| {
-                                this.hover_row(row_id, *over, expandable, w, cx);
-                            });
+                            // Fails only when the view or window has gone.
+                            hover
+                                .update(cx, |this, cx| {
+                                    this.hover_row(row_id, *over, expandable, w, cx);
+                                })
+                                .ok();
                         })
                 });
             if matches!(item.kind, ItemKind::Separator) {

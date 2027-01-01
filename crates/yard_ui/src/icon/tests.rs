@@ -563,7 +563,7 @@ fn every_icon_draws_once_headlessly_at_default_size() {
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
     })
     .unwrap();
 }
@@ -647,7 +647,7 @@ fn representative_zed_and_lucide_icons_draw_at_every_size_and_color() {
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
     })
     .unwrap();
 }
@@ -910,10 +910,10 @@ fn every_icon_rasterizes_nonempty_and_paints_in_viewport_batches() {
         });
         cx.update_window(window.into(), |_, window, cx| {
             window.refresh();
-            let _ = window.draw(cx);
+            let _arena_clear_needed = window.draw(cx);
         })
         .unwrap();
-        let _ = cx.capture_screenshot(window.into()).unwrap();
+        cx.capture_screenshot(window.into()).unwrap();
 
         let painted = last_frame.lock().unwrap().clone();
         assert_eq!(
@@ -1067,10 +1067,10 @@ fn representative_icons_rasterize_nonempty_and_paint_every_size_and_color() {
         });
         cx.update_window(window.into(), |_, window, cx| {
             window.refresh();
-            let _ = window.draw(cx);
+            let _arena_clear_needed = window.draw(cx);
         })
         .unwrap();
-        let _ = cx.capture_screenshot(window.into()).unwrap();
+        cx.capture_screenshot(window.into()).unwrap();
 
         let painted = last_frame.lock().unwrap().clone();
         assert_eq!(

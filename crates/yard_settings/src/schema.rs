@@ -174,7 +174,8 @@ fn fragment_token(key: &str) -> String {
             token.push(char::from(byte));
         } else {
             use std::fmt::Write as _;
-            let _ = write!(token, "%{byte:02X}");
+            // Writing to a String cannot fail.
+            write!(token, "%{byte:02X}").ok();
         }
     }
     token
@@ -241,7 +242,8 @@ impl SchemaFileWriter {
                     let path = path.clone();
                     background
                         .spawn(async move {
-                            let _ = document.write(&path);
+                            // write reports preparation and atomic-write failures.
+                            document.write(&path).ok();
                         })
                         .await;
                 }

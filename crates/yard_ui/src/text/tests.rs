@@ -95,7 +95,7 @@ fn draw<V: 'static + gpui::Render>(
     gpui::AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
             window.refresh();
-            let _ = window.draw(cx);
+            let _arena_clear_needed = window.draw(cx);
         })
         .unwrap();
 }

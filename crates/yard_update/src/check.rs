@@ -81,7 +81,8 @@ fn init(cx: &mut App) {
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
-        let _ = yard_i18n::register(cx, "yard_update", locale, catalog);
+        // register logs a catalog it cannot read.
+        yard_i18n::register(cx, "yard_update", locale, catalog).ok();
     }
 }
 

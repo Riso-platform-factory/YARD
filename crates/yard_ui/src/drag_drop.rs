@@ -503,8 +503,10 @@ impl Element for RoutedDrop {
             .element
             .prepaint(id, inspector, bounds, layout, window, cx);
         if let Some(hitbox) = &hitbox {
-            let _ = route.hitbox.set(hitbox.id);
-            let _ = self.slot.0.set(route);
+            // Fails only when a value is already set; the first value stays active.
+            route.hitbox.set(hitbox.id).ok();
+            // Fails only when a value is already set; the first value stays active.
+            self.slot.0.set(route).ok();
         }
         hitbox
     }

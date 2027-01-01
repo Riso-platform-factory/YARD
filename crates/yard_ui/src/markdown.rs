@@ -233,7 +233,8 @@ impl Markdown {
         );
         self.pending_parse = Some(cx.spawn(async move |this, cx| {
             let parsed = task.await;
-            let _ = this.update(cx, |this, cx| {
+            // Fails only when the view or window has gone.
+            this.update(cx, |this, cx| {
                 if generation != this.generation {
                     return;
                 }
@@ -283,7 +284,8 @@ impl Markdown {
                     this.start_parse(parent, cx);
                 }
                 cx.notify();
-            });
+            })
+            .ok();
         }));
     }
     fn restore_selection(

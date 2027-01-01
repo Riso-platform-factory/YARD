@@ -133,20 +133,23 @@ impl<T: 'static> ComponentDragSource<T> {
             let target = target.downgrade();
             let origin = origin.clone();
             menu = menu.entry(destination.label.clone(), move |window, cx| {
-                let _ = target.update(cx, |destination, cx| {
-                    let span = drag_span();
-                    let _entered = span.enter();
-                    let window_id = window.window_handle().window_id();
-                    if let Some(mount) = destination.mount(window_id) {
-                        if let Some(present) = origin.present.upgrade() {
-                            present.set(false);
+                // Fails only when the view or window has gone.
+                target
+                    .update(cx, |destination, cx| {
+                        let span = drag_span();
+                        let _entered = span.enter();
+                        let window_id = window.window_handle().window_id();
+                        if let Some(mount) = destination.mount(window_id) {
+                            if let Some(present) = origin.present.upgrade() {
+                                present.set(false);
+                            }
+                            mount.restore_focus.replace(Some(origin.clone()));
                         }
-                        mount.restore_focus.replace(Some(origin.clone()));
-                    }
-                    let result = destination.receive::<T>(&item, window_id, cx);
-                    finish_drag(&span, result);
-                    window.refresh();
-                });
+                        let result = destination.receive::<T>(&item, window_id, cx);
+                        finish_drag(&span, result);
+                        window.refresh();
+                    })
+                    .ok();
             });
             has_entries = true;
         }
@@ -367,7 +370,8 @@ impl<T> PointerDrag<T> {
             }),
         });
         let session = Rc::downgrade(&lifecycle);
-        let _ = self.lifecycle.set(lifecycle);
+        // Fails only when a value is already set; the first value stays active.
+        self.lifecycle.set(lifecycle).ok();
         span.in_scope(|| {
             let view = preview(&self.payload, offset, cx);
             cx.new(|_| DragPreview {
@@ -640,12 +644,15 @@ impl DropSurface {
                     && !lifecycle.cancelled.get()
                     && route.is_destination(kind, window, cx)
                 {
-                    let _ = target.update(cx, |target, cx| {
-                        let result = lifecycle
-                            .span
-                            .in_scope(|| target.receive::<T>(drag.payload.item(), window_id, cx));
-                        lifecycle.result.set(result);
-                    });
+                    // Fails only when the view or window has gone.
+                    target
+                        .update(cx, |target, cx| {
+                            let result = lifecycle.span.in_scope(|| {
+                                target.receive::<T>(drag.payload.item(), window_id, cx)
+                            });
+                            lifecycle.result.set(result);
+                        })
+                        .ok();
                 }
             })
     }

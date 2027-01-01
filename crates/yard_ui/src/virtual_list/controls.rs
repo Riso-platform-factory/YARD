@@ -111,23 +111,27 @@ pub(crate) fn register(
             })
             .capture_any_mouse_down(move |_, window, cx| {
                 if enabled {
-                    let _ = scope.entity.update(cx, |list, cx| {
-                        let index = list
-                            .controls
-                            .borrow()
-                            .rows
-                            .iter()
-                            .find_map(|(index, members)| {
-                                members
-                                    .iter()
-                                    .any(|member| {
-                                        member.focus.upgrade().as_ref() == Some(&click_focus)
-                                    })
-                                    .then_some(*index)
-                            })
-                            .unwrap_or(scope.index);
-                        list.enter_control(index, click_focus.clone(), "click", window, cx);
-                    });
+                    // Fails only when the view or window has gone.
+                    scope
+                        .entity
+                        .update(cx, |list, cx| {
+                            let index = list
+                                .controls
+                                .borrow()
+                                .rows
+                                .iter()
+                                .find_map(|(index, members)| {
+                                    members
+                                        .iter()
+                                        .any(|member| {
+                                            member.focus.upgrade().as_ref() == Some(&click_focus)
+                                        })
+                                        .then_some(*index)
+                                })
+                                .unwrap_or(scope.index);
+                            list.enter_control(index, click_focus.clone(), "click", window, cx);
+                        })
+                        .ok();
                 }
             })
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

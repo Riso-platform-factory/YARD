@@ -79,7 +79,8 @@ impl Lifecycle {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
     fn send(&self, record: Record) {
-        let _ = self.tx.send(Message::Record(record));
+        // Fails only when the writer has stopped; logging here would recurse.
+        self.tx.send(Message::Record(record)).ok();
     }
 
     pub(crate) fn start_run(&self, name: &str, version: &str, identifier: &str) {

@@ -494,9 +494,11 @@ pub(super) trait Segmented: Sized + 'static {
             for action in [Action::Increment, Action::Decrement, Action::SetValue] {
                 let weak = weak.clone();
                 semantic = semantic.on_action(action, move |data, window, cx| {
-                    let _ = weak.update(cx, |state, cx| {
+                    // Fails only when the view or window has gone.
+                    weak.update(cx, |state, cx| {
                         state.segment_action(segment, action, data, window, cx)
-                    });
+                    })
+                    .ok();
                 });
             }
         }
@@ -534,15 +536,18 @@ pub(super) trait Segmented: Sized + 'static {
                         let weak = weak.clone();
                         move |_, window, cx| {
                             focus.focus(window, cx);
-                            let _ = weak.update(cx, |state, _| state.end_typing());
+                            // Fails only when the view or window has gone.
+                            weak.update(cx, |state, _| state.end_typing()).ok();
                         }
                     })
                     .on_action({
                         let weak = weak.clone();
                         move |key: &PickerKey, window, cx| {
-                            let _ = weak.update(cx, |state, cx| {
+                            // Fails only when the view or window has gone.
+                            weak.update(cx, |state, cx| {
                                 state.segment_key(segment, key.0, window, cx)
-                            });
+                            })
+                            .ok();
                         }
                     })
                     .on_key_down({

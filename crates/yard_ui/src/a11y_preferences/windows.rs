@@ -63,7 +63,7 @@ impl SettingsWindow {
 impl Drop for SettingsWindow {
     fn drop(&mut self) {
         // SAFETY: the handle belongs to this app thread and the callback context is still alive.
-        let _ = unsafe { RemoveWindowSubclass(self.handle, Some(setting_changed), 0) };
+        let _removed = unsafe { RemoveWindowSubclass(self.handle, Some(setting_changed), 0) };
         if let Err(error) = unsafe { DestroyWindow(self.handle) } {
             log::warn!("destroying accessibility settings window: {error}");
         }
@@ -139,13 +139,16 @@ impl WinRtSettings {
 impl Drop for WinRtSettings {
     fn drop(&mut self) {
         if let Some(token) = self.animations {
-            let _ = self.settings.RemoveAnimationsEnabledChanged(token);
+            // The event source is being released during teardown.
+            self.settings.RemoveAnimationsEnabledChanged(token).ok();
         }
         if let Some(token) = self.colors {
-            let _ = self.settings.RemoveColorValuesChanged(token);
+            // The event source is being released during teardown.
+            self.settings.RemoveColorValuesChanged(token).ok();
         }
         if let Some(token) = self.scale {
-            let _ = self.settings.RemoveTextScaleFactorChanged(token);
+            // The event source is being released during teardown.
+            self.settings.RemoveTextScaleFactorChanged(token).ok();
         }
     }
 }

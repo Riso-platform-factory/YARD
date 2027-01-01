@@ -365,11 +365,13 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             // A draw already scheduled by the caller can consume the reveal.
             // Otherwise request a draw after this update, coalescing jumps.
             cx.spawn(async |this, cx| {
-                let _ = this.update(cx, |tree, cx| {
+                // Fails only when the view or window has gone.
+                this.update(cx, |tree, cx| {
                     if tree.scroll.0.borrow().deferred_scroll_to_item.is_some() {
                         cx.notify();
                     }
-                });
+                })
+                .ok();
             })
             .detach();
         }

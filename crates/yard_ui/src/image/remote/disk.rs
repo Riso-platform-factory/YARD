@@ -53,14 +53,16 @@ impl Cache {
         let _guard = self.swept.lock().unwrap();
         let _span = tracing::info_span!("image-cache", operation = "read").entered();
         let path = self.directory.join(key);
-        let _ = touch_entry(&path, now);
+        // Cache timestamps are best effort; the entry remains readable.
+        touch_entry(&path, now).ok();
     }
 
     pub fn remove(&self, key: &str) {
         let _guard = self.swept.lock().unwrap();
         let _span = tracing::info_span!("image-cache", operation = "write").entered();
         #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-        let _ = fs::remove_file(self.directory.join(key));
+        // The file may already be gone; a later cache sweep also removes stale entries.
+        fs::remove_file(self.directory.join(key)).ok();
     }
 
     pub async fn write(&self, key: &str, bytes: &[u8], times: Times, hooks: &TestHooks) {
@@ -93,7 +95,8 @@ impl Cache {
                 log::warn!("could not publish image cache entry");
                 return;
             }
-            let _ = touch_entry(&path, times.stored);
+            // Cache timestamps are best effort; the entry remains readable.
+            touch_entry(&path, times.stored).ok();
             self.sweep(0, Some(key));
         }
         .instrument(span)
@@ -263,7 +266,8 @@ struct Staged(PathBuf);
 impl Drop for Staged {
     fn drop(&mut self) {
         #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-        let _ = fs::remove_file(&self.0);
+        // The file may already be gone; a later cache sweep also removes stale entries.
+        fs::remove_file(&self.0).ok();
     }
 }
 

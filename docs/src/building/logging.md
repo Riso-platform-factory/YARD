@@ -76,6 +76,7 @@ Three top-level phase groups span the process lifetime: `app-startup`, `app-runn
   - `tracing::info!` for expected refusals (such as an action blocked by a layout rule).
   - `log::warn!` for handled problems (missing optional files, unreadable user JSON, network errors).
   - `log::error!` only for bugs and real failures—every `ERROR` marks its enclosing group as `failure`.
+- **A result you cannot pass on:** `yard_log::ResultExt::warn_on_err("save the draft")` logs one `WARN` with the file and line, never the error's own text, which may hold a path or a name. Where the failure is expected, write `.ok()` and say why in a comment. Do not write `let _ =`.
 - **Async work:** Attach `.instrument(span)` to spawned futures so their lines stay inside their parent group.
 
 ## Testing Logs

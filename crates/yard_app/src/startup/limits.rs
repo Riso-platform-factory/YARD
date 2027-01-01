@@ -8,11 +8,12 @@ pub(super) fn refuse_root(product: Product) {
     if root_refusal(is_root, std::env::var(&variable).ok().as_deref()) {
         // `eprintln!` panics when nothing reads standard error, which would
         // change the exit code.
-        let _ = writeln!(
+        writeln!(
             io::stderr(),
             "{} cannot run as root. Set {variable}=true to allow it.",
             product.name
-        );
+        )
+        .ok();
         std::process::exit(1);
     }
 }

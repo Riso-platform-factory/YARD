@@ -334,7 +334,8 @@ impl TextArea {
                     // Focus callbacks can run after this frame was drawn.
                     let view = cx.weak_entity();
                     window.on_next_frame(move |_, cx| {
-                        let _ = view.update(cx, |_, cx| cx.notify());
+                        // Fails only when the view or window has gone.
+                        view.update(cx, |_, cx| cx.notify()).ok();
                     });
                     this.completion.close("blur", cx);
                 }
@@ -1967,9 +1968,11 @@ impl Render for TextArea {
             .when(!read_only && !disabled, |area| {
                 area.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
                     if let Some(ActionData::Value(value)) = data {
-                        let _ = view.update(cx, |area, cx| {
+                        // Fails only when the view or window has gone.
+                        view.update(cx, |area, cx| {
                             area.set_value_from_assistive_technology(value.to_string(), window, cx);
-                        });
+                        })
+                        .ok();
                     }
                 })
             })
@@ -2024,9 +2027,11 @@ impl Render for TextArea {
                 move |data, window, cx| {
                     if let Some(ActionData::SetTextSelection(selection)) = data {
                         let selection = *selection;
-                        let _ = view.update(cx, |area, cx| {
+                        // Fails only when the view or window has gone.
+                        view.update(cx, |area, cx| {
                             area.set_a11y_selection_by_id(selection, window, cx);
-                        });
+                        })
+                        .ok();
                     }
                 }
             })

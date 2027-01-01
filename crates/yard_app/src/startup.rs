@@ -315,7 +315,8 @@ fn run_application(
     });
     match result {
         Ok(lock) => {
-            let _ = PROFILE_LOCK.set(lock);
+            // The first profile lock stays held.
+            PROFILE_LOCK.set(lock).ok();
         }
         Err(yard_paths::ProfileLockError::Unavailable(_)) => {}
         Err(yard_paths::ProfileLockError::Forwarded) => yard_log::exit(0),
@@ -353,7 +354,8 @@ fn run_application(
             yard_shell::serve_instance_requests(cx, listener, app.url_scheme);
         }
         for (locale, catalog) in catalogs {
-            let _ = yard_i18n::register(cx, "app", locale, catalog);
+            // register logs a catalog it cannot read.
+            yard_i18n::register(cx, "app", locale, catalog).ok();
         }
         let app = startup_window_defaults(app);
         let updater = init_app(
@@ -425,7 +427,8 @@ pub fn open_already_running_window(
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
-        let _ = yard_i18n::register(cx, "yard_app", locale, catalog);
+        // register logs a catalog it cannot read.
+        yard_i18n::register(cx, "yard_app", locale, catalog).ok();
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -478,7 +481,8 @@ pub fn open_already_running_window(
                 return;
             };
             cx.update(|cx| cx.activate(true));
-            let _ = answer.await;
+            // Closing the one-button prompt still exits with code 1.
+            answer.await.ok();
             on_exit(1);
         }
         .instrument(span)
@@ -897,9 +901,12 @@ fn init_app(
                         let fallback = cx.update(|cx| try_open_window(cx, app, None, None));
                         match fallback.await {
                             Ok(window) if main => {
-                                let _ = window.update(cx, |_, window, cx| {
-                                    yard_shell::track_window_bounds(window, cx, file);
-                                });
+                                // Fails only when the fallback window has closed.
+                                window
+                                    .update(cx, |_, window, cx| {
+                                        yard_shell::track_window_bounds(window, cx, file);
+                                    })
+                                    .ok();
                             }
                             Ok(_) => {}
                             Err(error) => cx.update(|cx| report_open_failure(cx, error)),
@@ -1166,9 +1173,12 @@ pub fn open_initial_windows_with_completion(
                     });
                     if main && restoring {
                         let file = paths.window_file();
-                        let _ = window.update(cx, |_, window, cx| {
-                            yard_shell::track_window_bounds(window, cx, file);
-                        });
+                        // Fails only when the restored window has closed.
+                        window
+                            .update(cx, |_, window, cx| {
+                                yard_shell::track_window_bounds(window, cx, file);
+                            })
+                            .ok();
                     }
                     windows.push(window);
                     cx.update(yard_shell::files_ready);
@@ -1667,7 +1677,10 @@ fn open_configured_window(
                 return Err(platform_refused());
             };
             if cx.update(crate::window_creation::take_async_window_refusal) {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                // Fails only when the window is already gone.
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
                 cx.update(|cx| guard.settle(cx));
                 return Err(platform_refused());
             }

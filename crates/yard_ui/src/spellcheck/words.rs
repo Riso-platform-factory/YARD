@@ -73,7 +73,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let result = write_and_sync(file, bytes).and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {
         #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-        let _ = fs::remove_file(&temporary);
+        // The caller reports the word-list write failure.
+        fs::remove_file(&temporary).ok();
     }
     // The replacement already succeeded. Directory syncing is best-effort
     // because some filesystems do not support it.
@@ -82,7 +83,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         && let Some(dir) = path.parent()
     {
         #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-        let _ = File::open(dir).and_then(|dir| dir.sync_all());
+        // Some filesystems reject directory sync after the successful rename.
+        File::open(dir).and_then(|dir| dir.sync_all()).ok();
     }
     result
 }

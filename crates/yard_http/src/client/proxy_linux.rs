@@ -197,11 +197,18 @@ fn run_gsettings(program: &std::path::Path) -> Gsettings<String> {
         Err(error) => {
             // The leader has not been reaped, so its group ID is still ours.
             // Stop any descendants that inherited a pipe as well.
-            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-            let _ = child.kill();
+            // The process group may already be gone; child.kill follows.
+            kill_process_group(Pid::from_child(&child), Signal::KILL).ok();
+            // The child may already have exited.
+            child.kill().ok();
             if wait_until(&mut child, deadline + Duration::from_millis(500)).is_err() {
                 // A child stuck in kernel I/O must not block the request.
-                let _ = std::thread::Builder::new().spawn(move || child.wait());
+                if std::thread::Builder::new()
+                    .spawn(move || child.wait())
+                    .is_err()
+                {
+                    log::warn!("could not start the timed-out proxy child reaper");
+                }
             }
             return if error.kind() == std::io::ErrorKind::TimedOut {
                 Gsettings::TimedOut

@@ -137,7 +137,8 @@ impl NumberField {
         // Notify after the focus-transition draw so observers see the commit.
         let entity = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
-            let _ = entity.update(cx, |_, cx| cx.notify());
+            // Fails only when the view or window has gone.
+            entity.update(cx, |_, cx| cx.notify()).ok();
         });
     }
 
@@ -572,9 +573,11 @@ impl Render for NumberField {
         ];
         let weak = cx.weak_entity();
         let numeric = self.numeric_accessibility(move |action, data, window, cx| {
-            let _ = weak.update(cx, |field, cx| {
+            // Fails only when the view or window has gone.
+            weak.update(cx, |field, cx| {
                 field.a11y_action(action, data.cloned(), window, cx)
-            });
+            })
+            .ok();
         });
         self.input
             .update(cx, |input, cx| input.set_numeric_accessibility(numeric, cx));

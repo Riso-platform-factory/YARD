@@ -42,7 +42,8 @@ pub fn init(cx: &mut App, ext: &Extension) {
         ("en", include_str!("../locales/en.json")),
         ("vi", include_str!("../locales/vi.json")),
     ] {
-        let _ = ext.register_strings(cx, locale, catalog);
+        // register_strings reports catalog errors and reserved namespaces.
+        ext.register_strings(cx, locale, catalog).ok();
     }
     yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
     ext.bind_keys(
@@ -501,12 +502,14 @@ impl Render for CommandPalette {
                                                         .inset(true)
                                                         .spacing(ListItemSpacing::Sparse)
                                                         .on_click(move |window, cx| {
-                                                            let _ =
-                                                                palette.update(cx, |this, cx| {
+                                                            // Fails only when the palette view is gone.
+                                                            palette
+                                                                .update(cx, |this, cx| {
                                                                     this.run_match(
                                                                         index, window, cx,
                                                                     );
-                                                                });
+                                                                })
+                                                                .ok();
                                                         })
                                                         .child(row_content(readable.clone(), hint)),
                                                 )

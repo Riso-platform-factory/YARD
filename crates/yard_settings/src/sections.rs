@@ -135,7 +135,8 @@ impl WriteQueue {
             let drain = drain.take();
             async move {
                 if let Some((quit, worker)) = drain {
-                    let _ = quit.send(());
+                    // Fails only when the write worker has exited.
+                    quit.send(()).ok();
                     worker.await;
                 }
             }
@@ -167,7 +168,8 @@ pub fn pending_writes(cx: &App) -> Option<impl Future<Output = bool> + use<>> {
     let failed = writes.failed.clone();
     (last.is_some() || failed.get()).then_some(async move {
         if let Some(last) = last {
-            let _ = last.await;
+            // A dropped sender means the write stopped; the failure flag is checked below.
+            last.await.ok();
         }
         !failed.replace(false)
     })
@@ -211,7 +213,8 @@ pub(crate) fn enqueue<R: Send + 'static, O: 'static>(
     let disk = async move {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(gate) = gate {
-            let _ = gate.await;
+            // Dropping the test gate also unblocks the write.
+            gate.await.ok();
         }
         work()
     }

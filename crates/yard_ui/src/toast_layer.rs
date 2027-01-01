@@ -491,9 +491,11 @@ impl ToastLayer {
         let deadline = cx.background_executor().timer(duration);
         let task = cx.spawn(async move |this, cx| {
             deadline.await;
-            let _ = this.update(cx, |this, cx| {
+            // Fails only when the view or window has gone.
+            this.update(cx, |this, cx| {
                 this.dismiss(id, ToastHideReason::Timeout.as_str(), cx);
-            });
+            })
+            .ok();
         });
         self.duration_remaining = duration;
         self.dismiss_timer = Some(DismissTimer {
@@ -544,9 +546,12 @@ fn invoke_action(layer: &WeakEntity<ToastLayer>, id: usize, window: &mut Window,
         .flatten();
     if let Some((kind, handler)) = action {
         tracing::info_span!("toast-action", kind = kind.as_str()).in_scope(|| handler(window, cx));
-        let _ = layer.update(cx, |this, cx| {
-            this.dismiss(id, ToastHideReason::Action.as_str(), cx);
-        });
+        // Fails only when the view or window has gone.
+        layer
+            .update(cx, |this, cx| {
+                this.dismiss(id, ToastHideReason::Action.as_str(), cx);
+            })
+            .ok();
     }
 }
 
@@ -662,9 +667,12 @@ impl Render for ToastLayer {
                         .icon_size(IconSize::Small)
                         .icon_color(TextColor::Muted)
                         .on_click(move |_, cx| {
-                            let _ = layer.update(cx, |this, cx| {
-                                this.dismiss(id, ToastHideReason::DismissButton.as_str(), cx);
-                            });
+                            // Fails only when the view or window has gone.
+                            layer
+                                .update(cx, |this, cx| {
+                                    this.dismiss(id, ToastHideReason::DismissButton.as_str(), cx);
+                                })
+                                .ok();
                         }),
                 ),
         );
@@ -676,9 +684,12 @@ impl Render for ToastLayer {
                 let painted_hitbox = hitbox.clone();
                 // Hit testing uses the completed frame, including overlays above the toast.
                 window.defer(cx, move |window, cx| {
-                    let _ = layer_after_paint.update(cx, |this, cx| {
-                        this.after_paint(id, &painted_hitbox, window, cx);
-                    });
+                    // Fails only when the view or window has gone.
+                    layer_after_paint
+                        .update(cx, |this, cx| {
+                            this.after_paint(id, &painted_hitbox, window, cx);
+                        })
+                        .ok();
                 });
 
                 let layer_on_move = layer.clone();
@@ -686,24 +697,30 @@ impl Render for ToastLayer {
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
                         let hovered = hitbox.is_hovered_at(event.position, window);
-                        let _ = layer_on_move.update(cx, |this, cx| {
-                            if this.is_current(id) {
-                                this.pointer = ToastPointer::At(event.position);
-                                this.hovered = hovered;
-                                this.sync_timer("hover", cx);
-                            }
-                        });
+                        // Fails only when the view or window has gone.
+                        layer_on_move
+                            .update(cx, |this, cx| {
+                                if this.is_current(id) {
+                                    this.pointer = ToastPointer::At(event.position);
+                                    this.hovered = hovered;
+                                    this.sync_timer("hover", cx);
+                                }
+                            })
+                            .ok();
                     }
                 });
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
-                        let _ = layer.update(cx, |this, cx| {
-                            if this.is_current(id) {
-                                this.pointer = ToastPointer::Outside;
-                                this.hovered = false;
-                                this.sync_timer("hover", cx);
-                            }
-                        });
+                        // Fails only when the view or window has gone.
+                        layer
+                            .update(cx, |this, cx| {
+                                if this.is_current(id) {
+                                    this.pointer = ToastPointer::Outside;
+                                    this.hovered = false;
+                                    this.sync_timer("hover", cx);
+                                }
+                            })
+                            .ok();
                     }
                 });
             },
@@ -757,7 +774,10 @@ impl Render for ToastLayer {
                                 _ => return,
                             };
                             cx.stop_propagation();
-                            let _ = layer.update(cx, |this, cx| this.dismiss(id, reason, cx));
+                            // Fails only when the view or window has gone.
+                            layer
+                                .update(cx, |this, cx| this.dismiss(id, reason, cx))
+                                .ok();
                         }
                     })
                     .on_mouse_down(

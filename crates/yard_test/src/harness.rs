@@ -177,7 +177,8 @@ impl TestAppBuilder {
         cx.on_app_quit(move |_| {
             let home_path = home_path.clone();
             async move {
-                let _ = fs::remove_dir_all(home_path);
+                // The test home may already be gone.
+                fs::remove_dir_all(home_path).ok();
             }
         })
         .detach();
@@ -276,7 +277,7 @@ impl TestApp {
         AnyWindowHandle::from(self.window)
             .update(cx, |_, window, cx| {
                 window.refresh();
-                let _ = window.draw(cx);
+                let _arena_clear_needed = window.draw(cx);
             })
             .expect("draw test application window");
         cx.run_until_parked();
@@ -310,8 +311,10 @@ impl Drop for TestHome {
         // Shell state saves can still fire on the test clock after this handle drops.
         // A file at the parent path stops queued writes from recreating the home.
         let parent = self.parent();
-        let _ = fs::remove_dir_all(&parent);
-        let _ = fs::File::create_new(parent);
+        // The quit hook may already have removed the parent.
+        fs::remove_dir_all(&parent).ok();
+        // A sentinel may already exist to stop late test saves.
+        fs::File::create_new(parent).ok();
     }
 }
 

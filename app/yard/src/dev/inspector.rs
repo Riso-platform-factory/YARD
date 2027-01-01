@@ -65,11 +65,14 @@ pub(super) fn init(cx: &mut App, extension: &Extension) {
     extension.on_action::<ToggleInspector>(cx, |_, window, cx| {
         let handle = window.window_handle();
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                let _group = tracing::info_span!("inspector-toggle").entered();
-                window.toggle_inspector(cx);
-                tracing::debug!("inspector toggled");
-            });
+            // Fails only when the window has closed.
+            handle
+                .update(cx, |_, window, cx| {
+                    let _group = tracing::info_span!("inspector-toggle").entered();
+                    window.toggle_inspector(cx);
+                    tracing::debug!("inspector toggled");
+                })
+                .ok();
         });
     });
 
@@ -127,10 +130,12 @@ fn panel(
                         .toggle_state(picking)
                         .when(picking, |button| button.start_icon(IconName::Check))
                         .on_click(move |window, cx| {
-                            let _ = view.update(cx, |inspector, _| {
+                            // Fails only when the inspector view is gone.
+                            view.update(cx, |inspector, _| {
                                 inspector.start_picking();
                                 window.refresh();
-                            });
+                            })
+                            .ok();
                         }),
                 )
                 .when(picking, |row| {
@@ -144,7 +149,12 @@ fn panel(
         let location_label = Label::new(source.clone()).id("location");
         let extension = extension.clone();
         let copy = Button::new("copy-source", t(cx, "yard_dev.copy")).on_click(move |_, cx| {
-            let _ = extension.write_clipboard(cx, ClipboardValue::Text(source.clone()));
+            if extension
+                .write_clipboard(cx, ClipboardValue::Text(source.clone()))
+                .is_err()
+            {
+                tracing::warn!("could not copy the inspector source location");
+            }
         });
         let source_header = h_flex()
             .gap(Space::S8.rems(cx))

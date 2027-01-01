@@ -73,9 +73,12 @@ impl EditorSpellcheck {
                             .upgrade()
                             .is_some_and(|field| field.read(cx).is_current_target(&target))
                         {
-                            let _ = editor.update(cx, |editor, cx| {
-                                replace(editor, target.range.clone(), &suggestion, window, cx);
-                            });
+                            // Fails only when the view or window has gone.
+                            editor
+                                .update(cx, |editor, cx| {
+                                    replace(editor, target.range.clone(), &suggestion, window, cx);
+                                })
+                                .ok();
                         }
                     });
                 }
@@ -92,8 +95,10 @@ impl EditorSpellcheck {
                 .entry(
                     yard_i18n::t(cx, "yard_ui.spellcheck_ignore"),
                     move |_, cx| {
-                        let _ = ignore_field
-                            .update(cx, |field, cx| field.ignore_word(&ignore_target, cx));
+                        // Fails only when the view or window has gone.
+                        ignore_field
+                            .update(cx, |field, cx| field.ignore_word(&ignore_target, cx))
+                            .ok();
                     },
                 )
                 .entry(
@@ -105,9 +110,11 @@ impl EditorSpellcheck {
                             window
                                 .spawn(cx, async move |cx| {
                                     if learn.await == Err(SpellcheckError::Storage) {
-                                        let _ = cx.update(|window, cx| {
+                                        // Fails only when the view or window has gone.
+                                        cx.update(|window, cx| {
                                             report_error(SpellcheckError::Storage, window, cx)
-                                        });
+                                        })
+                                        .ok();
                                     }
                                 })
                                 .detach();

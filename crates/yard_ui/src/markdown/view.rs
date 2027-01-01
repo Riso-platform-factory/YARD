@@ -84,9 +84,12 @@ impl Render for Markdown {
                 let entity = cx.weak_entity();
                 move |data, window, cx| {
                     if let Some(ActionData::SetTextSelection(selection)) = data {
-                        let _ = entity.update(cx, |this, cx| {
-                            this.set_a11y_selection_by_id(*selection, window, cx)
-                        });
+                        // Fails only when the view or window has gone.
+                        entity
+                            .update(cx, |this, cx| {
+                                this.set_a11y_selection_by_id(*selection, window, cx)
+                            })
+                            .ok();
                     }
                 }
             });
@@ -143,13 +146,16 @@ impl Render for Markdown {
                     let weak = entity.downgrade();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble {
-                            let _ = weak.update(cx, |this, cx| this.drag(event, window, cx));
+                            // Fails only when the view or window has gone.
+                            weak.update(cx, |this, cx| this.drag(event, window, cx))
+                                .ok();
                         }
                     });
                     let weak = entity.downgrade();
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                            let _ = weak.update(cx, |this, cx| {
+                            // Fails only when the view or window has gone.
+                            weak.update(cx, |this, cx| {
                                 if let Some(Press {
                                     start,
                                     link: Some((leaf, link)),
@@ -161,7 +167,8 @@ impl Render for Markdown {
                                 }
                                 this.press = None;
                                 this.autoscroll = None;
-                            });
+                            })
+                            .ok();
                         }
                     });
                 },
@@ -518,14 +525,16 @@ impl Markdown {
                         .size_full(),
                     )
                     .on_hover(move |hover, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
+                        // Fails only when the view or window has gone.
+                        weak.update(cx, |this, cx| {
                             if *hover {
                                 this.hovered = Some(key);
                             } else if this.hovered == Some(key) {
                                 this.hovered = None;
                             }
                             cx.notify();
-                        });
+                        })
+                        .ok();
                     });
                 if !language.is_empty() {
                     content = content.child(
@@ -1013,11 +1022,13 @@ impl Element for TextElement {
                     continue;
                 }
                 let activate = move |via, window: &mut Window, cx: &mut App| {
-                    let _ = weak.update(cx, |this, cx| {
+                    // Fails only when the view or window has gone.
+                    weak.update(cx, |this, cx| {
                         if let Some(leaf) = this.leaves.iter().position(|leaf| leaf.key == key) {
                             this.open_link(leaf, index, via, window, cx);
                         }
-                    });
+                    })
+                    .ok();
                 };
                 let key_activate = activate.clone();
                 let focus_action = focus.clone();
@@ -1078,14 +1089,16 @@ impl Element for TextElement {
         };
         for (line, row) in layout.lines_in(0..layout.row_count()) {
             let origin = layout.row_origin(bounds.origin, row);
-            let _ = line.paint_background(
+            // A failed line is painted again with the next frame.
+            line.paint_background(
                 origin,
                 layout.line_height(),
                 align,
                 Some(bounds),
                 window,
                 cx,
-            );
+            )
+            .ok();
         }
         if start < end {
             let focused =
@@ -1097,14 +1110,16 @@ impl Element for TextElement {
         }
         for (line, row) in layout.lines_in(0..layout.row_count()) {
             let origin = layout.row_origin(bounds.origin, row);
-            let _ = line.paint(
+            // A failed line is painted again with the next frame.
+            line.paint(
                 origin,
                 layout.line_height(),
                 align,
                 Some(bounds),
                 window,
                 cx,
-            );
+            )
+            .ok();
         }
         overlay.paint(window, cx);
     }

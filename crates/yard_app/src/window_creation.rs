@@ -133,9 +133,12 @@ pub fn install_options_opener(cx: &mut App, app: Application, paths: &yard_paths
                         });
                         let handle = task.await.map_err(extension_error)?;
                         if let Some(on) = options.always_on_top {
-                            let _ = handle.update(cx, |_, window, cx| {
-                                yard_shell::apply_always_on_top(window, on, cx);
-                            });
+                            // Fails only when the newly opened window has closed.
+                            handle
+                                .update(cx, |_, window, cx| {
+                                    yard_shell::apply_always_on_top(window, on, cx);
+                                })
+                                .ok();
                         }
                         Ok(handle)
                     }

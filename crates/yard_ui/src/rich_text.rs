@@ -1064,12 +1064,14 @@ impl Element for RichText {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (index, row) in state.text.lines.iter().enumerate() {
                 let origin = bounds.origin + point(Pixels::ZERO, height * index);
-                let _ =
-                    row.line
-                        .paint_background(origin, height, TextAlign::Left, None, window, cx);
-                let _ = row
-                    .line
-                    .paint(origin, height, TextAlign::Left, None, window, cx);
+                // A failed line is painted again with the next frame.
+                row.line
+                    .paint_background(origin, height, TextAlign::Left, None, window, cx)
+                    .ok();
+                // A failed line is painted again with the next frame.
+                row.line
+                    .paint(origin, height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
         });
         state.overlay.paint(window, cx);

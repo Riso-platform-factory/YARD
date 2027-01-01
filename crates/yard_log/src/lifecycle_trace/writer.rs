@@ -29,7 +29,8 @@ pub(crate) fn run(rx: mpsc::Receiver<Message>, color: bool, name: &str) {
         if let Err(error) = result
             && !reported
         {
-            let _ = writeln!(io::stderr(), "{name} lifecycle write failed: {error}");
+            // Stderr may be closed while reporting the write failure.
+            writeln!(io::stderr(), "{name} lifecycle write failed: {error}").ok();
             reported = true;
         }
     };
@@ -385,7 +386,8 @@ mod tests {
                 let mut reader = std::io::BufReader::with_capacity(256, child_stderr);
                 let mut first_line = String::new();
                 let read = std::io::BufRead::read_line(&mut reader, &mut first_line);
-                let _ = first_tx.send(read.map(|_| first_line));
+                // The test receiver may have timed out.
+                first_tx.send(read.map(|_| first_line)).ok();
                 reader
             });
 
@@ -422,7 +424,8 @@ mod tests {
             let drainer = std::thread::spawn(move || {
                 let mut reader = stderr_reader.join().unwrap();
                 let mut sink = std::io::sink();
-                let _ = std::io::copy(&mut reader, &mut sink);
+                // Draining stderr is best-effort test cleanup.
+                std::io::copy(&mut reader, &mut sink).ok();
             });
             drop(child_stdin);
             let wait_deadline = std::time::Instant::now() + CHILD_TIMEOUT;

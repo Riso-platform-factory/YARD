@@ -180,7 +180,8 @@ impl Element for TextAreaElement {
             if was_visible != area.completion.visible.get() {
                 let view = cx.weak_entity();
                 window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |_, cx| cx.notify());
+                    // Fails only when the view or window has gone.
+                    view.update(cx, |_, cx| cx.notify()).ok();
                 });
             }
         });
@@ -235,7 +236,7 @@ impl Element for TextAreaElement {
                     line.paint(origin, line_height, TextAlign::Left, None, window, cx)
                 {
                     // The backend's error may carry the text: it is not logged.
-                    let _ = error;
+                    drop(error);
                     self.area.read(cx).failed.report("paint");
                 }
             }

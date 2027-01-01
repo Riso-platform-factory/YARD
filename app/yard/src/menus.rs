@@ -9,7 +9,8 @@ pub const CATALOGS: &[(&str, &str)] = &[
 
 pub fn register_catalogs(cx: &mut App) {
     for &(locale, catalog) in CATALOGS {
-        let _ = yard_i18n::register(cx, "app", locale, catalog);
+        // register logs a catalog it cannot read.
+        yard_i18n::register(cx, "app", locale, catalog).ok();
     }
 }
 

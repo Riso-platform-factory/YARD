@@ -327,10 +327,12 @@ impl Render for Browser {
                         {
                             return;
                         }
-                        let _ = weak.update(cx, |this, cx| {
+                        // Fails only when the tour list view is gone.
+                        weak.update(cx, |this, cx| {
                             this.navigate(key, window, cx);
                             cx.stop_propagation();
-                        });
+                        })
+                        .ok();
                     })
                     .child(search)
                     .child(yard_ui::production_a11y_element(

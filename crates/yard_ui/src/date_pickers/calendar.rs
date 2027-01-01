@@ -619,7 +619,9 @@ impl Calendar {
         let disabled = node.is_disabled();
         let weak = cx.weak_entity();
         let move_month = move |window: &mut Window, cx: &mut App| {
-            let _ = weak.update(cx, |calendar, cx| calendar.move_month(shift, window, cx));
+            // Fails only when the view or window has gone.
+            weak.update(cx, |calendar, cx| calendar.move_month(shift, window, cx))
+                .ok();
         };
         let mut semantic = Semantic::new(
             picker.rendered,
@@ -712,9 +714,12 @@ impl Calendar {
         if !disabled {
             let click = click.clone();
             semantic = semantic.on_action(Action::Click, move |_, window, cx| {
-                let _ = click.update(cx, |calendar, cx| {
-                    calendar.choose(date, "calendar-accessibility", window, cx)
-                });
+                // Fails only when the view or window has gone.
+                click
+                    .update(cx, |calendar, cx| {
+                        calendar.choose(date, "calendar-accessibility", window, cx)
+                    })
+                    .ok();
             });
         }
         let control = semantic
@@ -761,22 +766,31 @@ impl Calendar {
             .when(self.range.is_some(), |cell| {
                 let calendar = click.clone();
                 cell.on_hover(move |&over, window, cx| {
-                    let _ = calendar.update(cx, |calendar, _| calendar.hover(date, over, window));
+                    // Fails only when the view or window has gone.
+                    calendar
+                        .update(cx, |calendar, _| calendar.hover(date, over, window))
+                        .ok();
                 })
             })
             .on_mouse_down(MouseButton::Left, {
                 let calendar = click.clone();
                 move |_, window, cx| {
-                    let _ = calendar.update(cx, |calendar, _| {
-                        calendar.keyboard_focus = false;
-                        window.refresh();
-                    });
+                    // Fails only when the view or window has gone.
+                    calendar
+                        .update(cx, |calendar, _| {
+                            calendar.keyboard_focus = false;
+                            window.refresh();
+                        })
+                        .ok();
                 }
             })
             .on_click(move |_, window, cx| {
-                let _ = click.update(cx, |calendar, cx| {
-                    calendar.choose(date, "calendar-pointer", window, cx)
-                });
+                // Fails only when the view or window has gone.
+                click
+                    .update(cx, |calendar, cx| {
+                        calendar.choose(date, "calendar-pointer", window, cx)
+                    })
+                    .ok();
             })
             .child(Label::new(localize_digits(&date.day().to_string(), state.digits)).color(color));
         // Pointer movement can highlight a second cell while the keyboard focus
@@ -803,9 +817,11 @@ impl Calendar {
             .on_click({
                 let weak = cx.weak_entity();
                 move |window, cx| {
-                    let _ = weak.update(cx, |calendar, cx| {
+                    // Fails only when the view or window has gone.
+                    weak.update(cx, |calendar, cx| {
                         calendar.apply("apply-pointer", window, cx)
-                    });
+                    })
+                    .ok();
                 }
             });
         let focus = button.control_focus(window, cx);
@@ -817,9 +833,11 @@ impl Calendar {
         }
         let weak = cx.weak_entity();
         let activate = move |window: &mut Window, cx: &mut App| {
-            let _ = weak.update(cx, |calendar, cx| {
+            // Fails only when the view or window has gone.
+            weak.update(cx, |calendar, cx| {
                 calendar.apply("apply-accessibility", window, cx);
-            });
+            })
+            .ok();
         };
         let mut semantic = Semantic::new(&rendered, APPLY, DIALOG, node).focus(&focus);
         if enabled {

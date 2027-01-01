@@ -460,7 +460,8 @@ impl EventStream {
     /// Close the subscription and discard buffered events.
     pub fn close(&self) {
         if let Some(cancel) = self.cancel.lock().unwrap().take() {
-            let _ = cancel.send(());
+            // Fails only when the stream task has exited.
+            cancel.send(()).ok();
             let mut state = self.queue.state.lock().unwrap();
             state.events.clear();
             state.bytes = 0;

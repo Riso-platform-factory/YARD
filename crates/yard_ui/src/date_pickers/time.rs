@@ -293,7 +293,8 @@ impl State {
         let (mut node, control) = group.into_segment(
             self.value_in(PERIOD).map(|value| value as usize),
             move |index, accessibility, window, cx| {
-                let _ = weak.update(cx, |state, cx| {
+                // Fails only when the view or window has gone.
+                weak.update(cx, |state, cx| {
                     if !state.disabled() {
                         let via = if accessibility {
                             "period-accessibility"
@@ -304,7 +305,8 @@ impl State {
                         state.edit().set(PERIOD, index as i32);
                         state.commit_draft(PERIOD, via, window, cx);
                     }
-                });
+                })
+                .ok();
             },
             move |index, node, button, click| {
                 let mut semantic =
@@ -329,8 +331,9 @@ impl State {
                         move |_, window, cx| focus.focus(window, cx)
                     })
                     .on_action(move |key: &PickerKey, window, cx| {
-                        let _ = weak
-                            .update(cx, |state, cx| state.segment_key(PERIOD, key.0, window, cx));
+                        // Fails only when the view or window has gone.
+                        weak.update(cx, |state, cx| state.segment_key(PERIOD, key.0, window, cx))
+                            .ok();
                     })
             });
         crate::button::with_focus_ring(control, focus, window, cx)

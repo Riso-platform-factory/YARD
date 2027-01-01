@@ -24,7 +24,8 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // The temporary directory may already be gone.
+        std::fs::remove_dir_all(&self.0).ok();
     }
 }
 
@@ -136,7 +137,7 @@ fn parse_object(text: &str) -> serde_json::Map<String, serde_json::Value> {
 
 fn assert_get_unregistered_panics<T: Settings>(cx: &gpui::App) {
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = get::<T>(cx);
+        get::<T>(cx);
     }))
     .expect_err("get of unregistered section must panic");
     let message = panic

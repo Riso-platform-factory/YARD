@@ -13,7 +13,7 @@ struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
         // SAFETY: this key owns the handle returned by RegOpenKeyExW.
-        let _ = unsafe { RegCloseKey(self.0) };
+        let _close_status = unsafe { RegCloseKey(self.0) };
     }
 }
 fn error(code: WIN32_ERROR) -> RegistryError {

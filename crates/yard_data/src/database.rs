@@ -406,14 +406,22 @@ impl Database {
                 run_us = started.elapsed().as_micros() as u64,
                 "request finished"
             );
-            let _ = reply_answer.lock().unwrap().take().unwrap().send(result);
+            // Fails only when the caller dropped the Reply future.
+            reply_answer
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(result)
+                .ok();
         });
         let mut state = self.readiness.lock().unwrap();
         let order = state.entry(name.clone()).or_default();
         if order.ready && order.pending == 0 && order.waiting.is_empty() {
             order.readers += 1;
             drop(state);
-            let _ = self.reads.send(job);
+            // Reader startup reports failure; dropping the job returns Unavailable.
+            self.reads.send(job).ok();
         } else {
             let reads = self.reads.clone();
             let readiness = self.readiness.clone();
@@ -430,11 +438,13 @@ impl Database {
                         if database.has_temp_schema() {
                             job(database);
                         } else {
-                            let _ = reads.send(job);
+                            // Reader startup reports failure; dropping the job returns Unavailable.
+                            reads.send(job).ok();
                         }
                     }
                     Err(error) => {
-                        let _ = answer.lock().unwrap().take().unwrap().send(Err(error));
+                        // Fails only when the caller dropped the Reply future.
+                        answer.lock().unwrap().take().unwrap().send(Err(error)).ok();
                         drop(job);
                     }
                 }
@@ -548,7 +558,8 @@ impl Database {
             order.ready = result.is_ok() && !database.has_temp_schema();
             drop(state);
             drop(_span);
-            let _ = answer.send(result);
+            // Fails only when the caller dropped the Reply future.
+            answer.send(result).ok();
         });
         order.waiting.push_back(Waiting::Write(job));
         let failed = order.admit(&self.requests);

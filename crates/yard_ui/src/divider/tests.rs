@@ -81,7 +81,7 @@ fn a_horizontal_divider_in_a_column_fills_its_width_and_is_one_pixel_high(
     let (_view, cx) = cx.add_window_view(|_, _| Column { inset: false });
     cx.update(|window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
         let line = painted_line(window);
         assert_eq!(line, bounds(0., 0., 200., 1.).scale(window.scale_factor()));
     });
@@ -94,7 +94,7 @@ fn an_inset_horizontal_divider_is_narrower_than_its_column(cx: &mut gpui::TestAp
     let (_view, cx) = cx.add_window_view(|_, _| Column { inset: true });
     cx.update(|window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
         let line = painted_line(window);
         assert_eq!(
             line.size.height,
@@ -130,7 +130,7 @@ fn a_vertical_divider_in_a_row_fills_its_height_and_is_one_pixel_wide(
     let (_view, cx) = cx.add_window_view(|_, _| Row);
     cx.update(|window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
         let line = painted_line(window);
         assert_eq!(line, bounds(0., 0., 1., 80.).scale(window.scale_factor()));
     });
@@ -165,7 +165,7 @@ fn a_dashed_divider_of_each_direction_draws_in_its_stack(cx: &mut gpui::TestAppC
     let (_view, cx) = cx.add_window_view(|_, _| Dashed);
     cx.update(|window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
     });
     assert_eq!(
         cx.debug_bounds("DASHED_HORIZONTAL"),
@@ -195,7 +195,7 @@ fn each_divider_color_paints_the_themes_color(cx: &mut gpui::TestAppContext) {
     let (_view, cx) = cx.add_window_view(|_, _| Colored);
     cx.update(|window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
         let quads = window.painted_quads();
         assert_eq!(
             quads.len(),
@@ -245,7 +245,7 @@ fn an_inset_vertical_divider_in_a_plain_block_spans_its_height_less_a_margin_at_
     let (_view, cx) = cx.add_window_view(|_, _| Blocks);
     let (quads, factor) = cx.update(|window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
         (window.painted_quads(), window.scale_factor())
     });
     for (selector, name) in [("SOLID_BLOCK", "solid"), ("DASHED_BLOCK", "dashed")] {

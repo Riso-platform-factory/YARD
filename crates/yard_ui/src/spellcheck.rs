@@ -364,11 +364,14 @@ impl SpellcheckField {
                         })
                     })
                     .await;
-                let _ = field.update(cx, |field, cx| {
-                    field.words_ready = true;
-                    field.learned.extend(learned);
-                    field.start_check(cx);
-                });
+                // Fails only when the view or window has gone.
+                field
+                    .update(cx, |field, cx| {
+                        field.words_ready = true;
+                        field.learned.extend(learned);
+                        field.start_check(cx);
+                    })
+                    .ok();
             }
         }));
     }
@@ -399,10 +402,13 @@ impl SpellcheckField {
         let timer = executor.timer(delay);
         self.timer = Some(cx.spawn(async move |field, cx| {
             timer.await;
-            let _ = field.update(cx, |field, cx| {
-                field.ready = true;
-                field.start_check(cx);
-            });
+            // Fails only when the view or window has gone.
+            field
+                .update(cx, |field, cx| {
+                    field.ready = true;
+                    field.start_check(cx);
+                })
+                .ok();
         }));
     }
 
@@ -437,22 +443,25 @@ impl SpellcheckField {
             let result = backend
                 .check(document, native, text.clone(), generation, revision)
                 .await;
-            let _ = field.update(cx, |field, cx| {
-                field.check = None;
-                if field.generation.load(Ordering::Acquire) != revision {
-                    tracing::trace!("dropped stale spellcheck result");
-                } else if let Some(Ok(ranges)) = result {
-                    let marks = ranges::utf8_ranges(&text, ranges);
-                    field.publish_marks(&marks, cx);
-                    field.cache.push_front(Checked {
-                        language: tag,
-                        text,
-                        marks,
-                    });
-                    field.cache.truncate(CACHED_TEXTS);
-                }
-                field.start_check(cx);
-            });
+            // Fails only when the view or window has gone.
+            field
+                .update(cx, |field, cx| {
+                    field.check = None;
+                    if field.generation.load(Ordering::Acquire) != revision {
+                        tracing::trace!("dropped stale spellcheck result");
+                    } else if let Some(Ok(ranges)) = result {
+                        let marks = ranges::utf8_ranges(&text, ranges);
+                        field.publish_marks(&marks, cx);
+                        field.cache.push_front(Checked {
+                            language: tag,
+                            text,
+                            marks,
+                        });
+                        field.cache.truncate(CACHED_TEXTS);
+                    }
+                    field.start_check(cx);
+                })
+                .ok();
         }));
     }
 
@@ -631,7 +640,8 @@ impl SpellcheckField {
                     log::error!("spellcheck word list write failed");
                 }
                 tracing::debug!(success = result.is_ok(), "spellcheck learn finished");
-                let _ = reply.send(result);
+                // Fails only when the caller stopped waiting.
+                reply.send(result).ok();
             }
             .instrument(span)
             .await;

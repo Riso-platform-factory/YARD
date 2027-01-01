@@ -317,7 +317,8 @@ impl Transport {
                 Ok(client) => BuildState::Ready(client.clone()),
                 Err(_) => BuildState::Idle,
             };
-            let _ = sender.send(result);
+            // Fails only when all waiters have gone; the transport state is already updated.
+            sender.send(result).ok();
         });
         pending
     }
@@ -557,7 +558,8 @@ impl HttpClient {
     #[doc(hidden)]
     pub fn activate(&self, client: &Self) {
         if let Some(shared) = client.shared.get() {
-            let _ = self.shared.set(shared.clone());
+            // The first transport stays active.
+            self.shared.set(shared.clone()).ok();
         }
     }
 

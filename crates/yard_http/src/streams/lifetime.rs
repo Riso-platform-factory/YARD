@@ -47,7 +47,8 @@ impl StreamScope {
     pub fn cancel(&self) -> impl Future<Output = ()> + use<> {
         let mut state = self.0.state.lock().unwrap();
         if let Some(cancel) = state.cancel.take() {
-            let _ = cancel.send(());
+            // Fails only when the stream scope task has exited.
+            cancel.send(()).ok();
         }
         let active = state.active.values().cloned().collect::<Vec<_>>();
         async move {

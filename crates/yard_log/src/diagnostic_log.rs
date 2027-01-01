@@ -3,6 +3,7 @@
 //! lifecycle to stderr and lifecycle.jsonl.
 
 use super::lifecycle_trace::{KNOWN_ERRORS, Lifecycle, LifecycleLayer, Message, Phase, writer};
+use crate::ResultExt;
 use gpui::App;
 use log::LevelFilter;
 use std::{
@@ -160,7 +161,8 @@ fn init_diagnostic_filter(prefix: &str) {
 
 /// Configures the pre-open panic destination without touching the filesystem.
 pub fn set_emergency_log_path(path: &Path) {
-    let _ = EMERGENCY_PATH.set(path.to_path_buf());
+    // The first emergency log path stays active.
+    EMERGENCY_PATH.set(path.to_path_buf()).ok();
 }
 
 // HTTP callers handle TLS verification failures. Watcher errors are reported
@@ -322,7 +324,8 @@ impl Logger {
     fn write(&self, record: &log::Record<'_>) {
         write_diagnostic(record);
         if LIFECYCLE.get().is_some() {
-            let _ = tracing_log::format_trace(record);
+            // format_trace always returns Ok.
+            tracing_log::format_trace(record).ok();
         }
     }
 }
@@ -474,13 +477,15 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
             if let Some(early) = early {
                 for line in early.iter().flatten() {
                     use std::fmt::Write;
-                    let _ = writeln!(text, "{} [{}] {}", line.level, line.target, line.message);
+                    // Writing to a String cannot fail.
+                    writeln!(text, "{} [{}] {}", line.level, line.target, line.message).ok();
                 }
             }
             text.push_str(&report);
             text.push('\n');
             if let Some(path) = EMERGENCY_PATH.get() {
-                let _ = (|| -> std::io::Result<()> {
+                // The stderr fallback still reports the panic if the emergency copy fails.
+                (|| -> std::io::Result<()> {
                     if let Some(parent) = path
                         .parent()
                         .filter(|parent| !parent.as_os_str().is_empty())
@@ -497,7 +502,8 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
                         .append(true)
                         .open(path)?;
                     file.write_all(text.as_bytes())
-                })();
+                })()
+                .ok();
             }
             Some(text)
         };
@@ -510,7 +516,8 @@ pub fn start_with_setup(product: Product, setup: impl FnOnce()) {
         if let Some(text) = emergency
             && (!printed || !tracing::enabled!(tracing::Level::ERROR))
         {
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            // Stderr may be closed; the panic hook must still abort.
+            std::io::stderr().write_all(text.as_bytes()).ok();
         }
         std::process::abort();
     }));
@@ -560,7 +567,10 @@ pub fn open_files(logs: &Path) {
                     problems.push(format!("could not create the lifecycle log: {error}"))
                 })
                 .ok();
-            let _ = lifecycle.tx.send(Message::File(file));
+            lifecycle
+                .tx
+                .send(Message::File(file))
+                .warn_on_err("open lifecycle log");
         }
         // With the trace off, a file from an earlier run would look like
         // this one's.

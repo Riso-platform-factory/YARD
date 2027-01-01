@@ -536,7 +536,8 @@ impl TextInput {
                     // Focus callbacks can run after this frame was drawn.
                     let view = cx.weak_entity();
                     window.on_next_frame(move |_, cx| {
-                        let _ = view.update(cx, |_, cx| cx.notify());
+                        // Fails only when the view or window has gone.
+                        view.update(cx, |_, cx| cx.notify()).ok();
                     });
                     this.completion.close("blur", cx);
                 }
@@ -1803,7 +1804,8 @@ impl Element for TextElement {
         if was_visible != input.completion.visible.get() {
             let view = self.input.downgrade();
             window.on_next_frame(move |_, cx| {
-                let _ = view.update(cx, |_, cx| cx.notify());
+                // Fails only when the view or window has gone.
+                view.update(cx, |_, cx| cx.notify()).ok();
             });
         }
         let selection = input.editing.selection();
@@ -2011,9 +2013,11 @@ impl Render for TextInput {
                     .fold(input, |input, action| {
                         let view = view.clone();
                         input.on_a11y_action(action, move |data, window, cx| {
-                            let _ = view.update(cx, |input, cx| {
+                            // Fails only when the view or window has gone.
+                            view.update(cx, |input, cx| {
                                 input.perform_a11y_action(action, data.cloned(), window, cx);
-                            });
+                            })
+                            .ok();
                         })
                     })
                 },

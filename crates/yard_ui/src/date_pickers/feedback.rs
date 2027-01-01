@@ -110,11 +110,13 @@ pub(super) fn clear_button<S: Segmented>(
 ) -> Stateful<Div> {
     let weak = state.downgrade();
     let clear = move |window: &mut Window, cx: &mut App| {
-        let _ = weak.update(cx, |picker, cx| {
+        // Fails only when the view or window has gone.
+        weak.update(cx, |picker, cx| {
             if picker.owned_value().is_some() {
                 picker.submit(Ok(None), "clear", window, cx);
             }
-        });
+        })
+        .ok();
     };
     render_clear(
         picker.rendered(),

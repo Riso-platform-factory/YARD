@@ -629,9 +629,12 @@ impl SelectableRichText {
                 move |data, window, cx| {
                     if let Some(ActionData::SetTextSelection(selection)) = data {
                         let selection = *selection;
-                        let _ = entity.update(cx, |this, cx| {
-                            this.set_a11y_selection_by_id(selection, window, cx)
-                        });
+                        // Fails only when the view or window has gone.
+                        entity
+                            .update(cx, |this, cx| {
+                                this.set_a11y_selection_by_id(selection, window, cx)
+                            })
+                            .ok();
                     }
                 }
             })
@@ -1008,7 +1011,9 @@ impl Element for SelectableElement {
             let height = frame.layout.line_height();
             for (line, row) in frame.layout.lines_in(rows.clone()) {
                 let origin = frame.layout.row_origin(bounds.origin, row);
-                let _ = line.paint_background(origin, height, TextAlign::Left, None, window, cx);
+                // A failed line is painted again with the next frame.
+                line.paint_background(origin, height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
             if !selection.is_empty() {
                 let focused =
@@ -1020,14 +1025,19 @@ impl Element for SelectableElement {
             }
             for (line, row) in frame.layout.lines_in(rows) {
                 let origin = frame.layout.row_origin(bounds.origin, row);
-                let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
+                // A failed line is painted again with the next frame.
+                line.paint(origin, height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
         });
         overlay.paint(window, cx);
         let entity = self.entity.downgrade();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                let _ = entity.update(cx, |this, cx| this.drag(event, window, cx));
+                // Fails only when the view or window has gone.
+                entity
+                    .update(cx, |this, cx| this.drag(event, window, cx))
+                    .ok();
             }
         });
     }

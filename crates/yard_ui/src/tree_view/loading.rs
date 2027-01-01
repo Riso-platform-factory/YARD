@@ -94,7 +94,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
             cx.spawn(async move |tree, cx| {
                 async move {
                     let result = load.await;
-                    let _ = tree.update(cx, |tree, cx| {
+                    // Fails only when the view or window has gone.
+                    tree.update(cx, |tree, cx| {
                         tree.queue_completion(
                             CompletedLoad {
                                 id: branch,
@@ -103,7 +104,8 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                             },
                             cx,
                         );
-                    });
+                    })
+                    .ok();
                 }
                 .instrument(task_span)
                 .await;
@@ -140,19 +142,25 @@ impl<Id: Clone + Eq + Hash + 'static, Data: 'static> TreeView<Id, Data> {
                 let on_close = tree.clone();
                 let closed = cx.on_window_closed(move |cx, closed_id| {
                     if closed_id == window_id {
-                        let _ =
-                            on_close.update(cx, |tree, cx| tree.finish_load_frame(generation, cx));
+                        // Fails only when the view or window has gone.
+                        on_close
+                            .update(cx, |tree, cx| tree.finish_load_frame(generation, cx))
+                            .ok();
                     }
                 });
                 let on_hidden = tree.clone();
                 let hidden = window.observe_window_visibility(move |visibility, _, cx| {
                     if !visibility.is_visible() {
-                        let _ =
-                            on_hidden.update(cx, |tree, cx| tree.finish_load_frame(generation, cx));
+                        // Fails only when the view or window has gone.
+                        on_hidden
+                            .update(cx, |tree, cx| tree.finish_load_frame(generation, cx))
+                            .ok();
                     }
                 });
                 window.on_next_frame(move |_, cx| {
-                    let _ = tree.update(cx, |tree, cx| tree.finish_load_frame(generation, cx));
+                    // Fails only when the view or window has gone.
+                    tree.update(cx, |tree, cx| tree.finish_load_frame(generation, cx))
+                        .ok();
                 });
                 Some((generation, Subscription::join(closed, hidden)))
             })

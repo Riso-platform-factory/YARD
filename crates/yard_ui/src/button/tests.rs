@@ -63,7 +63,7 @@ fn draw_in_a_window_with_assets(view: impl gpui::Render + 'static) {
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        let _arena_clear_needed = window.draw(cx);
     })
     .unwrap();
 }

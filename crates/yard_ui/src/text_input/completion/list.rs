@@ -108,8 +108,9 @@ pub(crate) fn popup<H: Host>(host: &H, window: &Window, cx: &Context<H>) -> Opti
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let _ =
-                        view.update(cx, |this, cx| State::accept(this, Some(index), window, cx));
+                    // Fails only when the view or window has gone.
+                    view.update(cx, |this, cx| State::accept(this, Some(index), window, cx))
+                        .ok();
                 })
                 .child(row),
         );
@@ -147,7 +148,8 @@ pub(crate) fn popup<H: Host>(host: &H, window: &Window, cx: &Context<H>) -> Opti
             refresh: {
                 let view = cx.weak_entity();
                 Rc::new(move |cx| {
-                    let _ = view.update(cx, |_, cx| cx.notify());
+                    // Fails only when the view or window has gone.
+                    view.update(cx, |_, cx| cx.notify()).ok();
                 })
             },
             margin,

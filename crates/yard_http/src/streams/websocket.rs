@@ -714,7 +714,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
             Poll::Pending => {
                 if mem::take(&mut self.socket.get_mut().write_progress) {
                     write.deadline = self.clock.sleep(STALL_TIMEOUT);
-                    let _ = write.deadline.as_mut().poll(cx);
+                    let _deadline_ready = write.deadline.as_mut().poll(cx);
                 }
                 return Ok(ping_written);
             }
@@ -726,7 +726,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
             state.sending -= 1;
             state.send_bytes -= size;
             drop(state);
-            let _ = done.send(Ok(()));
+            // Fails only when the caller stopped waiting for send completion.
+            done.send(Ok(())).ok();
         }
         Ok(true)
     }
@@ -868,12 +869,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
         };
         let send_error = Err(completion.err().unwrap_or(WebSocketError::Closed));
         if let Some(SendCompletion { done, .. }) = write.and_then(|write| write.send) {
-            let _ = done.send(send_error);
+            // Fails only when the caller stopped waiting for send completion.
+            done.send(send_error).ok();
         }
         for send in outbound {
-            let _ = send.completion.done.send(send_error);
+            // Fails only when the caller stopped waiting for send completion.
+            send.completion.done.send(send_error).ok();
         }
         shared.reader.wake();
-        let _ = done.send(completion);
+        // Fails only when the caller stopped waiting for driver exit.
+        done.send(completion).ok();
     }
 }

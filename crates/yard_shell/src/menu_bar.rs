@@ -1,15 +1,16 @@
+use crate::shell::window_menu_bar;
 use gpui::{
-    App, Bounds, DispatchPhase, Div, FocusHandle, Global, InputPreference, InteractiveElement,
-    IntoElement, KeyDownEvent, Menu as AppMenu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowId,
+    App, Bounds, Context, DispatchPhase, Div, FocusHandle, Global, InputPreference,
+    InteractiveElement, IntoElement, KeyDownEvent, Menu as AppMenu, MenuItem, Modifiers,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::{Action, HasPopup, Node, NodeId, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
 };
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -35,22 +36,25 @@ struct MenuBar {
     always_underline: bool,
     underline_override: Option<bool>,
     menus: Rc<[AppMenu]>,
-    windows: HashMap<WindowId, WindowBar>,
-    activated_at: HashMap<WindowId, Instant>,
 }
 
 impl Global for MenuBar {}
 
 #[derive(Default)]
+pub(crate) struct WindowMenuBar {
+    activated_at: Option<Instant>,
+    bar: Option<WindowBar>,
+}
+
 struct WindowBar {
     collapsed: bool,
-    built: Option<Rc<[AppMenu]>>,
+    built: Rc<[AppMenu]>,
     normalized: Rc<[AppMenu]>,
     window_title: Option<SharedString>,
     buttons: Vec<Button>,
     titles: Vec<Button>,
     label: SharedString,
-    focus: Option<FocusHandle>,
+    focus: FocusHandle,
     entered: Option<Entered>,
     mouse_exited: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -105,12 +109,6 @@ fn state(cx: &mut App) -> &mut MenuBar {
             always_underline: read_keyboard_cues(cx),
             ..MenuBar::default()
         });
-        cx.on_window_closed(|cx, id| {
-            let bar = cx.global_mut::<MenuBar>();
-            bar.windows.remove(&id);
-            bar.activated_at.remove(&id);
-        })
-        .detach();
     }
     cx.global_mut::<MenuBar>()
 }
@@ -125,21 +123,20 @@ fn read_keyboard_cues(cx: &App) -> bool {
 }
 
 pub(crate) fn restart_activation_guard(window: &Window, cx: &mut App) {
-    if cx.has_global::<MenuBar>() {
-        let now = cx.background_executor().now();
-        let id = window.window_handle().window_id();
-        let bar = cx.global_mut::<MenuBar>();
-        bar.activated_at.insert(id, now);
-        if let Some(window_bar) = bar.windows.get_mut(&id) {
-            window_bar.alt_tap = false;
-        }
+    if cx.has_global::<MenuBar>()
+        && let Some(state) = window_menu_bar(window, cx)
+    {
+        state.update(cx, |state, cx| {
+            state.activated_at = Some(cx.background_executor().now());
+            if let Some(bar) = &mut state.bar {
+                bar.alt_tap = false;
+            }
+        });
     }
 }
 
 pub(crate) fn disarm_alt_tap(window: &Window, cx: &mut App) {
-    if let Some(bar) = window_bar_mut(window, cx) {
-        bar.alt_tap = false;
-    }
+    update_bar(window, cx, |bar, _| bar.alt_tap = false);
 }
 
 fn window_activated(window: &Window, cx: &mut App) {
@@ -181,14 +178,25 @@ fn system_always_underline() -> bool {
 
 fn menus_changed(menus: Rc<[AppMenu]>, cx: &mut App) {
     state(cx).menus = menus;
-    close_open_bars(cx, OverlayCloseReason::MenusChanged);
+    sync_bars(cx, Some(OverlayCloseReason::MenusChanged));
 }
 
-fn close_open_bars(cx: &mut App, reason: OverlayCloseReason) {
-    let windows = cx.windows();
+fn sync_bars(cx: &mut App, reason: Option<OverlayCloseReason>) {
     cx.defer(move |cx| {
-        for handle in windows {
-            let _ = handle.update(cx, |_, window, cx| close_open_bar(window, cx, reason));
+        // A window under construction joins the window list after its first draw.
+        for handle in cx.windows() {
+            handle
+                .update(cx, |_, window, cx| {
+                    let Some(state) = window_menu_bar(window, cx) else {
+                        return;
+                    };
+                    if let Some(reason) = reason {
+                        close_open_bar(window, cx, reason);
+                    }
+                    state.update(cx, WindowMenuBar::sync);
+                })
+                // Closing a menu can also close a window in the list.
+                .ok();
         }
     });
 }
@@ -204,28 +212,30 @@ pub fn register_menu_bar(cx: &mut App) {
             menus_changed,
             window_activated,
         });
+        yard_i18n::on_locale_change(cx, |cx| sync_bars(cx, None));
+        sync_bars(cx, None);
         // GPUI updates Window::modifiers before dispatch, but a bound Alt
         // release can skip the raw modifier listener entirely.
         cx.intercept_keystrokes(|event, window, cx| {
-            if event.keystroke.key == "alt"
-                && let Some(bar) = window_bar_mut(window, cx)
-            {
-                let before = show_alt_keys(bar, bar.tap_modifiers);
-                bar.tap_modifiers = window.modifiers();
-                if !bar.tap_modifiers.alt {
-                    bar.activation_alt = false;
-                }
-                if show_alt_keys(bar, bar.tap_modifiers) != before {
-                    window.refresh();
-                }
+            if event.keystroke.key == "alt" {
+                update_bar(window, cx, |bar, cx| {
+                    let before = show_alt_keys(bar, bar.tap_modifiers);
+                    bar.tap_modifiers = window.modifiers();
+                    if !bar.tap_modifiers.alt {
+                        bar.activation_alt = false;
+                    }
+                    if show_alt_keys(bar, bar.tap_modifiers) != before {
+                        cx.notify();
+                    }
+                });
             }
         })
         .detach();
         cx.observe_keystrokes(|event, window, cx| {
             let stroke = &event.keystroke;
             if stroke.key == "alt" {
-                let tap =
-                    window_bar_mut(window, cx).is_some_and(|bar| std::mem::take(&mut bar.alt_tap));
+                let tap = update_bar(window, cx, |bar, _| std::mem::take(&mut bar.alt_tap))
+                    .unwrap_or(false);
                 if event.action.is_none() && tap && toggle_bar(OverlayCloseReason::Alt, window, cx)
                 {
                     cx.stop_propagation();
@@ -257,30 +267,24 @@ pub fn set_menu_bar_system_always_underline(cx: &mut App, enabled: bool) {
 /// GPUI's test window stores the native hover callback but cannot dispatch it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn simulate_window_hover(window: &mut Window, cx: &mut App, hovered: bool) {
-    let id = window.window_handle().window_id();
-    state(cx).windows.entry(id).or_default().simulated_hover = Some(hovered);
-    window.refresh();
+    update_bar(window, cx, |bar, cx| {
+        bar.simulated_hover = Some(hovered);
+        cx.notify();
+    });
 }
 
 /// Overrides the host policy for testing and review.
 pub fn force_menu_bar(cx: &mut App, force: bool) {
     register_menu_bar(cx);
     state(cx).forced = force;
-    if !force && !cfg!(any(target_os = "linux", target_os = "windows")) {
-        close_open_bars(cx, OverlayCloseReason::Disabled);
-    }
+    let disabled = !force && !cfg!(any(target_os = "linux", target_os = "windows"));
+    sync_bars(cx, disabled.then_some(OverlayCloseReason::Disabled));
     cx.refresh_windows();
 }
 
 #[doc(hidden)]
 pub fn menu_bar_a11y_nodes(window: &Window, cx: &App) -> Option<yard_ui::MenuAccessibility> {
-    let bar = cx
-        .try_global::<MenuBar>()?
-        .windows
-        .get(&window.window_handle().window_id())?;
-    if bar.buttons.is_empty() {
-        return None;
-    }
+    let bar = window_bar(window, cx)?;
     let mut root = Node::new(Role::MenuBar);
     root.set_label(bar.label.to_string());
     root.set_orientation(Orientation::Horizontal);
@@ -306,52 +310,50 @@ pub fn menu_bar_a11y_nodes(window: &Window, cx: &App) -> Option<yard_ui::MenuAcc
     Some((NodeId(1), root, children))
 }
 
-fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
-    let id = window.window_handle().window_id();
-    let model = state(cx);
-    if !model.forced && !cfg!(any(target_os = "linux", target_os = "windows")) {
-        model.windows.remove(&id);
-        return bar;
-    }
-    if model.menus.is_empty() {
-        if let Some(window_bar) = model.windows.remove(&id) {
-            let _build = tracing::debug_span!(
-                "menu-bar-build",
-                menus = 0,
-                collapsed = window_bar.collapsed
-            )
-            .entered();
-            drop(window_bar);
+impl WindowMenuBar {
+    pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = cx.try_global::<MenuBar>() else {
+            return;
+        };
+        if !model.forced && !cfg!(any(target_os = "linux", target_os = "windows")) {
+            if self.bar.take().is_some() {
+                cx.notify();
+            }
+            return;
         }
-        return bar;
-    }
-    let source = model.menus.clone();
-    let forced = model.forced;
-    let always_underline = model.underline_override.unwrap_or(model.always_underline);
-    let window_title =
-        (cfg!(target_os = "macos") && forced && source.iter().any(|menu| menu.name == "Window"))
-            .then(|| yard_i18n::t(cx, "yard_shell.window"));
-    let label = yard_i18n::t(cx, "yard_shell.menu_bar.application_menu");
-    let modal = crate::has_modal(window, cx);
-    let focus = window_bar(window, cx)
-        .and_then(|bar| bar.focus.clone())
-        .unwrap_or_else(|| cx.focus_handle());
-    let menu_open = Menu::open_bar_id(window, cx).is_some();
-    let bar_state = state(cx).windows.entry(id).or_default();
-    bar_state.focus = Some(focus.clone());
-    if !modal && !menu_open && !focus.is_focused(window) && bar_state.entered.take().is_some() {
-        tracing::debug!(reason = "focus-out", "left application menu bar");
-    }
-    let collapsed = bar_state.collapsed;
-    if bar_state
-        .built
-        .as_ref()
-        .is_none_or(|built| !Rc::ptr_eq(built, &source))
-        || bar_state.window_title != window_title
-    {
+        if model.menus.is_empty() {
+            if let Some(bar) = &self.bar {
+                let _build =
+                    tracing::debug_span!("menu-bar-build", menus = 0, collapsed = bar.collapsed)
+                        .entered();
+                self.bar = None;
+                cx.notify();
+            }
+            return;
+        }
+        let source = &model.menus;
+        let window_title = (cfg!(target_os = "macos")
+            && model.forced
+            && source.iter().any(|menu| menu.name == "Window"))
+        .then(|| yard_i18n::t(cx, "yard_shell.window"));
+        let label = yard_i18n::t(cx, "yard_shell.menu_bar.application_menu");
+        if let Some(bar) = &mut self.bar
+            && Rc::ptr_eq(&bar.built, source)
+            && bar.window_title == window_title
+        {
+            if bar.label != label {
+                bar.label = label;
+                if bar.collapsed {
+                    bar.buttons = buttons(&bar.titles, &bar.label, true);
+                }
+                cx.notify();
+            }
+            return;
+        }
+        let collapsed = self.bar.as_ref().is_some_and(|bar| bar.collapsed);
         let _build =
             tracing::debug_span!("menu-bar-build", menus = source.len(), collapsed).entered();
-        bar_state.normalized = source
+        let normalized: Rc<[AppMenu]> = source
             .iter()
             .cloned()
             .map(|menu| {
@@ -363,20 +365,50 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
                 menu
             })
             .collect();
-        bar_state.window_title = window_title;
-        bar_state.built = Some(source.clone());
-        bar_state.titles = title_buttons(&bar_state.normalized);
-        bar_state.buttons = buttons(&bar_state.titles, &label, collapsed);
-    } else if bar_state.label != label && collapsed {
-        bar_state.buttons = buttons(&bar_state.titles, &label, collapsed);
+        let titles = title_buttons(&normalized);
+        let bar = self.bar.get_or_insert_with(|| WindowBar {
+            focus: cx.focus_handle(),
+            collapsed: false,
+            built: Rc::default(),
+            normalized: Rc::default(),
+            window_title: None,
+            buttons: Vec::new(),
+            titles: Vec::new(),
+            label: SharedString::default(),
+            entered: None,
+            mouse_exited: false,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_hover: None,
+            alt_tap: false,
+            activation_alt: false,
+            tap_modifiers: Modifiers::default(),
+        });
+        bar.window_title = window_title;
+        bar.built = source.clone();
+        bar.normalized = normalized;
+        bar.buttons = buttons(&titles, &label, collapsed);
+        bar.titles = titles;
+        bar.label = label;
+        cx.notify();
     }
-    bar_state.label = label.clone();
-    let controls = bar_state.buttons.clone();
-    let titles = bar_state.titles.clone();
+}
+
+fn attach(bar: TitleBar, window: &Window, cx: &App) -> TitleBar {
+    let Some(bar_state) = window_bar(window, cx) else {
+        return bar;
+    };
+    let model = cx.global::<MenuBar>();
+    let always_underline = model.underline_override.unwrap_or(model.always_underline);
+    let modal = crate::has_modal(window, cx);
+    let focus = &bar_state.focus;
+    let collapsed = bar_state.collapsed;
+    let source = bar_state.built.clone();
+    let titles = &bar_state.titles;
+    let controls = &bar_state.buttons;
     let selected = bar_state
         .entered
         .as_ref()
-        .filter(|_| !modal)
+        .filter(|_| !modal && (focus.is_focused(window) || Menu::open_bar_id(window, cx).is_some()))
         .map(|entered| entered.index);
     let show_alt_keys = show_alt_keys(bar_state, window.modifiers());
     let show_keys = always_underline || !modal && (selected.is_some() || show_alt_keys);
@@ -410,11 +442,11 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
         .items_center()
         .gap(gap)
         .role(Role::MenuBar)
-        .aria_label(label.clone())
+        .aria_label(bar_state.label.clone())
         .aria_orientation(Orientation::Horizontal)
         .aria_size_of_set(count)
-        .track_focus(&focus)
-        .children(controls.into_iter().enumerate().map(|(index, button)| {
+        .track_focus(focus)
+        .children(controls.iter().cloned().enumerate().map(|(index, button)| {
             let selected = selected == Some(index) && focus.is_focused(window);
             button_element(button, index, count, selected, show_keys, window, cx)
         }))
@@ -423,19 +455,21 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
                 |_, _, _| {},
                 |_, (), window, _| {
                     window.on_mouse_event(|_: &MouseExitEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture
-                            && let Some(bar) = window_bar_mut(window, cx)
-                        {
-                            bar.mouse_exited = true;
-                            window.refresh();
+                        if phase == DispatchPhase::Capture {
+                            update_bar(window, cx, |bar, cx| {
+                                bar.mouse_exited = true;
+                                cx.notify();
+                            });
                         }
                     });
                     window.on_mouse_event(|_: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture
-                            && let Some(bar) = window_bar_mut(window, cx)
-                            && std::mem::take(&mut bar.mouse_exited)
+                            && window_bar(window, cx).is_some_and(|bar| bar.mouse_exited)
                         {
-                            window.refresh();
+                            update_bar(window, cx, |bar, cx| {
+                                bar.mouse_exited = false;
+                                cx.notify();
+                            });
                         }
                     });
                     window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
@@ -444,10 +478,8 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
                         }
                     });
                     window.on_mouse_event(|_: &ScrollEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture
-                            && let Some(bar) = window_bar_mut(window, cx)
-                        {
-                            bar.alt_tap = false;
+                        if phase == DispatchPhase::Capture {
+                            disarm_alt_tap(window, cx);
                         }
                     });
                 },
@@ -461,28 +493,26 @@ fn attach(bar: TitleBar, window: &Window, cx: &mut App) -> TitleBar {
         if collapse == collapsed {
             return;
         }
-        let titles = titles.clone();
-        let label = label.clone();
         let source = source.clone();
         window.defer(cx, move |window, cx| {
-            let bar = cx.global_mut::<MenuBar>();
-            if !Rc::ptr_eq(&source, &bar.menus) {
-                return;
-            }
-            let Some(state) = bar.windows.get_mut(&id) else {
+            let Some(bar) = window_bar(window, cx) else {
                 return;
             };
-            if state.collapsed == collapse {
+            if bar.collapsed == collapse || !Rc::ptr_eq(&source, &cx.global::<MenuBar>().menus) {
                 return;
             }
-            let _build =
-                tracing::debug_span!("menu-bar-build", menus = titles.len(), collapsed = collapse)
-                    .entered();
+            let _build = tracing::debug_span!(
+                "menu-bar-build",
+                menus = bar.titles.len(),
+                collapsed = collapse
+            )
+            .entered();
             close_open_bar(window, cx, OverlayCloseReason::LayoutChanged);
-            let state = cx.global_mut::<MenuBar>().windows.get_mut(&id).unwrap();
-            state.collapsed = collapse;
-            state.buttons = buttons(&titles, &label, collapse);
-            window.refresh();
+            update_bar(window, cx, |bar, cx| {
+                bar.collapsed = collapse;
+                bar.buttons = buttons(&bar.titles, &bar.label, collapse);
+                cx.notify();
+            });
         });
     })
 }
@@ -694,7 +724,7 @@ fn button_element(
                         .on_hover(move |entered, window, cx| {
                             hover_state.set(*entered);
                             if yard_ui::forced_colors_active(cx) {
-                                window.refresh();
+                                update_bar(window, cx, |_, cx| cx.notify());
                             }
                             if *entered
                                 && !window_bar(window, cx).is_some_and(|bar| bar.mouse_exited)
@@ -745,19 +775,27 @@ fn close_open_bar(window: &mut Window, cx: &mut App, reason: OverlayCloseReason)
 }
 
 fn window_bar<'a>(window: &Window, cx: &'a App) -> Option<&'a WindowBar> {
-    cx.try_global::<MenuBar>()?
-        .windows
-        .get(&window.window_handle().window_id())
+    window_menu_bar(window, cx)?.read(cx).bar.as_ref()
 }
 
-fn window_bar_mut<'a>(window: &Window, cx: &'a mut App) -> Option<&'a mut WindowBar> {
-    cx.has_global::<MenuBar>()
-        .then(|| {
-            cx.global_mut::<MenuBar>()
-                .windows
-                .get_mut(&window.window_handle().window_id())
-        })
-        .flatten()
+fn update_bar<R>(
+    window: &Window,
+    cx: &mut App,
+    update: impl FnOnce(&mut WindowBar, &mut Context<WindowMenuBar>) -> R,
+) -> Option<R> {
+    window_menu_bar(window, cx)?.update(cx, |state, cx| {
+        state.bar.as_mut().map(|bar| update(bar, cx))
+    })
+}
+
+pub(crate) fn track_focus(window: &mut Window, cx: &mut App) {
+    if let Some(bar) = window_bar(window, cx)
+        && bar.entered.is_some()
+        && !bar.focus.is_focused(window)
+        && Menu::open_bar_id(window, cx).is_none()
+    {
+        leave_bar(OverlayCloseReason::FocusOut, false, window, cx);
+    }
 }
 
 fn is_alt(modifiers: Modifiers) -> bool {
@@ -771,11 +809,9 @@ fn show_alt_keys(bar: &WindowBar, modifiers: Modifiers) -> bool {
 fn is_activation_alt(window: &Window, cx: &App) -> bool {
     // GPUI can deliver the activation Alt before its active-status callback.
     !window.is_window_active()
-        || cx
-            .global::<MenuBar>()
-            .activated_at
-            .get(&window.window_handle().window_id())
-            .is_some_and(|started| cx.background_executor().now() - *started < ACTIVATION_ALT_GUARD)
+        || window_menu_bar(window, cx)
+            .and_then(|state| state.read(cx).activated_at)
+            .is_some_and(|started| cx.background_executor().now() - started < ACTIVATION_ALT_GUARD)
 }
 
 fn attach_input(root: Div) -> Div {
@@ -785,37 +821,32 @@ fn attach_input(root: Div) -> Div {
             let activation_alt = event.modifiers.alt
                 && window_bar(window, cx).is_some_and(|bar| !bar.tap_modifiers.alt)
                 && is_activation_alt(window, cx);
-            let Some(bar) = window_bar_mut(window, cx) else {
-                return;
-            };
-            let before = show_alt_keys(bar, bar.tap_modifiers);
-            if !bar.tap_modifiers.alt || !event.modifiers.alt {
-                bar.activation_alt = activation_alt;
-            }
-            if event.modifiers == Modifiers::alt() && bar.tap_modifiers == Modifiers::default() {
-                bar.alt_tap = !modal && !bar.activation_alt;
-            } else if event.modifiers != Modifiers::default()
-                && event.modifiers != bar.tap_modifiers
-            {
-                bar.alt_tap = false;
-            }
-            bar.tap_modifiers = event.modifiers;
-            if show_alt_keys(bar, event.modifiers) != before {
-                window.refresh();
-            }
+            update_bar(window, cx, |bar, cx| {
+                let before = show_alt_keys(bar, bar.tap_modifiers);
+                if !bar.tap_modifiers.alt || !event.modifiers.alt {
+                    bar.activation_alt = activation_alt;
+                }
+                if event.modifiers == Modifiers::alt() && bar.tap_modifiers == Modifiers::default()
+                {
+                    bar.alt_tap = !modal && !bar.activation_alt;
+                } else if event.modifiers != Modifiers::default()
+                    && event.modifiers != bar.tap_modifiers
+                {
+                    bar.alt_tap = false;
+                }
+                bar.tap_modifiers = event.modifiers;
+                if show_alt_keys(bar, event.modifiers) != before {
+                    cx.notify();
+                }
+            });
         })
 }
 
 fn pointer_down(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
-    let Some(bar) = window_bar_mut(window, cx) else {
-        return;
-    };
-    bar.alt_tap = false;
-    if bar.entered.is_some()
-        && bar
-            .focus
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window))
+    disarm_alt_tap(window, cx);
+    if let Some(bar) = window_bar(window, cx)
+        && bar.entered.is_some()
+        && bar.focus.is_focused(window)
         && !bar
             .buttons
             .iter()
@@ -841,10 +872,7 @@ fn key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         }
         return;
     }
-    let focused = bar
-        .focus
-        .as_ref()
-        .is_some_and(|focus| focus.is_focused(window));
+    let focused = bar.focus.is_focused(window);
     if !focused || modifiers != Modifiers::default() {
         return;
     }
@@ -882,10 +910,7 @@ fn open_access_key(
     let Some(bar) = window_bar(window, cx) else {
         return false;
     };
-    let focused = bar
-        .focus
-        .as_ref()
-        .is_some_and(|focus| focus.is_focused(window));
+    let focused = bar.focus.is_focused(window);
     if !(is_alt(modifiers)
         || focused && (modifiers == Modifiers::default() || modifiers == Modifiers::shift()))
     {
@@ -921,49 +946,46 @@ fn toggle_bar(via: OverlayCloseReason, window: &mut Window, cx: &mut App) -> boo
         close_open_bar(window, cx, via);
         return true;
     }
-    if bar.buttons.is_empty() {
-        return false;
-    }
     let _enter = tracing::info_span!("menu-bar-enter", via = via.as_str()).entered();
     let origin = window_overlay_origin(window, cx);
     close_window_overlay(window, cx, OverlayCloseReason::Replaced);
-    if let Some(bar) = window_bar_mut(window, cx) {
+    if let Some(focus) = update_bar(window, cx, |bar, cx| {
         bar.entered = Some(Entered { index: 0, origin });
-        if let Some(focus) = bar.focus.clone() {
-            focus.focus(window, cx);
-        }
+        cx.notify();
+        bar.focus.clone()
+    }) {
+        focus.focus(window, cx);
     }
-    window.refresh();
     true
 }
 
 fn leave_bar(reason: OverlayCloseReason, restore: bool, window: &mut Window, cx: &mut App) {
-    let Some(entered) = window_bar_mut(window, cx).and_then(|bar| bar.entered.take()) else {
+    let Some((entered, focus)) = update_bar(window, cx, |bar, cx| {
+        let entered = bar.entered.take()?;
+        cx.notify();
+        Some((entered, bar.focus.clone()))
+    })
+    .flatten() else {
         return;
     };
     tracing::debug!(reason = reason.as_str(), "left application menu bar");
-    if restore
-        && yard_ui::may_restore_overlay_focus(
-            window_bar(window, cx).and_then(|bar| bar.focus.as_ref()),
-            window,
-            cx,
-        )
-    {
+    if restore && yard_ui::may_restore_overlay_focus(Some(&focus), window, cx) {
         if let Some(origin) = entered.origin.filter(|origin| origin.is_rendered(window)) {
             origin.focus(window, cx);
         } else {
             window.blur(cx);
         }
     }
-    window.refresh();
 }
 
 fn select(index: usize, window: &mut Window, cx: &mut App) {
-    if let Some(entered) = window_bar_mut(window, cx).and_then(|bar| bar.entered.as_mut()) {
-        entered.index = index;
-        tracing::trace!(index, "moved application menu selection");
-        window.refresh();
-    }
+    update_bar(window, cx, |bar, cx| {
+        if let Some(entered) = &mut bar.entered {
+            entered.index = index;
+            tracing::trace!(index, "moved application menu selection");
+            cx.notify();
+        }
+    });
 }
 
 fn move_bar(forward: bool, open: bool, window: &mut Window, cx: &mut App) {
@@ -1024,9 +1046,12 @@ fn open_button(
         || window_overlay_origin(window, cx),
         |entered| entered.origin.clone(),
     );
-    window_bar_mut(window, cx).unwrap().entered = Some(Entered {
-        index,
-        origin: origin.clone(),
+    update_bar(window, cx, |bar, cx| {
+        bar.entered = Some(Entered {
+            index,
+            origin: origin.clone(),
+        });
+        cx.notify();
     });
     if via == MenuOpen::Hover {
         tracing::trace!(index, "switched application menu");
@@ -1055,8 +1080,7 @@ fn open_button(
                 OverlayCloseReason::MenuBarSwitch => true,
                 OverlayCloseReason::Escape | OverlayCloseReason::NoRoom => {
                     if may_restore
-                        && let Some(focus) =
-                            window_bar(window, cx).and_then(|bar| bar.focus.clone())
+                        && let Some(focus) = window_bar(window, cx).map(|bar| bar.focus.clone())
                         && focus.is_rendered(window)
                     {
                         focus.focus(window, cx);

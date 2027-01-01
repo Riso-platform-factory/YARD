@@ -463,7 +463,7 @@
   },
   "yard_shell/menu_bar": {
     "files": {
-      "crates/yard_shell/src/menu_bar.rs": "c6448201afc25173"
+      "crates/yard_shell/src/menu_bar.rs": "0bc441aadca72500"
     },
     "promoted": "2027-01-01"
   },
@@ -533,7 +533,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "c2f2914f20969402",
+      "crates/yard_shell/src/shell.rs": "677ae73778c6b47e",
       "crates/yard_shell/src/shell/debug.rs": "0ebe99c407d2c392",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "c8d63cbfbc5f1ad3",

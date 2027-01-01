@@ -1,6 +1,7 @@
 //! Component factories and the root view kept by the main window.
 
 use super::extension_store::{extension_store, store_changed, valid_store_key};
+use super::menu_bar::WindowMenuBar;
 use super::node_state::{
     close_session_window, register_shell_states, restore_view_state, state_changed,
     state_window_opened,
@@ -940,7 +941,7 @@ pub(crate) struct ShellUndoRouting {
 impl gpui::Global for ShellUndoRouting {}
 
 pub(crate) struct TitleMenuProvider {
-    pub attach: fn(yard_ui::TitleBar, &Window, &mut App) -> yard_ui::TitleBar,
+    pub attach: fn(yard_ui::TitleBar, &Window, &App) -> yard_ui::TitleBar,
     pub attach_input: fn(gpui::Div) -> gpui::Div,
     pub menus_changed: fn(Rc<[gpui::Menu]>, &mut App),
     pub window_activated: fn(&Window, &mut App),
@@ -1866,6 +1867,15 @@ pub(super) struct WindowRecord {
     items: WeakEntity<items::ItemWindow>,
     bars: WeakEntity<side_bars::WindowBars>,
     pages: WeakEntity<pages::WindowPages>,
+    menu_bar: WeakEntity<WindowMenuBar>,
+}
+
+pub(super) fn window_menu_bar(window: &Window, cx: &App) -> Option<Entity<WindowMenuBar>> {
+    cx.try_global::<Registry>()?
+        .windows
+        .get(&window.window_handle().window_id())?
+        .menu_bar
+        .upgrade()
 }
 
 fn observe_window_parts<T: 'static>(window: &Window, cx: &mut Context<T>) {
@@ -2098,6 +2108,9 @@ impl Default for Registry {
                 create: Rc::new(|node, _, window, cx| {
                     cx.new(|cx| {
                         observe_window_parts(window, cx);
+                        if let Some(menu_bar) = window_menu_bar(window, cx) {
+                            cx.observe(&menu_bar, |_, _, cx| cx.notify()).detach();
+                        }
                         TitleBarFrame {
                             node: node.id.clone(),
                         }
@@ -8882,6 +8895,7 @@ pub struct Shell {
     _items: Entity<items::ItemWindow>,
     _bars: Entity<side_bars::WindowBars>,
     _pages: Entity<pages::WindowPages>,
+    _menu_bar: Entity<WindowMenuBar>,
     handle: FocusHandle,
     root: Option<AnyView>,
     modal_layer: Entity<yard_ui::ModalLayer>,
@@ -9021,9 +9035,6 @@ pub fn create_shell(
 ) -> Entity<Shell> {
     init(cx);
     refresh_always_on_top_menus(cx, Some(window));
-    if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
-        (provider.window_activated)(window, cx);
-    }
     let id = window.window_handle().window_id();
     let owned_state = {
         let registry = cx.default_global::<Registry>();
@@ -9046,6 +9057,7 @@ pub fn create_shell(
     let items = cx.new(|_| items::ItemWindow::default());
     let bars = cx.new(|_| side_bars::WindowBars::default());
     let pages = cx.new(pages::WindowPages::new);
+    let menu_bar = cx.new(|_| WindowMenuBar::default());
     {
         let registry = cx.default_global::<Registry>();
         if opening_title.is_none()
@@ -9063,10 +9075,14 @@ pub fn create_shell(
                 items: items.downgrade(),
                 bars: bars.downgrade(),
                 pages: pages.downgrade(),
+                menu_bar: menu_bar.downgrade(),
             },
         );
         registry.ever_opened = true;
         remember_active(registry, id);
+    }
+    if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
+        (provider.window_activated)(window, cx);
     }
     if let Some(title) = opening_title {
         set_own_window_title(window, Some(title), cx);
@@ -9112,7 +9128,7 @@ pub fn create_shell(
             state.extension_root.clone(),
         )
     };
-    let _group = tracing::info_span!("shell-create",
+    let group = tracing::info_span!("shell-create",
         root = %ext_root.as_ref().map_or("none", NodeId::as_str), window = id.as_u64())
     .entered();
     if ext_root.is_none() {
@@ -9169,7 +9185,7 @@ pub fn create_shell(
             post_saved_files_warning(cx, window);
         });
     }
-    cx.new(|cx| {
+    let shell = cx.new(|cx| {
         let handle = cx.focus_handle();
         {
             let mut state = owned_state.borrow_mut();
@@ -9185,6 +9201,7 @@ pub fn create_shell(
             _items: items,
             _bars: bars,
             _pages: pages,
+            _menu_bar: menu_bar.clone(),
             handle,
             root,
             modal_layer,
@@ -9258,7 +9275,10 @@ pub fn create_shell(
                 window.on_next_frame(|window, _| window.refresh());
             }),
         }
-    })
+    });
+    drop(group);
+    menu_bar.update(cx, WindowMenuBar::sync);
+    shell
 }
 
 fn restore(cx: &mut App, retired: &mut RetiredReplay) -> bool {
@@ -9881,6 +9901,9 @@ impl Render for Shell {
         }
         cx.defer_in(window, |shell, window, cx| {
             pages::track_focus(window, cx);
+            if !shell.modal_layer.read(cx).has_active_modal() {
+                crate::menu_bar::track_focus(window, cx);
+            }
             shell.sync_focus(window, cx);
         });
         window.set_rem_size(yard_ui::ui_font_size(cx));

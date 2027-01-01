@@ -3,7 +3,9 @@
 mod decode;
 mod loader;
 mod remote;
+mod seam;
 pub use remote::install_remote_images;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;
 
@@ -16,7 +18,6 @@ use gpui::{
 };
 use loader::Load;
 use std::{panic::Location, path::PathBuf, sync::Arc, time::Duration};
-use test_support::{ImageProbe, ImageSnapshot, Paint};
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -73,7 +74,7 @@ pub struct Image<Accessibility = Option<SharedString>> {
     accessibility: Accessibility,
     loading: Option<Factory>,
     fallback: Option<Factory>,
-    transport: Option<remote::RemoteTransport>,
+    hooks: seam::TestHooks,
     retry: usize,
 }
 
@@ -93,7 +94,7 @@ impl Image {
             accessibility: (),
             loading: None,
             fallback: None,
-            transport: None,
+            hooks: seam::TestHooks::default(),
             retry: 0,
         }
     }
@@ -139,7 +140,7 @@ impl<Accessibility> Image<Accessibility> {
             accessibility,
             loading: self.loading,
             fallback: self.fallback,
-            transport: self.transport,
+            hooks: self.hooks,
             retry: self.retry,
         }
     }
@@ -184,7 +185,7 @@ impl RenderOnce for Image {
             fit: self.fit,
             name: self.accessibility.filter(|_| !blank_alt),
             blank_alt,
-            transport: self.transport,
+            hooks: self.hooks,
             retry: self.retry,
             content: Content::Image {
                 loading: self.loading,
@@ -313,7 +314,7 @@ impl RenderOnce for Avatar {
             fit: Fit::Cover,
             name: (!self.decorative && !self.name.trim().is_empty()).then_some(self.name),
             blank_alt: false,
-            transport: None,
+            hooks: seam::TestHooks::default(),
             retry: self.retry,
             content: Content::Avatar {
                 initials: initials.into(),
@@ -343,7 +344,7 @@ struct ImageElement {
     fit: Fit,
     name: Option<SharedString>,
     blank_alt: bool,
-    transport: Option<remote::RemoteTransport>,
+    hooks: seam::TestHooks,
     retry: usize,
     content: Content,
 }
@@ -354,7 +355,7 @@ enum Visible {
     Fallback,
     CustomLoading,
     CustomFallback,
-    Initials(SharedString),
+    Initials,
     Person,
     Raster(decode::Decoded),
 }
@@ -362,8 +363,7 @@ enum Visible {
 struct Prepared {
     visible: Visible,
     child: Option<AnyElement>,
-    accessibility: Option<Node>,
-    observe_accessibility: bool,
+    accessibility: seam::CapturedA11y,
 }
 
 struct BlankAlt(bool);
@@ -430,7 +430,7 @@ impl Element for ImageElement {
             id,
             self.source.as_ref(),
             target,
-            self.transport.as_ref(),
+            &self.hooks,
             self.retry,
             window,
             cx,
@@ -447,8 +447,7 @@ impl Element for ImageElement {
         Prepared {
             visible,
             child,
-            accessibility: None,
-            observe_accessibility: cx.has_global::<ImageProbe>(),
+            accessibility: seam::CapturedA11y::observe(cx),
         }
     }
 
@@ -467,8 +466,7 @@ impl Element for ImageElement {
         } else {
             Pixels::ZERO
         };
-        let clip = bounds.intersect(&window.content_mask().bounds);
-        let paint = match &state.visible {
+        match &state.visible {
             Visible::Raster(decoded) => {
                 let image_bounds = self.fit.get_bounds(bounds, decoded.layout_size);
                 let image = &decoded.pixels;
@@ -485,33 +483,20 @@ impl Element for ImageElement {
                 {
                     tracing::debug!("image paint failed");
                 }
-                let rgba_at_origin = image
-                    .as_bytes(0)
-                    .and_then(|bytes| bytes.first_chunk::<4>())
-                    .map(|&[b, g, r, a]| [r, g, b, a])
-                    .unwrap_or_default();
-                Paint::Raster {
-                    bounds: image_bounds,
-                    clip,
-                    pixels: image.size(0),
-                    rgba_at_origin,
-                    frame_count: image.frame_count(),
-                }
             }
-            Visible::Empty => Paint::Empty,
             Visible::Placeholder => {
                 window.paint_quad(fill(bounds, cx.theme().colors().element_disabled));
-                Paint::Placeholder
             }
-            Visible::Fallback => Paint::Fallback,
-            Visible::CustomLoading => Paint::CustomLoading,
-            Visible::CustomFallback => Paint::CustomFallback,
-            Visible::Person => Paint::Icon(IconName::Person),
-            Visible::Initials(text) => Paint::Initials(text.clone()),
-        };
+            Visible::Empty
+            | Visible::Fallback
+            | Visible::CustomLoading
+            | Visible::CustomFallback
+            | Visible::Person
+            | Visible::Initials => {}
+        }
 
         if let Some(child) = &mut state.child {
-            if matches!(state.visible, Visible::Initials(_) | Visible::Person) {
+            if matches!(state.visible, Visible::Initials | Visible::Person) {
                 window.paint_quad(
                     fill(bounds, cx.theme().colors().element_disabled)
                         .corner_radii(Corners::all(radius)),
@@ -531,21 +516,7 @@ impl Element for ImageElement {
                 Default::default(),
             ));
         }
-        if let (Some(probe), Some(id)) = (cx.try_global::<ImageProbe>(), id) {
-            probe.record_paint(
-                id,
-                ImageSnapshot {
-                    bounds,
-                    corner_radius: radius,
-                    paint,
-                    accessibility: test_support::accessibility(
-                        self,
-                        id,
-                        state.accessibility.take(),
-                    ),
-                },
-            );
-        }
+        seam::record_paint(id, self, bounds, radius, state, window, cx);
     }
 
     fn a11y_role(&self) -> Option<Role> {
@@ -563,9 +534,7 @@ impl Element for ImageElement {
         state: &mut Prepared,
         builder: &mut gpui::A11ySubtreeBuilder,
     ) {
-        if state.observe_accessibility {
-            state.accessibility = Some(builder.parent_node().clone());
-        }
+        state.accessibility.capture(builder);
     }
 }
 
@@ -586,7 +555,7 @@ impl Content {
                 ),
             ),
             Self::Avatar { initials, size, .. } => (
-                Visible::Initials(initials.clone()),
+                Visible::Initials,
                 center().child(Label::new(initials.clone()).size(size.label_size())),
             ),
             Self::Image { loading, .. } if matches!(display, Display::Delayed) => {

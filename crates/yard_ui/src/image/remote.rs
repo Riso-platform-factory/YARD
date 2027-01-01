@@ -3,6 +3,7 @@ mod disk;
 use super::{
     decode::{Decoded, Failure as DecodeFailure, Job},
     loader::{Loaded, Validity},
+    seam::TestHooks,
 };
 use gpui::{App, BackgroundExecutor, Global};
 use image::ImageFormat;
@@ -84,11 +85,9 @@ enum Lookup {
     Hit(Loaded),
 }
 
-fn disk_key(url: &Url, transport: Option<u64>) -> String {
+fn disk_key(url: &Url, hooks: &TestHooks) -> String {
     let mut hash = Sha256::new();
-    if let Some(transport) = transport {
-        hash.update(transport.to_le_bytes());
-    }
+    hooks.hash_transport(&mut hash);
     hash.update(url.as_str());
     format!("{:x}", hash.finalize())
 }
@@ -116,10 +115,10 @@ impl RemoteImages {
         (self.0.clock)()
     }
 
-    pub(super) fn touch(&self, url: &Url, transport: Option<u64>, executor: &BackgroundExecutor) {
+    pub(super) fn touch(&self, url: &Url, hooks: &TestHooks, executor: &BackgroundExecutor) {
         if self.0.disk.is_some() {
             let remote = self.clone();
-            let key = disk_key(url, transport);
+            let key = disk_key(url, hooks);
             let now = self.now();
             executor
                 .spawn(
@@ -177,18 +176,13 @@ impl RemoteImages {
         })
     }
 
-    async fn load(
-        &self,
-        url: Url,
-        job: &Job,
-        transport: Option<(&RemoteTransport, u64)>,
-    ) -> Result<Loaded, Failure> {
-        let key = disk_key(&url, transport.map(|(_, id)| id));
+    async fn load(&self, url: Url, job: &Job) -> Result<Loaded, Failure> {
+        let key = disk_key(&url, &job.hooks);
         let lookup = self.lookup(&key, job, false).await;
         if let Lookup::Hit(loaded) = lookup {
             return Ok(loaded);
         }
-        let transport = transport.map_or(&self.0.transport, |(send, _)| send);
+        let transport = job.hooks.transport_or(&self.0.transport);
         let error = match self.download(url, &key, job, transport).await {
             Ok(loaded) => return Ok(loaded),
             Err(error) => error,
@@ -224,9 +218,7 @@ impl RemoteImages {
             .map_err(Failure::Decode)?;
         if let Some(cache) = &self.0.disk {
             if let Some(times) = download.times {
-                cache
-                    .write(key, &download.bytes, times, job.probe.as_ref(), job.ticket)
-                    .await;
+                cache.write(key, &download.bytes, times, &job.hooks).await;
             } else {
                 cache.remove(key);
             }
@@ -258,11 +250,10 @@ pub(super) async fn load(
     job: &Job,
     remote: Option<RemoteImages>,
     url: Option<Url>,
-    transport: Option<(&RemoteTransport, u64)>,
 ) -> Option<Loaded> {
     let result = match (url, remote) {
         (None, _) => Err(Failure::Refused("invalid image URL")),
-        (Some(url), Some(remote)) => remote.load(url, job, transport).await,
+        (Some(url), Some(remote)) => remote.load(url, job).await,
         (Some(_), None) => Err(Failure::Failed("remote images have no HTTP client")),
     };
     let (result, image) = match result {
@@ -273,9 +264,7 @@ pub(super) async fn load(
         }
         Err(Failure::Decode(DecodeFailure::Refused(reason))) => {
             tracing::info!(?reason, "remote image decode refused");
-            if let Some(probe) = &job.probe {
-                probe.record_refusal(reason);
-            }
+            job.hooks.record_refusal(reason);
             ("refused", None)
         }
         Err(Failure::ReportedNetwork(reason)) => {

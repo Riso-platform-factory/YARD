@@ -18,6 +18,7 @@ use std::{
 
 pub use super::{
     PLACEHOLDER_DELAY,
+    decode::DecodeRefusal,
     remote::{RemoteImageLimits, RemoteTransport},
 };
 
@@ -47,17 +48,8 @@ pub fn with_remote_transport_for_test<A>(
     mut image: Image<A>,
     transport: RemoteTransport,
 ) -> Image<A> {
-    image.transport = Some(transport);
+    image.hooks.set_transport(transport);
     image
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DecodeRefusal {
-    EncodedSize,
-    Dimensions,
-    DecodedSize,
-    SvgSource,
-    SvgReference,
 }
 
 #[derive(Clone, Debug)]

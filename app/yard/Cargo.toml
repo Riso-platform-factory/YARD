@@ -158,6 +158,7 @@ gpui = { workspace = true, features = ["test-support"] }
 log.workspace = true
 lopdf = { version = "0.44", default-features = false }
 serde_json.workspace = true
+yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
 yard_ui = { workspace = true, default-features = false, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }
 

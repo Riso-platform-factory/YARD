@@ -6,8 +6,10 @@ use futures::{
 };
 use gpui::{App, Global, Subscription, Task};
 use serde_json::{Map, Value};
+#[cfg(any(test, feature = "test-support"))]
+use std::cell::RefCell;
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::BTreeSet,
     path::{Path, PathBuf},
     rc::Rc,
@@ -112,6 +114,7 @@ struct WriteQueue {
     shutdown: Signal,
     last: Option<Signal>,
     failed: Rc<Cell<bool>>,
+    #[cfg(any(test, feature = "test-support"))]
     gate: Rc<RefCell<Option<Signal>>>,
 }
 
@@ -143,6 +146,7 @@ impl WriteQueue {
             shutdown: shutdown.shared(),
             last: None,
             failed: Rc::default(),
+            #[cfg(any(test, feature = "test-support"))]
             gate: Rc::default(),
         }
     }
@@ -195,6 +199,7 @@ pub(crate) fn enqueue<R: Send + 'static, O: 'static>(
         refused(crate::WriteRefusal::WriteFailed)
     };
     let queue = &mut cx.global_mut::<Store>().writes;
+    #[cfg(any(test, feature = "test-support"))]
     let gate = queue.gate.borrow().clone();
     let shutdown = queue.shutdown.clone();
     let (send, result) = oneshot::channel();
@@ -204,6 +209,7 @@ pub(crate) fn enqueue<R: Send + 'static, O: 'static>(
     let last = published.clone();
     let failed = queue.failed.clone();
     let disk = async move {
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(gate) = gate {
             let _ = gate.await;
         }
@@ -254,6 +260,7 @@ pub(crate) fn enqueue<R: Send + 'static, O: 'static>(
 }
 
 /// Holds writes submitted by a test until released or dropped.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub struct WriteGate {
     slot: Rc<RefCell<Option<Signal>>>,
@@ -261,12 +268,14 @@ pub struct WriteGate {
     _release: oneshot::Sender<()>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl WriteGate {
     pub fn release(self, _cx: &mut App) {
         drop(self);
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for WriteGate {
     fn drop(&mut self) {
         // Dropping the sender also releases jobs that cloned this signal.
@@ -280,6 +289,7 @@ impl Drop for WriteGate {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn hold_writes(cx: &mut App) -> Option<WriteGate> {
     if !cx.is_test() || !is_initialized(cx) {
@@ -746,7 +756,10 @@ pub(crate) fn file_path(cx: &App) -> Option<PathBuf> {
 }
 
 pub(crate) fn record_written_bytes(cx: &mut App, bytes: Vec<u8>) {
-    cx.default_global::<WriteCount>().0 += 1;
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        cx.default_global::<WriteCount>().0 += 1;
+    }
     record_snapshot(cx, FileState::Bytes(bytes));
 }
 
@@ -825,10 +838,13 @@ pub fn watch(cx: &mut App) {
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct WriteCount(usize);
+#[cfg(any(test, feature = "test-support"))]
 impl Global for WriteCount {}
 /// Successful physical settings-file replacements in this application.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn debug_write_count(cx: &App) -> usize {
     cx.try_global::<WriteCount>().map_or(0, |count| count.0)

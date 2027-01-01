@@ -21,7 +21,6 @@ use std::{
 const ENGLISH: &str = "en";
 
 type Entries<K, F> = HashMap<K, Option<F>>;
-type ProviderFailure = Box<dyn Fn(&str, FormatterKind) -> bool>;
 type UncachedWarnings = LazyLock<Mutex<HashSet<(String, FormatterKind)>>>;
 
 static BEFORE_INIT_WARNINGS: UncachedWarnings = LazyLock::new(Mutex::default);
@@ -51,8 +50,7 @@ struct CacheState {
     language: SharedString,
     formatters: Formatters,
     warned: HashSet<(SharedString, FormatterKind)>,
-    provider_failure: Option<ProviderFailure>,
-    builds: usize,
+    hooks: seam::Hooks,
 }
 
 #[derive(Default)]
@@ -81,19 +79,66 @@ pub(super) fn init(cx: &mut App) {
     }
 }
 
-/// Returns the cumulative number of formatter cache misses for this app.
-pub fn formatter_build_count_for_tests(cx: &App) -> usize {
-    cx.try_global::<FormatterCache>()
-        .map_or(0, |cache| cache.0.borrow().builds)
+#[cfg(any(test, feature = "test-support"))]
+pub use seam::{formatter_build_count_for_tests, set_formatter_provider_failure_for_tests};
+
+#[cfg(any(test, feature = "test-support"))]
+mod seam {
+    use super::{App, FormatterCache, FormatterKind, Formatters, init};
+
+    type ProviderFailure = Box<dyn Fn(&str, FormatterKind) -> bool>;
+
+    #[derive(Default)]
+    pub(super) struct Hooks {
+        provider_failure: Option<ProviderFailure>,
+        builds: usize,
+    }
+
+    impl Hooks {
+        pub fn built(&mut self) {
+            self.builds += 1;
+        }
+    }
+
+    pub(super) fn refuses(hooks: Option<&Hooks>, candidate: &str, kind: FormatterKind) -> bool {
+        hooks
+            .and_then(|hooks| hooks.provider_failure.as_ref())
+            .is_some_and(|fail| fail(candidate, kind))
+    }
+
+    /// Returns the cumulative number of formatter cache misses for this app.
+    pub fn formatter_build_count_for_tests(cx: &App) -> usize {
+        cx.try_global::<FormatterCache>()
+            .map_or(0, |cache| cache.0.borrow().hooks.builds)
+    }
+
+    /// Forces individual formatter construction attempts to fail in this app.
+    pub fn set_formatter_provider_failure_for_tests(
+        cx: &mut App,
+        failure: Option<ProviderFailure>,
+    ) {
+        init(cx);
+        let mut cache = cx.global::<FormatterCache>().0.borrow_mut();
+        cache.hooks.provider_failure = failure;
+        cache.formatters = Formatters::default();
+        cache.warned.clear();
+    }
 }
 
-/// Forces individual formatter construction attempts to fail in this app.
-pub fn set_formatter_provider_failure_for_tests(cx: &mut App, failure: Option<ProviderFailure>) {
-    init(cx);
-    let mut cache = cx.global::<FormatterCache>().0.borrow_mut();
-    cache.provider_failure = failure;
-    cache.formatters = Formatters::default();
-    cache.warned.clear();
+#[cfg(not(any(test, feature = "test-support")))]
+mod seam {
+    use super::FormatterKind;
+
+    #[derive(Default)]
+    pub(super) struct Hooks;
+
+    impl Hooks {
+        pub fn built(&mut self) {}
+    }
+
+    pub(super) fn refuses(_: Option<&Hooks>, _: &str, _: FormatterKind) -> bool {
+        false
+    }
 }
 
 pub(super) enum Language<'a> {
@@ -129,15 +174,10 @@ impl Language<'_> {
             let (formatter, hit) = match entries(&mut state.formatters).entry(key) {
                 Entry::Occupied(entry) => (entry.into_mut(), true),
                 Entry::Vacant(entry) => {
-                    state.builds += 1;
-                    let formatter = initialize(
-                        tag,
-                        kind,
-                        style,
-                        state.provider_failure.as_ref(),
-                        build,
-                        |_| state.warned.insert((state.language.clone(), kind)),
-                    );
+                    state.hooks.built();
+                    let formatter = initialize(tag, kind, style, Some(&state.hooks), build, |_| {
+                        state.warned.insert((state.language.clone(), kind))
+                    });
                     (entry.insert(formatter), false)
                 }
             };
@@ -160,7 +200,7 @@ fn initialize<F>(
     tag: &str,
     kind: FormatterKind,
     style: &'static str,
-    failure: Option<&ProviderFailure>,
+    hooks: Option<&seam::Hooks>,
     build: impl Fn(&Locale) -> Option<F>,
     first_warning: impl FnOnce(&str) -> bool,
 ) -> Option<F> {
@@ -169,7 +209,7 @@ fn initialize<F>(
     let tag = tag
         .parse::<Locale>()
         .map_or_else(|_| ENGLISH.to_owned(), |locale| locale.to_string());
-    let formatter = build_with_fallback(&tag, kind, failure, build);
+    let formatter = build_with_fallback(&tag, kind, hooks, build);
     if formatter.is_none() {
         tracing::debug!("using plain format");
         if first_warning(&tag) {
@@ -185,7 +225,7 @@ fn initialize<F>(
 fn build_with_fallback<F>(
     tag: &str,
     kind: FormatterKind,
-    failure: Option<&ProviderFailure>,
+    hooks: Option<&seam::Hooks>,
     build: impl Fn(&Locale) -> Option<F>,
 ) -> Option<F> {
     let parents = std::iter::successors(Some(tag), |tag| {
@@ -197,7 +237,7 @@ fn build_with_fallback<F>(
         let Ok(locale) = candidate.parse() else {
             continue;
         };
-        if !failure.is_some_and(|fail| fail(candidate, kind))
+        if !seam::refuses(hooks, candidate, kind)
             && let Some(formatter) = build(&locale)
         {
             tracing::debug!(provider = "compiled", fallback = candidate != tag, "built");

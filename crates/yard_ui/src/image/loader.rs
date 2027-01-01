@@ -1,8 +1,8 @@
 use super::{
     ImageSource, PLACEHOLDER_DELAY, SvgTarget,
     decode::{Decoded, Job},
-    remote::{self, RemoteImageLimits, RemoteImages, RemoteTransport},
-    test_support::ImageProbe,
+    remote::{self, RemoteImageLimits, RemoteImages},
+    seam::{TestHooks, TransportKey, Transports},
 };
 use futures::channel::oneshot;
 use gpui::{
@@ -149,7 +149,7 @@ pub(super) enum Display {
 pub(super) struct Load {
     source: ImageSource,
     target: Option<SvgTarget>,
-    transport: Option<RemoteTransport>,
+    hooks: TestHooks,
     display: Display,
     window: AnyWindowHandle,
 }
@@ -159,7 +159,7 @@ impl Load {
         id: &GlobalElementId,
         source: Option<&ImageSource>,
         target: Option<SvgTarget>,
-        transport: Option<&RemoteTransport>,
+        hooks: &TestHooks,
         retry: usize,
         window: &mut Window,
         cx: &mut App,
@@ -172,12 +172,7 @@ impl Load {
             let mut shown = None;
             if let Some((load, previous)) = active.flatten() {
                 let state = load.read(cx);
-                let same_transport = match (&state.transport, transport) {
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if state.source == *source && same_transport {
+                if state.source == *source && state.hooks.same_transport(hooks) {
                     if state.target == target
                         && (previous == retry || !matches!(state.display, Display::Failed))
                     {
@@ -188,14 +183,7 @@ impl Load {
                     }
                 }
             }
-            let load = Self::begin(
-                source.clone(),
-                target,
-                transport.cloned(),
-                shown,
-                window,
-                cx,
-            );
+            let load = Self::begin(source.clone(), target, hooks.clone(), shown, window, cx);
             (load.read(cx).display.clone(), Some((load, retry)))
         })
     }
@@ -203,7 +191,7 @@ impl Load {
     fn begin(
         source: ImageSource,
         target: Option<SvgTarget>,
-        transport: Option<RemoteTransport>,
+        hooks: TestHooks,
         shown: Option<Decoded>,
         window: &Window,
         cx: &mut App,
@@ -214,7 +202,7 @@ impl Load {
             Self {
                 source,
                 target,
-                transport,
+                hooks,
                 display: Display::Empty,
                 window: window.window_handle(),
             }
@@ -285,7 +273,7 @@ impl Hash for SourceKey {
 struct Key {
     source: SourceKey,
     target: Option<SvgTarget>,
-    transport: Option<u64>,
+    transport: TransportKey,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -329,8 +317,7 @@ struct Picture {
 #[derive(Default)]
 struct Queue {
     pictures: HashMap<Key, Picture>,
-    transports: Vec<(Weak<remote::RequestFn>, u64)>,
-    next_transport_id: u64,
+    transports: Transports,
     limits: RemoteImageLimits,
     slots: Arc<Slots>,
     atlas_users: HashMap<(WindowId, ImageId), usize>,
@@ -381,23 +368,6 @@ impl Load {
 }
 
 impl Queue {
-    // A transport address can be reused while its disk entries still exist.
-    fn transport_id(&mut self, transport: &RemoteTransport) -> u64 {
-        self.transports.retain(|(weak, _)| weak.strong_count() != 0);
-        let weak = Arc::downgrade(transport);
-        if let Some((_, id)) = self
-            .transports
-            .iter()
-            .find(|(other, _)| other.ptr_eq(&weak))
-        {
-            return *id;
-        }
-        let id = self.next_transport_id;
-        self.next_transport_id += 1;
-        self.transports.push((weak, id));
-        id
-    }
-
     fn evict(&mut self, key: &Key) {
         let entry = self.pictures.get_mut(key).unwrap();
         self.bytes -= entry.cached.take().unwrap().bytes;
@@ -442,7 +412,7 @@ impl Queue {
     fn enqueue(load: &Entity<Load>, view: EntityId, cx: &mut App) {
         let source = load.read(cx).source.clone();
         let target = load.read(cx).target;
-        let transport = load.read(cx).transport.clone();
+        let mut hooks = load.read(cx).hooks.clone();
         let url = match &source {
             ImageSource::Url(text) => remote::parse_url(text),
             _ => None,
@@ -450,14 +420,14 @@ impl Queue {
         let remote = cx.try_global::<RemoteImages>().cloned();
         let executor = cx.background_executor().clone();
         let queue = cx.default_global::<Self>();
-        let transport_id = transport.as_ref().map(|t| queue.transport_id(t));
+        queue.transports.attach(&mut hooks);
         let key = Key {
             target,
             source: SourceKey(match &url {
                 Some(url) => ImageSource::Url(url.as_str().to_owned().into()),
                 None => source.clone(),
             }),
-            transport: transport_id,
+            transport: hooks.transport_key(),
         };
         queue.sequence += 1;
         let ticket = queue.sequence;
@@ -486,7 +456,7 @@ impl Queue {
                     let image = cached.image.clone();
                     let _span = Job::span(&source).entered();
                     if let (Some(url), Some(remote)) = (&url, &remote) {
-                        remote.touch(url, transport_id, &executor);
+                        remote.touch(url, &hooks, &executor);
                     }
                     load.update(cx, |load, cx| load.finish(Some(image), cx));
                     tracing::debug!(result = "cached", "image load finished");
@@ -526,7 +496,7 @@ impl Queue {
             return;
         }
         let slots = queue.slots.clone();
-        let probe = cx.try_global::<ImageProbe>().cloned();
+        let job_hooks = hooks.for_job(cx, ticket);
         let assets = cx.asset_source().clone();
         let svg = cx.svg_renderer();
         let completed_key = key.clone();
@@ -534,27 +504,16 @@ impl Queue {
             let job = Job {
                 target,
                 slots,
-                ticket,
-                probe: probe.clone(),
+                hooks: job_hooks.clone(),
                 executor: executor.clone(),
             };
             let span = Job::span(&source);
             let result = executor
                 .spawn(
                     async move {
-                        if let Some(probe) = &job.probe {
-                            probe.before_load(ticket).await;
-                        }
+                        job.hooks.before_load().await;
                         match source {
-                            ImageSource::Url(_) => {
-                                remote::load(
-                                    &job,
-                                    remote,
-                                    url,
-                                    transport.as_ref().zip(transport_id),
-                                )
-                                .await
-                            }
+                            ImageSource::Url(_) => remote::load(&job, remote, url).await,
                             _ => job.load(source, assets, svg, file).await,
                         }
                     }
@@ -562,9 +521,7 @@ impl Queue {
                 )
                 .await;
 
-            if let Some(probe) = probe {
-                probe.before_completion(ticket).await;
-            }
+            job_hooks.before_completion().await;
             cx.update(|cx| {
                 let queue = cx.global_mut::<Self>();
                 let entry = queue.pictures.remove(&completed_key).unwrap();

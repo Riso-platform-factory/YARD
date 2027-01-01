@@ -6860,6 +6860,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "settings_editor",
  "tracing",
  "yard_i18n",
  "yard_keymap",
@@ -9552,6 +9553,7 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tracing",
+ "yard_i18n",
  "yard_settings",
 ]
 
@@ -9645,6 +9647,7 @@ dependencies = [
  "windows",
  "yard_paths",
  "yard_product",
+ "yard_settings",
  "yard_test",
 ]
 

@@ -10,6 +10,7 @@ path = "src/yard_i18n.rs"
 
 [features]
 default = ["dev"]
+test-support = []
 dev = ["yard_settings/dev"]
 
 [dependencies]
@@ -36,6 +37,7 @@ yard_settings = { workspace = true, default-features = false }
 [dev-dependencies]
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
 
 [lints]
 workspace = true

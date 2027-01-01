@@ -55,6 +55,7 @@ pub fn init(cx: &mut App) {
     crate::catalog::init(cx);
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use cache::{formatter_build_count_for_tests, set_formatter_provider_failure_for_tests};
 

@@ -1,7 +1,7 @@
-use super::test_support::{DecodeRefusal, ImageProbe};
 use super::{
     ImageSource, SvgTarget,
     loader::{Loaded, Slots, Validity},
+    seam::TestHooks,
 };
 use gpui::{
     AssetSource, BackgroundExecutor, Bounds, DevicePixels, ImageFrame, RenderImage, Size,
@@ -57,8 +57,7 @@ impl SvgTarget {
 pub(super) struct Job {
     pub target: Option<SvgTarget>,
     pub slots: Arc<Slots>,
-    pub ticket: u64,
-    pub probe: Option<ImageProbe>,
+    pub hooks: TestHooks,
     pub executor: BackgroundExecutor,
 }
 
@@ -108,9 +107,7 @@ impl Job {
             Ok(loaded) => (loaded.result, Some(loaded)),
             Err(Failure::Refused(reason)) => {
                 tracing::info!(?reason, "image refused");
-                if let Some(probe) = &self.probe {
-                    probe.record_refusal(reason);
-                }
+                self.hooks.record_refusal(reason);
                 ("refused", None)
             }
             Err(Failure::Failed(reason)) => {
@@ -150,7 +147,9 @@ impl Job {
                 let parsed = svg
                     .parse_svg(bytes)
                     .map_err(|_| Failure::Failed("svg parse"))?;
-                self.before_decode().await;
+                self.hooks
+                    .before_decode(self.executor.is_main_thread())
+                    .await;
                 let _span = tracing::info_span!("image-decode", width, height).entered();
                 let layout_size = size(DevicePixels(width as i32), DevicePixels(height as i32));
                 let (width, height) = self
@@ -231,7 +230,9 @@ impl Job {
             None
         };
         let _decode = self.slots.decodes.acquire().await;
-        self.before_decode().await;
+        self.hooks
+            .before_decode(self.executor.is_main_thread())
+            .await;
         let _span = tracing::info_span!("image-decode", width, height).entered();
         let orientation = decoder.orientation()?;
         let mut pixels = DynamicImage::from_decoder(decoder)?;
@@ -248,13 +249,6 @@ impl Job {
         let frame = ImageFrame::from_bgra(width, height, pixels.into_raw(), Duration::ZERO)
             .map_err(|_| Failure::Refused(DecodeRefusal::Dimensions))?;
         Ok(Decoded::raster(Arc::new(RenderImage::from_frames([frame]))))
-    }
-
-    async fn before_decode(&self) {
-        if let Some(probe) = &self.probe {
-            probe.before_decode(self.ticket).await;
-            probe.record_decode(self.executor.is_main_thread());
-        }
     }
 }
 
@@ -339,6 +333,15 @@ fn read_file(
         Some(image) => Input::Cached(image, validity),
         None => Input::Bytes(Cow::Owned(bytes), validity),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeRefusal {
+    EncodedSize,
+    Dimensions,
+    DecodedSize,
+    SvgSource,
+    SvgReference,
 }
 
 pub(super) enum Failure {

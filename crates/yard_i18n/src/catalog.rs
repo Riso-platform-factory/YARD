@@ -155,6 +155,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// Uses an explicit system language in this app's tests. `None` simulates no system language.
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_system_locale_for_tests(cx: &mut App, system_locale: Option<&str>) {
     cx.default_global::<Catalog>().system_locale = system_locale.map(str::to_owned);
     apply_locale(cx);

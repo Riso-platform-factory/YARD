@@ -23,6 +23,7 @@ tracing.workspace = true
 ctor.workspace = true
 log.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
 yard_test = { workspace = true, default-features = false }
 
 [lints]

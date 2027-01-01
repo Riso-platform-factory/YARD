@@ -178,6 +178,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 http_client = { workspace = true, features = ["test-support"] }
+yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
+yard_settings = { workspace = true, default-features = false, features = ["test-support"] }
 yard_shell = { workspace = true, default-features = false, features = ["test-support"] }
 lopdf = { version = "0.44", default-features = false }
 tempfile.workspace = true

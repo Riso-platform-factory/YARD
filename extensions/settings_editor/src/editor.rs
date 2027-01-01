@@ -1922,6 +1922,7 @@ fn managed_row_semantics(
 
 /// Latest nodes supplied by yard_ui's production producer.
 /// GPUI's window root, tree focus and assembled parent links are unavailable.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit::TreeUpdate> {
     let editor = cx
@@ -1937,6 +1938,7 @@ pub fn debug_a11y_snapshot(window: &Window, cx: &App) -> Option<gpui::accesskit:
 }
 
 /// Returns the handle used by the currently rendered production control.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn debug_control_focus(window: &Window, cx: &App, selector: &str) -> Option<FocusHandle> {
     let editor = cx

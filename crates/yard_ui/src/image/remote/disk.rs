@@ -1,5 +1,5 @@
 use super::{DEFAULT_FRESHNESS, MAX_BODY_BYTES, STALE_GRACE, Times};
-use crate::image::test_support::ImageProbe;
+use crate::image::seam::TestHooks;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, FileTimes, OpenOptions},
@@ -63,14 +63,7 @@ impl Cache {
         let _ = fs::remove_file(self.directory.join(key));
     }
 
-    pub async fn write(
-        &self,
-        key: &str,
-        bytes: &[u8],
-        times: Times,
-        probe: Option<&ImageProbe>,
-        ticket: u64,
-    ) {
+    pub async fn write(&self, key: &str, bytes: &[u8], times: Times, hooks: &TestHooks) {
         if HEADER_BYTES + bytes.len() > self.max_bytes {
             return;
         }
@@ -92,11 +85,7 @@ impl Cache {
                 }
             };
             let path = self.directory.join(key);
-            if let Some(probe) = probe {
-                probe
-                    .before_cache_publication(ticket, staged.0.clone(), path.clone())
-                    .await;
-            }
+            hooks.before_cache_publication(&staged.0, &path).await;
 
             let _guard = self.swept.lock().unwrap();
             #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]

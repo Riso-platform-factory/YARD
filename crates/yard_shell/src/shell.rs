@@ -814,7 +814,6 @@ pub(super) struct WindowFrame {
 impl Render for WindowFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _scope = window_context(window, cx);
-        side_bars::prepare_window(window, cx, self.focus.clone());
         let region =
             |i: usize, element: Div| tab_region(i as isize, element).track_focus(&self.focus[i]);
         let keep_focus =
@@ -1142,7 +1141,7 @@ impl Render for BodyFrame {
                 .grid_rows(1)
                 // Tracked only to find the page's first control: a press on
                 // the page's blank space, of any button, never focuses the wrapper.
-                .track_focus(&container)
+                .when_some(container, |div, container| div.track_focus(&container))
                 .tab_index(0)
                 .tab_group()
                 .on_any_mouse_down(|_, window, _| window.prevent_default())
@@ -1862,6 +1861,37 @@ pub enum LastWindowPolicy {
     KeepAlive,
 }
 
+pub(super) struct WindowRecord {
+    state: Weak<RefCell<WindowState>>,
+    items: WeakEntity<items::ItemWindow>,
+    bars: WeakEntity<side_bars::WindowBars>,
+    pages: WeakEntity<pages::WindowPages>,
+}
+
+fn observe_window_parts<T: 'static>(window: &Window, cx: &mut Context<T>) {
+    let window_id = window.window_handle().window_id();
+    let Some(record) = cx
+        .try_global::<Registry>()
+        .and_then(|registry| registry.windows.get(&window_id))
+    else {
+        return;
+    };
+    let (items, bars, pages) = (
+        record.items.upgrade(),
+        record.bars.upgrade(),
+        record.pages.upgrade(),
+    );
+    if let Some(items) = items {
+        cx.observe(&items, |_, _, cx| cx.notify()).detach();
+    }
+    if let Some(bars) = bars {
+        cx.observe(&bars, |_, _, cx| cx.notify()).detach();
+    }
+    if let Some(pages) = pages {
+        cx.observe(&pages, |_, _, cx| cx.notify()).detach();
+    }
+}
+
 pub(super) struct Registry {
     catalogs_registered: bool,
     layout_observers: LayoutObservers,
@@ -1892,7 +1922,7 @@ pub(super) struct Registry {
     named_layouts: BTreeMap<String, NamedLayout>,
     size_hints: BTreeMap<ComponentId, SizeHints>,
     default: Rc<RefCell<WindowState>>,
-    windows: BTreeMap<gpui::WindowId, Weak<RefCell<WindowState>>>,
+    windows: BTreeMap<gpui::WindowId, WindowRecord>,
     owner: WindowOwner,
     logged_window: WindowOwner,
     active_history: RefCell<Vec<gpui::WindowId>>,
@@ -2001,30 +2031,36 @@ impl Default for Registry {
             ComponentId::parse("yard.tabs").unwrap(),
             Component {
                 slots: vec![SlotName::parse("children").unwrap()],
-                create: Rc::new(|node, slots, _, cx| {
+                create: Rc::new(|node, slots, window, cx| {
+                    let window_id = window.window_handle().window_id();
                     let focus = slots
                         .nodes
                         .upgrade()
                         .and_then(|nodes| nodes.focus(&node.id))
                         .expect("tabs node focus");
-                    let tabs = cx.new(|cx| TabsView {
-                        node: node.id.clone(),
-                        focus: focus.handle.clone(),
-                        new_button: cx.focus_handle(),
-                        drawn: None,
-                        passed: false,
-                        // The wrapper precedes even the lowest child index in its group.
-                        content: cx.focus_handle().tab_index(isize::MIN).tab_stop(false),
-                        slots,
-                        selected: None,
-                        history: TabHistory::default(),
-                        last_shown: Vec::new(),
-                        lost: None,
-                        bar_bounds: None,
-                        scroll: ScrollHandle::new(),
-                        scrolled_to: None,
-                        seen_offset: Point::default(),
-                        pending: None,
+                    let tabs = cx.new(|cx| {
+                        if let Some(items) = items::item_window(cx, window_id) {
+                            cx.observe(&items, |_, _, cx| cx.notify()).detach();
+                        }
+                        TabsView {
+                            node: node.id.clone(),
+                            focus: focus.handle.clone(),
+                            new_button: cx.focus_handle(),
+                            drawn: None,
+                            passed: false,
+                            // The wrapper precedes even the lowest child index in its group.
+                            content: cx.focus_handle().tab_index(isize::MIN).tab_stop(false),
+                            slots,
+                            selected: None,
+                            history: TabHistory::default(),
+                            last_shown: Vec::new(),
+                            lost: None,
+                            bar_bounds: None,
+                            scroll: ScrollHandle::new(),
+                            scrolled_to: None,
+                            seen_offset: Point::default(),
+                            pending: None,
+                        }
                     });
                     window_state(cx).borrow_mut().tabs.push(tabs.downgrade());
                     tabs.into()
@@ -2039,10 +2075,13 @@ impl Default for Registry {
                     SlotName::parse("body").unwrap(),
                     SlotName::parse("status_bar").unwrap(),
                 ],
-                create: Rc::new(|_, slots, _, cx| {
-                    cx.new(|cx| WindowFrame {
-                        slots,
-                        focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(false)),
+                create: Rc::new(|_, slots, window, cx| {
+                    let focus: [FocusHandle; 6] =
+                        std::array::from_fn(|_| cx.focus_handle().tab_stop(false));
+                    side_bars::prepare_window(window, cx, focus.clone());
+                    cx.new(|cx| {
+                        observe_window_parts(window, cx);
+                        WindowFrame { slots, focus }
                     })
                     .into()
                 }),
@@ -2056,9 +2095,12 @@ impl Default for Registry {
                     SlotName::parse("center").unwrap(),
                     SlotName::parse("right").unwrap(),
                 ],
-                create: Rc::new(|node, _, _, cx| {
-                    cx.new(|_| TitleBarFrame {
-                        node: node.id.clone(),
+                create: Rc::new(|node, _, window, cx| {
+                    cx.new(|cx| {
+                        observe_window_parts(window, cx);
+                        TitleBarFrame {
+                            node: node.id.clone(),
+                        }
                     })
                     .into()
                 }),
@@ -2068,7 +2110,16 @@ impl Default for Registry {
             ComponentId::parse("yard.body").unwrap(),
             Component {
                 slots: vec![SlotName::parse("children").unwrap()],
-                create: Rc::new(|_, slots, _, cx| cx.new(|_| BodyFrame { slots }).into()),
+                create: Rc::new(|_, slots, window, cx| {
+                    let window_id = window.window_handle().window_id();
+                    cx.new(|cx| {
+                        if let Some(pages) = pages::window_pages(cx, window_id) {
+                            cx.observe(&pages, |_, _, cx| cx.notify()).detach();
+                        }
+                        BodyFrame { slots }
+                    })
+                    .into()
+                }),
             },
         );
         components.insert(
@@ -2081,6 +2132,7 @@ impl Default for Registry {
                 ],
                 create: Rc::new(|node, _, window, cx| {
                     cx.new(|cx| {
+                        observe_window_parts(window, cx);
                         let pending_keys = window.pending_input_keystrokes().map(<[_]>::to_vec);
                         cx.observe_pending_input(
                             window,
@@ -2402,7 +2454,7 @@ pub(super) fn try_window_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
     let registry = cx.try_global::<Registry>()?;
     Some(
         selected_window(cx)
-            .and_then(|id| registry.windows.get(&id)?.upgrade())
+            .and_then(|id| registry.windows.get(&id)?.state.upgrade())
             .unwrap_or_else(|| registry.default.clone()),
     )
 }
@@ -5696,7 +5748,7 @@ fn schedule_registration_items(cx: &mut App) {
         .global::<Registry>()
         .windows
         .values()
-        .filter_map(Weak::upgrade)
+        .filter_map(|record| record.state.upgrade())
         .flat_map(|state| {
             let state = state.borrow();
             if !state.views_created {
@@ -5731,7 +5783,12 @@ fn schedule_registration_items(cx: &mut App) {
 fn retry_registered_component(cx: &App, component: &ComponentId) {
     let registry = cx.global::<Registry>();
     let states = std::iter::once(registry.default.clone())
-        .chain(registry.windows.values().filter_map(Weak::upgrade))
+        .chain(
+            registry
+                .windows
+                .values()
+                .filter_map(|record| record.state.upgrade()),
+        )
         .collect::<Vec<_>>();
     for state in states {
         let state = state.borrow();
@@ -8822,6 +8879,9 @@ pub fn has_modal(window: &Window, cx: &App) -> bool {
 /// The window's root view, owning its layout state and node views.
 pub struct Shell {
     state: Rc<RefCell<WindowState>>,
+    _items: Entity<items::ItemWindow>,
+    _bars: Entity<side_bars::WindowBars>,
+    _pages: Entity<pages::WindowPages>,
     handle: FocusHandle,
     root: Option<AnyView>,
     modal_layer: Entity<yard_ui::ModalLayer>,
@@ -8849,7 +8909,7 @@ impl Shell {
         let target = window.focus_lost_restore_target(cx)?;
         let inside =
             |container: FocusHandle| container != target && container.contains(&target, window);
-        if pages::top(cx, id).is_some() && inside(pages::container(cx, id)) {
+        if pages::top(cx, id).is_some() && pages::container(cx, id).is_some_and(inside) {
             return Some(target);
         }
         // Left and right side bars. The region handles only start tab traversal.
@@ -8983,6 +9043,9 @@ pub fn create_shell(
         state.main = registry.windows.is_empty();
         Rc::new(RefCell::new(state))
     };
+    let items = cx.new(|_| items::ItemWindow::default());
+    let bars = cx.new(|_| side_bars::WindowBars::default());
+    let pages = cx.new(pages::WindowPages::new);
     {
         let registry = cx.default_global::<Registry>();
         if opening_title.is_none()
@@ -8993,7 +9056,15 @@ pub fn create_shell(
                 titled_windows.insert(id, title.clone());
             }
         }
-        registry.windows.insert(id, Rc::downgrade(&owned_state));
+        registry.windows.insert(
+            id,
+            WindowRecord {
+                state: Rc::downgrade(&owned_state),
+                items: items.downgrade(),
+                bars: bars.downgrade(),
+                pages: pages.downgrade(),
+            },
+        );
         registry.ever_opened = true;
         remember_active(registry, id);
     }
@@ -9111,6 +9182,9 @@ pub fn create_shell(
         }
         Shell {
             state: owned_state,
+            _items: items,
+            _bars: bars,
+            _pages: pages,
             handle,
             root,
             modal_layer,
@@ -9134,9 +9208,6 @@ pub fn create_shell(
                 }
                 close_session_window(cx, id);
                 cx.default_global::<Registry>().windows.remove(&id);
-                side_bars::forget(cx, id);
-                items::forget(cx, id);
-                pages::forget(cx, id);
                 cx.global::<Registry>()
                     .active_history
                     .borrow_mut()
@@ -9222,7 +9293,7 @@ fn check_open_layout_file(cx: &App) {
     if let Some(path) = registry
         .windows
         .values()
-        .filter_map(Weak::upgrade)
+        .filter_map(|record| record.state.upgrade())
         .find_map(|state| layout_path(registry, &state.borrow()))
     {
         check_layout_file(cx, &path);
@@ -9468,7 +9539,11 @@ pub(super) fn session_window_state(
     cx: &App,
     id: gpui::WindowId,
 ) -> Option<Rc<RefCell<WindowState>>> {
-    cx.try_global::<Registry>()?.windows.get(&id)?.upgrade()
+    cx.try_global::<Registry>()?
+        .windows
+        .get(&id)?
+        .state
+        .upgrade()
 }
 
 pub(super) fn window_placement(window: &Window, cx: &App) -> Option<Rc<WindowPlacement>> {

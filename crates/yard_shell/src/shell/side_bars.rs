@@ -228,14 +228,13 @@ struct RegisteredView {
 }
 
 #[derive(Default)]
-struct WindowBars {
+pub(super) struct WindowBars {
     state: [Option<SideBarState>; 2],
     entities: BTreeMap<ViewKey, AnyView>,
     shown: [Option<ViewKey>; 2],
     drag: Option<SashDrag>,
     focus: Option<[FocusHandle; 6]>,
     controls: BTreeMap<String, Rc<BarControlFocus>>,
-    redraw_pending: bool,
     visible_pending: bool,
     focus_pending: Option<(SideBar, String)>,
 }
@@ -259,7 +258,6 @@ struct BarRegistry {
     config: Bars,
     views: BTreeMap<ViewKey, RegisteredView>,
     initial_views: BTreeMap<SideBar, String>,
-    windows: BTreeMap<WindowId, WindowBars>,
 }
 
 impl gpui::Global for BarRegistry {}
@@ -429,12 +427,12 @@ impl Extension {
             return;
         }
         let window_id = window.window_handle().window_id();
-        cx.default_global::<BarRegistry>()
-            .windows
-            .entry(window_id)
-            .or_default()
-            .focus_pending = Some((side, id.into()));
-        redraw_bars(window, cx);
+        if let Some(bars) = window_bars(cx, window_id) {
+            bars.update(cx, |bars, _| {
+                bars.focus_pending = Some((side, id.into()));
+            });
+            wake_entity(window, bars.downgrade());
+        }
     }
 
     /// Shows an owned view by default in fresh windows. Restored windows keep
@@ -442,7 +440,12 @@ impl Extension {
     pub fn show_view_at_first(&self, cx: &mut App, id: &str) {
         let _group =
             tracing::info_span!("view-show-at-first", extension = self.name, view = id).entered();
-        let existing: Vec<_> = cx.global::<Registry>().windows.keys().copied().collect();
+        let existing: Vec<_> = cx
+            .global::<Registry>()
+            .windows
+            .values()
+            .filter_map(|record| record.bars.upgrade())
+            .collect();
         let registry = cx.default_global::<BarRegistry>();
         let Some(view) = registry.views.get(&(self.name.clone(), id.into())) else {
             tracing::info!(
@@ -460,12 +463,19 @@ impl Extension {
             view: registry.initial_views.get(&side).cloned(),
             width_rems: DEFAULT_WIDTH,
         };
-        for window in existing {
-            registry.windows.entry(window).or_default().state[side as usize]
-                .get_or_insert_with(|| prior.clone());
-        }
         registry.config.initially_open[side as usize] = true;
         registry.initial_views.insert(side, id.into());
+        for bars in existing {
+            let shown = bars.read(cx).shown[side as usize]
+                .as_ref()
+                .map(|(_, id)| id.clone());
+            bars.update(cx, |bars, _| {
+                let entry = bars.state[side as usize].get_or_insert_with(|| prior.clone());
+                if entry.view.is_none() {
+                    entry.view = shown;
+                }
+            });
+        }
         tracing::debug!("fresh window view set");
         cx.refresh_windows();
     }
@@ -518,31 +528,34 @@ pub(crate) fn stored(cx: &App, id: WindowId) -> [Option<SideBarState>; 2] {
     })
 }
 
+pub(super) fn window_bars(cx: &App, id: WindowId) -> Option<Entity<WindowBars>> {
+    cx.try_global::<Registry>()?
+        .windows
+        .get(&id)?
+        .bars
+        .upgrade()
+}
+
 fn remembered(cx: &App, id: WindowId) -> [Option<SideBarState>; 2] {
-    cx.try_global::<BarRegistry>()
-        .and_then(|registry| registry.windows.get(&id))
-        .map_or_else(Default::default, |bars| bars.state.clone())
+    window_bars(cx, id).map_or_else(Default::default, |bars| bars.read(cx).state.clone())
 }
 
 pub(super) fn restore_state(cx: &mut App, id: WindowId, state: [Option<SideBarState>; 2]) {
-    cx.default_global::<BarRegistry>()
-        .windows
-        .entry(id)
-        .or_default()
-        .state = state.map(|entry| {
-        entry.map(|mut state| {
-            state.width_rems = if state.width_rems.is_finite() {
-                state.width_rems.clamp(MIN_WIDTH, MAX_WIDTH)
-            } else {
-                DEFAULT_WIDTH
-            };
-            state
-        })
+    let Some(bars) = window_bars(cx, id) else {
+        return;
+    };
+    bars.update(cx, |bars, _| {
+        bars.state = state.map(|entry| {
+            entry.map(|mut state| {
+                state.width_rems = if state.width_rems.is_finite() {
+                    state.width_rems.clamp(MIN_WIDTH, MAX_WIDTH)
+                } else {
+                    DEFAULT_WIDTH
+                };
+                state
+            })
+        });
     });
-}
-
-pub(super) fn forget(cx: &mut App, id: WindowId) {
-    cx.default_global::<BarRegistry>().windows.remove(&id);
 }
 
 /// Reads a side bar in the current shell window, if it has any views.
@@ -619,42 +632,35 @@ fn change(
                 handle.focus(window, cx);
             }
         }
-        let bars = cx
-            .default_global::<BarRegistry>()
-            .windows
-            .entry(window.window_handle().window_id())
-            .or_default();
-        if show && bars.drag.as_ref().is_some_and(|drag| drag.side == side) {
-            bars.drag = None;
-        }
-        if show
-            && let Some((pending_side, pending_view)) = &bars.focus_pending
-            && *pending_side == side
-            && (!state.open || state.view.as_deref() != Some(pending_view.as_str()))
-        {
-            bars.focus_pending = None;
-        }
-        // A temporary fallback stays on screen until the remembered view returns.
-        // Opening, closing or resizing the fallback does not replace that preference.
-        if state.view == previous.view
-            && let Some(remembered) = &bars.state[side as usize]
-        {
-            state.view.clone_from(&remembered.view);
-        }
-        bars.state[side as usize] = Some(state);
+        let Some(bars) = window_bars(cx, window.window_handle().window_id()) else {
+            return;
+        };
+        bars.update(cx, |bars, _| {
+            if show && bars.drag.as_ref().is_some_and(|drag| drag.side == side) {
+                bars.drag = None;
+            }
+            if show
+                && let Some((pending_side, pending_view)) = &bars.focus_pending
+                && *pending_side == side
+                && (!state.open || state.view.as_deref() != Some(pending_view.as_str()))
+            {
+                bars.focus_pending = None;
+            }
+            // A temporary fallback stays on screen until the remembered view returns.
+            // Opening, closing or resizing the fallback does not replace that preference.
+            if state.view == previous.view
+                && let Some(remembered) = &bars.state[side as usize]
+            {
+                state.view.clone_from(&remembered.view);
+            }
+            bars.state[side as usize] = Some(state);
+        });
         crate::session::layout_changed(cx);
         if show {
             schedule_visible(window, cx);
         }
-        redraw_bars(window, cx);
+        wake_entity(window, bars.downgrade());
     }
-}
-
-fn window_bars_mut(cx: &mut App, id: WindowId) -> Option<&mut WindowBars> {
-    if !cx.has_global::<BarRegistry>() {
-        return None;
-    }
-    cx.global_mut::<BarRegistry>().windows.get_mut(&id)
 }
 
 /// Creates the window's view for `key` if missing. Returns `false` if the
@@ -662,25 +668,26 @@ fn window_bars_mut(cx: &mut App, id: WindowId) -> Option<&mut WindowBars> {
 fn ensure_view(window: &mut Window, cx: &mut App, key: &ViewKey) -> bool {
     let id = window.window_handle().window_id();
     let factory = {
-        let Some(registry) = cx.try_global::<BarRegistry>() else {
+        let Some(bars) = window_bars(cx, id) else {
             return false;
         };
-        let Some(bars) = registry.windows.get(&id) else {
-            return false;
-        };
-        if bars.entities.contains_key(key) {
+        if bars.read(cx).entities.contains_key(key) {
             return true;
         }
-        registry.views.get(key).map(|entry| entry.factory.clone())
+        cx.try_global::<BarRegistry>()
+            .and_then(|registry| registry.views.get(key))
+            .map(|entry| entry.factory.clone())
     };
     let Some(factory) = factory else {
         return true;
     };
     let entity = factory(window, cx);
-    let Some(bars) = window_bars_mut(cx, id) else {
+    let Some(bars) = window_bars(cx, id) else {
         return false;
     };
-    bars.entities.insert(key.clone(), entity);
+    bars.update(cx, |bars, _| {
+        bars.entities.insert(key.clone(), entity);
+    });
     true
 }
 
@@ -699,10 +706,6 @@ fn notify_visible(window: &mut Window, cx: &mut App, key: &ViewKey, visible: boo
 /// and schedules the deferred `on_visible` notifications.
 pub(super) fn open_window(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    cx.default_global::<BarRegistry>()
-        .windows
-        .entry(id)
-        .or_default();
     for side in SideBar::ALL {
         if let Some(key) = open_view_key(cx, id, side) {
             ensure_view(window, cx, &key);
@@ -725,23 +728,26 @@ fn open_view_key(cx: &App, id: WindowId, side: SideBar) -> Option<ViewKey> {
 /// Schedules a single deferred visibility reconciliation for `window`.
 fn schedule_visible(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    let bars = cx
-        .default_global::<BarRegistry>()
-        .windows
-        .entry(id)
-        .or_default();
-    if std::mem::replace(&mut bars.visible_pending, true) {
+    let Some(bars) = window_bars(cx, id) else {
+        return;
+    };
+    if bars.update(cx, |bars, _| {
+        std::mem::replace(&mut bars.visible_pending, true)
+    }) {
         return;
     }
     window.defer(cx, sync_visible);
 }
 
 fn schedule_visible_for(cx: &mut App, ids: Vec<WindowId>) {
-    let registry = cx.default_global::<BarRegistry>();
     let mut pending = Vec::new();
     for id in ids {
-        let bars = registry.windows.entry(id).or_default();
-        if !std::mem::replace(&mut bars.visible_pending, true) {
+        let Some(bars) = window_bars(cx, id) else {
+            continue;
+        };
+        if !bars.update(cx, |bars, _| {
+            std::mem::replace(&mut bars.visible_pending, true)
+        }) {
             pending.push(id);
         }
     }
@@ -762,19 +768,35 @@ fn schedule_visible_for(cx: &mut App, ids: Vec<WindowId>) {
 fn sync_visible(window: &mut Window, cx: &mut App) {
     let _scope = window_context(window, cx);
     let id = window.window_handle().window_id();
-    let Some(bars) = window_bars_mut(cx, id) else {
+    let Some(bars) = window_bars(cx, id) else {
         return;
     };
-    bars.visible_pending = false;
+    bars.update(cx, |bars, _| {
+        bars.visible_pending = false;
+    });
 
-    // Update `shown` before releasing the registry borrow so callbacks see the
-    // new state and can call any public API without re-entering a borrow.
+    // Pin each empty side once the window is built or a view registers, so the
+    // first choice is never overwritten by a later lower-ordered view.
+    for side in SideBar::ALL {
+        if bars.read(cx).state[side as usize].is_none()
+            && let Some(state) = stored(cx, id)[side as usize].clone()
+        {
+            bars.update(cx, |bars, _| {
+                bars.state[side as usize] = Some(state);
+            });
+        }
+    }
+
+    // Update `shown` before releasing the entity lease so callbacks see the
+    // new state and can call any public API without re-entering a lease.
     let mut transitions = Vec::new();
     for side in SideBar::ALL {
         let desired = open_view_key(cx, id, side);
-        let current = cx.global::<BarRegistry>().windows[&id].shown[side as usize].clone();
+        let current = bars.read(cx).shown[side as usize].clone();
         if desired != current {
-            window_bars_mut(cx, id).unwrap().shown[side as usize] = desired.clone();
+            bars.update(cx, |bars, _| {
+                bars.shown[side as usize] = desired.clone();
+            });
             transitions.push((current, desired));
         }
     }
@@ -795,39 +817,23 @@ fn sync_visible(window: &mut Window, cx: &mut App) {
         }
     }
 
-    redraw_bars(window, cx);
+    notify_bars(window, cx);
 }
 
-pub(super) fn redraw_bars(window: &Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
-    let Some(bars) = window_bars_mut(cx, id) else {
-        return;
-    };
-    if std::mem::replace(&mut bars.redraw_pending, true) {
-        return;
-    }
-    // The normal frame callback explicitly wakes the platform frame source
-    // and invalidates the readers together, including in an inactive window.
-    window.on_next_frame(move |window, cx| {
-        let Some(bars) = cx.global_mut::<BarRegistry>().windows.get_mut(&id) else {
-            return;
-        };
-        bars.redraw_pending = false;
-        let _scope = window_context(window, cx);
-        let state = window_state(cx);
-        let ids = {
-            let state = state.borrow();
-            ["window", "title_bar", "status_bar"].map(|node| {
-                state
-                    .nodes
-                    .view(&NodeId::parse(node).unwrap())
-                    .map(|view| view.entity_id())
-            })
-        };
-        for id in ids.into_iter().flatten() {
-            cx.notify(id);
+/// Notifies `entity` on the next frame because an inactive window is drawn
+/// only when its platform frame source is woken.
+pub(super) fn wake_entity<T: 'static>(window: &Window, entity: WeakEntity<T>) {
+    window.on_next_frame(move |_, cx| {
+        if let Some(entity) = entity.upgrade() {
+            entity.update(cx, |_, cx| cx.notify());
         }
     });
+}
+
+pub(super) fn notify_bars(window: &Window, cx: &App) {
+    if let Some(bars) = window_bars(cx, window.window_handle().window_id()) {
+        wake_entity(window, bars.downgrade());
+    }
 }
 
 pub(super) fn toggle(cx: &mut App, window: &mut Window, side: SideBar) {
@@ -872,41 +878,37 @@ pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Statef
 /// The focus handle of a bar control in the current window, kept across frames.
 pub(super) fn control_focus(cx: &mut App, id: &str) -> Rc<BarControlFocus> {
     let window = selected_window(cx).expect("bar controls are rendered in a shell window");
-    let existing = cx.global::<BarRegistry>().windows[&window]
-        .controls
-        .get(id)
-        .cloned();
+    let bars = window_bars(cx, window).expect("shell window owns its bar state");
+    let existing = bars.read(cx).controls.get(id).cloned();
     existing.unwrap_or_else(|| {
         let focus = Rc::new(BarControlFocus {
             handle: cx.focus_handle().tab_stop(true),
             clipped: Cell::new(false),
         });
-        cx.global_mut::<BarRegistry>()
-            .windows
-            .get_mut(&window)
-            .unwrap()
-            .controls
-            .insert(id.into(), focus.clone());
+        bars.update(cx, |bars, _| {
+            bars.controls.insert(id.into(), focus.clone());
+        });
         focus
     })
 }
 
 /// Drops the window's bar controls whose id starts with `prefix`.
 pub(super) fn forget_controls(cx: &mut App, window: WindowId, prefix: &str) {
-    if let Some(bars) = window_bars_mut(cx, window) {
-        bars.controls.retain(|id, _| !id.starts_with(prefix));
+    if let Some(bars) = window_bars(cx, window) {
+        bars.update(cx, |bars, _| {
+            bars.controls.retain(|id, _| !id.starts_with(prefix));
+        });
     }
 }
 
 /// Whether `handle` is a bar control that was fully clipped when last drawn.
 pub(super) fn handle_clipped(cx: &App, window: WindowId, handle: &FocusHandle) -> bool {
-    cx.try_global::<BarRegistry>()
-        .and_then(|registry| registry.windows.get(&window))
-        .is_some_and(|bars| {
-            bars.controls
-                .values()
-                .any(|control| &control.handle == handle && control.clipped.get())
-        })
+    window_bars(cx, window).is_some_and(|bars| {
+        bars.read(cx)
+            .controls
+            .values()
+            .any(|control| &control.handle == handle && control.clipped.get())
+    })
 }
 
 /// Whether the window's bar control `id` was fully clipped when last drawn: a
@@ -917,22 +919,14 @@ fn clipped_in(window: &Window, cx: &App, id: &str) -> bool {
 
 /// Whether a bar control was fully clipped when last drawn.
 pub(super) fn control_clipped(cx: &App, window: WindowId, id: &str) -> Option<bool> {
-    let control = cx
-        .try_global::<BarRegistry>()?
-        .windows
-        .get(&window)?
-        .controls
-        .get(id)?;
+    let bars = window_bars(cx, window)?;
+    let control = bars.read(cx).controls.get(id)?;
     Some(control.clipped.get())
 }
 
 pub(super) fn control_handle(cx: &App, window: WindowId, id: &str) -> Option<FocusHandle> {
-    let control = cx
-        .try_global::<BarRegistry>()?
-        .windows
-        .get(&window)?
-        .controls
-        .get(id)?;
+    let bars = window_bars(cx, window)?;
+    let control = bars.read(cx).controls.get(id)?;
     Some(control.handle.clone())
 }
 
@@ -1004,7 +998,7 @@ fn control(
                 move |bounds, window, cx| {
                     let clipped = fully_clipped(bounds, window);
                     if focus.clipped.replace(clipped) != clipped {
-                        redraw_bars(window, cx);
+                        notify_bars(window, cx);
                     }
                 },
                 move |bounds, (), window, cx| {
@@ -1246,7 +1240,8 @@ pub(super) fn panel(
         .find(|(_, entry)| entry.view.id == selected)?;
     let id = window.window_handle().window_id();
     let (view, focus_due) = {
-        let bars = cx.try_global::<BarRegistry>()?.windows.get(&id)?;
+        let bars = window_bars(cx, id)?;
+        let bars = bars.read(cx);
         (
             bars.entities.get(&key)?.clone(),
             bars.focus_pending
@@ -1336,17 +1331,17 @@ pub(super) fn sash(side: SideBar, width: Pixels, inset: Pixels) -> gpui::Statefu
                 change(cx, window, side, |state| state.width_rems = DEFAULT_WIDTH);
             } else {
                 let rem = window.rem_size();
-                cx.default_global::<BarRegistry>()
-                    .windows
-                    .entry(id)
-                    .or_default()
-                    .drag = Some(SashDrag {
-                    side,
-                    start: event.position.x,
-                    drawn_rems: width / rem,
-                    preferred_rems: state.width_rems,
-                    view: state.view,
-                });
+                if let Some(bars) = window_bars(cx, id) {
+                    bars.update(cx, |bars, _| {
+                        bars.drag = Some(SashDrag {
+                            side,
+                            start: event.position.x,
+                            drawn_rems: width / rem,
+                            preferred_rems: state.width_rems,
+                            view: state.view,
+                        });
+                    });
+                }
             }
             cx.stop_propagation();
         })
@@ -1354,14 +1349,7 @@ pub(super) fn sash(side: SideBar, width: Pixels, inset: Pixels) -> gpui::Statefu
 
 fn resize_drag(event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    let Some(drag) = cx
-        .default_global::<BarRegistry>()
-        .windows
-        .entry(id)
-        .or_default()
-        .drag
-        .clone()
-    else {
+    let Some(drag) = window_bars(cx, id).and_then(|bars| bars.read(cx).drag.clone()) else {
         return;
     };
     let _scope = window_context(window, cx);
@@ -1387,8 +1375,10 @@ fn resize_drag(event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut App) 
 
 pub(super) fn end_drag(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    if let Some(bars) = cx.default_global::<BarRegistry>().windows.get_mut(&id) {
-        bars.drag = None;
+    if let Some(bars) = window_bars(cx, id) {
+        bars.update(cx, |bars, _| {
+            bars.drag = None;
+        });
     }
 }
 
@@ -1456,10 +1446,12 @@ fn first_control_in_region(
                 node.clipped.get()
                     && (node.handle == target || node.handle.contains(&target, window))
             });
-        let clipped_control = cx.global::<BarRegistry>().windows[&id]
-            .controls
-            .values()
-            .any(|control| control.clipped.get() && control.handle == target);
+        let clipped_control = window_bars(cx, id).is_some_and(|bars| {
+            bars.read(cx)
+                .controls
+                .values()
+                .any(|control| control.clipped.get() && control.handle == target)
+        });
         if !clipped && !clipped_control {
             return Some(target);
         }
@@ -1478,27 +1470,25 @@ fn restore_focus(previous: Option<FocusHandle>, window: &mut Window, cx: &mut Ap
 fn run_pending_focus(window: &mut Window, cx: &mut App, side: SideBar) {
     let _scope = window_context(window, cx);
     let id = window.window_handle().window_id();
-    let Some((pending_view, region)) = cx
-        .try_global::<BarRegistry>()
-        .and_then(|registry| registry.windows.get(&id))
-        .and_then(|bars| {
-            let (pending_side, pending_view) = bars.focus_pending.as_ref()?;
-            if *pending_side != side {
-                return None;
-            }
-            Some((
-                pending_view.clone(),
-                bars.focus
-                    .as_ref()
-                    .map(|focus| focus[side.region() as usize].clone())?,
-            ))
-        })
-    else {
+    let Some(bars) = window_bars(cx, id) else {
         return;
     };
-    if let Some(bars) = window_bars_mut(cx, id) {
+    let Some((pending_view, region)) = ({
+        let bars = bars.read(cx);
+        bars.focus_pending
+            .as_ref()
+            .filter(|(pending_side, _)| *pending_side == side)
+            .and_then(|(_, pending_view)| {
+                bars.focus
+                    .as_ref()
+                    .map(|focus| (pending_view.clone(), focus[side.region() as usize].clone()))
+            })
+    }) else {
+        return;
+    };
+    bars.update(cx, |bars, _| {
         bars.focus_pending = None;
-    }
+    });
     if has_modal(window, cx)
         || !side_bar_state(cx, side)
             .is_some_and(|state| state.open && state.view.as_deref() == Some(pending_view.as_str()))
@@ -1526,11 +1516,7 @@ pub(super) fn cycle(
 ) {
     let _scope = window_context(window, cx);
     let id = window.window_handle().window_id();
-    let Some(focus) = cx
-        .try_global::<BarRegistry>()
-        .and_then(|registry| registry.windows.get(&window.window_handle().window_id()))
-        .and_then(|bars| bars.focus.clone())
-    else {
+    let Some(focus) = window_bars(cx, id).and_then(|bars| bars.read(cx).focus.clone()) else {
         return;
     };
     let previous = window.focused(cx);
@@ -1568,23 +1554,16 @@ pub(super) fn cycle(
 /// The focus handle of the window's region `index` (0 title bar, 1 Activity
 /// Bar, 2 left side bar, 3 body, 4 right side bar, 5 status bar).
 pub(super) fn region_focus(cx: &App, window: WindowId, index: usize) -> Option<FocusHandle> {
-    let focus = cx
-        .try_global::<BarRegistry>()?
-        .windows
-        .get(&window)?
-        .focus
-        .as_ref()?;
+    let bars = window_bars(cx, window)?;
+    let focus = bars.read(cx).focus.as_ref()?;
     focus.get(index).cloned()
 }
 
 pub(super) fn prepare_window(window: &Window, cx: &mut App, focus: [FocusHandle; 6]) {
     let id = window.window_handle().window_id();
-    let state = stored(cx, id);
-    let bars = cx
-        .default_global::<BarRegistry>()
-        .windows
-        .entry(id)
-        .or_default();
-    bars.focus = Some(focus);
-    bars.state = state;
+    if let Some(bars) = window_bars(cx, id) {
+        bars.update(cx, |bars, _| {
+            bars.focus = Some(focus);
+        });
+    }
 }

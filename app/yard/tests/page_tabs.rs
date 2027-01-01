@@ -5,7 +5,7 @@ mod pages;
 mod support;
 mod window_bars_support;
 
-use gpui::{App, TestAppContext, px};
+use gpui::{AnyWindowHandle, App, Keystroke, Role, TestAppContext, VisualTestContext, px};
 use pages::*;
 use support::*;
 use window_bars_support::*;
@@ -543,4 +543,155 @@ fn status_claim_tracks_selection_and_closing_last_page_releases_it(cx: &mut Test
     close(window, cx, "two");
     close(window, cx, "one");
     absent(&mut visual, &[STATUS_ZONE, "yard-item-claim-two"]);
+}
+
+fn first_draw_tab_and_strip_bounds(
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+    action: impl FnOnce(&mut gpui::Window, &mut App),
+) -> (gpui::accesskit::Rect, gpui::accesskit::Rect, Option<usize>) {
+    // Ensure no pending refresh from setup triggers an extra draw before `action`.
+    window
+        .update(cx, |_, window, cx| {
+            yard_ui::debug_enable_production_a11y(window, cx);
+            window.draw(cx).clear(cx);
+            let _ = yard_ui::debug_take_production_a11y_updates(window, cx);
+        })
+        .unwrap();
+    let updates = window
+        .update(cx, |_, window, cx| {
+            action(window, cx);
+            let _ = yard_ui::debug_take_production_a11y_updates(window, cx);
+            window.draw(cx).clear(cx);
+            yard_ui::debug_take_production_a11y_updates(window, cx)
+        })
+        .unwrap();
+    assert_eq!(
+        updates.len(),
+        1,
+        "expected exactly one painted frame before deferred work runs"
+    );
+    let nodes = &updates[0].nodes;
+    let strip = nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::TabList && node.label() == Some("Pages"))
+        .expect("Pages tab list in first draw")
+        .1
+        .bounds()
+        .expect("Pages tab list bounds");
+    let selected = nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Tab && node.is_selected() == Some(true))
+        .expect("selected page tab in first draw");
+    let tab = selected.1.bounds().expect("selected page tab bounds");
+    (strip, tab, selected.1.position_in_set())
+}
+
+fn assert_tab_inside_strip(
+    strip: gpui::accesskit::Rect,
+    tab: gpui::accesskit::Rect,
+    message: &str,
+) {
+    assert!(tab.width() > 0., "{message}: tab width must be positive");
+    assert!(
+        tab.x0 >= strip.x0 && tab.x1 <= strip.x1 && tab.y0 >= strip.y0 && tab.y1 <= strip.y1,
+        "{message}: tab {tab:?} must be inside strip {strip:?}"
+    );
+}
+
+fn settled_overflowing_strip(
+    cx: &mut TestAppContext,
+) -> (yard_test::TestApp, AnyWindowHandle, VisualTestContext) {
+    fn fixture(cx: &mut App, ext: &Extension) {
+        counted_root(cx, ext);
+        for id in MANY {
+            register_page(cx, ext, id, "Long document title");
+        }
+        register_page(cx, ext, "extra", "Long document title");
+    }
+    let (app, window) = app(cx, fixture);
+    let mut visual = app.visual(cx);
+    for id in MANY {
+        open(window, cx, id);
+    }
+    let strip = bounds(&mut visual, "page-tabs");
+    let last = bounds(&mut visual, "page-tab:t29");
+    assert_eq!(strip.intersect(&last), last);
+    let first = bounds(&mut visual, "page-tab:t00");
+    assert!(
+        first.left() < strip.left(),
+        "strip must overflow to the left when settled on the last tab"
+    );
+    (app, window, visual)
+}
+
+#[gpui::test]
+fn next_page_key_shows_wrapped_tab_inside_strip_on_first_draw(cx: &mut TestAppContext) {
+    let (_app, window, _visual) = settled_overflowing_strip(cx);
+    let os = cx.read(|cx| cx.platform_info().os);
+    let keystroke = Keystroke::parse_with_os("ctrl-tab", os)
+        .expect("valid keystroke")
+        .with_simulated_ime();
+    let (strip, first, pos) = first_draw_tab_and_strip_bounds(window, cx, move |window, cx| {
+        window.dispatch_keystroke(keystroke, cx);
+    });
+    assert_eq!(pos, Some(0), "ctrl-tab should wrap to the first tab");
+    assert_tab_inside_strip(
+        strip,
+        first,
+        "wrapped tab must be inside the strip on the first draw",
+    );
+}
+
+#[gpui::test]
+fn open_page_shows_selected_tab_inside_strip_on_first_draw(cx: &mut TestAppContext) {
+    let (_app, window, _visual) = settled_overflowing_strip(cx);
+    let (strip, opened, pos) = first_draw_tab_and_strip_bounds(window, cx, |window, cx| {
+        ext(cx).open_page(window, cx, "extra");
+    });
+    assert_eq!(pos, Some(MANY.len()), "newly opened tab follows last");
+    assert_tab_inside_strip(
+        strip,
+        opened,
+        "newly opened tab must be inside the strip on the first draw",
+    );
+}
+
+#[gpui::test]
+fn closing_selected_page_shows_next_tab_inside_strip_on_first_draw(cx: &mut TestAppContext) {
+    let (_app, window, mut visual) = settled_overflowing_strip(cx);
+    open(window, cx, "t00");
+    open(window, cx, "t29");
+    let strip_before = bounds(&mut visual, "page-tabs");
+    assert!(bounds(&mut visual, "page-tab:t00").left() < strip_before.left());
+
+    let (strip, first, pos) = first_draw_tab_and_strip_bounds(window, cx, |window, cx| {
+        ext(cx).close_page(window, cx, "t29");
+    });
+    assert_eq!(pos, Some(0), "closing t29 should reselect t00");
+    assert_tab_inside_strip(
+        strip,
+        first,
+        "tab selected after close must be inside the strip on the first draw",
+    );
+}
+
+#[gpui::test]
+fn closing_tab_left_of_selected_keeps_selected_tab_inside_strip_on_first_draw(
+    cx: &mut TestAppContext,
+) {
+    let (_app, window, _visual) = settled_overflowing_strip(cx);
+    let (strip, last, pos) = first_draw_tab_and_strip_bounds(window, cx, |window, cx| {
+        ext(cx).close_page(window, cx, "t00");
+    });
+    assert_eq!(
+        pos,
+        Some(MANY.len() - 2),
+        "t29 stays selected after t00 closes"
+    );
+    assert_tab_inside_strip(
+        strip,
+        last,
+        "selected tab must stay inside the strip on the first draw after closing a tab to its left",
+    );
 }

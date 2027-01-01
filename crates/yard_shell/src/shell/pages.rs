@@ -201,22 +201,21 @@ struct RegisteredPage {
     factory: PageFactory,
 }
 
-#[derive(Default)]
-struct WindowPages {
+pub(super) struct WindowPages {
     /// The open page tabs, in order.
     stack: Vec<String>,
     closing_session: Option<ClosedPages>,
     selected: Option<String>,
-    reveal_selection: bool,
     history: TabHistory<String>,
     views: BTreeMap<String, AnyView>,
     claims: BTreeMap<String, PageBars>,
     /// Each page's claim number: a page's items are keyed by it, so a new
     /// claim never mistakes an old item for its own.
     generations: BTreeMap<String, u64>,
-    scroll: BTreeMap<(String, bool), ScrollHandle>,
+    title_scroll: ScrollHandle,
+    scroll: BTreeMap<String, ScrollHandle>,
     /// Tracked around the showing page, to move the focus into it.
-    container: Option<FocusHandle>,
+    container: FocusHandle,
     /// The exact handle that had the focus in the root when a page first
     /// showed over it.
     root_focus: Option<WeakFocusHandle>,
@@ -227,6 +226,29 @@ struct WindowPages {
     focus_subscriptions: Vec<gpui::Subscription>,
     strip_bounds: Option<Bounds<Pixels>>,
     strip_min_width: Pixels,
+}
+
+impl WindowPages {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            stack: Vec::new(),
+            closing_session: None,
+            selected: None,
+            history: TabHistory::default(),
+            views: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            generations: BTreeMap::new(),
+            title_scroll: ScrollHandle::new(),
+            scroll: BTreeMap::new(),
+            container: cx.focus_handle(),
+            root_focus: None,
+            transition: None,
+            focus_owner: None,
+            focus_subscriptions: Vec::new(),
+            strip_bounds: None,
+            strip_min_width: Pixels::ZERO,
+        }
+    }
 }
 
 struct ClosedPages {
@@ -249,7 +271,6 @@ struct Transition {
 #[derive(Default)]
 struct PageRegistry {
     pages: BTreeMap<String, RegisteredPage>,
-    windows: BTreeMap<WindowId, WindowPages>,
     startup: Option<Vec<String>>,
     suppress_session: bool,
 }
@@ -284,18 +305,19 @@ fn registered<'a>(cx: &'a App, id: &str) -> Option<&'a RegisteredPage> {
         .then_some(page)
 }
 
-fn window_pages(cx: &mut App, window: WindowId) -> &mut WindowPages {
-    cx.default_global::<PageRegistry>()
+pub(super) fn window_pages(cx: &App, window: WindowId) -> Option<Entity<WindowPages>> {
+    cx.try_global::<Registry>()?
         .windows
-        .entry(window)
-        .or_default()
+        .get(&window)?
+        .pages
+        .upgrade()
 }
 
 fn stack(cx: &App, window: WindowId) -> Vec<String> {
-    cx.try_global::<PageRegistry>()
-        .and_then(|registry| registry.windows.get(&window))
+    window_pages(cx, window)
         .map(|pages| {
             pages
+                .read(cx)
                 .stack
                 .iter()
                 .filter(|id| registered(cx, id).is_some())
@@ -312,9 +334,8 @@ pub fn open_pages(cx: &App) -> Vec<String> {
 
 /// The page showing in the window, if not the root.
 pub(super) fn top(cx: &App, window: WindowId) -> Option<String> {
-    cx.try_global::<PageRegistry>()?
-        .windows
-        .get(&window)?
+    window_pages(cx, window)?
+        .read(cx)
         .selected
         .clone()
         .filter(|id| registered(cx, id).is_some())
@@ -322,12 +343,14 @@ pub(super) fn top(cx: &App, window: WindowId) -> Option<String> {
 
 /// The pages open in the window, for the session.
 pub(crate) fn stored(cx: &App, window: WindowId) -> Vec<String> {
-    if let Some(closed) = cx
-        .try_global::<PageRegistry>()
-        .and_then(|registry| registry.windows.get(&window))
-        .and_then(|pages| pages.closing_session.as_ref())
-    {
-        return closed.stack.clone();
+    if let Some(closed) = window_pages(cx, window).and_then(|pages| {
+        pages
+            .read(cx)
+            .closing_session
+            .as_ref()
+            .map(|c| c.stack.clone())
+    }) {
+        return closed;
     }
     stack(cx, window)
 }
@@ -373,34 +396,33 @@ fn restore_pages(
         via = "restore"
     )
     .entered();
-    window_pages(cx, window).stack.clear();
+    let Some(pages) = window_pages(cx, window) else {
+        return;
+    };
+    pages.update(cx, |pages, _| pages.stack.clear());
     for id in ids {
         let span = session
             .then(|| registered(cx, &id).and_then(|page| page.page.restore_span.clone()))
             .flatten()
             .map(|span| span());
         let _group = span.as_ref().map(tracing::Span::enter);
-        window_pages(cx, window).stack.push(id);
+        pages.update(cx, |pages, _| pages.stack.push(id));
         tracing::debug!("restored page tab");
     }
-    let pages = window_pages(cx, window);
-    pages.history = TabHistory::default();
-    if let Some(id) = &selected {
-        pages.history.activate(id);
-    }
-    pages.selected = selected;
-    pages.reveal_selection = true;
-    pages.transition = Some(Transition {
-        recorded: None,
-        from: None,
-        explicit: false,
-        follows: true,
+    pages.update(cx, |pages, _| {
+        pages.history = TabHistory::default();
+        if let Some(id) = &selected {
+            pages.history.activate(id);
+        }
+        pages.selected = selected;
+        pages.transition = Some(Transition {
+            recorded: None,
+            from: None,
+            explicit: false,
+            follows: true,
+        });
     });
-}
-
-pub(super) fn forget(cx: &mut App, window: WindowId) {
-    let pages = cx.default_global::<PageRegistry>().windows.remove(&window);
-    drop(pages);
+    reveal_selected(cx, window);
 }
 
 /// The showing page's view and title, its view created the first time it
@@ -412,30 +434,30 @@ pub(super) fn body(window: &mut Window, cx: &mut App) -> Option<(AnyView, Shared
         let page = registered(cx, &id)?;
         (page.page.label(cx), page.factory.clone())
     };
-    if let Some(view) = window_pages(cx, window_id).views.get(&id).cloned() {
+    if let Some(view) = window_pages(cx, window_id)?
+        .read(cx)
+        .views
+        .get(&id)
+        .cloned()
+    {
         return Some((view, title));
     }
     let view = factory(window, cx);
-    window_pages(cx, window_id).views.insert(id, view.clone());
+    let pages = window_pages(cx, window_id)?;
+    pages.update(cx, |pages, _| {
+        pages.views.insert(id, view.clone());
+    });
     Some((view, title))
 }
 
 /// The focus handle tracked around the showing page.
-pub(super) fn container(cx: &mut App, window: WindowId) -> FocusHandle {
-    let pages = window_pages(cx, window);
-    if let Some(container) = &pages.container {
-        return container.clone();
-    }
-    let container = cx.focus_handle();
-    window_pages(cx, window).container = Some(container.clone());
-    container
+pub(super) fn container(cx: &App, window: WindowId) -> Option<FocusHandle> {
+    Some(window_pages(cx, window)?.read(cx).container.clone())
 }
 
 /// Whether a focus move waits for the body's next draw.
 pub(super) fn transition_due(cx: &App, window: WindowId) -> bool {
-    cx.try_global::<PageRegistry>()
-        .and_then(|registry| registry.windows.get(&window))
-        .is_some_and(|pages| pages.transition.is_some())
+    window_pages(cx, window).is_some_and(|pages| pages.read(cx).transition.is_some())
 }
 
 /// Remembers body focus independently of later page-selection decisions.
@@ -444,21 +466,29 @@ pub(super) fn track_focus(window: &mut Window, cx: &mut App) {
     let Some(body) = side_bars::region_focus(cx, id, 3) else {
         return;
     };
-    if window_pages(cx, id).focus_subscriptions.is_empty() {
+    let Some(pages) = window_pages(cx, id) else {
+        return;
+    };
+    if pages.read(cx).focus_subscriptions.is_empty() {
         let enter = window.on_focus_in(&body, cx, move |window, cx| {
             remember_focus(window, cx);
         });
         let leave = window.on_focus_out(&body, cx, move |event, _, cx| {
-            let pages = window_pages(cx, id);
-            if let Some(owner) = pages.focus_owner.take() {
-                if let Some(owner) = owner {
-                    pages.history.remember(&owner, event.blurred);
-                } else {
-                    pages.root_focus = Some(event.blurred);
-                }
+            if let Some(pages) = window_pages(cx, id) {
+                pages.update(cx, |pages, _| {
+                    if let Some(owner) = pages.focus_owner.take() {
+                        if let Some(owner) = owner {
+                            pages.history.remember(&owner, event.blurred);
+                        } else {
+                            pages.root_focus = Some(event.blurred);
+                        }
+                    }
+                });
             }
         });
-        window_pages(cx, id).focus_subscriptions = vec![enter, leave];
+        pages.update(cx, |pages, _| {
+            pages.focus_subscriptions = vec![enter, leave];
+        });
     }
     remember_focus(window, cx);
 }
@@ -467,7 +497,8 @@ pub(super) fn track_focus(window: &mut Window, cx: &mut App) {
 pub(super) fn remembered_body_focus(window: &Window, cx: &App) -> Option<FocusHandle> {
     let id = window.window_handle().window_id();
     let body = side_bars::region_focus(cx, id, 3)?;
-    let pages = cx.try_global::<PageRegistry>()?.windows.get(&id)?;
+    let pages = window_pages(cx, id)?;
+    let pages = pages.read(cx);
     let handle = match top(cx, id) {
         Some(page) => pages.history.remembered(&page)?,
         None => pages.root_focus.as_ref()?.upgrade()?,
@@ -490,12 +521,15 @@ fn remember_focus(window: &Window, cx: &mut App) {
         return;
     }
     let owner = top(cx, id);
-    let pages = window_pages(cx, id);
-    pages.focus_owner = Some(owner.clone());
-    if let Some(owner) = owner {
-        pages.history.remember(&owner, focused.downgrade());
-    } else {
-        pages.root_focus = Some(focused.downgrade());
+    if let Some(pages) = window_pages(cx, id) {
+        pages.update(cx, |pages, _| {
+            pages.focus_owner = Some(owner.clone());
+            if let Some(owner) = owner {
+                pages.history.remember(&owner, focused.downgrade());
+            } else {
+                pages.root_focus = Some(focused.downgrade());
+            }
+        });
     }
 }
 
@@ -503,38 +537,45 @@ fn remember_focus(window: &Window, cx: &mut App) {
 /// unless one is already started: its focus and its page are the ones that
 /// count.
 fn begin_transition(window: &Window, cx: &mut App, window_id: WindowId) {
-    if window_pages(cx, window_id).transition.is_some() {
+    let Some(pages) = window_pages(cx, window_id) else {
+        return;
+    };
+    if pages.read(cx).transition.is_some() {
         return;
     }
     let modal = has_modal(window, cx);
     let focused = window.focused(cx);
     let from = top(cx, window_id);
     let follows = !modal && focus_in_body(window, cx, window_id, focused.as_ref(), from.is_none());
-    let remembered = focused.as_ref().filter(|focus| {
-        !window
-            .root::<Shell>()
-            .flatten()
-            .is_some_and(|shell| shell.read(cx).handle == **focus)
-    });
-    let pages = window_pages(cx, window_id);
-    if follows
-        && let Some(from) = &from
-        && let Some(focused) = remembered
-    {
-        pages.history.remember(from, focused.downgrade());
-    }
-    if from.is_none()
-        && follows
-        && let Some(focused) = remembered
-    {
-        // The root remembers its exact focused handle as a page covers it.
-        pages.root_focus = Some(focused.downgrade());
-    }
-    pages.transition = Some(Transition {
-        recorded: focused,
-        from,
-        explicit: false,
-        follows,
+    let remembered = focused
+        .as_ref()
+        .filter(|focus| {
+            !window
+                .root::<Shell>()
+                .flatten()
+                .is_some_and(|shell| shell.read(cx).handle == **focus)
+        })
+        .map(FocusHandle::downgrade);
+    pages.update(cx, |pages, _| {
+        if follows
+            && let Some(from) = &from
+            && let Some(focused) = &remembered
+        {
+            pages.history.remember(from, focused.clone());
+        }
+        if from.is_none()
+            && follows
+            && let Some(focused) = remembered
+        {
+            // The root remembers its exact focused handle as a page covers it.
+            pages.root_focus = Some(focused);
+        }
+        pages.transition = Some(Transition {
+            recorded: focused,
+            from,
+            explicit: false,
+            follows,
+        });
     });
 }
 
@@ -545,12 +586,15 @@ fn begin_transition(window: &Window, cx: &mut App, window_id: WindowId) {
 pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
     let _scope = window_scope(window, cx);
     let window_id = window.window_handle().window_id();
-    let Some(transition) = window_pages(cx, window_id).transition.take() else {
+    let Some(pages) = window_pages(cx, window_id) else {
+        return;
+    };
+    let Some(transition) = pages.update(cx, |pages, _| pages.transition.take()) else {
         return;
     };
     let to = top(cx, window_id);
     let root_focus = if to.is_none() {
-        window_pages(cx, window_id).root_focus.clone()
+        pages.read(cx).root_focus.clone()
     } else {
         None
     };
@@ -581,8 +625,8 @@ pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
         return;
     }
     if let Some(to) = &to {
-        let remembered = window_pages(cx, window_id).history.remembered(to);
-        let container = container(cx, window_id);
+        let remembered = pages.read(cx).history.remembered(to);
+        let container = pages.read(cx).container.clone();
         let result = focus_content(
             &container,
             remembered,
@@ -632,8 +676,8 @@ fn focus_in_body(
     if root_shows {
         focused_node(window, cx).is_some()
     } else {
-        let container = container(cx, window_id);
-        focused != &container && container.contains(focused, window)
+        container(cx, window_id)
+            .is_some_and(|container| focused != &container && container.contains(focused, window))
     }
 }
 
@@ -645,19 +689,14 @@ pub(super) fn title(cx: &App, window: WindowId) -> Option<SharedString> {
 /// The showing page's claim on a bar's middle, if any.
 pub(super) fn claim(cx: &App, window: WindowId, title: bool) -> Option<Zone> {
     let id = top(cx, window)?;
-    let bars = cx
-        .try_global::<PageRegistry>()?
-        .windows
-        .get(&window)?
-        .claims
-        .get(&id)?;
+    let pages = window_pages(cx, window)?;
+    let bars = pages.read(cx).claims.get(&id)?;
     if title { None } else { bars.status.clone() }
 }
 
 fn generation(cx: &App, window: WindowId, page: &str) -> u64 {
-    cx.try_global::<PageRegistry>()
-        .and_then(|registry| registry.windows.get(&window))
-        .and_then(|pages| pages.generations.get(page).copied())
+    window_pages(cx, window)
+        .and_then(|pages| pages.read(cx).generations.get(page).copied())
         .unwrap_or_default()
 }
 
@@ -701,24 +740,21 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                 top(cx, window_id).unwrap_or_default()
             };
             let scroll = window_pages(cx, window_id)
-                .scroll
-                .entry((page, title))
-                .or_default()
-                .clone();
+                .and_then(|pages| {
+                    let pages = pages.read(cx);
+                    if title {
+                        Some(pages.title_scroll.clone())
+                    } else {
+                        pages.scroll.get(&page).cloned()
+                    }
+                })
+                .unwrap_or_default();
             let Tabs {
                 tabs,
                 selected,
                 on_select,
                 on_close,
             } = tabs;
-            if title && window_pages(cx, window_id).reveal_selection {
-                let index = tabs
-                    .iter()
-                    .position(|tab| Some(&tab.id) == selected.as_ref())
-                    .unwrap_or(0);
-                scroll.scroll_to_item(index);
-                window_pages(cx, window_id).reveal_selection = false;
-            }
             if title {
                 let index = tabs
                     .iter()
@@ -811,18 +847,23 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                 let Some(bounds) = bounds.first().copied() else {
                     return;
                 };
-                let pages = window_pages(cx, window_id);
+                let Some(pages) = window_pages(cx, window_id) else {
+                    return;
+                };
                 let selected_width = scroll
                     .bounds_for_item(index)
                     .map_or(Pixels::ZERO, |bounds| bounds.size.width);
-                let width_changed = pages.strip_min_width != selected_width;
-                pages.strip_min_width = selected_width;
-                if width_changed {
-                    super::side_bars::redraw_bars(window, cx);
-                }
-                let pages = window_pages(cx, window_id);
-                if pages.strip_bounds != Some(bounds) {
+                let (width_changed, moved) = pages.update(cx, |pages, _| {
+                    let width_changed = pages.strip_min_width != selected_width;
+                    pages.strip_min_width = selected_width;
+                    let moved = pages.strip_bounds != Some(bounds);
                     pages.strip_bounds = Some(bounds);
+                    (width_changed, moved)
+                });
+                if width_changed {
+                    side_bars::wake_entity(window, pages.downgrade());
+                }
+                if moved {
                     scroll.scroll_to_item(index);
                     let handle = window.window_handle();
                     cx.defer(move |cx| {
@@ -849,9 +890,15 @@ pub(super) fn refuses_layout_actions(window: &Window, cx: &App) -> bool {
     showing.is_some()
 }
 
+fn notify_pages(window: &Window, cx: &App) {
+    if let Some(pages) = window_pages(cx, window.window_handle().window_id()) {
+        side_bars::wake_entity(window, pages.downgrade());
+    }
+}
+
 fn changed(window: &mut Window, cx: &mut App) {
     crate::session::layout_changed(cx);
-    side_bars::redraw_bars(window, cx);
+    notify_pages(window, cx);
     window.refresh();
 }
 
@@ -889,13 +936,26 @@ impl Extension {
         if replaced {
             // The new factory builds the page's view from now on, with no claim
             // until the page sets one; every window showing it draws again.
+            let windows: Vec<_> = cx
+                .try_global::<Registry>()
+                .map(|registry| {
+                    registry
+                        .windows
+                        .iter()
+                        .filter_map(|(id, record)| Some((*id, record.pages.upgrade()?)))
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut showing = Vec::new();
-            for (window, pages) in &mut registry.windows {
-                pages.views.remove(&id);
-                pages.claims.remove(&id);
-                *pages.generations.entry(id.clone()).or_default() += 1;
-                if pages.stack.contains(&id) {
-                    showing.push(*window);
+            for (window, pages) in windows {
+                let open = pages.update(cx, |pages, _| {
+                    pages.views.remove(&id);
+                    pages.claims.remove(&id);
+                    *pages.generations.entry(id.clone()).or_default() += 1;
+                    pages.stack.contains(&id)
+                });
+                if open {
+                    showing.push(window);
                 }
             }
             for window in &showing {
@@ -906,7 +966,7 @@ impl Extension {
                     if showing.contains(&handle.window_id()) {
                         handle
                             .update(cx, |_, window, cx| {
-                                side_bars::redraw_bars(window, cx);
+                                notify_pages(window, cx);
                                 window.refresh();
                             })
                             .ok(); // The page's window may have closed during registration.
@@ -946,30 +1006,41 @@ impl Extension {
             return;
         }
         let window_id = window.window_handle().window_id();
-        if window_pages(cx, window_id).closing_session.is_some() {
+        let Some(pages) = window_pages(cx, window_id) else {
+            tracing::info!(reason = "window has no shell", "refused");
+            return;
+        };
+        if pages.read(cx).closing_session.is_some() {
             tracing::info!(reason = "window is closing", "refused");
             return;
         }
         begin_transition(window, cx, window_id);
         // The page's view is built when it opens, once per window.
-        if !window_pages(cx, window_id).views.contains_key(id)
-            && let Some(factory) = registered(cx, id).map(|page| page.factory.clone())
-        {
+        let has_view = pages.read(cx).views.contains_key(id);
+        if !has_view && let Some(factory) = registered(cx, id).map(|page| page.factory.clone()) {
             let view = factory(window, cx);
-            window_pages(cx, window_id).views.insert(id.into(), view);
+            let Some(pages) = window_pages(cx, window_id) else {
+                return;
+            };
+            pages.update(cx, |pages, _| {
+                pages.views.insert(id.into(), view);
+            });
         }
-        let pages = window_pages(cx, window_id);
-        if !pages.stack.iter().any(|open| open == id) {
-            let at = pages
-                .selected
-                .as_ref()
-                .and_then(|id| pages.stack.iter().position(|open| open == id))
-                .map_or(0, |at| at + 1);
-            pages.stack.insert(at, id.into());
-        }
+        let Some(pages) = window_pages(cx, window_id) else {
+            return;
+        };
+        pages.update(cx, |pages, _| {
+            if !pages.stack.iter().any(|open| open == id) {
+                let at = pages
+                    .selected
+                    .as_ref()
+                    .and_then(|id| pages.stack.iter().position(|open| open == id))
+                    .map_or(0, |at| at + 1);
+                pages.stack.insert(at, id.into());
+            }
+        });
         select(window, cx, Some(id.into()), "open");
         tracing::debug!("opened");
-        changed(window, cx);
     }
 
     /// Moves focus into an owned, selected page after its next draw.
@@ -984,13 +1055,18 @@ impl Extension {
         {
             return;
         }
-        window_pages(cx, window_id).transition = Some(Transition {
-            recorded: window.focused(cx),
-            from: Some(id.into()),
-            explicit: true,
-            follows: true,
-        });
-        changed(window, cx);
+        if let Some(pages) = window_pages(cx, window_id) {
+            let recorded = window.focused(cx);
+            pages.update(cx, |pages, _| {
+                pages.transition = Some(Transition {
+                    recorded,
+                    from: Some(id.into()),
+                    explicit: true,
+                    follows: true,
+                });
+            });
+            changed(window, cx);
+        }
     }
 
     /// Closes a tab, returning to its previous selection when it was selected.
@@ -1022,13 +1098,26 @@ impl Extension {
                 .status
                 .map(|zone| zone_items(zone, Bar::Status(Side::Center))),
         };
+        let has_tabs = matches!(
+            bars.status.as_ref().map(|zone| &zone.0),
+            Some(ZoneKind::Tabs(_))
+        );
         let window_id = window.window_handle().window_id();
         // The old claim's items go with it: their popups, bounds, and focus.
         items::forget_page_items(cx, window_id, id);
-        let pages = window_pages(cx, window_id);
-        *pages.generations.entry(id.into()).or_default() += 1;
-        pages.claims.insert(id.into(), bars);
-        if pages.selected.as_deref() != Some(id) {
+        let Some(pages) = window_pages(cx, window_id) else {
+            tracing::info!(reason = "window has no shell", "refused");
+            return;
+        };
+        let is_selected = pages.update(cx, |pages, _| {
+            *pages.generations.entry(id.into()).or_default() += 1;
+            if has_tabs {
+                pages.scroll.entry(id.into()).or_default();
+            }
+            pages.claims.insert(id.into(), bars);
+            pages.selected.as_deref() == Some(id)
+        });
+        if !is_selected {
             tracing::debug!("kept until the page shows");
         } else {
             tracing::debug!("claimed");
@@ -1059,10 +1148,9 @@ fn zone_items(zone: Zone, bar: Bar) -> Zone {
 
 /// Whether the named page currently occupies this window's body.
 pub fn page_is_visible(window: &Window, cx: &App, id: &str) -> bool {
-    cx.try_global::<PageRegistry>()
-        .and_then(|registry| registry.windows.get(&window.window_handle().window_id()))
-        .and_then(|pages| pages.selected.as_deref())
-        .is_some_and(|page| page == id)
+    window_pages(cx, window.window_handle().window_id())
+        .and_then(|pages| pages.read(cx).selected.as_deref().map(|page| page == id))
+        .unwrap_or(false)
 }
 
 #[derive(Clone)]
@@ -1095,14 +1183,26 @@ fn root_id(cx: &App) -> String {
 }
 
 pub(crate) fn selected(cx: &App, window: WindowId) -> Option<String> {
-    if let Some(closed) = cx
-        .try_global::<PageRegistry>()
-        .and_then(|registry| registry.windows.get(&window))
-        .and_then(|pages| pages.closing_session.as_ref())
-    {
-        return closed.selected.clone();
+    if let Some(closed) = window_pages(cx, window).and_then(|pages| {
+        pages
+            .read(cx)
+            .closing_session
+            .as_ref()
+            .map(|c| c.selected.clone())
+    }) {
+        return closed;
     }
     top(cx, window)
+}
+
+fn reveal_selected(cx: &App, window: WindowId) {
+    let Some(pages) = window_pages(cx, window) else {
+        return;
+    };
+    let index = top(cx, window)
+        .and_then(|selected| stack(cx, window).iter().position(|id| id == &selected))
+        .unwrap_or(0);
+    pages.read(cx).title_scroll.scroll_to_item(index);
 }
 
 fn select(window: &mut Window, cx: &mut App, id: Option<String>, via: &str) {
@@ -1111,12 +1211,16 @@ fn select(window: &mut Window, cx: &mut App, id: Option<String>, via: &str) {
     let _group = tracing::info_span!("page-select", page, via).entered();
     let window_id = window.window_handle().window_id();
     begin_transition(window, cx, window_id);
-    let pages = window_pages(cx, window_id);
-    if let Some(id) = &id {
-        pages.history.activate(id);
-    }
-    pages.selected = id;
-    pages.reveal_selection = true;
+    let Some(pages) = window_pages(cx, window_id) else {
+        return;
+    };
+    pages.update(cx, |pages, _| {
+        if let Some(id) = &id {
+            pages.history.activate(id);
+        }
+        pages.selected = id;
+    });
+    reveal_selected(cx, window_id);
     tracing::debug!("selected");
     changed(window, cx);
 }
@@ -1151,26 +1255,41 @@ fn close(
         return;
     };
     let closed = open.remove(at);
-    let pages = window_pages(cx, window_id);
+    let Some(pages) = window_pages(cx, window_id) else {
+        return;
+    };
+    let (was_selected, next) = {
+        let pages = pages.read(cx);
+        let was_selected = pages.selected.as_ref() == Some(&closed);
+        let next = if was_selected {
+            pages.history.next(Some(&closed), &pages.stack, &open)
+        } else {
+            None
+        };
+        (was_selected, next)
+    };
     // The view survives close. Keep its focus, since next only considers open
     // pages and reopening moves the entry to the end of the history.
-    if pages.selected.as_ref() == Some(&closed) {
-        let next = pages.history.next(Some(&closed), &pages.stack, &open);
+    if was_selected {
         if next.is_some() {
             select(window, cx, next, "close");
         } else {
             begin_transition(window, cx, window_id);
-            window_pages(cx, window_id).selected = None;
+            pages.update(cx, |pages, _| pages.selected = None);
             tracing::debug!("root shown");
         }
     }
-    window_pages(cx, window_id).stack.retain(|open| open != id);
+    pages.update(cx, |pages, _| {
+        pages.stack.retain(|open| open != id);
+    });
     if let Some(callback) = registered(cx, id).and_then(|page| page.page.on_close.clone()) {
         callback(PageClose::Tab, window, cx);
     }
-    window_pages(cx, window_id).reveal_selection = true;
-    tracing::debug!("closed");
-    changed(window, cx);
+    if window_pages(cx, window_id).is_some() {
+        reveal_selected(cx, window_id);
+        tracing::debug!("closed");
+        changed(window, cx);
+    }
 }
 
 pub(crate) fn close_all_windows(cx: &mut App) {
@@ -1191,14 +1310,22 @@ fn close_window_with_reason(window: &mut Window, cx: &mut App, reason: PageClose
     let _scope = window_scope(window, cx);
     let id = window.window_handle().window_id();
     let open = stack(cx, id);
-    let pages = window_pages(cx, id);
-    if pages.closing_session.is_some() {
+    let Some(pages) = window_pages(cx, id) else {
+        return;
+    };
+    let already_closing = pages.update(cx, |pages, _| {
+        if pages.closing_session.is_some() {
+            return true;
+        }
+        pages.closing_session = Some(ClosedPages {
+            stack: std::mem::take(&mut pages.stack),
+            selected: pages.selected.take(),
+        });
+        false
+    });
+    if already_closing {
         return;
     }
-    pages.closing_session = Some(ClosedPages {
-        stack: std::mem::take(&mut pages.stack),
-        selected: pages.selected.take(),
-    });
     for page in open {
         if let Some(callback) = registered(cx, &page).and_then(|page| page.page.on_close.clone()) {
             callback(reason, window, cx);
@@ -1274,6 +1401,7 @@ pub(super) fn page_tabs(window: &Window, cx: &mut App) -> AnyElement {
     zone_element(window, cx, Zone::from(tabs), true)
 }
 
-pub(super) fn page_tabs_min_width(window: &Window, cx: &mut App) -> Pixels {
-    window_pages(cx, window.window_handle().window_id()).strip_min_width
+pub(super) fn page_tabs_min_width(window: &Window, cx: &App) -> Pixels {
+    window_pages(cx, window.window_handle().window_id())
+        .map_or(Pixels::ZERO, |pages| pages.read(cx).strip_min_width)
 }

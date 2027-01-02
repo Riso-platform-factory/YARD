@@ -612,11 +612,15 @@ fn interpolate(text: &SharedString, args: &[(&str, &str)], count: Option<u64>) -
 
 /// Case- and accent-insensitive matching key for localized search text.
 pub fn search_key(text: &str) -> String {
+    search_key_chars(text).collect()
+}
+
+/// The characters of a search key, for callers that track the original text.
+pub fn search_key_chars(text: &str) -> impl Iterator<Item = char> + '_ {
     let categories = CodePointMapData::<GeneralCategory>::new();
     DecomposingNormalizerBorrowed::new_nfd()
         .normalize_iter(text.chars())
-        .filter(|&character| !GeneralCategoryGroup::Mark.contains(categories.get(character)))
+        .filter(move |&character| !GeneralCategoryGroup::Mark.contains(categories.get(character)))
         .flat_map(char::to_lowercase)
         .map(|character| if character == 'đ' { 'd' } else { character })
-        .collect()
 }

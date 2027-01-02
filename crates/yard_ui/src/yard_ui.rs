@@ -37,6 +37,7 @@ mod modal;
 mod modal_layer;
 mod modal_surface;
 mod number_field;
+mod picker;
 mod popover;
 pub mod print_layout;
 mod radio_group;
@@ -107,6 +108,7 @@ pub use modal::*;
 pub use modal_layer::*;
 pub use modal_surface::*;
 pub use number_field::*;
+pub use picker::*;
 pub use popover::*;
 pub use radio_group::*;
 pub use rich_text::{

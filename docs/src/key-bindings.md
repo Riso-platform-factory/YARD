@@ -32,8 +32,10 @@ Every visible layout node can take keyboard focus, and actions run against the f
 | `yard::Dismiss` | `escape` | `escape` | `ModalLayer` | Close the open modal |
 | `yard::Quit` | `cmd-q` | `ctrl-q` | *(global)* | Quit the application |
 | `command_palette::Toggle` | `cmd-shift-p` | `ctrl-shift-p` | `Shell` | Open or close the [Command Palette](./command-palette.md) |
-| `command_palette::SelectPrevious` | `up` | `up` | `CommandPalette` | Move selection up in the command palette |
-| `command_palette::SelectNext` | `down` | `down` | `CommandPalette` | Move selection down in the command palette |
+| `yard_picker::SelectPrevious` | `up`, `ctrl-p` | `up`, `ctrl-p` | `YardPicker` | Move selection up in a searchable list, such as the command palette |
+| `yard_picker::SelectNext` | `down`, `ctrl-n` | `down`, `ctrl-n` | `YardPicker` | Move selection down in a searchable list |
+| `yard_picker::PageUp` | `pageup` | `pageup` | `YardPicker` | Move selection up by a page |
+| `yard_picker::PageDown` | `pagedown` | `pagedown` | `YardPicker` | Move selection down by a page |
 
 ### Window Regions
 

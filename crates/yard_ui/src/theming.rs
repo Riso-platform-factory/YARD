@@ -103,6 +103,7 @@ fn bind_control_keys(cx: &mut App) {
     rich_text_keys::bind_rich_text_keys(cx);
     virtual_list_keys::bind_keys(cx);
     tree_view_keys::bind_keys(cx);
+    crate::picker::bind_keys(cx);
 }
 
 gpui::actions!(

@@ -48,7 +48,7 @@ The slice is built and committed in two parts.
   - `Home` and `End` go to the first and last item;
   - `Tab` and `Shift+Tab` close the menu, and the focus stays on its trigger;
   - `Escape` closes it, as today, even in the frames before the menu has taken the focus: an `Escape` pressed while a menu is opening closes the menu, never the modal around it.
-- **The command palette:** `Tab` and `Shift+Tab` do nothing, and the focus stays in its query. Up and Down move the selection, as today.
+- **The command palette:** `Tab` and `Shift+Tab` do nothing, and the focus stays in its query. Up and Down, `Ctrl+P` and `Ctrl+N`, Page Up and Page Down move the selection.
 
 ### Focus rings
 

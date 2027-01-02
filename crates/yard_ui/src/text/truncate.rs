@@ -1,6 +1,6 @@
 use gpui::{
-    App, IntoElement, Pixels, RenderOnce, ShapedLine, SharedString, Styled, TextRun, TextStyle,
-    TruncateFrom, UnderlineStyle, Window, canvas,
+    App, HighlightStyle, IntoElement, Pixels, RenderOnce, ShapedLine, SharedString, Styled,
+    TextRun, TextStyle, TruncateFrom, Window, canvas,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -10,23 +10,24 @@ const ELLIPSIS: &str = "…"; // ui-rules: punctuation for truncated text
 #[derive(IntoElement)]
 pub(super) struct Line {
     pub text: SharedString,
-    pub underline: Option<(Range<usize>, UnderlineStyle)>,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
     pub mode: TruncateFrom,
 }
 
 impl RenderOnce for Line {
     fn render(mut self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        // Match Zed's single_line, including the byte offsets of any underline.
-        let mut offsets = self
-            .underline
-            .as_ref()
-            .map_or([0, 0], |(r, _)| [r.start, r.end]);
-        if let Some(text) =
-            ui::utils::replace_control_characters_remapping_offsets(&self.text, &mut offsets)
-        {
+        let mut offsets: Vec<_> = self
+            .highlights
+            .iter()
+            .map(|(range, _)| [range.start, range.end])
+            .collect();
+        if let Some(text) = ui::utils::replace_control_characters_remapping_offsets(
+            &self.text,
+            offsets.as_flattened_mut(),
+        ) {
             self.text = text.into();
-            if let Some((range, _)) = &mut self.underline {
-                *range = offsets[0]..offsets[1];
+            for ((range, _), [start, end]) in self.highlights.iter_mut().zip(offsets) {
+                *range = start..end;
             }
         }
 
@@ -161,16 +162,14 @@ impl Line {
     }
 
     fn runs(&self, mut part: Range<usize>, style: &TextStyle, runs: &mut Vec<TextRun>) {
-        if let Some((range, underline)) = &self.underline {
+        for (range, highlight) in &self.highlights {
             let start = range.start.max(part.start);
             let end = range.end.min(part.end);
             if start < end {
                 if start > part.start {
                     runs.push(style.to_run(start - part.start));
                 }
-                let mut run = style.to_run(end - start);
-                run.underline = Some(*underline);
-                runs.push(run);
+                runs.push(style.clone().highlight(*highlight).to_run(end - start));
                 part.start = end;
             }
         }

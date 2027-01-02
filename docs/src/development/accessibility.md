@@ -84,7 +84,7 @@ The public API this adds is: `aria_label`, `aria_description`, and `aria_expande
 
 - The palette is a `Dialog` named "Command palette".
 - Its input is named "Command".
-- Each command is a `ListBoxOption` named by the command, with `selected` on the highlighted one.
+- Its list is a `yard_ui::Picker`, and every picker gives the guarantees below. Each item is a `ListBoxOption` named by its label, with `selected` on the highlighted one; the marks of a search are not in the name.
 - Option positions are zero-based AccessKit indices for drawn and virtualized rows. The `ListBox` carries the full result count in `size_of_set`, including zero for empty results; native adapters present positions as 1 through that count.
 
 ## Logging

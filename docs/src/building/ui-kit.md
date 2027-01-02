@@ -16,7 +16,7 @@ Components in extensions and applications should draw using `yard_ui` components
 | Page | Covers |
 |---|---|
 | [Buttons, Icons, and Dividers](./ui-kit/buttons-and-icons.md) | `Button`, `IconButton`, `ElevationIndex`, `Icon`, `IconName`, `Assets`, `Divider` |
-| [Inputs, Lists, and Scrolling](./ui-kit/inputs-and-lists.md) | `TextInput`, `List`, `ListItem`, `ScrollArea`, `ScrollList` |
+| [Inputs, Lists, and Scrolling](./ui-kit/inputs-and-lists.md) | `TextInput`, `List`, `ListItem`, `Picker`, `ScrollArea`, `ScrollList` |
 | [Overlays, Key Hints, and Tooltips](./ui-kit/overlays-and-hints.md) | `Modal`, `ModalSurface`, `KeyHint`, `key_hint_text`, `Tooltip`, `Toast` |
 
 ## Shell and Window Primitives

@@ -137,6 +137,7 @@ pub struct Label {
     color: TextColor,
     truncate: Option<TruncateFrom>,
     underline: Option<Range<usize>>,
+    marks: Vec<Range<usize>>,
     id: Option<gpui::ElementId>,
 }
 
@@ -155,6 +156,7 @@ impl Label {
             color: TextColor::default(),
             truncate: None,
             underline: None,
+            marks: Vec::new(),
             id: None,
         }
     }
@@ -191,6 +193,13 @@ impl Label {
         self
     }
 
+    /// Highlights UTF-8 byte ranges in the accent color, or underlines them in forced colors.
+    pub fn highlight_ranges(mut self, mut ranges: Vec<Range<usize>>) -> Self {
+        ranges.retain(|range| self.text.get(range.clone()).is_some());
+        self.marks = ranges;
+        self
+    }
+
     pub fn size(mut self, size: LabelSize) -> Self {
         self.size = size;
         self
@@ -204,7 +213,8 @@ impl Label {
 
 impl RenderOnce for Label {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = if let Some(roles) = crate::forced_colors::active_palette(cx) {
+        let palette = crate::forced_colors::active_palette(cx);
+        let color = if let Some(roles) = palette {
             let inherited = window.text_style().color;
             ui::Color::Custom(if self.color == TextColor::Disabled {
                 roles.gray_text.into()
@@ -228,14 +238,31 @@ impl RenderOnce for Label {
         };
         tracing::trace!(size = ?self.size, color = ?self.color, "rendering label");
         let text = self.text.clone();
-        let underline = self.underline.map(|range| {
-            let style = UnderlineStyle {
-                color: Some(color.color(cx)),
-                thickness: px(1.), // ui-rules: 1 px text underline
-                wavy: false,
+        let highlights = if self.underline.is_none() && self.marks.is_empty() {
+            Vec::new()
+        } else {
+            let underline = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    color: Some(color.color(cx)),
+                    thickness: px(1.), // ui-rules: 1 px text underline
+                    wavy: false,
+                }),
+                ..Default::default()
             };
-            (range, style)
-        });
+            let mark = if palette.is_some() {
+                underline
+            } else {
+                HighlightStyle {
+                    color: Some(TextColor::Accent.hsla(cx)),
+                    ..Default::default()
+                }
+            };
+            gpui::combine_highlights(
+                self.underline.map(|range| (range, underline)),
+                self.marks.into_iter().map(|range| (range, mark)),
+            )
+            .collect()
+        };
         let element = if let Some(mode) = self.truncate {
             ui::LabelLike::new()
                 .size(self.size.zed())
@@ -244,21 +271,15 @@ impl RenderOnce for Label {
                 .truncate()
                 .child(truncate::Line {
                     text: self.text,
-                    underline,
+                    highlights,
                     mode,
                 })
                 .into_any_element()
-        } else if let Some((range, underline)) = underline {
+        } else if !highlights.is_empty() {
             ui::LabelLike::new()
                 .size(self.size.zed())
                 .color(color)
-                .child(StyledText::new(self.text).with_highlights([(
-                    range,
-                    HighlightStyle {
-                        underline: Some(underline),
-                        ..Default::default()
-                    },
-                )]))
+                .child(StyledText::new(self.text).with_highlights(highlights))
                 .into_any_element()
         } else {
             ui::Label::new(self.text)

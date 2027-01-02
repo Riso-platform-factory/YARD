@@ -20,6 +20,30 @@
 - **Spacing (`ListItemSpacing`):** `Dense` (default), `ExtraDense`, or `Sparse`.
 - **Clicks:** Clicking an enabled `ListItem` runs its handler inside `tracing::debug_span!("list-item-click", id = %id)`. Disabled items ignore clicks.
 
+## Searchable Lists
+
+`Picker` is a query field over a list, as the command palette shows it. It is an entity: give it the items, and hear which one was chosen.
+
+```rust
+let picker = cx.new(|cx| {
+    Picker::new(vec![PickerItem::new("Hà Nội").alias("Hanoi")], window, cx)
+        .label("Find a city")
+        .empty_message("No matches")
+});
+cx.subscribe(&picker, |this, _, event, cx| match event {
+    PickerEvent::Confirmed(index) => this.choose(*index, cx),
+})
+.detach();
+```
+
+- **Order:** an empty query shows every item in the order you gave. A query shows the items whose label or alias has every one of its words, the best match first, whatever the case and the accents.
+- **Search:** it runs off the UI thread, and the list keeps what it shows until the result is there. `Enter` pressed meanwhile waits for it. The letters that matched are marked in the label.
+- **Rows:** `.trailing(|index, window, cx| ..)` draws the end of a row, such as a key hint. `index` is always the item's place in the list you gave.
+- **Changes:** `set_items` keeps the query and searches again. `set_label`, `set_placeholder`, and `set_empty_message` are for a new language.
+- **Keys:** `up`, `down`, `ctrl-p`, `ctrl-n`, `pageup`, and `pagedown` move the selection, as actions of `yard_picker` in the key context `YardPicker`.
+
+A search that shows a result logs one `trace!` line, `items matched{query_length, count}`; neither the query nor a label is logged.
+
 ## Scrolling
 
 `yard_ui` wraps Zed's vertical scrollbar in two containers:

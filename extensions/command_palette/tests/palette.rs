@@ -113,7 +113,7 @@ fn rows(visual: &mut VisualTestContext) -> usize {
     index
 }
 
-/// Available commands, excluding the palette toggle and internal markers.
+/// Available commands, excluding hidden actions and internal markers.
 fn available_commands(visual: &mut VisualTestContext) -> Vec<String> {
     visual.update(|window, cx| {
         let mut names: Vec<String> = window
@@ -123,7 +123,8 @@ fn available_commands(visual: &mut VisualTestContext) -> Vec<String> {
             .collect();
         names.retain(|name| {
             let name = name.as_str();
-            name != command_palette::Toggle::name_for_type()
+            !yard_ui::is_action_hidden(cx, name)
+                && name != command_palette::Toggle::name_for_type()
                 && !name.ends_with("::NoAction")
                 && !name.ends_with("::Unbind")
         });
@@ -321,12 +322,7 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     }
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    click_command(
-        window,
-        cx,
-        &mut visual,
-        &command_palette::humanize_action_name("palette_test::Banquet"),
-    );
+    click_command(window, cx, &mut visual, "palette test: banquet");
     draw(window, cx);
     assert_eq!(
         recorded(&runs),
@@ -337,7 +333,9 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     // `yard: focus right` moves the focus from `a` to `b`.
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    let label = cx.read(|cx| yard_i18n::t(cx, "command_palette.action.focus_right"));
+    let label = cx.read(|cx| {
+        yard_ui::action_label(cx, "yard::FocusRight").expect("label for yard::FocusRight")
+    });
     click_command(window, cx, &mut visual, &label);
     draw(window, cx);
     assert_eq!(
@@ -462,12 +460,7 @@ fn a_click_on_a_row_runs_it_and_escape_runs_nothing(cx: &mut TestAppContext) {
     draw(window, cx);
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
-    click_command(
-        window,
-        cx,
-        &mut visual,
-        &command_palette::humanize_action_name("palette_test::Bequest"),
-    );
+    click_command(window, cx, &mut visual, "palette test: bequest");
     draw(window, cx);
     assert_eq!(
         recorded(&runs),

@@ -701,10 +701,10 @@ fn standard_menu_and_action_strings_exist_in_en_and_vi_catalogs() {
     let (_, _, shell_vi) = read_catalog("crates/yard_shell", "vi");
     assert_en_vi_entry("crates/yard_shell", &shell_en, &shell_vi, &["Window"]);
 
-    // 4. `command_palette` catalogs hold English and Vietnamese names for all new actions
-    //    and the exposed `text_input` edit actions.
-    let (_, _, palette_en) = read_catalog("extensions/command_palette", "en");
-    let (_, _, palette_vi) = read_catalog("extensions/command_palette", "vi");
+    // 4. `yard_shell` and `yard_ui` catalogs hold English and Vietnamese action names
+    //    under the unified `action.<snake>` and `action.<namespace>.<snake>` keys.
+    let (_, _, ui_en) = read_catalog("crates/yard_ui", "en");
+    let (_, _, ui_vi) = read_catalog("crates/yard_ui", "vi");
     for candidates in [
         &["yard: minimize", "yard: minimize window"][..],
         &["yard: zoom", "yard: zoom window"][..],
@@ -720,18 +720,17 @@ fn standard_menu_and_action_strings_exist_in_en_and_vi_catalogs() {
             "yard: show all apps",
             "yard: show all windows",
         ][..],
-        &["text input: undo"][..],
-        &["text input: redo"][..],
+        &["Undo"][..],
+        &["Redo"][..],
+    ] {
+        assert_en_vi_entry("crates/yard_shell", &shell_en, &shell_vi, candidates);
+    }
+    for candidates in [
         &["text input: cut"][..],
         &["text input: copy"][..],
         &["text input: paste"][..],
         &["text input: select all"][..],
     ] {
-        assert_en_vi_entry(
-            "extensions/command_palette",
-            &palette_en,
-            &palette_vi,
-            candidates,
-        );
+        assert_en_vi_entry("crates/yard_ui", &ui_en, &ui_vi, candidates);
     }
 }

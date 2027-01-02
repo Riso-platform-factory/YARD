@@ -15,7 +15,7 @@ macro_rules! probe_commands {
             $(ext.on_action::<$name>(cx, |_, _, _| {});)*
         }
         fn expected_names() -> Vec<String> {
-            vec![$(command_palette::humanize_action_name($name::name_for_type())),*]
+            vec![$(yard_keymap::humanize_action_name($name::name_for_type())),*]
         }
     };
 }

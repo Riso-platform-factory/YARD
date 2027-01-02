@@ -92,7 +92,7 @@ fn line_field<'a>(line: &'a TraceLine, key: &str) -> Option<&'a str> {
 }
 
 /// The commands the palette must list for the current focus: every available
-/// action once, without `NoAction`, `Unbind`, or the palette's `Toggle`.
+/// action once, without `NoAction`, `Unbind`, or hidden actions.
 fn expected_commands(visual: &mut gpui::VisualTestContext) -> Vec<String> {
     visual.update(|window, cx| {
         let mut names: Vec<String> = window
@@ -102,7 +102,8 @@ fn expected_commands(visual: &mut gpui::VisualTestContext) -> Vec<String> {
             .collect();
         names.retain(|name| {
             let name = name.as_str();
-            name != command_palette::Toggle::name_for_type()
+            !yard_ui::is_action_hidden(cx, name)
+                && name != command_palette::Toggle::name_for_type()
                 && !name.ends_with("::NoAction")
                 && !name.ends_with("::Unbind")
         });

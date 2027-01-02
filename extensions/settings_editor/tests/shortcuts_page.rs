@@ -1427,3 +1427,126 @@ fn change_with_enter_press_and_release_captures_and_saves_once(cx: &mut TestAppC
         &format!("shortcut-error:{SAVE}")
     ));
 }
+
+// --- 12. Shared action labels (EN/VI live switch) and hidden actions ---------
+
+#[gpui::test]
+fn platform_action_uses_translated_label_updates_live_and_is_searchable(cx: &mut TestAppContext) {
+    let mut s = ShortcutsFixture::new(cx, "[]");
+    s.open_shortcuts();
+
+    let action = "yard::ToggleZoom";
+    let en_label = "yard: toggle zoom";
+    let vi_label = "yard: bật/tắt thu phóng";
+
+    // English label matches yard_ui::action_label.
+    s.fixture.search(action);
+    assert_eq!(
+        s.fixture
+            .visual
+            .read(|cx| yard_ui::action_label(cx, action).map(|l| l.to_string())),
+        Some(en_label.to_owned())
+    );
+    let tree = s.fixture.tree();
+    assert_eq!(
+        node_at(
+            &mut s.fixture,
+            &tree,
+            &format!("shortcut-row:{action}"),
+            Role::ListItem
+        )
+        .label(),
+        Some(en_label)
+    );
+    assert!(row_text(&mut s.fixture, action).contains(en_label));
+
+    // Switching live to Vietnamese replaces the English label with the translation.
+    set_locale(&mut s.fixture, "vi");
+    assert_eq!(
+        s.fixture
+            .visual
+            .read(|cx| yard_ui::action_label(cx, action).map(|l| l.to_string())),
+        Some(vi_label.to_owned())
+    );
+    let tree = s.fixture.tree();
+    assert_eq!(
+        node_at(
+            &mut s.fixture,
+            &tree,
+            &format!("shortcut-row:{action}"),
+            Role::ListItem
+        )
+        .label(),
+        Some(vi_label)
+    );
+    let vi_text = row_text(&mut s.fixture, action);
+    assert!(
+        vi_text.contains(vi_label),
+        "expected translated {vi_label:?} in Vietnamese row: {vi_text}"
+    );
+    assert!(
+        !vi_text.contains(en_label),
+        "raw English {en_label:?} must not remain in Vietnamese row: {vi_text}"
+    );
+
+    // Search in Vietnamese finds the row by accented name, unaccented name, and action name.
+    for query in ["bật/tắt thu phóng", "bat tat thu phong", action] {
+        s.fixture.search(query);
+        assert!(
+            has_selector(&mut s.fixture, &format!("shortcut-row:{action}")),
+            "Vietnamese search {query:?} must find {action}"
+        );
+    }
+
+    // Switching live back to English restores the English label.
+    set_locale(&mut s.fixture, "en");
+    s.fixture.search(action);
+    let tree = s.fixture.tree();
+    assert_eq!(
+        node_at(
+            &mut s.fixture,
+            &tree,
+            &format!("shortcut-row:{action}"),
+            Role::ListItem
+        )
+        .label(),
+        Some(en_label)
+    );
+}
+
+#[gpui::test]
+fn hidden_action_remains_a_row_on_the_shortcuts_page(cx: &mut TestAppContext) {
+    gpui::actions!(shortcut_test_hidden, [HiddenShortcut]);
+    let hidden_name = HiddenShortcut::name_for_type();
+
+    let mut s = ShortcutsFixture::with_setup(
+        cx,
+        "[]",
+        Box::new(|cx, _| {
+            let ext = Extension::new(cx, "shortcut_test_hidden").unwrap();
+            ext.on_action::<HiddenShortcut>(cx, |_, _, _| {});
+            ext.hide_action::<HiddenShortcut>(cx);
+        }),
+    );
+    assert!(
+        s.fixture
+            .visual
+            .read(|cx| yard_ui::is_action_hidden(cx, hidden_name)),
+        "{hidden_name} must be hidden from the palette"
+    );
+    assert!(
+        s.fixture
+            .visual
+            .read(shortcuts)
+            .iter()
+            .any(|row| row.action == hidden_name),
+        "hidden action {hidden_name} must remain in yard_keymap::shortcuts"
+    );
+
+    s.open_shortcuts();
+    s.fixture.search(hidden_name);
+    assert!(
+        has_selector(&mut s.fixture, &format!("shortcut-row:{hidden_name}")),
+        "hidden action {hidden_name} must still appear as a row on the Shortcuts page"
+    );
+}

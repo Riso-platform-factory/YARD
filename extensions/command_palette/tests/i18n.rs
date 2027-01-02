@@ -197,8 +197,10 @@ fn parse_flat_json_object(source: &str) -> BTreeMap<String, String> {
     map
 }
 
-fn load_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
-    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+fn load_catalog_pair_from(rel_dir: &str, en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
+    let locales = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(rel_dir)
+        .join("locales");
     let en = parse_flat_json_object(&fs::read_to_string(locales.join("en.json")).expect("en.json"));
     let vi = parse_flat_json_object(&fs::read_to_string(locales.join("vi.json")).expect("vi.json"));
 
@@ -208,11 +210,11 @@ fn load_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
         if en_candidates.contains(&en_val.as_str()) {
             let vi_val = vi
                 .get(key)
-                .unwrap_or_else(|| panic!("vi.json missing key {key:?}"))
+                .unwrap_or_else(|| panic!("{rel_dir}/locales/vi.json missing key {key:?}"))
                 .clone();
             assert_ne!(
                 vi_val, *en_val,
-                "command_palette.{key} must have a distinct Vietnamese translation"
+                "{rel_dir}.{key} must have a distinct Vietnamese translation"
             );
             matched_en.push(en_val.clone());
             matched_vi.push(vi_val);
@@ -220,9 +222,21 @@ fn load_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
     }
     assert!(
         !matched_en.is_empty(),
-        "command_palette/locales/en.json must define one of {en_candidates:?}"
+        "{rel_dir}/locales/en.json must define one of {en_candidates:?}"
     );
     (matched_en, matched_vi)
+}
+
+fn load_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
+    load_catalog_pair_from(".", en_candidates)
+}
+
+fn load_shell_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
+    load_catalog_pair_from("../../crates/yard_shell", en_candidates)
+}
+
+fn load_ui_catalog_pair(en_candidates: &[&str]) -> (Vec<String>, Vec<String>) {
+    load_catalog_pair_from("../../crates/yard_ui", en_candidates)
 }
 
 fn write_locale_setting(app: &TestApp, cx: &mut TestAppContext, locale: &str) {
@@ -386,7 +400,7 @@ fn init_input_host(cx: &mut gpui::App, ext: &Extension) {
 
 #[test]
 fn command_palette_builtin_rows_switch_live() {
-    let (en_new_window, vi_new_window) = load_catalog_pair(&["yard: new window"]);
+    let (en_new_window, vi_new_window) = load_shell_catalog_pair(&["yard: new window"]);
 
     let recorder = RecordingTextSystem::default();
     let mut cx = TestAppContext::build_with_text_system(
@@ -443,7 +457,7 @@ fn command_palette_builtin_rows_switch_live() {
         !vi_lines.contains("yard: close window"),
         "after switching live to vi, command palette must not keep raw English \"yard: close window\", got {vi_lines:?}"
     );
-    let (en_close_window, vi_close_window) = load_catalog_pair(&["yard: close window"]);
+    let (en_close_window, vi_close_window) = load_shell_catalog_pair(&["yard: close window"]);
     assert!(
         vi_close_window.iter().any(|vi| vi_lines.contains(vi)),
         "after switching live to vi, command palette must show Vietnamese Close Window ({vi_close_window:?}), got {vi_lines:?}"
@@ -476,7 +490,7 @@ fn command_palette_builtin_rows_switch_live() {
 
 #[test]
 fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
-    let (_, vi_new_window) = load_catalog_pair(&["yard: new window"]);
+    let (_, vi_new_window) = load_shell_catalog_pair(&["yard: new window"]);
 
     let recorder = RecordingTextSystem::default();
     let mut cx = TestAppContext::build_with_text_system(
@@ -510,10 +524,11 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
             .into_iter()
             .map(|action| action.name().to_owned())
             .filter(|name| {
-                name.starts_with("yard::")
-                    || name.starts_with("text_input::")
-                    || name.starts_with("settings_editor::")
-                    || (name.starts_with("command_palette::") && name != "command_palette::Toggle")
+                !yard_ui::is_action_hidden(cx, name)
+                    && (name.starts_with("yard::")
+                        || name.starts_with("text_input::")
+                        || name.starts_with("settings_editor::")
+                        || name.starts_with("command_palette::"))
             })
             .collect()
     });
@@ -536,7 +551,6 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         "yard::DecreaseInterfaceSize",
         "yard::ResetInterfaceSize",
         "yard::ToggleThemeMode",
-        "text_input::Backspace",
         "text_input::SelectAll",
         "text_input::Cut",
         "text_input::Copy",
@@ -555,6 +569,12 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         assert!(
             platform_actions.contains(required),
             "expected {required:?} in available platform actions before opening palette, got {platform_actions:?}"
+        );
+    }
+    for hidden in ["text_input::Backspace", "text_input::Left"] {
+        assert!(
+            !platform_actions.contains(hidden),
+            "expected hidden action {hidden:?} to be excluded from visible platform actions"
         );
     }
 
@@ -580,7 +600,7 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
     let untranslated: Vec<(String, String)> = platform_actions
         .iter()
         .filter_map(|name| {
-            let raw = command_palette::humanize_action_name(name);
+            let raw = yard_keymap::humanize_action_name(name);
             vi_lines.contains(&raw).then(|| (name.clone(), raw))
         })
         .collect();
@@ -595,49 +615,49 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
     let expected_actions: Vec<(&str, Vec<String>, Vec<String>)> = vec![
         (
             "yard::Minimize",
-            load_catalog_pair(&["yard: minimize", "yard: minimize window"]).0,
-            load_catalog_pair(&["yard: minimize", "yard: minimize window"]).1,
+            load_shell_catalog_pair(&["yard: minimize", "yard: minimize window"]).0,
+            load_shell_catalog_pair(&["yard: minimize", "yard: minimize window"]).1,
         ),
         (
             "yard::Zoom",
-            load_catalog_pair(&["yard: zoom", "yard: zoom window"]).0,
-            load_catalog_pair(&["yard: zoom", "yard: zoom window"]).1,
+            load_shell_catalog_pair(&["yard: zoom", "yard: zoom window"]).0,
+            load_shell_catalog_pair(&["yard: zoom", "yard: zoom window"]).1,
         ),
         (
             "yard::CloseWindow",
-            load_catalog_pair(&["yard: close window"]).0,
-            load_catalog_pair(&["yard: close window"]).1,
+            load_shell_catalog_pair(&["yard: close window"]).0,
+            load_shell_catalog_pair(&["yard: close window"]).1,
         ),
         ("yard::Undo", vec!["Undo".into()], vec!["Hoàn tác".into()]),
         ("yard::Redo", vec!["Redo".into()], vec!["Làm lại".into()]),
         (
             "text_input::Cut",
-            load_catalog_pair(&["text input: cut"]).0,
-            load_catalog_pair(&["text input: cut"]).1,
+            load_ui_catalog_pair(&["text input: cut"]).0,
+            load_ui_catalog_pair(&["text input: cut"]).1,
         ),
         (
             "text_input::Copy",
-            load_catalog_pair(&["text input: copy"]).0,
-            load_catalog_pair(&["text input: copy"]).1,
+            load_ui_catalog_pair(&["text input: copy"]).0,
+            load_ui_catalog_pair(&["text input: copy"]).1,
         ),
         (
             "text_input::Paste",
-            load_catalog_pair(&["text input: paste"]).0,
-            load_catalog_pair(&["text input: paste"]).1,
+            load_ui_catalog_pair(&["text input: paste"]).0,
+            load_ui_catalog_pair(&["text input: paste"]).1,
         ),
         (
             "text_input::SelectAll",
-            load_catalog_pair(&["text input: select all"]).0,
-            load_catalog_pair(&["text input: select all"]).1,
+            load_ui_catalog_pair(&["text input: select all"]).0,
+            load_ui_catalog_pair(&["text input: select all"]).1,
         ),
         #[cfg(target_os = "macos")]
         {
-            let (en, vi) = load_catalog_pair(&["yard: hide app", "yard: hide application"]);
+            let (en, vi) = load_shell_catalog_pair(&["yard: hide app", "yard: hide application"]);
             ("yard::HideApp", en, vi)
         },
         #[cfg(target_os = "macos")]
         {
-            let (en, vi) = load_catalog_pair(&[
+            let (en, vi) = load_shell_catalog_pair(&[
                 "yard: hide others",
                 "yard: hide other apps",
                 "yard: hide other applications",
@@ -646,7 +666,7 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
         },
         #[cfg(target_os = "macos")]
         {
-            let (en, vi) = load_catalog_pair(&[
+            let (en, vi) = load_shell_catalog_pair(&[
                 "yard: show all",
                 "yard: show all apps",
                 "yard: show all windows",
@@ -718,7 +738,7 @@ fn command_palette_shows_standard_menu_actions_in_en_and_vi() {
             en_labels.iter().all(|label| !vi_lines.contains(label)),
             "in vi, command palette must not keep English {action_name} ({en_labels:?}), got {vi_lines:?}"
         );
-        let raw = command_palette::humanize_action_name(action_name);
+        let raw = yard_keymap::humanize_action_name(action_name);
         assert!(
             !vi_lines.contains(&raw),
             "in vi, command palette must not fall back to raw {raw:?} for {action_name}"
@@ -1004,7 +1024,7 @@ fn action_has_english_and_searchable_vietnamese_name(action_name: &str, english:
         !vi_lines.contains(english),
         "{action_name} must not stay English ({english:?}) under vi: {vi_lines:?}"
     );
-    let raw = command_palette::humanize_action_name(action_name);
+    let raw = yard_keymap::humanize_action_name(action_name);
     assert!(
         !vi_lines.contains(&raw),
         "{action_name} must not fall back to raw {raw:?} under vi: {vi_lines:?}"

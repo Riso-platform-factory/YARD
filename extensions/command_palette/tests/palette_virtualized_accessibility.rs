@@ -132,7 +132,7 @@ fn scrolled_palette_preserves_result_order_and_selection_through_its_lifecycle(
     let mut visual = app.visual(cx);
     let names = expected_names();
     let selectors: Vec<&'static str> = (0..names.len())
-        .map(|index| &*Box::leak(format!("PALETTE-ROW-{index}").into_boxed_str()))
+        .map(|index| &*Box::leak(format!("PICKER-ROW-{index}").into_boxed_str()))
         .collect();
     visual.simulate_accessibility_activation();
     visual.dispatch_action(command_palette::Toggle);

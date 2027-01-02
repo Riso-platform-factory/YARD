@@ -122,15 +122,15 @@ fn tab_and_shift_tab_keep_focus_in_the_query_and_insert_no_tab(cx: &mut TestAppC
     visual.simulate_input("e");
     app.draw(cx);
     assert!(
-        visual.debug_bounds("PALETTE-ROW-0").is_some(),
+        visual.debug_bounds("PICKER-ROW-0").is_some(),
         "query `qe` matches Quest (no tab character was inserted)"
     );
     assert!(
-        visual.debug_bounds("PALETTE-ROW-1").is_some(),
+        visual.debug_bounds("PICKER-ROW-1").is_some(),
         "query `qe` matches Quiet"
     );
     assert!(
-        visual.debug_bounds("PALETTE-ROW-2").is_none(),
+        visual.debug_bounds("PICKER-ROW-2").is_none(),
         "only Quest and Quiet match `qe`"
     );
 
@@ -276,11 +276,11 @@ fn tab_and_shift_tab_in_palette_unaffected_when_window_has_a_toolbar(cx: &mut Te
     visual.simulate_input("e");
     app.draw(cx);
     assert!(
-        visual.debug_bounds("PALETTE-ROW-0").is_some(),
+        visual.debug_bounds("PICKER-ROW-0").is_some(),
         "query `qe` matches Quest (no tab character was inserted)"
     );
     assert!(
-        visual.debug_bounds("PALETTE-ROW-1").is_some(),
+        visual.debug_bounds("PICKER-ROW-1").is_some(),
         "query `qe` matches Quiet"
     );
 

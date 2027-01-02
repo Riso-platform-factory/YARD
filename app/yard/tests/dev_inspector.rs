@@ -156,7 +156,7 @@ fn the_action_is_listed_in_the_dev_command_palette(cx: &mut TestAppContext) {
     visual.run_until_parked();
     app.draw(cx);
     assert!(
-        app.visual(cx).debug_bounds("PALETTE-ROW-0").is_some(),
+        app.visual(cx).debug_bounds("PICKER-ROW-0").is_some(),
         "command palette must list a row matching {INSPECTOR_ACTION}"
     );
     assert!(

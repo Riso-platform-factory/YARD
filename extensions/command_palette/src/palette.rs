@@ -1,32 +1,17 @@
-mod matching;
 #[cfg(test)]
 mod tests;
 
-pub use matching::humanize_action_name;
-
 use gpui::{
     Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, div, rems,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, rems,
 };
-use matching::{SearchKeys, rank_commands};
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use yard_i18n::t;
 use yard_shell::Extension;
-use yard_ui::ModalSurface;
-use yard_ui::{
-    Divider, KeyHint, Label, List, ListItem, ListItemSpacing, ModalView, ScrollList, Space,
-    TextField, TextInput, TextInputEvent, h_flex, v_flex,
-};
+use yard_ui::{KeyHint, ModalSurface, ModalView, Picker, PickerEvent, PickerItem};
 
 gpui::actions!(command_palette, [Toggle]);
-
-mod actions {
-    gpui::actions!(command_palette, [SelectNext, SelectPrevious]);
-}
-
-const KEY_CONTEXT: &str = "CommandPalette";
 
 #[cfg(target_os = "macos")]
 const TOGGLE_KEY: &str = "cmd-shift-p";
@@ -46,14 +31,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         ext.register_strings(cx, locale, catalog).ok();
     }
     yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
-    ext.bind_keys(
-        cx,
-        &[
-            (TOGGLE_KEY, Box::new(Toggle), "Shell"),
-            ("up", Box::new(actions::SelectPrevious), KEY_CONTEXT),
-            ("down", Box::new(actions::SelectNext), KEY_CONTEXT),
-        ],
-    );
+    ext.bind_keys(cx, &[(TOGGLE_KEY, Box::new(Toggle), "Shell")]);
     let modal_ext = ext.clone();
     ext.on_action::<Toggle>(cx, move |_, window, cx| {
         let palette_ext = modal_ext.clone();
@@ -90,7 +68,7 @@ fn collect_commands(window: &Window, cx: &App) -> Vec<CommandEntry> {
     commands
 }
 
-fn sort_and_index(commands: &mut [CommandEntry]) -> Vec<SearchKeys> {
+fn picker_items(commands: &mut [CommandEntry]) -> Vec<PickerItem> {
     commands.sort_by(|left, right| {
         left.readable
             .as_ref()
@@ -99,7 +77,15 @@ fn sort_and_index(commands: &mut [CommandEntry]) -> Vec<SearchKeys> {
     });
     commands
         .iter()
-        .map(|command| SearchKeys::new(&command.readable, command.action.name()))
+        .map(|command| {
+            let item = PickerItem::new(command.readable.clone());
+            let english = humanize_action_name(command.action.name());
+            if english == command.readable.as_str() {
+                item
+            } else {
+                item.alias(english)
+            }
+        })
         .collect()
 }
 
@@ -122,8 +108,6 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         }
     }
     match name {
-        "command_palette::SelectNext" => t(cx, "command_palette.select_next"),
-        "command_palette::SelectPrevious" => t(cx, "command_palette.select_previous"),
         "yard::FocusNextRegion" => t(cx, "yard_shell.window_bars.focus_next"),
         "yard::FocusPreviousRegion" => t(cx, "yard_shell.window_bars.focus_previous"),
         "yard::ToggleLeftSideBar" => t(cx, "yard_shell.window_bars.toggle_left"),
@@ -212,20 +196,50 @@ fn command_label(name: &str, cx: &App) -> SharedString {
     }
 }
 
+/// Turns a GPUI action name such as `yard::ToggleZoom` into its readable
+/// palette label, such as `yard: toggle zoom`.
+pub fn humanize_action_name(name: &str) -> String {
+    let mut parts = Vec::new();
+    for segment in name.split("::") {
+        let mut words = Vec::new();
+        for piece in segment.split('_').filter(|piece| !piece.is_empty()) {
+            words.push(split_camel_words(piece));
+        }
+        parts.push(words.join(" "));
+    }
+    parts.join(": ")
+}
+
+fn split_camel_words(piece: &str) -> String {
+    let chars: Vec<char> = piece.chars().collect();
+    let mut out = String::with_capacity(piece.len() + 4);
+    for (index, &ch) in chars.iter().enumerate() {
+        if ch.is_uppercase() {
+            let prev_upper = index > 0 && chars[index - 1].is_uppercase();
+            let next_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
+            let next_upper = chars.get(index + 1).is_some_and(|next| next.is_uppercase());
+            if index > 0 && (!prev_upper || next_lower) {
+                out.push(' ');
+            }
+            if next_upper || (prev_upper && !next_lower) {
+                out.push(ch);
+            } else {
+                out.extend(ch.to_lowercase());
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 struct CommandPalette {
     ext: Extension,
     previous_focus: Option<FocusHandle>,
-    input: Entity<TextInput>,
+    picker: Entity<Picker>,
     commands: Vec<CommandEntry>,
-    search_keys: Vec<SearchKeys>,
-    matches: Vec<usize>,
-    selected: usize,
-    accessible_listbox: yard_ui::ListBoxState,
-    accessible_options: Vec<(usize, SharedString)>,
-    accessible_selected: Option<usize>,
-    scroll_handle: UniformListScrollHandle,
     dispatched: bool,
-    _input_subscription: Subscription,
+    _picker_subscription: Subscription,
     _locale_subscription: Subscription,
 }
 
@@ -233,124 +247,64 @@ impl CommandPalette {
     fn new(ext: Extension, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let previous_focus = window.focused(cx);
         let mut commands = collect_commands(window, cx);
-        let search_keys = sort_and_index(&mut commands);
+        let items = picker_items(&mut commands);
         tracing::debug!(count = commands.len(), "commands listed");
-        let matches: Vec<usize> = (0..commands.len()).collect();
-        let label = t(cx, "command_palette.command");
-        let placeholder = t(cx, "command_palette.placeholder");
-        let input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .label(label)
-                .placeholder(placeholder)
+        let palette = cx.weak_entity();
+        let picker = cx.new(|cx| {
+            Picker::new(items, window, cx)
+                .label(t(cx, "command_palette.command"))
+                .placeholder(t(cx, "command_palette.placeholder"))
+                .empty_message(t(cx, "command_palette.empty"))
+                .trailing(move |index, _, cx| {
+                    let Some(palette) = palette.upgrade() else {
+                        return gpui::Empty.into_any_element();
+                    };
+                    let palette = palette.read(cx);
+                    let action = palette.commands[index].action.as_ref();
+                    match &palette.previous_focus {
+                        Some(focus) => KeyHint::for_action_in(action, focus, cx),
+                        None => KeyHint::for_action(action, cx),
+                    }
+                    .into_any_element()
+                })
         });
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
-        let subscription =
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, input, event, window, cx| match event {
-                    TextInputEvent::Changed => {
-                        let query = input.read(cx).text().to_owned();
-                        this.update_matches(&query, cx);
-                    }
-                    TextInputEvent::Confirmed => {
-                        this.confirm(window, cx);
-                    }
-                },
-            );
+        let subscription = cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, &PickerEvent::Confirmed(index), window, cx| {
+                this.run_match(index, window, cx);
+            },
+        );
         Self {
             ext,
             previous_focus,
-            input,
+            picker,
             commands,
-            search_keys,
-            matches,
-            selected: 0,
-            accessible_listbox: yard_ui::ListBoxState::default(),
-            accessible_options: Vec::new(),
-            accessible_selected: None,
-            scroll_handle: UniformListScrollHandle::new(),
             dispatched: false,
-            _input_subscription: subscription,
+            _picker_subscription: subscription,
             _locale_subscription: locale_subscription,
         }
     }
 
     fn refresh_language(&mut self, cx: &mut Context<Self>) {
-        let label = t(cx, "command_palette.command");
-        let placeholder = t(cx, "command_palette.placeholder");
-        self.input.update(cx, |input, cx| {
-            input.set_label(label, cx);
-            input.set_placeholder(placeholder, cx);
-        });
         for command in &mut self.commands {
             command.readable = command_label(command.action.name(), cx);
         }
-        self.search_keys = sort_and_index(&mut self.commands);
-        let query = self.input.read(cx).text().to_owned();
-        self.update_matches(&query, cx);
-    }
-
-    fn update_matches(&mut self, query: &str, cx: &mut Context<Self>) {
-        let names: Vec<&str> = self
-            .commands
-            .iter()
-            .map(|entry| entry.readable.as_ref())
-            .collect();
-        self.matches = rank_commands(query, &self.search_keys, &names);
-        self.selected = 0;
-        self.scroll_handle
-            .scroll_to_item(0, ScrollStrategy::Nearest);
-        tracing::trace!(
-            query_length = query.len(),
-            count = self.matches.len(),
-            "commands matched",
-        );
+        let items = picker_items(&mut self.commands);
+        self.picker.update(cx, |picker, cx| {
+            picker.set_label(t(cx, "command_palette.command"), cx);
+            picker.set_placeholder(t(cx, "command_palette.placeholder"), cx);
+            picker.set_empty_message(t(cx, "command_palette.empty"), cx);
+            picker.set_items(items, cx);
+        });
         cx.notify();
     }
 
-    fn select_next(&mut self, _: &actions::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        if self.matches.is_empty() {
-            return;
-        }
-        self.selected = (self.selected + 1) % self.matches.len();
-        self.scroll_handle
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    fn select_previous(
-        &mut self,
-        _: &actions::SelectPrevious,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.matches.is_empty() {
-            return;
-        }
-        self.selected = self
-            .selected
-            .checked_sub(1)
-            .unwrap_or(self.matches.len() - 1);
-        self.scroll_handle
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.matches.is_empty() {
-            return;
-        }
-        self.run_match(self.selected, window, cx);
-    }
-
-    fn run_match(&mut self, row_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_match(&mut self, command_index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.dispatched {
             return;
         }
-        let Some(&command_index) = self.matches.get(row_index) else {
-            return;
-        };
         let action = self.commands[command_index].action.boxed_clone();
         self.dispatched = true;
         let previous_focus = self.previous_focus.clone();
@@ -386,186 +340,25 @@ impl EventEmitter<DismissEvent> for CommandPalette {}
 
 impl Focusable for CommandPalette {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
+        self.picker.focus_handle(cx)
     }
 }
 
 impl ModalView for CommandPalette {}
 
-fn row_content(readable: SharedString, hint: KeyHint) -> gpui::Div {
-    h_flex()
-        .w_full()
-        .py_px()
-        .justify_between()
-        .gap_2()
-        .child(div().min_w_0().truncate().child(Label::new(readable)))
-        .child(h_flex().flex_shrink_0().gap_2().child(hint))
-}
-
 impl Render for CommandPalette {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let options: Vec<_> = self
-            .matches
-            .iter()
-            .map(|&index| (index, self.commands[index].readable.clone()))
-            .collect();
-        let selected = self.matches.get(self.selected).copied();
-        if self.accessible_options != options || self.accessible_selected != selected {
-            self.accessible_options.clone_from(&options);
-            self.accessible_selected = selected;
-            self.input.update(cx, |input, cx| {
-                input.set_accessible_listbox(self.accessible_listbox.clone());
-                cx.notify();
-            });
-        }
-        self.accessible_listbox.set_options(options, selected);
-        let status = self
-            .matches
-            .is_empty()
-            .then(|| t(cx, "command_palette.empty"));
-        self.input
-            .update(cx, |input, _| input.set_accessible_status(status));
-        let count = self.matches.len();
-        let body = if count == 0 {
-            self.accessible_listbox
-                .element(
-                    div()
-                        .id("command-palette-results")
-                        .role(Role::ListBox)
-                        .w_full()
-                        .child(List::new().empty_message(t(cx, "command_palette.empty"))),
-                )
-                .into_any_element()
-        } else {
-            let selected = self.selected;
-            let listbox = self.accessible_listbox.clone();
-            let previous_focus = self.previous_focus.clone();
-            let rows_data: Vec<(usize, SharedString, Box<dyn Action>)> = self
-                .matches
-                .iter()
-                .map(|&command_index| {
-                    let entry = &self.commands[command_index];
-                    (
-                        command_index,
-                        entry.readable.clone(),
-                        entry.action.boxed_clone(),
-                    )
-                })
-                .collect();
-            let palette = cx.weak_entity();
-            let rem = window.rem_size();
-            let max_height = (window.viewport_size().height - rem * 10.).max(gpui::px(0.)) * 0.95;
-            let list_height = (rem * 24.).min(max_height);
-            let (_, readable, action) = &rows_data[0];
-            let hint = match &previous_focus {
-                Some(focus) => KeyHint::for_action_in(action.as_ref(), focus, cx),
-                None => KeyHint::for_action(action.as_ref(), cx),
-            };
-            let row_height = ListItem::new("palette-row-measure")
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .child(row_content(readable.clone(), hint))
-                .into_any_element()
-                .layout_as_root(
-                    gpui::size(
-                        gpui::AvailableSpace::Definite(rem * 38.),
-                        gpui::AvailableSpace::MinContent,
-                    ),
-                    window,
-                    cx,
-                )
-                .height;
-            let height =
-                (row_height * count as f32).min((list_height - rem * 0.5).max(gpui::px(0.)));
-            self.accessible_listbox
-                .element(
-                    div()
-                        .id("command-palette-results")
-                        .role(Role::ListBox)
-                        .w_full()
-                        .py_1()
-                        .child(
-                            ScrollList::new(
-                                "command-palette-list",
-                                count,
-                                &self.scroll_handle,
-                                move |range, _, cx| {
-                                    range
-                                        .map(|index| {
-                                            let (command_index, readable, action) =
-                                                &rows_data[index];
-                                            let hint = match &previous_focus {
-                                                Some(focus) => KeyHint::for_action_in(
-                                                    action.as_ref(),
-                                                    focus,
-                                                    cx,
-                                                ),
-                                                None => KeyHint::for_action(action.as_ref(), cx),
-                                            };
-                                            let palette = palette.clone();
-                                            div()
-                                                .w_full()
-                                                .debug_selector(move || {
-                                                    format!("PALETTE-ROW-{index}")
-                                                })
-                                                .child(
-                                                    ListItem::new(("palette-row", *command_index))
-                                                        .listbox_option(&listbox, index)
-                                                        .aria_label(readable.clone())
-                                                        .aria_selected(index == selected)
-                                                        .inset(true)
-                                                        .spacing(ListItemSpacing::Sparse)
-                                                        .on_click(move |window, cx| {
-                                                            // Fails only when the palette view is gone.
-                                                            palette
-                                                                .update(cx, |this, cx| {
-                                                                    this.run_match(
-                                                                        index, window, cx,
-                                                                    );
-                                                                })
-                                                                .ok();
-                                                        })
-                                                        .child(row_content(readable.clone(), hint)),
-                                                )
-                                                .into_any_element()
-                                        })
-                                        .collect()
-                                },
-                            )
-                            .w_full()
-                            .h(height),
-                        ),
-                )
-                .into_any_element()
-        };
-
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("command-palette")
             .role(Role::Dialog)
             .aria_label(t(cx, "command_palette.title"))
-            .key_context(KEY_CONTEXT)
             .on_action(|_: &yard_shell::FocusNext, _, _| {})
             .on_action(|_: &yard_shell::FocusPrevious, _, _| {})
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
             .child(
-                ModalSurface::new().w(rems(38.)).overflow_hidden().child(
-                    v_flex()
-                        .w_full()
-                        // Resolve option identities before the input publishes its reference.
-                        .with_dynamic_prepaint_order(|_, _| [2, 0, 1].into_iter().collect())
-                        .child(
-                            h_flex().flex_none().p(Space::S8.rems(cx)).child(
-                                TextField::frame(
-                                    self.input.focus_handle(cx).is_focused(window),
-                                    cx,
-                                )
-                                .child(self.input.clone()),
-                            ),
-                        )
-                        .child(Divider::horizontal())
-                        .child(body),
-                ),
+                ModalSurface::new()
+                    .w(rems(38.))
+                    .overflow_hidden()
+                    .child(self.picker.clone()),
             )
     }
 }

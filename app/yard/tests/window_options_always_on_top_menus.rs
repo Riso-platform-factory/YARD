@@ -437,12 +437,12 @@ fn always_on_top_menu_and_command_require_the_part(cx: &mut TestAppContext) {
     draw(&mut visual);
     assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
     assert!(
-        visual.debug_bounds("PALETTE-ROW-0").is_some(),
+        visual.debug_bounds("PICKER-ROW-0").is_some(),
         "the palette must draw commands before filtering"
     );
     visual.simulate_input("toggle always on top");
     draw(&mut visual);
-    let palette_has_match = visual.debug_bounds("PALETTE-ROW-0").is_some();
+    let palette_has_match = visual.debug_bounds("PICKER-ROW-0").is_some();
 
     cx.update(install_always_on_top);
     cx.run_until_parked();

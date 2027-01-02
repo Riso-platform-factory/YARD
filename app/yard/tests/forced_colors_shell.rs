@@ -390,15 +390,15 @@ fn shell_normal_theme_baseline_is_unchanged(cx: &mut TestAppContext) {
         "normal active shell tab must not add a thick forced-colors active marker"
     );
 
-    // Command palette on normal theme keeps ghost_element_selected on PALETTE-ROW-0.
+    // Command palette on normal theme keeps ghost_element_selected on PICKER-ROW-0.
     visual.update(|window, cx| {
         let toggle = cx.build_action("command_palette::Toggle", None).unwrap();
         window.dispatch_action(toggle, cx);
     });
     let palette_quads = draw(&mut visual);
     let row0 = visual
-        .debug_bounds("PALETTE-ROW-0")
-        .expect("PALETTE-ROW-0 bounds");
+        .debug_bounds("PICKER-ROW-0")
+        .expect("PICKER-ROW-0 bounds");
     assert!(
         quads_in(&palette_quads, row0).iter().any(|q| {
             q.solid_bg()
@@ -620,11 +620,11 @@ fn command_palette_active_search_match_uses_highlight_and_selection_shape(cx: &m
         let window_bg = role_bytes(roles, SystemColorRole::Window);
 
         let row0 = visual
-            .debug_bounds("PALETTE-ROW-0")
-            .unwrap_or_else(|| panic!("{palette_name}: missing PALETTE-ROW-0"));
+            .debug_bounds("PICKER-ROW-0")
+            .unwrap_or_else(|| panic!("{palette_name}: missing PICKER-ROW-0"));
         let row1 = visual
-            .debug_bounds("PALETTE-ROW-1")
-            .unwrap_or_else(|| panic!("{palette_name}: missing PALETTE-ROW-1"));
+            .debug_bounds("PICKER-ROW-1")
+            .unwrap_or_else(|| panic!("{palette_name}: missing PICKER-ROW-1"));
 
         // Active search match row 0 paints opaque Highlight.
         let active_bg = quads_in(&quads, row0)

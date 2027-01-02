@@ -942,7 +942,7 @@ fn page_action_uses_searchable_vietnamese_name(key: &str, action_name: &str) {
         found.contains(vietnamese),
         "searching the Vietnamese name must find {action_name}: {found:?}"
     );
-    assert!(visual.debug_bounds("PALETTE-ROW-0").is_some());
+    assert!(visual.debug_bounds("PICKER-ROW-0").is_some());
 }
 #[test]
 fn next_page_has_a_searchable_vietnamese_name() {
@@ -992,7 +992,7 @@ fn action_has_english_and_searchable_vietnamese_name(action_name: &str, english:
         recorder.snapshot().iter().any(|line| line == english),
         "searching {english:?} must find {action_name}"
     );
-    assert!(visual.debug_bounds("PALETTE-ROW-0").is_some());
+    assert!(visual.debug_bounds("PICKER-ROW-0").is_some());
 
     write_locale_setting(&app, &mut cx, "vi");
     visual.simulate_keystrokes(SELECT_ALL);

@@ -1,8 +1,7 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "cafd200c0503bbb6",
-      "extensions/command_palette/src/palette/matching.rs": "1f5e278ac32a70a2"
+      "extensions/command_palette/src/palette.rs": "6ce3c6d178742a10"
     },
     "promoted": "2027-01-02"
   },

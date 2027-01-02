@@ -164,7 +164,7 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
         draw(window, cx);
         visual.simulate_keystrokes(TOGGLE_KEY);
         draw(window, cx);
-        // `commands matched` follows the keystrokes: `q`, `e`, `q`, `backspace`.
+        // `items matched` follows the keystrokes: `q`, `e`, `q`, `backspace`.
         visual.simulate_input("q");
         visual.simulate_input("e");
         visual.simulate_input("q");
@@ -179,7 +179,11 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
         let typed_from = trace.lines().len();
         visual.simulate_keystrokes(TOGGLE_KEY);
         draw(window, cx);
-        visual.simulate_input(PRIVATE_QUERY);
+        // Type one character at a time so each keystroke completes its search
+        // and logs deterministically; dropped searches are tested in yard_ui.
+        for ch in PRIVATE_QUERY.chars() {
+            visual.simulate_input(&ch.to_string());
+        }
         draw(window, cx);
         visual.simulate_keystrokes("escape");
         draw(window, cx);
@@ -253,25 +257,27 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
             "one `commands listed` at DEBUG with `count={}` inside `{modal_show:?}` in {lines:#?}",
             expected.len()
         );
-        // `commands matched` at TRACE with `query_length` and `count`, one per
+        // `items matched` at TRACE with `query_length` and `count`, one per
         // keystroke: `q` matches the four `qe` commands, `e` keeps them, a third
         // `q` empties the list, and `backspace` brings them back.
         let matched: Vec<&TraceLine> = lines
             .iter()
             .filter(|line| {
-                line.level == tracing::Level::TRACE && line.message.contains("commands matched")
+                line.target.starts_with("yard_ui")
+                    && line.level == tracing::Level::TRACE
+                    && line.message.contains("items matched")
             })
             .collect();
         assert_eq!(
             matched.len(),
             4,
-            "one `commands matched` line per keystroke in {lines:#?}"
+            "one `items matched` line per keystroke in {lines:#?}"
         );
         for (line, (query_length, count)) in matched.iter().zip([(1, 4), (2, 4), (3, 0), (2, 4)]) {
             assert!(
                 line_field(line, "query_length") == Some(query_length.to_string().as_str())
                     && line_field(line, "count") == Some(count.to_string().as_str()),
-                "`commands matched` with query_length={query_length} and count={count}: {line:?}"
+                "`items matched` with query_length={query_length} and count={count}: {line:?}"
             );
         }
         // A `command-run{action}` group wraps the dispatch: the action's own line
@@ -317,20 +323,22 @@ fn listing_matching_and_running_commands_log_what_the_contract_tables(cx: &mut T
             "nothing at ERROR: trace={yard_errors:#?} diag={diag_errors:#?}"
         );
         // The private query is matched with its accents, case and `_`
-        // folded, one `commands matched` line per keystroke, and the last one
+        // folded, one `items matched` line per keystroke, and the last one
         // counts the one command it finds.
         let typed_matched: Vec<&TraceLine> = typed_lines
             .iter()
             .filter(|line| {
-                line.level == tracing::Level::TRACE && line.message.contains("commands matched")
+                line.target.starts_with("yard_ui")
+                    && line.level == tracing::Level::TRACE
+                    && line.message.contains("items matched")
             })
             .collect();
         assert_eq!(
             typed_matched.len(),
             PRIVATE_QUERY.chars().count(),
-            "one `commands matched` line per keystroke of the private query in {typed_lines:#?}"
+            "one `items matched` line per keystroke of the private query in {typed_lines:#?}"
         );
-        let last = typed_matched.last().expect("a last `commands matched`");
+        let last = typed_matched.last().expect("a last `items matched`");
         assert!(
             line_field(last, "query_length") == Some(PRIVATE_QUERY.len().to_string().as_str())
                 && line_field(last, "count") == Some("1"),

@@ -576,6 +576,18 @@ fn expected_specs() -> Vec<Spec> {
         "yard_tree_view",
         Ui,
     );
+    extend(
+        &[
+            ("up", "SelectPrevious", Some("YardPicker")),
+            ("down", "SelectNext", Some("YardPicker")),
+            ("ctrl-p", "SelectPrevious", Some("YardPicker")),
+            ("ctrl-n", "SelectNext", Some("YardPicker")),
+            ("pageup", "PageUp", Some("YardPicker")),
+            ("pagedown", "PageDown", Some("YardPicker")),
+        ],
+        "yard_picker",
+        Ui,
+    );
     for (context, keys) in [
         (
             "YardDateSegments",

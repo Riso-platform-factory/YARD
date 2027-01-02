@@ -97,7 +97,7 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 /// The `&'static` selector of palette row `index`; `debug_bounds` wants
 /// `&'static str`, so the string is leaked.
 fn row(index: usize) -> &'static str {
-    Box::leak(format!("PALETTE-ROW-{index}").into_boxed_str())
+    Box::leak(format!("PICKER-ROW-{index}").into_boxed_str())
 }
 
 /// The number of palette rows drawn in the last frame.
@@ -864,4 +864,236 @@ fn changing_the_language_reindexes_both_names(cx: &mut TestAppContext) {
             && !all.iter().any(|label| label == CLOSE_WINDOW_VI),
         "the English labels are back: {all:?}"
     );
+}
+
+#[gpui::test]
+fn page_down_and_page_up_move_through_palette_rows_and_stop_at_the_ends(cx: &mut TestAppContext) {
+    let window = open_cards_app(cx, Runs::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    click(&mut visual, "CARD-a");
+    draw(window, cx);
+    visual.simulate_accessibility_activation();
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+
+    let all = shown_commands(window, cx, &mut visual);
+    let count = all.len();
+    assert!(
+        count > 12,
+        "palette should have more rows than one page: {count}"
+    );
+    assert!(
+        visual.debug_bounds(row(count - 1)).is_none(),
+        "palette list must exceed its visible height"
+    );
+
+    let selected_pos = |visual: &mut VisualTestContext| {
+        let tree = visual.update(|window, _| a11y::last_tree(window));
+        let input = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == gpui::Role::TextInput)
+            .expect("palette input");
+        let active_id = input.1.active_descendant().expect("selected option");
+        a11y::node(&tree, active_id)
+            .position_in_set()
+            .expect("selected position")
+    };
+
+    assert_eq!(selected_pos(&mut visual), 0);
+    visual.simulate_keystrokes("pagedown");
+    draw(window, cx);
+    let after_pd = selected_pos(&mut visual);
+    assert!(
+        after_pd > 1,
+        "pagedown must advance more than one row: {after_pd}"
+    );
+    assert!(
+        visual.debug_bounds(row(after_pd)).is_some(),
+        "selected row {after_pd} must be in view"
+    );
+
+    for _ in 0..count {
+        visual.simulate_keystrokes("pagedown");
+    }
+    draw(window, cx);
+    assert_eq!(selected_pos(&mut visual), count - 1);
+
+    for _ in 0..count {
+        visual.simulate_keystrokes("pageup");
+    }
+    draw(window, cx);
+    assert_eq!(selected_pos(&mut visual), 0);
+}
+
+type RecordedLines = Vec<(String, Vec<String>)>;
+
+#[derive(Clone, Default)]
+struct RunRecordingTextSystem {
+    lines: std::sync::Arc<std::sync::Mutex<RecordedLines>>,
+}
+
+impl RunRecordingTextSystem {
+    fn clear(&self, cx: &TestAppContext) {
+        self.lines.lock().unwrap().clear();
+        cx.read(|cx| cx.text_system().add_fonts(vec![]).unwrap());
+    }
+
+    fn runs_for(&self, text: &str) -> Option<Vec<String>> {
+        self.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(recorded, _)| recorded == text)
+            .map(|(_, runs)| runs.clone())
+    }
+}
+
+impl gpui::PlatformTextSystem for RunRecordingTextSystem {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        gpui::NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        gpui::NoopTextSystem.all_font_names()
+    }
+
+    fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        gpui::NoopTextSystem.font_id(font)
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        gpui::NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Bounds<f32>> {
+        gpui::NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Size<f32>> {
+        gpui::NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        gpui::NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui::RenderGlyphParams,
+    ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+        gpui::NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        gpui::NoopTextSystem.rasterize_glyph(params, bounds)
+    }
+
+    fn layout_line(
+        &self,
+        text: &str,
+        font_size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        let mut offset = 0usize;
+        let mut slices = Vec::with_capacity(runs.len());
+        for run in runs {
+            let end = (offset + run.len).min(text.len());
+            if end > offset && text.is_char_boundary(offset) && text.is_char_boundary(end) {
+                slices.push(text[offset..end].to_owned());
+            }
+            offset = end;
+        }
+        self.lines.lock().unwrap().push((text.to_owned(), slices));
+        gpui::NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        font_id: gpui::FontId,
+        size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        gpui::NoopTextSystem.recommended_rendering_mode(font_id, size)
+    }
+}
+
+#[test]
+fn matching_characters_in_a_palette_row_are_marked_while_its_accessible_name_stays_plain() {
+    let recorder = RunRecordingTextSystem::default();
+    let mut cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(recorder.clone()),
+    );
+    let window = open_cards_app(&mut cx, Runs::default());
+    let mut visual = VisualTestContext::from_window(window.into(), &cx);
+    click(&mut visual, "CARD-a");
+    draw(window, &mut cx);
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, &mut cx);
+    visual.simulate_input("banquet");
+    recorder.clear(&cx);
+    draw(window, &mut cx);
+
+    let expected_label = "palette test: banquet";
+    assert_eq!(
+        shown_commands(window, &mut cx, &mut visual),
+        [expected_label]
+    );
+    let actual_runs = recorder
+        .runs_for(expected_label)
+        .expect("matching palette row must be drawn");
+    assert_eq!(
+        actual_runs,
+        ["palette test: ", "banquet"],
+        "matching query text must be drawn as a marked run"
+    );
+}
+
+#[gpui::test]
+fn empty_and_blank_or_separator_only_queries_list_every_command_by_label(cx: &mut TestAppContext) {
+    let window = open_cards_app(cx, Runs::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    click(&mut visual, "CARD-a");
+    draw(window, cx);
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    draw(window, cx);
+
+    let initial = shown_commands(window, cx, &mut visual);
+    let mut expected = initial.clone();
+    expected.sort();
+    assert_eq!(
+        initial, expected,
+        "an empty query lists every command sorted by label"
+    );
+
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    for query in [" ", "   ", "::", "_", " :: _ "] {
+        visual.simulate_keystrokes(select_all);
+        visual.simulate_keystrokes("backspace");
+        visual.simulate_input(query);
+        draw(window, cx);
+        assert_eq!(
+            shown_commands(window, cx, &mut visual),
+            expected,
+            "query {query:?} lists every command sorted by label"
+        );
+    }
 }

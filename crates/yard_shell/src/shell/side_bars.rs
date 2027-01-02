@@ -559,9 +559,10 @@ pub(super) fn restore_state(cx: &mut App, id: WindowId, state: [Option<SideBarSt
     });
 }
 
-/// Reads a side bar in the current shell window, if it has any views.
-pub fn side_bar_state(cx: &App, side: SideBar) -> Option<SideBarState> {
-    side_bar_state_in(cx, selected_window(cx)?, side)
+/// Reads a side bar in `window`, if it has any views.
+pub fn side_bar_state(window: &Window, cx: &App, side: SideBar) -> Option<SideBarState> {
+    query_state(window, cx)?;
+    side_bar_state_in(cx, window.window_handle().window_id(), side)
 }
 
 /// The same in `window`; `None` also when that window is gone.

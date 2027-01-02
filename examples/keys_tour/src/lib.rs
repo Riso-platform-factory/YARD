@@ -69,7 +69,7 @@ impl Render for Card {
         let pings = cx.try_global::<Pings>().map_or(0, |pings| pings.0);
         let mut focused = false;
         let mut card = v_flex().debug_selector(|| format!("CARD-{}", self.node));
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             focused = handle.is_focused(window);
             card = card
                 .track_focus(&handle)

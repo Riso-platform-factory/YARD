@@ -456,7 +456,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             let buttons = vec![Button::action("select t20", |_, window, cx| {
                 // Steps to t20 with the shell's tab actions from the focused
                 // selected card, the shorter way round.
-                let Some(selected) = shell::selected_tab(cx, "tabs") else {
+                let Some(selected) = shell::selected_tab(window, cx, "tabs") else {
                     return;
                 };
                 let Some(index) = (1..=20)
@@ -465,7 +465,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                 else {
                     return;
                 };
-                if let Some(handle) = shell::node_focus_handle(cx, &selected.to_string()) {
+                if let Some(handle) = shell::node_focus_handle(window, cx, &selected.to_string()) {
                     handle.focus(window, cx);
                 }
                 let (steps, action): (usize, fn() -> Box<dyn gpui::Action>) = if index == 0 {
@@ -890,23 +890,17 @@ fn register_card(cx: &mut App, ext: &shell::Extension) {
 fn register_card_as(cx: &mut App, ext: &shell::Extension, component: &str) {
     ext.register_state::<Card>(cx, component);
     let ext_for_factory = ext.clone();
-    ext.register(cx, component, &["body"], move |node, slots, _, cx| {
+    ext.register(cx, component, &["body"], move |node, slots, window, cx| {
+        let item = shell::item(window, cx, node.as_str());
+        let ext = ext_for_factory.clone();
         let card = cx.new(|_| Card {
             node: node.to_string(),
+            item,
             size: Size::default(),
             count: 0,
             slots,
+            ext,
         });
-        let ext = ext_for_factory.clone();
-        cx.subscribe(&card, move |card, _: &ToggleZoom, cx| {
-            let node = card.read(cx).node.clone();
-            if shell::zoomed(cx).as_deref() == Some(node.as_str()) {
-                ext.zoom_out(cx);
-            } else {
-                ext.set_zoomed(cx, &node);
-            }
-        })
-        .detach();
         card.into()
     });
 }
@@ -1064,14 +1058,12 @@ impl Render for Frame {
 
 struct Card {
     node: String,
+    item: Option<gpui::SharedString>,
     size: Size<Pixels>,
     count: usize,
     slots: shell::Slots,
+    ext: shell::Extension,
 }
-
-struct ToggleZoom;
-
-impl gpui::EventEmitter<ToggleZoom> for Card {}
 
 impl Card {
     fn prepaint(
@@ -1127,8 +1119,8 @@ impl Render for Card {
         tracing::trace!(node = %self.node, size = %size, "rendering card");
         let palette = yard_ui::palette(cx);
         let entity = cx.entity().downgrade();
-        let zoomed = shell::zoomed(cx).as_deref() == Some(self.node.as_str());
-        let focus = shell::node_focus_handle(cx, &self.node).and_then(|handle| {
+        let zoomed = shell::zoomed(window, cx).as_deref() == Some(self.node.as_str());
+        let focus = shell::node_focus_handle(window, cx, &self.node).and_then(|handle| {
             if handle.is_focused(window) {
                 Some("focused")
             } else if handle.contains_focused(window, cx) {
@@ -1157,7 +1149,7 @@ impl Render for Card {
                     .border_color(palette.border),
             )
             .child(self.node.clone())
-            .children(item_label(cx, &self.node))
+            .children(item_label(window, cx, &self.node))
             .child(size)
             .child(
                 div()
@@ -1184,7 +1176,13 @@ impl Render for Card {
                     })
                     .cursor_pointer()
                     .child(if zoomed { "zoom out" } else { "zoom" })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ToggleZoom))),
+                    .on_click(cx.listener(|card, _, window, cx| {
+                        if shell::zoomed(window, cx).as_deref() == Some(card.node.as_str()) {
+                            card.ext.zoom_out(cx);
+                        } else {
+                            card.ext.set_zoomed(cx, &card.node);
+                        }
+                    })),
             )
             .children(focus)
             .child(
@@ -1206,7 +1204,7 @@ impl Render for Card {
     }
 }
 
-type Label = Rc<dyn Fn(&App) -> String>;
+type Label = Rc<dyn Fn(&Window, &App) -> String>;
 type Action = Rc<dyn Fn(&shell::Extension, &mut Window, &mut App)>;
 
 #[derive(Clone)]
@@ -1222,7 +1220,7 @@ impl Button {
         action: impl Fn(&shell::Extension, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
-            label: Rc::new(move |_| label.into()),
+            label: Rc::new(move |_, _| label.into()),
             action: Rc::new(action),
             preserve_focus: false,
         }
@@ -1230,16 +1228,16 @@ impl Button {
 
     fn visibility(node: &'static str) -> Self {
         Self {
-            label: Rc::new(move |cx| {
-                let verb = if shell::is_hidden(cx, node) {
+            label: Rc::new(move |window, cx| {
+                let verb = if shell::is_hidden(window, cx, node) {
                     "show"
                 } else {
                     "hide"
                 };
                 format!("{verb} {node}")
             }),
-            action: Rc::new(move |ext, _, cx| {
-                let hidden = shell::is_hidden(cx, node);
+            action: Rc::new(move |ext, window, cx| {
+                let hidden = shell::is_hidden(window, cx, node);
                 ext.set_hidden(cx, node, !hidden);
             }),
             preserve_focus: false,
@@ -1261,7 +1259,7 @@ impl Render for Controls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering controls");
         let palette = yard_ui::palette(cx);
-        let user_layer_len = shell::window_user_layer_len(window, cx);
+        let user_layer_len = shell::user_layer_len(window, cx);
         let url_label = cx
             .try_global::<LastOpenedUrl>()
             .map(|url| div().child(format!("url: {}", url.0)));
@@ -1284,7 +1282,7 @@ impl Render for Controls {
             )
             .children(url_label)
             .children(self.buttons.iter().enumerate().map(|(index, button)| {
-                let label = (button.label)(cx);
+                let label = (button.label)(window, cx);
                 let selector = label.clone();
                 let action = button.action.clone();
                 let ext = self.ext.clone();
@@ -1358,9 +1356,9 @@ struct CountCard {
 }
 
 impl Render for CountCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!(node = %self.node, "rendering count card");
-        let count = shell::context::<Count>(cx, &self.node).map(|model| model.read(cx).0);
+        let count = shell::context::<Count>(window, cx, &self.node).map(|model| model.read(cx).0);
         let palette = yard_ui::palette(cx);
         let node = self.node.clone();
         let label = count.map_or_else(|| "none".into(), |count| count.to_string());
@@ -1398,7 +1396,7 @@ impl List {
         let lists = lists.clone();
         let label = format!("{verb} {node}");
         Button {
-            label: Rc::new(move |_| label.clone()),
+            label: Rc::new(move |_, _| label.clone()),
             action: Rc::new(move |_, _, cx| {
                 let Some(list) = lists.borrow().get(node).and_then(WeakEntity::upgrade) else {
                     return;
@@ -1441,6 +1439,6 @@ impl Render for List {
     }
 }
 
-fn item_label(cx: &App, node: &str) -> Option<yard_ui::Label> {
-    shell::item(cx, node).map(yard_ui::Label::new)
+fn item_label(window: &Window, cx: &App, node: &str) -> Option<yard_ui::Label> {
+    shell::item(window, cx, node).map(yard_ui::Label::new)
 }

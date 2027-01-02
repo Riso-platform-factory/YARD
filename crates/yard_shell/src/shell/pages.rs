@@ -335,9 +335,12 @@ fn stack(cx: &App, window: WindowId) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The pages open above the root in the current shell window, bottom to top.
-pub fn open_pages(cx: &App) -> Vec<String> {
-    selected_window(cx).map_or_else(Vec::new, |window| stack(cx, window))
+/// The pages open above the root in `window`, bottom to top.
+pub fn open_pages(window: &Window, cx: &App) -> Vec<String> {
+    if query_state(window, cx).is_none() {
+        return Vec::new();
+    }
+    stack(cx, window.window_handle().window_id())
 }
 
 /// The page showing in the window, if not the root.

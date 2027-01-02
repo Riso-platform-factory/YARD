@@ -40,8 +40,10 @@ impl shell::ItemTabs for Names {
 
 /// A card in item tabs is titled by its item's key (feature 14).
 impl shell::Titled for Card {
-    fn title(&self, cx: &App) -> SharedString {
-        shell::item(cx, &self.node).unwrap_or_else(|| self.node.clone().into())
+    fn title(&self, _cx: &App) -> SharedString {
+        self.item
+            .clone()
+            .unwrap_or_else(|| self.node.clone().into())
     }
 }
 
@@ -65,7 +67,7 @@ struct NamesView {
 }
 
 impl Render for NamesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering names");
         yard_ui::v_flex()
             .size_full()
@@ -73,7 +75,7 @@ impl Render for NamesView {
             .p_2()
             .child(yard_ui::Label::new(format!(
                 "user layer: {}",
-                shell::user_layer_len(cx)
+                shell::user_layer_len(window, cx)
             )))
             .children(
                 self.slots

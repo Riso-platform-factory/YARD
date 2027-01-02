@@ -56,9 +56,11 @@ pub fn init(cx: &mut App, ext: &Extension) {
                         (backtick, Box::new(Backtick), "Shell"),
                     ],
                 );
-                ext.on_action(cx, |action: &Bracket, _, cx| fired(action, cx));
-                ext.on_action(cx, |action: &ShiftZ, _, cx| fired(action, cx));
-                ext.on_action(cx, |action: &Backtick, _, cx| fired(action, cx));
+                ext.on_action(cx, |action: &Bracket, window, cx| fired(action, window, cx));
+                ext.on_action(cx, |action: &ShiftZ, window, cx| fired(action, window, cx));
+                ext.on_action(cx, |action: &Backtick, window, cx| {
+                    fired(action, window, cx)
+                });
             }
             let (view, card): (gpui::AnyView, _) = {
                 let card = cx.new(Card::new);
@@ -81,9 +83,9 @@ pub fn init(cx: &mut App, ext: &Extension) {
     );
 }
 
-fn fired(action: &dyn Action, cx: &mut App) {
+fn fired(action: &dyn Action, window: &Window, cx: &mut App) {
     if cx.global::<LastAction>().1 == 0
-        || !yard_shell::open_pages(cx)
+        || !yard_shell::open_pages(window, cx)
             .iter()
             .any(|page| page == "tour:keyboard_layout_tour")
     {

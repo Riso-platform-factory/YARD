@@ -11,15 +11,15 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
         return;
     }
     let _group = tracing::info_span!("inspector-init").entered();
-    if !shell::inspect(cx)
+    if !shell::default_layout(cx)
         .iter()
         .any(|node| node.id == "tour_frame")
     {
         log::warn!("layout inspector cannot be placed: no tour_frame");
         return;
     }
-    ext.register(cx, "layout_inspector.panel", &[], |_, _, _, cx| {
-        cx.new(Panel::new).into()
+    ext.register(cx, "layout_inspector.panel", &[], |_, _, window, cx| {
+        cx.new(|cx| Panel::new(window, cx)).into()
     });
     ext.place(
         cx,
@@ -37,11 +37,11 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let nodes = shell::inspect(cx);
+    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let nodes = shell::inspect(window, cx);
         let weak = cx.weak_entity();
-        let subscription = shell::observe_layout(cx, move |cx| {
-            let nodes = shell::inspect(cx);
+        let subscription = shell::observe_layout(window, cx, move |window, cx| {
+            let nodes = shell::inspect(window, cx);
             let _group = tracing::info_span!("inspector-refresh", nodes = nodes.len()).entered();
             let _ = weak.update(cx, |panel, cx| {
                 panel.nodes = nodes;

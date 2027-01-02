@@ -44,7 +44,7 @@ struct NamesView {
 }
 
 impl Render for NamesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         tracing::trace!("rendering names");
         let mut controls = yard_ui::h_flex().gap_2();
         for (id, label) in [
@@ -76,7 +76,7 @@ impl Render for NamesView {
             .child(controls)
             .child(yard_ui::Label::new(format!(
                 "user layer: {}",
-                shell::user_layer_len(cx)
+                shell::user_layer_len(window, cx)
             )))
             .children(
                 self.slots

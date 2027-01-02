@@ -194,15 +194,10 @@ pub(crate) struct CloseRequestHook {
 
 impl Global for CloseRequestHook {}
 
-type LayoutObserver = Rc<dyn Fn(&mut App)>;
+type LayoutObserver = Rc<dyn Fn(&mut Window, &mut App)>;
 type LayoutObservers = Rc<RefCell<BTreeMap<u64, LayoutObserver>>>;
 
-/// Returns the body layout, including hidden nodes and item-slot copies.
-pub fn inspect(cx: &App) -> Vec<NodeInfo> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return Vec::new();
-    }
+fn inspect_state(layout_state: &WindowState) -> Vec<NodeInfo> {
     fn visit(
         layout_state: &WindowState,
         tree: &Tree,
@@ -263,31 +258,53 @@ pub fn inspect(cx: &App) -> Vec<NodeInfo> {
         }
     }
     let mut nodes = Vec::new();
-    if cx.try_global::<Registry>().is_some() {
-        let state_handle = window_state(cx);
-        let layout_state = state_handle.borrow();
-        let tree_handle = layout_state.tree.clone();
-        let layers = tree_handle.borrow();
-        let tree = layers.current();
-        let root = &layout_state.extension_root;
-        if let Some(root) = root.as_ref().and_then(|id| node_of(tree, id)) {
-            visit(&layout_state, tree, root, 0, None, &mut nodes);
-        }
+    let tree_handle = layout_state.tree.clone();
+    let layers = tree_handle.borrow();
+    let tree = layers.current();
+    if let Some(root) = layout_state
+        .extension_root
+        .as_ref()
+        .and_then(|id| node_of(tree, id))
+    {
+        visit(layout_state, tree, root, 0, None, &mut nodes);
     }
+    nodes
+}
+
+/// Returns the body layout of `window`, including hidden nodes and item-slot copies.
+pub fn inspect(window: &Window, cx: &App) -> Vec<NodeInfo> {
+    let Some(state_handle) = query_state(window, cx) else {
+        return Vec::new();
+    };
+    let nodes = inspect_state(&state_handle.borrow());
     tracing::trace!(nodes = nodes.len(), "layout inspected");
     nodes
 }
 
-/// Observes completed layout changes until the subscription is dropped.
-pub fn observe_layout(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscription {
-    let registry = cx.default_global::<Registry>();
-    let id = registry.next_layout_observer;
-    registry.next_layout_observer += 1;
-    registry
-        .layout_observers
-        .borrow_mut()
-        .insert(id, Rc::new(f));
-    let observers = Rc::downgrade(&registry.layout_observers);
+/// The layout the extensions declared, which a new window starts from.
+pub fn default_layout(cx: &App) -> Vec<NodeInfo> {
+    let nodes = cx
+        .try_global::<Registry>()
+        .map(|registry| inspect_state(&registry.default.borrow()))
+        .unwrap_or_default();
+    tracing::trace!(nodes = nodes.len(), "default layout inspected");
+    nodes
+}
+
+/// Observes completed layout changes of `window` until the subscription is dropped.
+pub fn observe_layout(
+    window: &Window,
+    cx: &mut App,
+    f: impl Fn(&mut Window, &mut App) + 'static,
+) -> Subscription {
+    let Some(state_handle) = query_state(window, cx) else {
+        return Subscription::new(|| {});
+    };
+    let mut state = state_handle.borrow_mut();
+    let id = state.next_layout_observer;
+    state.next_layout_observer += 1;
+    state.layout_observers.borrow_mut().insert(id, Rc::new(f));
+    let observers = Rc::downgrade(&state.layout_observers);
     Subscription::new(move || {
         if let Some(observers) = observers.upgrade() {
             observers.borrow_mut().remove(&id);
@@ -295,32 +312,31 @@ pub fn observe_layout(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscript
     })
 }
 
-fn notify_layout(cx: &mut App) {
-    let observers = cx.global::<Registry>().layout_observers.clone();
+fn notify_layout(state: &Rc<RefCell<WindowState>>, cx: &mut App) {
+    let (handle, observers) = {
+        let state = state.borrow();
+        let Some((handle, _)) = state.item_window.as_ref() else {
+            return;
+        };
+        (*handle, state.layout_observers.clone())
+    };
     let ids = observers.borrow().keys().copied().collect::<Vec<_>>();
     if ids.is_empty() {
         return;
     }
     tracing::debug!(count = ids.len(), "layout observers");
-    // Observer work may target another window; finish this operation's groups first.
     cx.defer(move |cx| {
-        for id in ids {
-            let callback = observers.borrow().get(&id).cloned();
-            if let Some(callback) = callback {
-                let registry = cx.global::<Registry>();
-                let owner = registry.owner.clone();
-                let previous = owner.replace(None);
-                let logged = registry.logged_window.clone();
-                let previous_logged = logged.replace(None);
-                let _restore_owner = WindowScope {
-                    owner,
-                    previous,
-                    _span: None,
-                    logged: Some((logged, previous_logged)),
-                };
-                callback(cx);
-            }
-        }
+        // The window may already have closed.
+        handle
+            .update(cx, |_, window, cx| {
+                for id in ids {
+                    let callback = observers.borrow().get(&id).cloned();
+                    if let Some(callback) = callback {
+                        callback(window, cx);
+                    }
+                }
+            })
+            .ok();
     });
 }
 
@@ -1930,8 +1946,6 @@ fn observe_window_parts<T: 'static>(window: &Window, cx: &mut Context<T>) {
 
 pub(super) struct Registry {
     catalogs_registered: bool,
-    layout_observers: LayoutObservers,
-    next_layout_observer: u64,
     extensions: BTreeMap<String, usize>,
     http_client_slot: OnceCell<yard_http::HttpClient>,
     extensions_off: bool,
@@ -2007,6 +2021,8 @@ pub(super) struct WindowState {
     warned_named_files: bool,
     views_created: bool,
     default_fixed: bool,
+    layout_observers: LayoutObservers,
+    next_layout_observer: u64,
     /// The zoom saved at the last run, given once the window's views exist:
     /// `Some(None)` is a saved `null`.
     pub(super) given_zoom: Option<Option<String>>,
@@ -2319,8 +2335,6 @@ impl Default for Registry {
         }
         Self {
             catalogs_registered: false,
-            layout_observers: Rc::default(),
-            next_layout_observer: 0,
             extensions: BTreeMap::new(),
             http_client_slot: OnceCell::new(),
             extensions_off: false,
@@ -2430,6 +2444,8 @@ impl WindowState {
             warned_named_files: false,
             views_created: false,
             default_fixed: false,
+            layout_observers: Rc::default(),
+            next_layout_observer: 0,
             given_zoom: None,
         }
     }
@@ -2520,6 +2536,15 @@ pub(super) fn state_of(id: gpui::WindowId, cx: &App) -> Option<Rc<RefCell<Window
         .get(&id)?
         .state
         .upgrade()
+}
+/// The state of `window`, or `None` after logging `no window` at INFO when it
+/// has no shell or its shell is gone.
+pub(super) fn query_state(window: &Window, cx: &App) -> Option<Rc<RefCell<WindowState>>> {
+    let state = state_of(window.window_handle().window_id(), cx);
+    if state.is_none() {
+        tracing::info!("no window");
+    }
+    state
 }
 pub(super) fn try_window_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
     let registry = cx.try_global::<Registry>()?;
@@ -4085,14 +4110,10 @@ fn empty_in(cx: &App, layout_state: &WindowState, node: &NodeId, mode: Emptiness
     node_emptiness(registry, layout_state, layers.current(), node, mode, cx).0
 }
 
-/// Returns whether a node is empty now: its view says so, or it is a
-/// container whose children are all empty or hidden.
-pub fn is_empty(cx: &App, node: &str) -> bool {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return false;
-    }
-    let Some(state) = try_window_state(cx) else {
+/// Returns whether a node in `window` is empty now: its view says so, or it is
+/// a container whose children are all empty or hidden.
+pub fn is_empty(window: &Window, cx: &App, node: &str) -> bool {
+    let Some(state) = query_state(window, cx) else {
         return false;
     };
     let state = state.borrow();
@@ -4327,13 +4348,9 @@ fn apply_layout_batch(
     true
 }
 
-/// Returns a node's own visibility flag for extension controls.
-pub fn is_hidden(cx: &App, node: &str) -> bool {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return false;
-    }
-    try_window_state(cx).is_some_and(|state| hidden_in(&state.borrow(), node))
+/// Returns a node's own visibility flag in `window`.
+pub fn is_hidden(window: &Window, cx: &App, node: &str) -> bool {
+    query_state(window, cx).is_some_and(|state| hidden_in(&state.borrow(), node))
 }
 
 fn hidden_in(layout_state: &WindowState, node: &str) -> bool {
@@ -4346,22 +4363,9 @@ fn hidden_in(layout_state: &WindowState, node: &str) -> bool {
     id.is_some_and(|node| layout_state.tree.borrow().current().is_hidden(&node))
 }
 
-/// Returns the number of recorded runtime layout operations.
-pub fn user_layer_len(cx: &App) -> usize {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return 0;
-    }
-    try_window_state(cx).map_or(0, |state_handle| {
-        let layout_state = state_handle.borrow();
-        layout_state.tree.borrow().user_layer().len()
-    })
-}
-
-/// Returns the number of recorded runtime layout operations for this window.
-pub fn window_user_layer_len(window: &Window, cx: &App) -> usize {
-    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
-        tracing::info!("no window");
+/// Returns the number of recorded runtime layout operations in `window`.
+pub fn user_layer_len(window: &Window, cx: &App) -> usize {
+    let Some(state) = query_state(window, cx) else {
         return 0;
     };
     let layout_state = state.borrow();
@@ -4660,26 +4664,19 @@ pub(crate) fn register_shell_keys(cx: &mut App, keys: Vec<(&str, Box<dyn Action>
     }
 }
 
-/// Returns the node currently filling the body for extension controls.
-pub fn zoomed(cx: &App) -> Option<String> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
-    try_window_state(cx).and_then(|state_handle| {
+/// Returns the node currently filling the body of `window`.
+pub fn zoomed(window: &Window, cx: &App) -> Option<String> {
+    query_state(window, cx).and_then(|state_handle| {
         let layout_state = state_handle.borrow();
         layout_state.zoomed.as_ref().map(ToString::to_string)
     })
 }
 
-/// Returns the node currently shown by a tabs container.
-pub fn selected_tab(cx: &App, tabs: &str) -> Option<NodeId> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
+/// Returns the node currently shown by a tabs container in `window`.
+pub fn selected_tab(window: &Window, cx: &App, tabs: &str) -> Option<NodeId> {
+    let state = query_state(window, cx)?;
     let node = NodeId::parse(tabs).ok()?;
-    try_window_state(cx)?
+    state
         .borrow()
         .tabs
         .iter()
@@ -5005,13 +5002,9 @@ fn node_containing_focus(
     })
 }
 
-/// Returns the last drawn bounds of a shown node.
-pub fn node_bounds(cx: &App, node: &str) -> Option<Bounds<Pixels>> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
-    let state_handle = try_window_state(cx)?;
+/// Returns the last drawn bounds of a shown node in `window`.
+pub fn node_bounds(window: &Window, cx: &App, node: &str) -> Option<Bounds<Pixels>> {
+    let state_handle = query_state(window, cx)?;
     let layout_state = state_handle.borrow();
     let target = layout_state.nodes.runtime_id(node)?;
     let registry = cx.try_global::<Registry>()?;
@@ -5022,14 +5015,10 @@ pub fn node_bounds(cx: &App, node: &str) -> Option<Bounds<Pixels>> {
     })
 }
 
-/// Takes a shown node's focus handle from its shell wrapper. Track it on a
-/// component element with an ID and an accessibility role.
-pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
-    let state = try_window_state(cx)?;
+/// Takes a shown node's focus handle from its shell wrapper in `window`. Track
+/// it on a component element with an ID and an accessibility role.
+pub fn focus_handle(window: &Window, cx: &App, node: &str) -> Option<FocusHandle> {
+    let state = query_state(window, cx)?;
     let state = state.borrow();
     let focus = shown_node_focus(&state, cx, node).or_else(|| {
         let target = state.nodes.runtime_id(node)?;
@@ -5043,14 +5032,10 @@ pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
     Some(focus.handle.clone())
 }
 
-/// Returns a shown node's focus handle for queries or programmatic focus,
-/// leaving focus tracking with its current owner.
-pub fn node_focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
-    let state = try_window_state(cx)?;
+/// Returns a shown node's focus handle in `window` for queries or programmatic
+/// focus, leaving focus tracking with its current owner.
+pub fn node_focus_handle(window: &Window, cx: &App, node: &str) -> Option<FocusHandle> {
+    let state = query_state(window, cx)?;
     shown_node_focus(&state.borrow(), cx, node).map(|focus| focus.handle.clone())
 }
 
@@ -6014,7 +5999,7 @@ fn layout_changed(
         save(state, cx);
     }
     if !items_scheduled {
-        notify_layout(cx);
+        notify_layout(state, cx);
     }
 }
 
@@ -6106,25 +6091,23 @@ fn schedule_items(state: &Rc<RefCell<WindowState>>, cx: &mut App) -> bool {
             return;
         };
         let _group = operation.enter();
-        window
+        if window
             .update(cx, |_, window, cx| {
                 sync_items(&state, window, cx, false);
                 reconcile_containers(&state, cx, ContainerMode::Keep);
                 window.refresh();
             })
-            .ok(); // The window may already have closed.
-        notify_layout(cx);
+            .is_ok()
+        {
+            notify_layout(&state, cx);
+        }
     });
     true
 }
 
-/// Returns the key of an existing item-slot copy.
-pub fn item(cx: &App, node: &str) -> Option<SharedString> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
-    let state_handle = try_window_state(cx)?;
+/// Returns the key of an existing item-slot copy in `window`.
+pub fn item(window: &Window, cx: &App, node: &str) -> Option<SharedString> {
+    let state_handle = query_state(window, cx)?;
     let layout_state = state_handle.borrow();
     layout_state.nodes.copy_id(node)?;
     Some(node.split_once('@')?.1.to_owned().into())
@@ -6430,7 +6413,7 @@ fn sync_items(
         .retain(|tabs| active.contains(&(tabs.clone(), "children".to_owned())));
     drop(layout_state);
     if notify && before != *state_handle.borrow().item_children.borrow() {
-        notify_layout(cx);
+        notify_layout(state_handle, cx);
     }
 }
 
@@ -6579,16 +6562,12 @@ fn model_name<M: 'static>() -> &'static str {
     type_name::<M>().rsplit("::").next().unwrap()
 }
 
-/// Returns the nearest ancestor's model, falling back to the window's.
-pub fn context<M: 'static>(cx: &App, node: &str) -> Option<Entity<M>> {
-    if no_window(cx) {
-        tracing::info!("no window");
-        return None;
-    }
+/// Returns the nearest ancestor's model in `window`, falling back to the window's.
+pub fn context<M: 'static>(window: &Window, cx: &App, node: &str) -> Option<Entity<M>> {
+    let state_handle = query_state(window, cx)?;
     let model = model_name::<M>();
     let mut from = String::from("none");
     let result = (|| {
-        let state_handle = try_window_state(cx)?;
         let layout_state = state_handle.borrow();
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
@@ -9399,7 +9378,7 @@ pub fn create_shell(
     let before_items = owned_state.borrow().item_children.borrow().clone();
     sync_items(&owned_state, window, cx, false);
     if restored || before_items != *owned_state.borrow().item_children.borrow() {
-        notify_layout(cx);
+        notify_layout(&owned_state, cx);
     }
     reconcile_containers(&owned_state, cx, ContainerMode::Keep);
     // The saved tabs are given once the window's views and item copies

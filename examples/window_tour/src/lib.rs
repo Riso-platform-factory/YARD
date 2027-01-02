@@ -418,7 +418,7 @@ impl Render for Card {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = format!("{} × {}", self.size.width, self.size.height);
         tracing::trace!(node = %self.node, size = %size, "rendering card");
-        let focused = yard_shell::node_focus_handle(cx, &self.node)
+        let focused = yard_shell::node_focus_handle(window, cx, &self.node)
             .is_some_and(|handle| handle.is_focused(window));
         let mut actions = Vec::new();
         if self.status {

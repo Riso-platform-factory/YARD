@@ -723,7 +723,12 @@ pub(super) fn claimed_item(
 }
 
 /// The element that fills a bar's middle for the showing page's claim.
-pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: bool) -> AnyElement {
+pub(super) fn zone_element(
+    window: &mut Window,
+    cx: &mut App,
+    zone: Zone,
+    title: bool,
+) -> AnyElement {
     let window_id = window.window_handle().window_id();
     let selector = if title {
         "page-tabs"
@@ -857,7 +862,7 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
             yard_ui::h_flex()
                 .h_full()
                 .gap_1()
-                .children(items::zone_elements(cx, &page, claim, title, items))
+                .children(items::zone_elements(window, cx, &page, claim, title, items))
                 .into_any_element()
         }
     };
@@ -1389,7 +1394,7 @@ pub(super) fn adjacent(window: &mut Window, cx: &mut App, forward: bool) {
     select(window, cx, ids[next].clone(), "key");
 }
 
-pub(super) fn page_tabs(window: &Window, cx: &mut App) -> AnyElement {
+pub(super) fn page_tabs(window: &mut Window, cx: &mut App) -> AnyElement {
     let window_id = window.window_handle().window_id();
     let selected = top(cx, window_id)
         .map(PageIdentity::Page)

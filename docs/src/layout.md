@@ -201,11 +201,21 @@ ext.set_item_hidden(cx, "sync", true);
 **Placement and content:**
 - **Where:** `Bar::Title(Side)` and `Bar::Status(Side)` take `Side::Left`, `Center`, or `Right`; `Bar::Activity(End)` takes `End::Top` or `Bottom`. A lower `order` comes first; ties go by id.
 - **At the end of a tabs bar:** `Bar::tabs("<node>")` draws the item at the end of the bar of the `yard.tabs` node with that id, in every window that shows it, after the item tabs' `+`, with the `+`'s size. Where no such node is shown, the item is not drawn, and that is not an error; a blank node id is refused with an `ERROR`. Its popup opens under it, lined up with its right edge ([tabs-trailing-actions](./development/tabs-trailing-actions.md)).
-- **Required content:** an item needs an icon or a non-empty text. An Activity Bar item needs an icon.
+- **Required content:** an item needs an icon or a non-empty text, or a view with a text or a tooltip. An Activity Bar item needs an icon.
 - **Refusals:** an item without the content it needs, or with an id another extension has taken, is refused with an `ERROR`.
 - **Long text:** the text is at most `15rem` wide, on one line, cut at its end with an ellipsis. An item without a tooltip then shows its whole text as one.
 - **Updates:** `update_item` may be called as often as the source changes: an update that changes nothing does nothing, and an open popup stays open with its content and focus.
 - **Names and keys:** each item is a button named by its whole text, else its tooltip, else its id. `enter` and `space` activate it.
+- **A view of your own:** `Item::view` draws your view inside the button in place of the icon and the text. Use it for what follows the window or changes by itself: the view observes its own source and calls `cx.notify()`, and only its window draws again.
+
+  ```rust
+  ext.register_item(cx, Item::new("encoding")
+      .at(Bar::Status(Side::Right))
+      .text("Encoding") // the name for a screen reader, and the tooltip
+      .view(|window, cx| cx.new(|cx| EncodingLabel::new(window, cx)).into()));
+  ```
+
+  Each window gets a view of its own, kept while the item is hidden. The button stays YARD's: the view takes no focus and no clicks, and is at most `15rem` wide. The Activity Bar draws the icon instead of the view.
 
 **Clicks:**
 - **`Click::action`** dispatches an action from the item.

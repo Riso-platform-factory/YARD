@@ -924,7 +924,7 @@ impl Render for WindowFrame {
             .child(keep_focus(yard_ui::v_flex().w_full()).children(self.slots.views("title_bar")));
         let status = region(5, yard_ui::v_flex().w_full().flex_none())
             .child(keep_focus(yard_ui::v_flex().w_full()).children(self.slots.views("status_bar")));
-        let activity = side_bars::activity(cx).map(|activity| {
+        let activity = side_bars::activity(window, cx).map(|activity| {
             region(1, div().flex_none().w(activity_width).h_full())
                 .child(keep_focus(div().size_full()).child(activity))
         });
@@ -1001,9 +1001,9 @@ struct TitleBarFrame {
 impl Render for TitleBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let mut left = items::elements(cx, Bar::Title(Side::Left));
-        let mut center = items::elements(cx, Bar::Title(Side::Center));
-        let right = items::elements(cx, Bar::Title(Side::Right));
+        let mut left = items::elements(window, cx, Bar::Title(Side::Left));
+        let mut center = items::elements(window, cx, Bar::Title(Side::Center));
+        let right = items::elements(window, cx, Bar::Title(Side::Right));
         let config = side_bars::config(cx);
         let segments = side_bars::segments(config.title, cx, window);
         let has_pages = pages::top(cx, window.window_handle().window_id()).is_some();
@@ -1100,9 +1100,9 @@ struct StatusBarFrame {
 impl Render for StatusBarFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let mut left = items::elements(cx, Bar::Status(Side::Left));
-        let mut center = items::elements(cx, Bar::Status(Side::Center));
-        let right = items::elements(cx, Bar::Status(Side::Right));
+        let mut left = items::elements(window, cx, Bar::Status(Side::Left));
+        let mut center = items::elements(window, cx, Bar::Status(Side::Center));
+        let right = items::elements(window, cx, Bar::Status(Side::Right));
         let claim = pages::claim(cx, window.window_handle().window_id(), false);
         if left.is_empty() && center.is_empty() && right.is_empty() && claim.is_none() {
             return div().into_any_element();
@@ -3740,7 +3740,7 @@ impl Render for TabsView {
             bar
         };
         let mut bar = bar;
-        let items = items::elements(cx, Bar::tabs(self.node.to_string()));
+        let items = items::elements(window, cx, Bar::tabs(self.node.to_string()));
         let zoom_out_index = items.len() as isize + 2;
         if !items.is_empty() {
             let append_parent = self.node.clone();
@@ -9344,7 +9344,7 @@ pub fn create_shell(
                 refresh_always_on_top_menus(cx, None);
             }),
             _activation: cx.observe_window_activation(window, |_, window, cx| {
-                items::window_activation_changed(window, cx);
+                crate::background_jobs::window_activation_changed(window, cx);
                 refresh_always_on_top_menus(cx, Some(window));
                 if window.is_window_active() {
                     remember_active(cx.global::<Registry>(), window.window_handle().window_id());

@@ -1173,7 +1173,7 @@ pub(super) fn segments(meet: Meet, cx: &App, window: &Window) -> [Pixels; 2] {
     ]
 }
 
-pub(super) fn activity(cx: &mut App) -> Option<gpui::Stateful<Div>> {
+pub(super) fn activity(window: &mut Window, cx: &mut App) -> Option<gpui::Stateful<Div>> {
     if !config(cx).includes(Region::ActivityBar) {
         return None;
     }
@@ -1181,8 +1181,8 @@ pub(super) fn activity(cx: &mut App) -> Option<gpui::Stateful<Div>> {
         .into_iter()
         .flat_map(|side| icons(cx, side, ViewIcons::ActivityBar))
         .collect();
-    let top = items::elements(cx, items::Bar::Activity(items::End::Top));
-    let bottom = items::elements(cx, items::Bar::Activity(items::End::Bottom));
+    let top = items::elements(window, cx, items::Bar::Activity(items::End::Top));
+    let bottom = items::elements(window, cx, items::Bar::Activity(items::End::Bottom));
     (!icons.is_empty() || !top.is_empty() || !bottom.is_empty()).then(|| {
         yard_ui::v_flex()
             .id("yard-activity-bar")

@@ -6,6 +6,7 @@ use gpui::{
     Styled, WeakEntity, Window, WindowId, div, rems,
 };
 use std::{collections::BTreeMap, time::Duration};
+use tracing::Instrument;
 use yard_shell::{
     Bar, Click, End, Extension, Item, Page, PageBars, Side, SideBar, Tab, Tabs, View,
 };
@@ -149,6 +150,14 @@ pub fn init(cx: &mut App, ext: &Extension) {
             .tooltip("Workspace")
             .on_click(Click::action(OpenWorkspace)),
     );
+    ext.register_item(
+        cx,
+        Item::new("tour-status-view")
+            .at(Bar::Status(Side::Right))
+            .text("Window Open")
+            .tooltip("How long this window has been open")
+            .view(|window, cx| cx.new(|cx| Elapsed::new(window, cx)).into()),
+    );
     register_workspace(cx, ext);
     let ext = ext.clone();
     cx.spawn(async move |cx| {
@@ -165,6 +174,46 @@ pub fn init(cx: &mut App, ext: &Extension) {
         }
     })
     .detach();
+}
+
+struct Elapsed {
+    opened: std::time::Instant,
+}
+
+impl Elapsed {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let group = tracing::info_span!("window-bars-tour-clock");
+        let opened = cx.background_executor().now();
+        cx.spawn_in(window, async move |view, cx| {
+            async move {
+                tracing::debug!("started");
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }
+            .instrument(group)
+            .await
+        })
+        .detach();
+        Self { opened }
+    }
+}
+
+impl Render for Elapsed {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let seconds = cx
+            .background_executor()
+            .now()
+            .duration_since(self.opened)
+            .as_secs();
+        tracing::trace!(seconds, "rendering elapsed window time");
+        Label::new(format!("Open {seconds}s"))
+            .size(LabelSize::Small)
+            .truncate()
+    }
 }
 
 #[derive(Default)]

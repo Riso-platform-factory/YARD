@@ -148,7 +148,7 @@ ext.set_item_hidden(cx, "sync", true);
 - `Bar::tabs("<node>")` puts an item at the end of a `yard.tabs` node's bar in the body, with the same renderer, popups, and logging (`bar = "tabs"`, `side` = the node id): [tabs-trailing-actions](./tabs-trailing-actions.md).
 
 **What an item must have:**
-- At least an icon or a text; a text that is empty or only spaces counts as none. In the Activity Bar, an icon.
+- At least an icon or a text; a text that is empty or only spaces counts as none. In the Activity Bar, an icon. With a view, a text or a tooltip, so that it has a name.
 - An item without them is refused with an `ERROR` in its `item-register` group.
 - An item id is unique in the application: a second extension registering a taken id is refused the same way, and the first stays. Refusals are also written to the diagnostic log. The same extension registering its id again replaces the item and keeps its hidden state.
 
@@ -159,6 +159,10 @@ ext.set_item_hidden(cx, "sync", true);
   - as a focus stop that `enter` and `space` activate;
   - with an accessible name: its whole text, else its tooltip, else its id.
 - **Hidden items** are not drawn and take no focus.
+- **An item's view** (`Item::view`, `c5-item-view`) is drawn inside the button in place of the icon and the text, clipped to the same `15rem`.
+  - It is made once for each window, when the item is first drawn there, and kept while the item is hidden or updated. It is dropped with its window, when the item is registered again, when an update gives another view, and in the Activity Bar.
+  - When it notifies, only the window that holds it is drawn again.
+  - The button, its name, tooltip, keys, click, and popup stay the shell's. The tooltip is the item's, else its text.
 - **A bar** shows while it holds a visible item. The title bar always shows.
 - **Updates** reach every window, and redraw only the bars. An update that changes nothing does nothing, so an item may be updated as often as its source changes. An open popup stays open, with its content and focus, when the icon, text, tooltip, or order changes; a new popup given to the click is used at the next opening.
 - **A click:**

@@ -7,6 +7,7 @@ pub use panic_boundary::in_background_job;
 #[cfg(any(test, feature = "test-support"))]
 pub use status::background_jobs_debug_visible_text;
 pub use status::install_background_jobs_status;
+pub(crate) use status::window_activation_changed;
 
 use crate::Extension;
 use futures::{

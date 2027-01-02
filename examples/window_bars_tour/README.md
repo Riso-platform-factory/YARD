@@ -16,6 +16,7 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 - **Left side bar:** two views, "Tasks" and "Search". "Tasks" has a badge of 3. "Search" holds a text field and counts how often it was shown.
 - **Items:** a text item on each side and in the middle of the title bar and of the status bar. Each one names its bar and group, except the left one of the title bar, "Toggle Search", and the right one, "Focus Search", which act on the "Search" view. The title bar's middle holds the page tabs, so "Title Bar · Middle" shows at the end of the left group.
 - **A ticking item:** "Status Bar · Right" counts seconds through `update_item`, so you can see that the window keeps redrawing.
+- **An item with a view:** "Open 12s", at the end of the status bar, is drawn by a view of the tour (`Item::view`). Each window has its own, so each shows how long it has been open.
 - **Popups:**
   - "Status Bar · Left" opens a "Recent Files" list. Choosing a row closes it.
   - Opened with Enter, the first row has the focus. Up and Down move, Enter or Space chooses, and Escape closes the popup and returns to the item.
@@ -86,6 +87,7 @@ To start from a fresh home, set `YARD_HOME` to an empty folder, for example `YAR
 | Click "Status Bar · Right", whose text counts the seconds, and rest on it | Its popup stays open while the text changes, and the item shows no tooltip until the popup is closed. |
 | Open a popup, then press `f6` | The popup closes and the focus moves to the next region. |
 | Watch "Status Bar · Right" | Its count goes up every second, also while the window is in the background. |
+| Open a second window, and compare "Open …s" in both | Each window counts from when it was opened. The log has one `item view created{id=tour-status-view}` per window. |
 | Tab to an item and press `enter` or `space` | It acts as a click. |
 
 ### Showing a view

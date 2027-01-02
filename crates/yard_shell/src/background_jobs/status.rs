@@ -6,9 +6,9 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TextRun, TruncateFrom,
-    WeakEntity, Window, WindowId,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, TextRun, TruncateFrom, WeakEntity, Window,
+    WindowId,
     accesskit::{Live, Node, Role},
     div,
     prelude::FluentBuilder,
@@ -80,15 +80,16 @@ pub fn install_background_jobs_status(cx: &mut App) {
         Item::new(ID)
             .at(Bar::Status(Side::Right))
             .icon(ICON.into())
-            .shell_content(items::ShellItemContent {
-                visible,
-                name: |cx| t(cx, JOBS_NAME_KEY),
-                render: |offered_width| StatusContent { offered_width }.into_any_element(),
-                activates: activates_control,
-                activation_changed,
-            })
+            .text(t(cx, JOBS_NAME_KEY))
+            .view(|_, cx| cx.new(|_| StatusContent).into())
+            .fit_bar()
             .on_click(Click::popup(|window, cx| JobsList::open(window, cx).into())),
     );
+    shell.set_item_hidden(cx, ID, !visible(cx));
+    yard_i18n::on_locale_change(cx, |cx| {
+        let name = t(cx, JOBS_NAME_KEY);
+        Extension::shell().update_item(cx, ID, |item| item.text(name));
+    });
 }
 
 fn visible(cx: &App) -> bool {
@@ -171,13 +172,10 @@ fn measure(text: SharedString, window: &Window, cx: &App) -> Pixels {
         .width()
 }
 
-#[derive(IntoElement)]
-struct StatusContent {
-    offered_width: Option<Pixels>,
-}
+struct StatusContent;
 
-impl RenderOnce for StatusContent {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl Render for StatusContent {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let jobs = background_jobs_snapshot(cx);
         let active_count = jobs.iter().take_while(|job| active(job.state)).count();
         let icon_size = if active_count > 1 {
@@ -188,8 +186,7 @@ impl RenderOnce for StatusContent {
         let chrome = icon_size.rems().to_pixels(window.rem_size())
             + Space::S4.px(window, cx)
             + Space::S6.px(window, cx) * 2.;
-        let width = self
-            .offered_width
+        let width = items::offered_width(ID, window, cx)
             .unwrap_or(window.viewport_size().width / 2.)
             .min(Space::S48.px(window, cx) * 8.);
         let label_width = (width - chrome).max(Pixels::ZERO);
@@ -392,7 +389,12 @@ fn update_views(events: Vec<JobEvent>, cx: &mut App) {
     if !failures.is_empty() {
         queue_failure_toast(failures, cx);
     }
-    items::redraw_everywhere(cx);
+    let hidden = !visible(cx);
+    if items::shell_item_hidden(cx, ID) != Some(hidden) {
+        Extension::shell().set_item_hidden(cx, ID, hidden);
+    } else {
+        items::redraw_everywhere(cx);
+    }
 }
 
 fn queue_failure_toast(failures: Vec<Rc<Cell<Delivery>>>, cx: &mut App) {
@@ -427,7 +429,7 @@ fn queue_failure_toast(failures: Vec<Rc<Cell<Delivery>>>, cx: &mut App) {
     .detach();
 }
 
-fn activation_changed(window: &mut Window, cx: &mut App) {
+pub(crate) fn window_activation_changed(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     if window.is_window_active() {
         // The shell entity is still borrowed by its activation observer.

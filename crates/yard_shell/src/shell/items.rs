@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AnyElement, ManagedView, WeakFocusHandle, WindowId, point, rems};
+use gpui::{AnyView, ManagedView, WeakFocusHandle, WindowId, point, rems};
 use yard_ui::{
     FactoryOverlay, Icon, IconId, OnPopoverDismiss, OverlayCloseReason, PopoverContent,
     PopoverSpec, PopupAlign, PopupAnchor, PopupPlacement, PopupSide,
@@ -153,17 +153,11 @@ pub struct Item {
     tooltip: Option<SharedString>,
     order: i32,
     click: Option<Click>,
-    shell_content: Option<Rc<ShellItemContent>>,
+    view: Option<ItemViewBuilder>,
+    fit_bar: bool,
 }
 
-/// The shell reads its own dynamic item content on redraw.
-pub(crate) struct ShellItemContent {
-    pub visible: fn(&App) -> bool,
-    pub name: fn(&App) -> SharedString,
-    pub render: fn(Option<Pixels>) -> AnyElement,
-    pub activation_changed: fn(&mut Window, &mut App),
-    pub activates: fn(&gpui::KeyDownEvent) -> bool,
-}
+type ItemViewBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
 impl Item {
     /// An item on the left of the status bar until `at` places it elsewhere.
@@ -176,7 +170,8 @@ impl Item {
             tooltip: None,
             order: 0,
             click: None,
-            shell_content: None,
+            view: None,
+            fit_bar: false,
         }
     }
 
@@ -212,8 +207,14 @@ impl Item {
         self
     }
 
-    pub(crate) fn shell_content(mut self, content: ShellItemContent) -> Self {
-        self.shell_content = Some(Rc::new(content));
+    /// Draws this view in place of the icon and the text, one for each window.
+    pub fn view(mut self, build: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.view = Some(Rc::new(build));
+        self
+    }
+
+    pub(crate) fn fit_bar(mut self) -> Self {
+        self.fit_bar = true;
         self
     }
 
@@ -226,7 +227,9 @@ impl Item {
             Some("a tabs item needs a non-blank node id")
         } else if matches!(self.bar, Bar::Activity(_)) && self.icon.is_none() {
             Some("an Activity Bar item needs an icon")
-        } else if self.icon.is_none() && self.text.is_none() {
+        } else if self.view.is_some() && self.text.is_none() && self.tooltip.is_none() {
+            Some("an item with a view needs a text or a tooltip")
+        } else if self.view.is_none() && self.icon.is_none() && self.text.is_none() {
             Some("an item needs an icon or a text")
         } else {
             None
@@ -252,7 +255,8 @@ impl Item {
                 (Some(a), Some(b)) => a.0.same(&b.0),
                 _ => false,
             }
-            && match (&self.shell_content, &other.shell_content) {
+            && self.fit_bar == other.fit_bar
+            && match (&self.view, &other.view) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                 _ => false,
@@ -279,17 +283,18 @@ struct OpenPopup {
 }
 
 #[derive(Default)]
-struct ItemLayout {
+struct ItemState {
     bounds: Bounds<Pixels>,
     hit_bounds: Bounds<Pixels>,
     offered_width: Option<Pixels>,
     truncated: bool,
+    view: Option<(ItemViewBuilder, AnyView)>,
 }
 
 #[derive(Default)]
 pub(super) struct ItemWindow {
     popup: Option<OpenPopup>,
-    items: BTreeMap<ItemKey, ItemLayout>,
+    items: BTreeMap<ItemKey, ItemState>,
 }
 
 #[derive(Default)]
@@ -383,7 +388,8 @@ impl Extension {
             extension = self.name,
             id = item.id,
             bar,
-            side
+            side,
+            view = item.view.is_some()
         )
         .entered();
         if let Some(reason) = item.problem() {
@@ -416,6 +422,7 @@ impl Extension {
             tracing::info!(?region, reason = "region left out", "item not shown");
         }
         if hidden.is_some() {
+            forget_view_everywhere(cx, &id);
             close_everywhere(cx, id, PopupCloseReason::RegisteredAgain);
             tracing::debug!("registered again");
         } else {
@@ -443,6 +450,15 @@ impl Extension {
         }
         let close_popup = current.bar != updated.bar
             || !matches!(updated.click, Some(Click(ClickKind::Popup(_))));
+        if matches!(updated.bar, Bar::Activity(_))
+            || match (&current.view, &updated.view) {
+                (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
+                (None, None) => false,
+                _ => true,
+            }
+        {
+            forget_view_everywhere(cx, id);
+        }
         if let Some(entry) = cx.global_mut::<ItemRegistry>().items.get_mut(id) {
             entry.item = updated;
         }
@@ -463,7 +479,8 @@ impl Extension {
             entry.hidden = hidden;
         }
         tracing::debug!(hidden, "visibility changed");
-        if hidden {
+        // The shell's jobs command keeps its list open after clearing its anchor.
+        if hidden && self.name != "yard" {
             close_everywhere(cx, id.into(), PopupCloseReason::Hidden);
         }
         redraw_everywhere(cx);
@@ -509,35 +526,6 @@ fn close_everywhere(cx: &mut App, id: String, reason: PopupCloseReason) {
 
 /// Redraws the bars of every window, as a side bar change does.
 pub(crate) fn redraw_everywhere(cx: &mut App) {
-    if let Some(registry) = cx.try_global::<ItemRegistry>() {
-        let hidden: Vec<_> = registry
-            .items
-            .values()
-            .filter_map(|entry| {
-                let content = entry.item.shell_content.as_ref()?;
-                (!(content.visible)(cx)).then(|| ItemKey::Registered(entry.item.id.clone()))
-            })
-            .collect();
-        if !hidden.is_empty() {
-            let windows: Vec<_> = cx
-                .try_global::<Registry>()
-                .map(|registry| {
-                    registry
-                        .windows
-                        .values()
-                        .filter_map(|record| record.items.upgrade())
-                        .collect()
-                })
-                .unwrap_or_default();
-            for items in windows {
-                items.update(cx, |items, _| {
-                    for key in &hidden {
-                        items.items.remove(key);
-                    }
-                });
-            }
-        }
-    }
     cx.defer(|cx| {
         for window in cx.windows() {
             window
@@ -568,10 +556,7 @@ fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
         .filter(|entry| {
             entry.item.bar == bar
                 && !entry.hidden
-                && match &entry.item.shell_content {
-                    Some(content) => (content.visible)(cx),
-                    None => extensions.contains_key(&entry.owner),
-                }
+                && (entry.owner == "yard" || extensions.contains_key(&entry.owner))
         })
         .map(|entry| (entry.owner.clone(), entry.item.clone()))
         .collect();
@@ -718,6 +703,7 @@ fn open_popup(cx: &App, window: &Window) -> Option<(ItemKey, String)> {
 
 /// The elements of a page's items, in their order, keyed under `prefix`.
 pub(super) fn zone_elements(
+    window: &mut Window,
     cx: &mut App,
     page: &str,
     claim: u64,
@@ -733,17 +719,19 @@ pub(super) fn zone_elements(
                 title,
                 id: item.id.clone(),
             };
+            prepare_view(&item, &key, window, cx);
             element(item, key, cx)
         })
         .collect()
 }
 
 /// The elements of the items shown in `bar`, for the current window.
-pub(super) fn elements(cx: &mut App, bar: Bar) -> Vec<yard_ui::BarItem> {
+pub(super) fn elements(window: &mut Window, cx: &mut App, bar: Bar) -> Vec<yard_ui::BarItem> {
     shown(cx, bar)
         .into_iter()
         .map(|(_, item)| {
             let key = ItemKey::Registered(item.id.clone());
+            prepare_view(&item, &key, window, cx);
             element(item, key, cx)
         })
         .collect()
@@ -754,14 +742,14 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
     let selector = control_id(&item.id);
     tracing::trace!(id = item.id, "rendering item");
     let focus = side_bars::control_focus(cx, &key.control());
-    let (open, offered_width, truncated) =
+    let (open, view, truncated) =
         item_window(cx, window_id).map_or((false, None, false), |items| {
             let items = items.read(cx);
             let open = items.popup.as_ref().is_some_and(|popup| popup.id == key);
             let layout = items.items.get(&key);
             (
                 open,
-                layout.and_then(|layout| layout.offered_width),
+                layout.and_then(|layout| layout.view.as_ref().map(|(_, view)| view.clone())),
                 layout.is_some_and(|layout| layout.truncated),
             )
         });
@@ -774,20 +762,18 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
         rems(1.5)
     };
     let activity = matches!(item.bar, Bar::Activity(_));
-    let text = item.text.clone().filter(|_| !activity);
+    let text = item.text.clone().filter(|_| !activity && view.is_none());
     let name = item.name();
-    let content = item.shell_content;
-    let dynamic = content.is_some();
+    let dynamic = item.fit_bar;
     let has_own_tooltip = item.tooltip.is_some();
-    let name = content.as_ref().map_or(name, |content| (content.name)(cx));
     let tooltip = if open {
         None
-    } else if content.is_some() {
-        Some(name.clone())
+    } else if view.is_some() {
+        item.tooltip.clone().or_else(|| item.text.clone())
     } else {
         item.tooltip.or_else(|| text.clone().filter(|_| truncated))
     };
-    let has_text = text.is_some() || content.is_some();
+    let has_text = text.is_some() || view.is_some();
     let popup = matches!(item.click, Some(Click(ClickKind::Popup(_))));
     // A fully clipped item leaves the tab order until it shows again.
     let enabled = !focus.clipped.get();
@@ -916,7 +902,7 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             .inset_0()
             .size_full(),
         )
-        .children(item.icon.filter(|_| content.is_none()).map(|icon| {
+        .children(item.icon.filter(|_| view.is_none()).map(|icon| {
             Icon::new(icon).size(if tabs {
                 yard_ui::IconSize::Small
             } else {
@@ -998,14 +984,16 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             let id = id.clone();
             move |_: &FocusRight, window, cx| direction(LayoutAction::FocusRight, &id, window, cx)
         });
-    let element = element.when_some(content, |element, content| {
-        element
-            .capture_key_down({
+    let element = element
+        .when(dynamic, |element| {
+            element.capture_key_down({
                 let id = id.clone();
                 let handle = focus.handle.clone();
-                let activates = content.activates;
                 move |event, window, cx| {
-                    if handle.is_focused(window) && activates(event) {
+                    if handle.is_focused(window)
+                        && !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
                         window.prevent_default();
                         cx.stop_propagation();
                         if !event.is_held {
@@ -1014,8 +1002,17 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
                     }
                 }
             })
-            .child((content.render)(offered_width))
-    });
+        })
+        .when_some(view, |element, view| {
+            element.child(
+                div()
+                    .min_w_0()
+                    .max_h(control_size)
+                    .when(!dynamic, |content| content.max_w(rems(MAX_LABEL_REMS)))
+                    .overflow_hidden()
+                    .child(view),
+            )
+        });
     yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
 }
 
@@ -1251,7 +1248,9 @@ fn popup_item(cx: &App, window_id: WindowId, id: &ItemKey) -> Option<(Item, bool
 
 fn shell_item(cx: &App, id: &str) -> Option<(String, Item)> {
     let entry = cx.try_global::<ItemRegistry>()?.items.get(id)?;
-    entry.item.shell_content.as_ref()?;
+    if entry.owner != "yard" {
+        return None;
+    }
     Some((entry.owner.clone(), entry.item.clone()))
 }
 
@@ -1319,14 +1318,57 @@ pub(super) fn item_at(cx: &App, window: &Window, point: Point<Pixels>) -> Option
     side_bars::control_handle(cx, window_id, &id.control())
 }
 
-pub(super) fn window_activation_changed(window: &mut Window, cx: &mut App) {
-    let callbacks: Vec<_> = cx
-        .try_global::<ItemRegistry>()
-        .into_iter()
-        .flat_map(|registry| registry.items.values())
-        .filter_map(|entry| Some(entry.item.shell_content.as_ref()?.activation_changed))
+fn forget_view_everywhere(cx: &mut App, id: &str) {
+    let key = ItemKey::Registered(id.into());
+    let windows: Vec<_> = cx
+        .global::<Registry>()
+        .windows
+        .values()
+        .filter_map(|record| record.items.upgrade())
         .collect();
-    for callback in callbacks {
-        callback(window, cx);
+    for items in windows {
+        items.update(cx, |items, _| {
+            if let Some(item) = items.items.get_mut(&key) {
+                item.view = None;
+                item.offered_width = None;
+            }
+        });
     }
+}
+
+fn prepare_view(item: &Item, key: &ItemKey, window: &mut Window, cx: &mut App) {
+    if matches!(item.bar, Bar::Activity(_)) {
+        return;
+    }
+    let Some(builder) = &item.view else { return };
+    let Some(items) = item_window(cx, window.window_handle().window_id()) else {
+        return;
+    };
+    if items
+        .read(cx)
+        .items
+        .get(key)
+        .and_then(|item| item.view.as_ref())
+        .is_some_and(|(previous, _)| Rc::ptr_eq(previous, builder))
+    {
+        return;
+    }
+    let view = builder(window, cx);
+    tracing::debug!(id = item.id, "item view created");
+    items.update(cx, |items, _| {
+        items.items.entry(key.clone()).or_default().view = Some((builder.clone(), view));
+    });
+}
+
+pub(crate) fn offered_width(id: &str, window: &Window, cx: &App) -> Option<Pixels> {
+    item_window(cx, window.window_handle().window_id())?
+        .read(cx)
+        .items
+        .get(&ItemKey::Registered(id.into()))?
+        .offered_width
+}
+
+pub(crate) fn shell_item_hidden(cx: &App, id: &str) -> Option<bool> {
+    let entry = cx.try_global::<ItemRegistry>()?.items.get(id)?;
+    (entry.owner == "yard").then_some(entry.hidden)
 }

@@ -590,3 +590,147 @@ fn failed_database_lookup_logs_unavailable_not_missing_and_keeps_entry(cx: &mut 
         app.run_until_parked();
     });
 }
+
+#[gpui::test(iterations = 20)]
+fn dialog_search_and_selection_never_log_query_name_or_path(cx: &mut TestAppContext) {
+    const DIALOG_ROOT: &str = "canary-dialog-root-4e1f";
+    const DIALOG_PARENT: &str = "canary-dialog-parent-8b2a";
+    const DIALOG_FILE: &str = "BànQuét-canary-5d3c.note";
+    const DIALOG_OTHER: &str = "canary-dialog-other-2f9a.note";
+    const DIALOG_QUERY: &str = "BànQuét_4e1f";
+    const DIALOG_NOMATCH_QUERY: &str = "BànQuét_nomatch_9a7d";
+
+    cx.executor().allow_parking();
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let home = tempfile::tempdir().unwrap();
+        let data_file = yard_paths::Paths::under(home.path()).data_file();
+        let docs_root = tempfile::tempdir().unwrap();
+        let base = docs_root.path().join(DIALOG_ROOT).join(DIALOG_PARENT);
+        let doc_path = write_file(&base.join(DIALOG_FILE));
+        let other_path = write_file(&base.join(DIALOG_OTHER));
+
+        let mut app = cx.new_app();
+        let notes = app.update(|cx| {
+            init_shell_app(cx, data_file);
+            let notes = Extension::new(cx, "notes").unwrap();
+            notes.on_open_files(cx, &["note"], |_, _| {});
+            shell::extensions_loaded(cx);
+            shell::files_ready(cx);
+            notes
+        });
+        let window = open_window(&mut app);
+
+        app.update(|cx| {
+            notes.record_recent_document(cx, doc_path.clone());
+            notes.record_recent_document(cx, other_path.clone());
+        });
+        let mut task = app.read(shell::recent_documents);
+        let mut entries = None;
+        for _ in 0..10_000 {
+            app.run_until_parked();
+            if let Some(value) = futures::FutureExt::now_or_never(&mut task) {
+                entries = Some(value);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(entries.expect("recent_documents completed").len(), 2);
+
+        window
+            .update(&mut app, |_, window, cx| {
+                window.dispatch_action(Box::new(shell::OpenRecent), cx);
+            })
+            .unwrap();
+        app.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+        visual.simulate_accessibility_activation();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        app.run_until_parked();
+
+        // Filter with a query containing both accented name and folder fragment,
+        // then with a non-matching query, then navigate and open.
+        visual.simulate_input(DIALOG_QUERY);
+        app.run_until_parked();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let select_all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        visual.simulate_keystrokes(select_all);
+        visual.simulate_keystrokes("backspace");
+        visual.simulate_input(DIALOG_NOMATCH_QUERY);
+        app.run_until_parked();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        visual.simulate_keystrokes(select_all);
+        visual.simulate_keystrokes("backspace");
+        visual.simulate_input(DIALOG_QUERY);
+        app.run_until_parked();
+        visual.simulate_keystrokes("down");
+        visual.simulate_keystrokes("up");
+        visual.simulate_keystrokes("enter");
+        app.run_until_parked();
+
+        let trace_errors: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .filter(|event| event.level == Level::ERROR)
+            .collect();
+        assert!(
+            trace_errors.is_empty(),
+            "unexpected ERROR trace events during dialog search: {trace_errors:#?}"
+        );
+        let diag_errors: Vec<_> = trace
+            .records()
+            .into_iter()
+            .filter(|record| record.level == log::Level::Error)
+            .collect();
+        assert!(
+            diag_errors.is_empty(),
+            "unexpected ERROR diagnostic logs during dialog search: {diag_errors:#?}"
+        );
+
+        let lower_query = DIALOG_QUERY.to_lowercase();
+        let folded_query = yard_i18n::search_key(DIALOG_QUERY);
+        let lower_nomatch = DIALOG_NOMATCH_QUERY.to_lowercase();
+        let folded_nomatch = yard_i18n::search_key(DIALOG_NOMATCH_QUERY);
+        let docs_root_str = docs_root.path().display().to_string();
+        let base_str = base.display().to_string();
+        let doc_path_str = doc_path.display().to_string();
+        let other_path_str = other_path.display().to_string();
+
+        trace.assert_absent(
+            &[
+                DIALOG_QUERY,
+                lower_query.as_str(),
+                folded_query.as_str(),
+                DIALOG_NOMATCH_QUERY,
+                lower_nomatch.as_str(),
+                folded_nomatch.as_str(),
+                DIALOG_ROOT,
+                DIALOG_PARENT,
+                DIALOG_FILE,
+                DIALOG_OTHER,
+                docs_root_str.as_str(),
+                base_str.as_str(),
+                doc_path_str.as_str(),
+                other_path_str.as_str(),
+            ],
+            "dialog logs leaked planted query, name, or path",
+        );
+
+        app.quit();
+        app.run_until_parked();
+    });
+}

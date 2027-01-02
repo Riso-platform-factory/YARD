@@ -321,11 +321,11 @@
     "files": {
       "crates/yard_shell/src/documents.rs": "fce1e01dd1ebd816",
       "crates/yard_shell/src/documents/drafts.rs": "77d2a8812c89a832",
-      "crates/yard_shell/src/documents/picker.rs": "6648ac9b24d0f637",
+      "crates/yard_shell/src/documents/picker.rs": "f37f52d250d12491",
       "crates/yard_shell/src/documents/store.rs": "33e0dcfdd468d776",
       "crates/yard_shell/src/documents/unsaved.rs": "cad046a583e72afb"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/editable_settings": {
     "files": {

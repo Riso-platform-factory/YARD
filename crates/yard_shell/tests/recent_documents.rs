@@ -22,7 +22,7 @@
 //! - `yard_shell::recent_picker_snapshot(window: &Window, cx: &App) -> Option<RecentPickerSnapshot>`
 //!   with `RecentPickerSnapshot { pub items: Vec<RecentPickerItem>, pub clear_label: String }`
 //!   and `RecentPickerItem { pub id: u64, pub label: String, pub parent_hint: Option<String> }`,
-//!   plus debug selectors `"RECENT-PICKER-ROW-{index}"` and `"RECENT-PICKER-CLEAR"` on the picker.
+//!   plus debug selectors `"PICKER-ROW-{index}"` and `"RECENT-PICKER-CLEAR"` on the picker.
 //! - `yard_shell::open_recent_document(cx: &mut App, id: u64)` and
 //!   `yard_shell::clear_recent_documents(cx: &mut App)`: shell entry points invoked by the
 //!   picker (used directly for stale-ID selection, disabled-extension hidden opens,
@@ -175,7 +175,161 @@ fn press_key(visual: &mut VisualTestContext, key: &str) {
 }
 
 fn row_selector(index: usize) -> &'static str {
-    Box::leak(format!("RECENT-PICKER-ROW-{index}").into_boxed_str())
+    Box::leak(format!("PICKER-ROW-{index}").into_boxed_str())
+}
+
+fn a11y_tree(visual: &mut VisualTestContext) -> gpui::accesskit::TreeUpdate {
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.last_a11y_tree_update().expect("a11y update").clone()
+    })
+}
+
+fn a11y_node(
+    tree: &gpui::accesskit::TreeUpdate,
+    id: gpui::accesskit::NodeId,
+) -> &gpui::accesskit::Node {
+    tree.nodes
+        .iter()
+        .find_map(|(candidate, node)| (*candidate == id).then_some(node))
+        .unwrap_or_else(|| panic!("missing AccessKit node {id:?}"))
+}
+
+fn a11y_descendants(
+    tree: &gpui::accesskit::TreeUpdate,
+    parent: gpui::accesskit::NodeId,
+) -> Vec<(gpui::accesskit::NodeId, &gpui::accesskit::Node)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<_> = a11y_node(tree, parent)
+        .children()
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    while let Some(id) = stack.pop() {
+        let current = a11y_node(tree, id);
+        out.push((id, current));
+        stack.extend(current.children().iter().rev().copied());
+    }
+    out
+}
+
+fn picker_dialog(
+    tree: &gpui::accesskit::TreeUpdate,
+) -> (gpui::accesskit::NodeId, &gpui::accesskit::Node) {
+    let dialogs: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::accesskit::Role::Dialog)
+        .collect();
+    assert_eq!(dialogs.len(), 1, "expected one open dialog: {dialogs:?}");
+    (dialogs[0].0, &dialogs[0].1)
+}
+
+fn picker_input(
+    tree: &gpui::accesskit::TreeUpdate,
+) -> (gpui::accesskit::NodeId, &gpui::accesskit::Node) {
+    let (dialog_id, _) = picker_dialog(tree);
+    let inputs: Vec<_> = a11y_descendants(tree, dialog_id)
+        .into_iter()
+        .filter(|(_, node)| node.role() == gpui::accesskit::Role::TextInput)
+        .collect();
+    assert_eq!(
+        inputs.len(),
+        1,
+        "expected one query TextInput in the recent documents dialog: {inputs:?}"
+    );
+    inputs[0]
+}
+
+fn picker_option_labels(tree: &gpui::accesskit::TreeUpdate) -> Vec<String> {
+    let (dialog_id, _) = picker_dialog(tree);
+    let listboxes: Vec<_> = a11y_descendants(tree, dialog_id)
+        .into_iter()
+        .filter(|(_, node)| node.role() == gpui::accesskit::Role::ListBox)
+        .collect();
+    if listboxes.is_empty() {
+        return Vec::new();
+    }
+    assert_eq!(listboxes.len(), 1, "expected one listbox in the dialog");
+    let (_, listbox) = listboxes[0];
+    let mut options: Vec<(usize, String)> = listbox
+        .children()
+        .iter()
+        .map(|id| {
+            let option = a11y_node(tree, *id);
+            assert_eq!(option.role(), gpui::accesskit::Role::ListBoxOption);
+            (
+                option.position_in_set().expect("option position_in_set"),
+                option.label().expect("option label").to_owned(),
+            )
+        })
+        .collect();
+    options.sort_by_key(|(pos, _)| *pos);
+    options.into_iter().map(|(_, label)| label).collect()
+}
+
+fn picker_selected_option(tree: &gpui::accesskit::TreeUpdate) -> Option<(usize, String)> {
+    let (_, input) = picker_input(tree);
+    let active_id = input.active_descendant()?;
+    let option = a11y_node(tree, active_id);
+    assert_eq!(option.role(), gpui::accesskit::Role::ListBoxOption);
+    assert_eq!(option.is_selected(), Some(true));
+    Some((
+        option.position_in_set().expect("selected position_in_set"),
+        option.label().expect("selected label").to_owned(),
+    ))
+}
+
+fn dialog_contains_text(tree: &gpui::accesskit::TreeUpdate, text: &str) -> bool {
+    let (dialog_id, dialog) = picker_dialog(tree);
+    if dialog.label() == Some(text) || dialog.value() == Some(text) {
+        return true;
+    }
+    a11y_descendants(tree, dialog_id)
+        .into_iter()
+        .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+}
+
+fn clear_button<'a>(
+    tree: &'a gpui::accesskit::TreeUpdate,
+    label: &str,
+) -> (gpui::accesskit::NodeId, &'a gpui::accesskit::Node) {
+    let (dialog_id, _) = picker_dialog(tree);
+    a11y_descendants(tree, dialog_id)
+        .into_iter()
+        .find(|(_, node)| {
+            node.role() == gpui::accesskit::Role::Button && node.label() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("missing Clear button labeled {label:?}"))
+}
+
+fn replace_query(visual: &mut VisualTestContext, text: &str) {
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    visual.simulate_keystrokes(select_all);
+    visual.simulate_keystrokes("backspace");
+    if !text.is_empty() {
+        visual.simulate_input(text);
+    }
+}
+
+fn open_picker_no_pump(window: WindowHandle<Shell>, app: &mut TestAppContext) -> VisualTestContext {
+    let mut visual = VisualTestContext::from_window(window.into(), app);
+    visual.simulate_accessibility_activation();
+    window
+        .update(app, |_, window, cx| {
+            window.dispatch_action(Box::new(OpenRecent), cx);
+        })
+        .unwrap();
+    // Flush foreground effects (window.defer) without pumping background tasks.
+    let _ = a11y_tree(&mut visual);
+    let _ = a11y_tree(&mut visual);
+    visual
 }
 
 fn write_file(path: &Path) -> PathBuf {
@@ -2068,8 +2222,6 @@ async fn picker_keyboard_navigation_moves_focus_and_reaches_clear(cx: &mut TestA
     });
     let _ = app.read(shell::recent_documents).await;
 
-    // Seam: RecentPicker gives each `Role::ListBoxOption` row its own GPUI `FocusHandle`
-    // navigated by `yard_ui::List::navigation`, so arrow movement changes `window.focused(cx)`.
     let snap = open_picker(window, &mut app);
     assert_eq!(
         snap.items
@@ -2079,83 +2231,553 @@ async fn picker_keyboard_navigation_moves_focus_and_reaches_clear(cx: &mut TestA
         vec!["third.note", "second.note", "first.note"]
     );
 
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_accessibility_activation();
+
     let focused = |window: WindowHandle<Shell>, app: &mut TestAppContext| {
         AnyWindowHandle::from(window)
             .update(app, |_, window, cx| window.focused(cx))
             .unwrap()
     };
 
-    let focus_row_0 =
-        focused(window, &mut app).expect("opening the picker with items must focus the first row");
+    // Focus stays on the query field while arrow keys and ctrl-n/ctrl-p move selection.
+    let initial_tree = a11y_tree(&mut visual);
+    let (input_id, _) = picker_input(&initial_tree);
+    assert_eq!(initial_tree.focus, input_id);
+    assert_eq!(
+        picker_selected_option(&initial_tree),
+        Some((0, "third.note".into()))
+    );
+    let query_focus =
+        focused(window, &mut app).expect("opening the picker must focus the query field");
 
-    let mut visual = VisualTestContext::from_window(window.into(), &app);
     visual.simulate_keystrokes("down");
-    draw(window, &mut app);
-    let focus_row_1 = focused(window, &mut app).expect("row 1 must hold focus after Down");
-    assert_ne!(
-        focus_row_1, focus_row_0,
-        "Down arrow must move accessible focus from row 0 to row 1"
+    app.run_until_parked();
+    let after_down = a11y_tree(&mut visual);
+    assert_eq!(focused(window, &mut app), Some(query_focus.clone()));
+    assert_eq!(after_down.focus, input_id);
+    assert_eq!(
+        picker_selected_option(&after_down),
+        Some((1, "second.note".into()))
     );
 
     visual.simulate_keystrokes("down");
-    draw(window, &mut app);
-    let focus_row_2 = focused(window, &mut app).expect("row 2 must hold focus after second Down");
-    assert_ne!(focus_row_2, focus_row_1);
-    assert_ne!(focus_row_2, focus_row_0);
+    app.run_until_parked();
+    let after_second_down = a11y_tree(&mut visual);
+    assert_eq!(focused(window, &mut app), Some(query_focus.clone()));
+    assert_eq!(
+        picker_selected_option(&after_second_down),
+        Some((2, "first.note".into()))
+    );
 
     visual.simulate_keystrokes("up");
-    draw(window, &mut app);
+    app.run_until_parked();
+    let after_up = a11y_tree(&mut visual);
+    assert_eq!(focused(window, &mut app), Some(query_focus.clone()));
     assert_eq!(
-        focused(window, &mut app),
-        Some(focus_row_1),
-        "Up arrow must return focus to row 1"
+        picker_selected_option(&after_up),
+        Some((1, "second.note".into()))
     );
 
-    // Pressing Enter opens the focused row (`second.note`), not row 0 (`third.note`).
+    visual.simulate_keystrokes("ctrl-n");
+    app.run_until_parked();
+    assert_eq!(
+        picker_selected_option(&a11y_tree(&mut visual)),
+        Some((2, "first.note".into()))
+    );
+    visual.simulate_keystrokes("ctrl-p");
+    app.run_until_parked();
+    assert_eq!(
+        picker_selected_option(&a11y_tree(&mut visual)),
+        Some((1, "second.note".into()))
+    );
+
+    // Pressing Enter opens the selected row (`second.note`), not row 0 (`third.note`).
     visual.simulate_keystrokes("enter");
     app.run_until_parked();
     draw(window, &mut app);
     assert!(picker_snapshot(window, &mut app).is_none());
     assert_eq!(*calls.borrow(), vec![("notes", vec![second])]);
 
-    // Reopen picker and reach Clear Recent Documents by keyboard (`Tab`, then activate).
+    // Reopen picker, Tab to Clear Recent Documents, and activate with Space.
     let _ = open_picker(window, &mut app);
-    let initial_focus = focused(window, &mut app).expect("first row focused on reopen");
     let mut visual = VisualTestContext::from_window(window.into(), &app);
-    let mut cleared = false;
+    visual.simulate_accessibility_activation();
+    let tree = a11y_tree(&mut visual);
+    let clear_label = app.read(|cx| yard_i18n::t(cx, "yard_shell.recent.clear").to_string());
+    let (clear_id, _) = clear_button(&tree, &clear_label);
+    let mut reached = false;
     for _ in 0..8 {
         visual.simulate_keystrokes("tab");
         draw(window, &mut app);
-        let current = focused(window, &mut app);
-        if current
-            .as_ref()
-            .is_some_and(|focus| focus != &initial_focus)
-        {
-            press_key(&mut visual, "space");
-            app.run_until_parked();
-            draw(window, &mut app);
-            if app.read(shell::recent_documents).await.is_empty() {
-                cleared = true;
-                break;
-            }
-            if picker_snapshot(window, &mut app).is_some() {
-                press_key(&mut visual, "enter");
-                app.run_until_parked();
-                draw(window, &mut app);
-                if app.read(shell::recent_documents).await.is_empty() {
-                    cleared = true;
-                    break;
-                }
-            }
+        if a11y_tree(&mut visual).focus == clear_id {
+            reached = true;
+            break;
         }
     }
+    assert!(reached, "Tab must reach the Clear Recent Documents button");
+    press_key(&mut visual, "space");
+    app.run_until_parked();
+    draw(window, &mut app);
     assert!(
-        cleared,
-        "Clear Recent Documents must be reachable and activatable from the keyboard"
+        app.read(shell::recent_documents).await.is_empty(),
+        "Space on Clear Recent Documents must empty the recent list"
     );
     assert!(
         picker_snapshot(window, &mut app).is_none(),
-        "activating Clear from the keyboard must close the picker"
+        "activating Clear with Space must close the picker"
+    );
+
+    // Record again, reopen picker, Tab to Clear Recent Documents, and activate with Enter.
+    app.update(|cx| notes.record_recent_document(cx, first));
+    let _ = app.read(shell::recent_documents).await;
+    let _ = open_picker(window, &mut app);
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_accessibility_activation();
+    let tree = a11y_tree(&mut visual);
+    let (clear_id, _) = clear_button(&tree, &clear_label);
+    let mut reached = false;
+    for _ in 0..8 {
+        visual.simulate_keystrokes("tab");
+        draw(window, &mut app);
+        if a11y_tree(&mut visual).focus == clear_id {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab must reach the Clear Recent Documents button");
+    press_key(&mut visual, "enter");
+    app.run_until_parked();
+    draw(window, &mut app);
+    assert!(
+        app.read(shell::recent_documents).await.is_empty(),
+        "Enter on Clear Recent Documents must empty the recent list"
+    );
+    assert!(
+        picker_snapshot(window, &mut app).is_none(),
+        "activating Clear with Enter must close the picker"
+    );
+
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn picker_page_keys_move_selection_across_many_documents(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let home = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let paths: Vec<PathBuf> = (1..=20)
+        .map(|i| write_file(&docs.path().join(format!("doc-{i:02}.note"))))
+        .collect();
+
+    let mut app = cx.new_app();
+    let calls = OpenedCalls::default();
+    let notes = app.update(|cx| {
+        init_shell_app(cx, yard_paths::Paths::under(home.path()).data_file());
+        let notes = register_file_extension(cx, "notes", &["note"], &calls);
+        shell::extensions_loaded(cx);
+        shell::files_ready(cx);
+        notes
+    });
+    let window = open_window(&mut app);
+    app.simulate_window_resize(window.into(), size(px(800.), px(420.)));
+    draw(window, &mut app);
+
+    app.update(|cx| {
+        for path in &paths {
+            notes.record_recent_document(cx, path.clone());
+        }
+    });
+    let _ = app.read(shell::recent_documents).await;
+
+    let _ = open_picker(window, &mut app);
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_accessibility_activation();
+
+    let initial = a11y_tree(&mut visual);
+    let (input_id, _) = picker_input(&initial);
+    assert_eq!(picker_selected_option(&initial).map(|(p, _)| p), Some(0));
+
+    visual.simulate_keystrokes("pagedown");
+    app.run_until_parked();
+    let after_pd = a11y_tree(&mut visual);
+    assert_eq!(after_pd.focus, input_id);
+    let pd_pos = picker_selected_option(&after_pd)
+        .expect("selected option after pagedown")
+        .0;
+    assert!(
+        pd_pos > 1,
+        "pagedown must advance selection by more than one row, moved to {pd_pos}"
+    );
+
+    visual.simulate_keystrokes("pageup");
+    app.run_until_parked();
+    let after_pu = a11y_tree(&mut visual);
+    assert_eq!(after_pu.focus, input_id);
+    let pu_pos = picker_selected_option(&after_pu)
+        .expect("selected option after pageup")
+        .0;
+    assert!(
+        pu_pos < pd_pos,
+        "pageup must move selection back up (from {pd_pos} to {pu_pos})"
+    );
+
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn picker_search_filters_by_name_folder_space_case_and_accents(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let home = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let cafe_note = write_file(&docs.path().join("Kế hoạch/Báo cáo quý.note"));
+    let space_note = write_file(&docs.path().join("archive/meeting notes.note"));
+    let other_note = write_file(&docs.path().join("scratch/plain.note"));
+
+    let mut app = cx.new_app();
+    let calls = OpenedCalls::default();
+    let notes = app.update(|cx| {
+        init_shell_app(cx, yard_paths::Paths::under(home.path()).data_file());
+        let notes = register_file_extension(cx, "notes", &["note"], &calls);
+        shell::extensions_loaded(cx);
+        shell::files_ready(cx);
+        notes
+    });
+    let window = open_window(&mut app);
+
+    app.update(|cx| {
+        notes.record_recent_document(cx, cafe_note.clone());
+        notes.record_recent_document(cx, space_note.clone());
+        notes.record_recent_document(cx, other_note.clone());
+    });
+    let _ = app.read(shell::recent_documents).await;
+
+    let _ = open_picker(window, &mut app);
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_accessibility_activation();
+
+    // Space is a letter of the query, never opening the selected row.
+    press_key(&mut visual, "space");
+    app.run_until_parked();
+    assert!(
+        picker_snapshot(window, &mut app).is_some(),
+        "pressing Space must keep the dialog open"
+    );
+    assert!(
+        calls.borrow().is_empty(),
+        "pressing Space must not open a document"
+    );
+    assert_eq!(picker_input(&a11y_tree(&mut visual)).1.value(), Some(" "));
+
+    // Searching by space-containing name filters to that document.
+    replace_query(&mut visual, "meeting notes");
+    app.run_until_parked();
+    assert_eq!(
+        picker_option_labels(&a11y_tree(&mut visual)),
+        ["meeting notes.note"]
+    );
+
+    // Folder name (not in file name or parent hint) finds the document, ignoring case and accents.
+    for query in ["ke hoach", "KE HOACH", "bao cao", "BAO CAO QUY", "Kế hoạch"] {
+        replace_query(&mut visual, query);
+        app.run_until_parked();
+        assert_eq!(
+            picker_option_labels(&a11y_tree(&mut visual)),
+            ["Báo cáo quý.note"],
+            "query {query:?} must find the document by name or folder regardless of case and accents"
+        );
+    }
+
+    // Enter opens the filtered document and closes the dialog.
+    replace_query(&mut visual, "cao quy");
+    app.run_until_parked();
+    assert_eq!(
+        picker_option_labels(&a11y_tree(&mut visual)),
+        ["Báo cáo quý.note"]
+    );
+    visual.simulate_keystrokes("enter");
+    app.run_until_parked();
+    draw(window, &mut app);
+    assert!(picker_snapshot(window, &mut app).is_none());
+    assert_eq!(*calls.borrow(), vec![("notes", vec![cafe_note])]);
+
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn picker_focuses_query_while_loading_filters_when_loaded_and_shows_right_empty_message(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let home = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let alpha = write_file(&docs.path().join("alpha.note"));
+    let beta = write_file(&docs.path().join("beta.note"));
+
+    let mut app = cx.new_app();
+    let calls = OpenedCalls::default();
+    let notes = app.update(|cx| {
+        init_shell_app(cx, yard_paths::Paths::under(home.path()).data_file());
+        let notes = register_file_extension(cx, "notes", &["note"], &calls);
+        shell::extensions_loaded(cx);
+        shell::files_ready(cx);
+        notes
+    });
+    let window = open_window(&mut app);
+
+    let (empty_recent, no_matches) = app.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_shell.recent.empty").to_string(),
+            yard_i18n::t(cx, "yard_ui.no_items").to_string(),
+        )
+    });
+
+    // Case 1: with zero documents, no empty message appears until loading completes.
+    let mut visual = open_picker_no_pump(window, &mut app);
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::has_modal(window, cx))
+            .unwrap(),
+        "OpenRecent must open the modal before the list finishes loading"
+    );
+    assert!(
+        picker_snapshot(window, &mut app).is_none(),
+        "recent list must still be loading before background tasks run"
+    );
+    let loading_empty = a11y_tree(&mut visual);
+    let (input_id, _) = picker_input(&loading_empty);
+    assert_eq!(loading_empty.focus, input_id);
+    assert!(!dialog_contains_text(&loading_empty, &empty_recent));
+    assert!(!dialog_contains_text(&loading_empty, &no_matches));
+
+    app.run_until_parked();
+    let loaded_empty = a11y_tree(&mut visual);
+    assert!(picker_snapshot(window, &mut app).is_some());
+    assert!(
+        dialog_contains_text(&loaded_empty, &empty_recent),
+        "empty recent list must show {empty_recent:?}"
+    );
+    assert!(
+        !dialog_contains_text(&loaded_empty, &no_matches),
+        "empty recent list must not show the no-match message {no_matches:?}"
+    );
+
+    visual.simulate_keystrokes("escape");
+    draw(window, &mut app);
+    assert!(picker_snapshot(window, &mut app).is_none());
+
+    // Case 2: with documents, query keeps focus while loading, filters once loaded,
+    // and shows the shared no-match message when nothing matches.
+    app.update(|cx| {
+        notes.record_recent_document(cx, alpha);
+        notes.record_recent_document(cx, beta);
+    });
+    let _ = app.read(shell::recent_documents).await;
+
+    let mut visual = open_picker_no_pump(window, &mut app);
+    assert!(
+        picker_snapshot(window, &mut app).is_none(),
+        "recent list must still be loading before background tasks run"
+    );
+    let loading = a11y_tree(&mut visual);
+    let (input_id, _) = picker_input(&loading);
+    assert_eq!(loading.focus, input_id);
+    assert!(!dialog_contains_text(&loading, &empty_recent));
+    assert!(!dialog_contains_text(&loading, &no_matches));
+
+    // Type the older document's name while the list is still being read.
+    visual.simulate_input("alpha");
+    let still_loading = a11y_tree(&mut visual);
+    assert_eq!(picker_input(&still_loading).1.value(), Some("alpha"));
+    assert!(!dialog_contains_text(&still_loading, &empty_recent));
+    assert!(!dialog_contains_text(&still_loading, &no_matches));
+
+    app.run_until_parked();
+    let loaded = a11y_tree(&mut visual);
+    assert!(picker_snapshot(window, &mut app).is_some());
+    assert_eq!(
+        picker_option_labels(&loaded),
+        ["alpha.note"],
+        "text typed while loading must filter the list once it arrives"
+    );
+
+    // Query with no matches shows the shared no-match message, not "No recent documents".
+    replace_query(&mut visual, "zzzz");
+    app.run_until_parked();
+    let unmatched = a11y_tree(&mut visual);
+    assert!(picker_option_labels(&unmatched).is_empty());
+    assert!(
+        dialog_contains_text(&unmatched, &no_matches),
+        "non-matching query with documents must show {no_matches:?}"
+    );
+    assert!(
+        !dialog_contains_text(&unmatched, &empty_recent),
+        "non-matching query with documents must not show {empty_recent:?}"
+    );
+
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn picker_enter_twice_opens_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let home = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let only = write_file(&docs.path().join("only.note"));
+
+    let mut app = cx.new_app();
+    let calls = OpenedCalls::default();
+    let notes = app.update(|cx| {
+        init_shell_app(cx, yard_paths::Paths::under(home.path()).data_file());
+        let notes = register_file_extension(cx, "notes", &["note"], &calls);
+        shell::extensions_loaded(cx);
+        shell::files_ready(cx);
+        notes
+    });
+    let window = open_window(&mut app);
+
+    app.update(|cx| notes.record_recent_document(cx, only.clone()));
+    let _ = app.read(shell::recent_documents).await;
+
+    let _ = open_picker(window, &mut app);
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("enter");
+    app.run_until_parked();
+    draw(window, &mut app);
+
+    assert!(picker_snapshot(window, &mut app).is_none());
+    assert_eq!(
+        *calls.borrow(),
+        vec![("notes", vec![only])],
+        "pressing Enter twice must open the document only once"
+    );
+
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn picker_language_change_updates_all_texts_and_keeps_query(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let home = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let doc = write_file(&docs.path().join("alpha.note"));
+
+    let mut app = cx.new_app();
+    let calls = OpenedCalls::default();
+    let notes = app.update(|cx| {
+        init_shell_app(cx, yard_paths::Paths::under(home.path()).data_file());
+        let notes = register_file_extension(cx, "notes", &["note"], &calls);
+        shell::extensions_loaded(cx);
+        shell::files_ready(cx);
+        notes
+    });
+    let window = open_window(&mut app);
+
+    // First verify the empty-list message switches live.
+    let _ = open_picker(window, &mut app);
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_accessibility_activation();
+
+    let (en_title, en_clear, en_empty, en_no_matches) = app.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_shell.recent.title").to_string(),
+            yard_i18n::t(cx, "yard_shell.recent.clear").to_string(),
+            yard_i18n::t(cx, "yard_shell.recent.empty").to_string(),
+            yard_i18n::t(cx, "yard_ui.no_items").to_string(),
+        )
+    });
+    let before_empty = a11y_tree(&mut visual);
+    assert_eq!(
+        picker_dialog(&before_empty).1.label(),
+        Some(en_title.as_str())
+    );
+    assert!(dialog_contains_text(&before_empty, &en_empty));
+
+    app.update(|cx| yard_i18n::set_system_locale_for_tests(cx, Some("vi")));
+    app.run_until_parked();
+    let (vi_title, vi_clear, vi_empty, vi_no_matches) = app.read(|cx| {
+        (
+            yard_i18n::t(cx, "yard_shell.recent.title").to_string(),
+            yard_i18n::t(cx, "yard_shell.recent.clear").to_string(),
+            yard_i18n::t(cx, "yard_shell.recent.empty").to_string(),
+            yard_i18n::t(cx, "yard_ui.no_items").to_string(),
+        )
+    });
+    assert_ne!(vi_title, en_title);
+    assert_ne!(vi_clear, en_clear);
+    assert_ne!(vi_empty, en_empty);
+    assert_ne!(vi_no_matches, en_no_matches);
+
+    let after_empty = a11y_tree(&mut visual);
+    assert_eq!(
+        picker_dialog(&after_empty).1.label(),
+        Some(vi_title.as_str())
+    );
+    assert!(dialog_contains_text(&after_empty, &vi_clear));
+    assert!(dialog_contains_text(&after_empty, &vi_empty));
+    assert!(!dialog_contains_text(&after_empty, &en_empty));
+
+    visual.simulate_keystrokes("escape");
+    draw(window, &mut app);
+
+    // Next verify query preservation and live updates of title, clear, input label/placeholder,
+    // and no-match message with documents present.
+    app.update(|cx| {
+        yard_i18n::set_system_locale_for_tests(cx, Some("en"));
+        notes.record_recent_document(cx, doc);
+    });
+    let _ = app.read(shell::recent_documents).await;
+
+    let _ = open_picker(window, &mut app);
+    let mut visual = VisualTestContext::from_window(window.into(), &app);
+    visual.simulate_accessibility_activation();
+    visual.simulate_input("zzzzzzzzzz");
+    app.run_until_parked();
+
+    let en_tree = a11y_tree(&mut visual);
+    assert_eq!(picker_dialog(&en_tree).1.label(), Some(en_title.as_str()));
+    assert!(dialog_contains_text(&en_tree, &en_clear));
+    assert!(dialog_contains_text(&en_tree, &en_no_matches));
+    let en_input_label = picker_input(&en_tree).1.label().map(str::to_owned);
+    let en_input_placeholder = picker_input(&en_tree).1.placeholder().map(str::to_owned);
+    assert_eq!(picker_input(&en_tree).1.value(), Some("zzzzzzzzzz"));
+
+    app.update(|cx| yard_i18n::set_system_locale_for_tests(cx, Some("vi")));
+    app.run_until_parked();
+
+    let vi_tree = a11y_tree(&mut visual);
+    assert_eq!(picker_dialog(&vi_tree).1.label(), Some(vi_title.as_str()));
+    assert!(dialog_contains_text(&vi_tree, &vi_clear));
+    assert!(dialog_contains_text(&vi_tree, &vi_no_matches));
+    assert!(!dialog_contains_text(&vi_tree, &en_no_matches));
+    assert_eq!(
+        picker_input(&vi_tree).1.value(),
+        Some("zzzzzzzzzz"),
+        "language change must keep the query"
+    );
+    if let Some(en_label) = en_input_label {
+        assert_ne!(
+            picker_input(&vi_tree).1.label(),
+            Some(en_label.as_str()),
+            "query field accessible label must update on language change"
+        );
+    }
+    if let Some(en_placeholder) = en_input_placeholder {
+        assert_ne!(
+            picker_input(&vi_tree).1.placeholder(),
+            Some(en_placeholder.as_str()),
+            "query field placeholder must update on language change"
+        );
+    }
+    assert_eq!(
+        picker_snapshot(window, &mut app).unwrap().clear_label,
+        vi_clear
     );
 
     app.quit();

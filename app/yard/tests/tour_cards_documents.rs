@@ -784,7 +784,7 @@ fn wait_until(
 }
 
 fn picker_row_selector(index: usize) -> &'static str {
-    Box::leak(format!("RECENT-PICKER-ROW-{index}").into_boxed_str())
+    Box::leak(format!("PICKER-ROW-{index}").into_boxed_str())
 }
 
 fn file_watch_batches(snapshot: &CaptureSnapshot, span_id: u64) -> Vec<&EventRecord> {

@@ -1,10 +1,10 @@
 use super::{RecentDocument, clear_recent_documents, open_recent_document, recent_documents};
 use crate::{Extension, shell};
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
-    WindowId, div, prelude::FluentBuilder as _, rems,
+    App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, WindowId, div,
+    rems,
 };
 use std::{
     collections::HashMap,
@@ -14,9 +14,27 @@ use std::{
 };
 use yard_i18n::t;
 use yard_ui::{
-    Button, Divider, Headline, HeadlineSize, Label, LabelSize, List, ListItem, ModalSurface,
-    ModalView, Space, TextColor, h_flex,
+    Button, Divider, Headline, HeadlineSize, ModalSurface, ModalView, Picker, PickerEvent,
+    PickerItem, Space, h_flex,
 };
+
+struct LocaleChanged;
+impl Global for LocaleChanged {}
+
+fn ensure_locale_observer(cx: &mut App) {
+    if !cx.has_global::<LocaleChanged>() {
+        cx.set_global(LocaleChanged);
+        yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
+    }
+}
+
+fn empty_message(items: Option<&[RecentPickerItem]>, cx: &App) -> SharedString {
+    match items {
+        None => "".into(),
+        Some([]) => t(cx, "yard_shell.recent.empty"),
+        Some(_) => t(cx, "yard_ui.no_items"),
+    }
+}
 
 #[doc(hidden)]
 pub struct RecentPickerSnapshot {
@@ -55,11 +73,11 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
 }
 
 struct RecentPicker {
-    focus: FocusHandle,
+    picker: Entity<Picker>,
     items: Option<Vec<RecentPickerItem>>,
-    selected: usize,
-    rows: Vec<(FocusHandle, Subscription)>,
-    scroll: ScrollHandle,
+    chosen: bool,
+    _picker_subscription: Subscription,
+    _locale_subscription: Subscription,
 }
 
 impl RecentPicker {
@@ -70,33 +88,49 @@ impl RecentPicker {
             pickers.retain(|_, view| view.upgrade().is_some());
             pickers.insert(window.window_handle().window_id(), view);
         }
+        let picker = cx.new(|cx| {
+            Picker::new(Vec::new(), window, cx)
+                .label(t(cx, "yard_shell.recent.title"))
+                .empty_message("")
+        });
+        let picker_subscription = cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, &PickerEvent::Confirmed(index), window, cx| {
+                this.confirm(index, window, cx);
+            },
+        );
+        ensure_locale_observer(cx);
+        let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let entries = recent_documents(cx);
         cx.spawn_in(window, async move |view, cx| {
             let mut entries = entries.await;
             // Fails only when the view or window has gone.
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 // Fails only when the picker view has gone.
                 view.update(cx, |view, cx| {
                     entries.retain(|entry| {
                         shell::document_file_handler(cx, &entry.extension, &entry.path).is_some()
                     });
-                    view.items = Some(picker_items(&entries));
-                    view.rows = (0..entries.len())
-                        .map(|index| {
-                            let focus = cx.focus_handle();
-                            let subscription = cx.on_focus(&focus, window, move |view, _, cx| {
-                                view.selected = index;
-                                view.scroll.scroll_to_item(index);
-                                cx.notify();
-                            });
-                            (focus, subscription)
+                    let items = picker_items(&entries);
+                    let picker_entries = items
+                        .iter()
+                        .zip(&entries)
+                        .map(|(item, entry)| {
+                            let picker_item = PickerItem::new(item.label.clone())
+                                .alias(entry.path.to_string_lossy().into_owned());
+                            match &item.parent_hint {
+                                Some(hint) => picker_item.detail(hint.clone()),
+                                None => picker_item,
+                            }
                         })
                         .collect();
-                    if view.focus.is_focused(window)
-                        && let Some((first, _)) = view.rows.first()
-                    {
-                        first.focus(window, cx);
-                    }
+                    view.items = Some(items);
+                    let empty = empty_message(view.items.as_deref(), cx);
+                    view.picker.update(cx, |picker, cx| {
+                        picker.set_empty_message(empty, cx);
+                        picker.set_items(picker_entries, cx);
+                    });
                     cx.notify();
                 })
                 .ok();
@@ -105,29 +139,33 @@ impl RecentPicker {
         })
         .detach();
         Self {
-            focus: cx.focus_handle(),
+            picker,
             items: None,
-            selected: 0,
-            rows: Vec::new(),
-            scroll: ScrollHandle::new(),
+            chosen: false,
+            _picker_subscription: picker_subscription,
+            _locale_subscription: locale_subscription,
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified()
-            || !matches!(event.keystroke.key.as_str(), "enter" | "space")
-        {
+    fn refresh_language(&mut self, cx: &mut Context<Self>) {
+        let label = t(cx, "yard_shell.recent.title");
+        let empty = empty_message(self.items.as_deref(), cx);
+        self.picker.update(cx, |picker, cx| {
+            picker.set_label(label, cx);
+            picker.set_empty_message(empty, cx);
+        });
+        cx.notify();
+    }
+
+    fn confirm(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chosen {
             return;
         }
-        if let Some(index) = self
-            .rows
-            .iter()
-            .position(|(focus, _)| focus.is_focused(window))
-            && let Some(items) = &self.items
-        {
-            choose(items[index].id, window, cx);
-            cx.stop_propagation();
-        }
+        let Some(item) = self.items.as_ref().and_then(|items| items.get(index)) else {
+            return;
+        };
+        self.chosen = true;
+        choose(item.id, window, cx);
     }
 }
 
@@ -140,8 +178,8 @@ impl EventEmitter<DismissEvent> for RecentPicker {}
 impl ModalView for RecentPicker {}
 
 impl Focusable for RecentPicker {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.picker.focus_handle(cx)
     }
 }
 
@@ -153,8 +191,6 @@ impl Render for RecentPicker {
             .id("recent-picker")
             .role(Role::Dialog)
             .aria_label(title.clone())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
             .child(
                 ModalSurface::new()
                     .w(rems(30.))
@@ -167,17 +203,7 @@ impl Render for RecentPicker {
                             .child(Headline::new(title).size(HeadlineSize::Small)),
                     )
                     .child(Divider::horizontal())
-                    .when_some(self.items.as_ref(), |surface, items| {
-                        if items.is_empty() {
-                            surface.child(
-                                div().p(padding).child(
-                                    List::new().empty_message(t(cx, "yard_shell.recent.empty")),
-                                ),
-                            )
-                        } else {
-                            surface.child(self.rows(items, cx))
-                        }
-                    })
+                    .child(self.picker.clone())
                     .child(Divider::horizontal())
                     .child(
                         h_flex()
@@ -195,55 +221,6 @@ impl Render for RecentPicker {
                             ),
                     ),
             )
-    }
-}
-
-impl RecentPicker {
-    fn rows(&self, items: &[RecentPickerItem], cx: &App) -> impl IntoElement {
-        let rows = div()
-            .id("recent-picker-results")
-            .role(Role::ListBox)
-            .max_h(rems(16.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .py(Space::S4.rems(cx))
-            .children(items.iter().enumerate().map(|(index, item)| {
-                let id = item.id;
-                let label: gpui::SharedString = item.label.clone().into();
-                let accessible_label = item.parent_hint.as_ref().map_or_else(
-                    || label.clone(),
-                    |parent| format!("{label}, {parent}").into(),
-                );
-                div()
-                    .debug_selector(move || format!("RECENT-PICKER-ROW-{index}"))
-                    .child(
-                        ListItem::new(("recent", index))
-                            .inset(true)
-                            .aria_role(Role::ListBoxOption)
-                            .aria_label(accessible_label)
-                            .aria_selected(index == self.selected)
-                            .track_focus(&self.rows[index].0)
-                            .on_click(move |window, cx| choose(id, window, cx))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(Space::S8.rems(cx))
-                                    .justify_between()
-                                    .child(div().min_w_0().truncate().child(Label::new(label)))
-                                    .when_some(item.parent_hint.clone(), |row, hint| {
-                                        row.child(
-                                            div().min_w_0().truncate().child(
-                                                Label::new(hint)
-                                                    .size(LabelSize::Small)
-                                                    .color(TextColor::Muted),
-                                            ),
-                                        )
-                                    }),
-                            ),
-                    )
-            }));
-        List::navigation(rows, false)
     }
 }
 

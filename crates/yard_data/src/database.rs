@@ -20,8 +20,7 @@ pub use rusqlite;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
-type Request = Box<dyn FnOnce(&mut DatabaseThread) + Send>;
-type Readiness = Arc<Mutex<HashMap<String, ExtensionOrder>>>;
+type Request = Box<dyn FnOnce(Result<&mut DatabaseThread, DataError>) + Send>;
 type SchemaCache = Arc<Mutex<Option<SchemaSnapshot>>>;
 type MigrationSteps = &'static [&'static str];
 
@@ -191,87 +190,137 @@ impl Db<'_> {
 /// A handle to the application's database thread. Clone, Send, Sync.
 #[derive(Clone)]
 pub struct Database {
-    requests: Sender<Request>,
-    reads: Sender<Request>,
-    readiness: Readiness,
-    outstanding: Arc<(Mutex<usize>, Condvar)>,
+    queues: Arc<Queues>,
 }
 
-#[derive(Default)]
-struct ExtensionOrder {
-    /// Writes and migrations, including those already sent to the writer.
-    pending: usize,
-    ready: bool,
-    /// Admitted reads, including those still waiting for a reader thread.
-    readers: usize,
-    waiting: VecDeque<Waiting>,
+/// Held by the handles and by the jobs sent to a thread, never by a thread or a
+/// waiting request, so the channels close after the last handle and the last job.
+struct Queues {
+    extensions: Mutex<HashMap<String, ExtensionQueue>>,
+    idle: Condvar,
+    writer: Sender<Job>,
+    readers: Sender<Job>,
 }
 
-enum Waiting {
+#[derive(Clone, Copy, PartialEq)]
+enum Threads {
+    Readers,
+    Writer,
+}
+
+enum Queued {
     Read(Request),
     Write(Request),
 }
 
-impl ExtensionOrder {
-    /// Send under the readiness lock so later requests cannot overtake these.
-    /// Drop unsent requests after unlocking, since a read's drop takes the lock.
-    fn admit(&mut self, writer: &Sender<Request>) -> Vec<Request> {
-        let mut failed = Vec::new();
-        while let Some(next) = self
-            .waiting
-            .pop_front_if(|next| self.readers == 0 || matches!(next, Waiting::Read(_)))
-        {
-            let request = match next {
-                Waiting::Read(request) => {
-                    self.readers += 1;
-                    request
-                }
-                Waiting::Write(request) => request,
+/// One extension's requests start in the order they were sent. What runs is either
+/// reads on the reader threads, in any order, or jobs of the writer, in order; never
+/// both. A request is in `waiting` or counted in `running` until it is answered.
+#[derive(Default)]
+struct ExtensionQueue {
+    waiting: VecDeque<Queued>,
+    running: Option<(Threads, usize)>,
+    /// Where the next read runs: on the writer when its session has `TEMP` objects.
+    /// `None` until the writer has run the pending migrations.
+    reads: Option<Threads>,
+}
+
+impl ExtensionQueue {
+    /// Called under the lock, so later requests cannot overtake these. The caller
+    /// drops the unsent jobs after unlocking, since a job's end takes the lock.
+    fn start(&mut self, extension: &str, queues: &Arc<Queues>) -> Vec<Job> {
+        let mut unsent = Vec::new();
+        while let Some(next) = self.waiting.front() {
+            let place = match next {
+                Queued::Read(_) => self.reads,
+                Queued::Write(_) => Some(Threads::Writer),
             };
-            if let Err(error) = writer.send(request) {
-                failed.push(error.0);
+            if self
+                .running
+                .is_some_and(|(threads, _)| place != Some(threads))
+            {
+                break;
+            }
+            let threads = place.unwrap_or(Threads::Writer);
+            self.running = Some((threads, self.running.map_or(1, |(_, count)| count + 1)));
+            let job = Job {
+                request: place.and_then(|_| self.waiting.pop_front()),
+                end: JobEnd {
+                    queues: queues.clone(),
+                    extension: extension.to_owned(),
+                    // Kept when the job never runs: the writer checks each read it gets.
+                    reads: Some(threads),
+                },
+            };
+            let sender = match threads {
+                Threads::Readers => &queues.readers,
+                Threads::Writer => &queues.writer,
+            };
+            // Thread startup reports failure; dropping the job returns Unavailable.
+            if let Err(error) = sender.send(job) {
+                unsent.push(error.0);
             }
         }
-        failed
+        unsent
+    }
+
+    fn is_idle(&self) -> bool {
+        self.running.is_none() && self.waiting.is_empty()
     }
 }
 
-/// Keep a request visible to `flush` until it finishes or is dropped.
-struct Outstanding(Arc<(Mutex<usize>, Condvar)>);
-
-impl Outstanding {
-    fn new(outstanding: &Arc<(Mutex<usize>, Condvar)>) -> Self {
-        *outstanding.0.lock().unwrap() += 1;
-        Self(outstanding.clone())
-    }
+/// Without a request, the writer finds where the first waiting read runs.
+struct Job {
+    request: Option<Queued>,
+    end: JobEnd,
 }
 
-impl Drop for Outstanding {
-    fn drop(&mut self) {
-        let (count, done) = &*self.0;
-        let mut count = count.lock().unwrap();
-        *count -= 1;
-        if *count == 0 {
-            done.notify_all();
+impl Job {
+    fn run_on_writer(self, database: &mut DatabaseThread) {
+        let Self { request, mut end } = self;
+        match request {
+            Some(Queued::Write(request)) => request(Ok(database)),
+            Some(Queued::Read(request)) => {
+                let checked = database.run(&end.extension, None, |_, _, _| Ok(()));
+                request(checked.and(Ok(database)));
+            }
+            None => {
+                if let Err(error) = database.run(&end.extension, None, |_, _, _| Ok(())) {
+                    let mut extensions = end.queues.extensions.lock().unwrap();
+                    let queue = extensions.get_mut(&end.extension).unwrap();
+                    let refused = queue.waiting.pop_front();
+                    drop(extensions);
+                    if let Some(Queued::Read(request)) = refused {
+                        request(Err(error));
+                    }
+                }
+            }
         }
+        end.reads = database.reads(&end.extension);
     }
 }
 
-struct ReadCompletion {
+/// Ends a job when dropped, also after a panic or when the job never ran.
+struct JobEnd {
+    queues: Arc<Queues>,
     extension: String,
-    readiness: Readiness,
-    requests: Sender<Request>,
-    _outstanding: Outstanding,
+    reads: Option<Threads>,
 }
 
-impl Drop for ReadCompletion {
+impl Drop for JobEnd {
     fn drop(&mut self) {
-        let mut state = self.readiness.lock().unwrap();
-        let order = state.get_mut(&self.extension).unwrap();
-        order.readers -= 1;
-        let failed = order.admit(&self.requests);
-        drop(state);
-        drop(failed);
+        let mut extensions = self.queues.extensions.lock().unwrap();
+        let queue = extensions.get_mut(&self.extension).unwrap();
+        queue.running = queue
+            .running
+            .and_then(|(threads, count)| (count > 1).then_some((threads, count - 1)));
+        queue.reads = self.reads;
+        let unsent = queue.start(&self.extension, &self.queues);
+        if queue.is_idle() {
+            self.queues.idle.notify_all();
+        }
+        drop(extensions);
+        drop(unsent);
     }
 }
 
@@ -287,11 +336,9 @@ impl Database {
         install_panic_hook();
         let once = Once::new();
         let report_open_failure = Arc::new(move || once.call_once(&report));
-        let (requests, queue) = mpsc::channel::<Request>();
-        let readiness = Arc::new(Mutex::new(HashMap::new()));
-        let outstanding = Arc::new((Mutex::new(0), Condvar::new()));
+        let (writer, queue) = mpsc::channel::<Job>();
         let schema_cache = Arc::new(Mutex::new(None));
-        let (reads, read_queue) = mpsc::channel::<Request>();
+        let (readers, read_queue) = mpsc::channel::<Job>();
         let read_queue = Arc::new(Mutex::new(read_queue));
         for index in 0..4 {
             let queue = read_queue.clone();
@@ -313,9 +360,13 @@ impl Database {
                         read_only: true,
                     };
                     loop {
-                        let request = queue.lock().unwrap().recv();
-                        let Ok(request) = request else { break };
-                        request(&mut database);
+                        let job = queue.lock().unwrap().recv();
+                        let Ok(Job { request, end: _end }) = job else {
+                            break;
+                        };
+                        if let Some(Queued::Read(request)) = request {
+                            request(Ok(&mut database));
+                        }
                     }
                 })
             {
@@ -337,8 +388,8 @@ impl Database {
                     refusals: HashMap::new(),
                     read_only: false,
                 };
-                for request in queue {
-                    request(&mut database);
+                for job in queue {
+                    job.run_on_writer(&mut database);
                 }
             })
         {
@@ -346,16 +397,24 @@ impl Database {
             tracing::error!("could not start the database thread: {error}");
         }
         Self {
-            requests,
-            reads,
-            readiness,
-            outstanding,
+            queues: Arc::new(Queues {
+                extensions: Mutex::default(),
+                idle: Condvar::new(),
+                writer,
+                readers,
+            }),
         }
     }
 
     /// Runs the extension's steps not yet recorded, in order.
     pub fn migrate(&self, extension: &str, steps: MigrationSteps) -> Reply<()> {
-        self.request(extension, "migrate", Some(steps), |_, _, _| Ok(()))
+        self.request(
+            extension,
+            "migrate",
+            Queued::Write,
+            Some(steps),
+            |_, _, _| Ok(()),
+        )
     }
 
     pub fn read<T: Send + 'static>(
@@ -363,29 +422,12 @@ impl Database {
         extension: &str,
         f: impl FnOnce(&Db) -> rusqlite::Result<T> + Send + 'static,
     ) -> Reply<T> {
-        let queued = Instant::now();
-        let extension = extension.to_owned();
-        let (answer, receiver) = oneshot::channel();
-        let answer = Arc::new(Mutex::new(Some(answer)));
-        let reply_answer = answer.clone();
-        let name = extension.clone();
-        let completion = ReadCompletion {
-            extension: name.clone(),
-            readiness: self.readiness.clone(),
-            requests: self.requests.clone(),
-            _outstanding: Outstanding::new(&self.outstanding),
-        };
-        let job: Request = Box::new(move |database| {
-            let _completion = completion;
-            let started = Instant::now();
-            let _span = tracing::trace_span!(
-                "data-request",
-                extension,
-                kind = "read",
-                wait_us = started.duration_since(queued).as_micros() as u64
-            )
-            .entered();
-            let result = database.run(&extension, None, |connection, extension, cache| {
+        self.request(
+            extension,
+            "read",
+            Queued::Read,
+            None,
+            |connection, extension, cache| {
                 with_authorizer(connection, extension, |connection, access| {
                     connection
                         .pragma_update(None, "query_only", true)
@@ -401,60 +443,8 @@ impl Database {
                         .map_err(sql_error)?;
                     result
                 })
-            });
-            tracing::trace!(
-                run_us = started.elapsed().as_micros() as u64,
-                "request finished"
-            );
-            // Fails only when the caller dropped the Reply future.
-            reply_answer
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap()
-                .send(result)
-                .ok();
-        });
-        let mut state = self.readiness.lock().unwrap();
-        let order = state.entry(name.clone()).or_default();
-        if order.ready && order.pending == 0 && order.waiting.is_empty() {
-            order.readers += 1;
-            drop(state);
-            // Reader startup reports failure; dropping the job returns Unavailable.
-            self.reads.send(job).ok();
-        } else {
-            let reads = self.reads.clone();
-            let readiness = self.readiness.clone();
-            let prepare: Request = Box::new(move |database| {
-                // Retry pending migrations on the writer before admitting a reader.
-                match database.run(&name, None, |_, _, _| Ok(())) {
-                    Ok(()) => {
-                        let mut state = readiness.lock().unwrap();
-                        let order = state.get_mut(&name).unwrap();
-                        order.ready = order.pending == 0 && !database.has_temp_schema();
-                        drop(state);
-                        // TEMP objects belong to the writer's SQLite session. Preserve
-                        // that session for reads, enforcing query_only for the closure.
-                        if database.has_temp_schema() {
-                            job(database);
-                        } else {
-                            // Reader startup reports failure; dropping the job returns Unavailable.
-                            reads.send(job).ok();
-                        }
-                    }
-                    Err(error) => {
-                        // Fails only when the caller dropped the Reply future.
-                        answer.lock().unwrap().take().unwrap().send(Err(error)).ok();
-                        drop(job);
-                    }
-                }
-            });
-            order.waiting.push_back(Waiting::Read(prepare));
-            let failed = order.admit(&self.requests);
-            drop(state);
-            drop(failed);
-        }
-        Reply { receiver }
+            },
+        )
     }
 
     /// Runs the closure in a transaction, committing on success and rolling back on error or panic.
@@ -476,6 +466,7 @@ impl Database {
         self.request(
             extension,
             kind,
+            Queued::Write,
             None,
             move |connection, extension, cache| {
                 with_authorizer(connection, extension, |connection, access| {
@@ -492,81 +483,77 @@ impl Database {
 
     /// Blocks until every request sent before it has run.
     pub fn flush(&self) {
-        let (count, done) = &*self.outstanding;
-        let mut count = count.lock().unwrap();
-        while *count != 0 {
-            count = done.wait(count).unwrap();
-        }
+        let extensions = self.queues.extensions.lock().unwrap();
+        drop(
+            self.queues
+                .idle
+                .wait_while(extensions, |extensions| !all_idle(extensions))
+                .unwrap(),
+        );
     }
 
     /// Returns whether all requests have run. Their results belong to their replies.
     pub fn is_idle(&self) -> bool {
-        *self.outstanding.0.lock().unwrap() == 0
+        all_idle(&self.queues.extensions.lock().unwrap())
     }
 
     /// Waits up to `timeout` for the outstanding requests, including failed ones.
     /// A timeout leaves them running and never resubmits a request.
     pub fn flush_timeout(&self, timeout: Duration) -> bool {
-        let started = Instant::now();
-        let (count, done) = &*self.outstanding;
-        let mut count = count.lock().unwrap();
-        while *count != 0 {
-            let remaining = timeout.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return false;
-            }
-            (count, _) = done.wait_timeout(count, remaining).unwrap();
-        }
-        true
+        let extensions = self.queues.extensions.lock().unwrap();
+        let waited = self
+            .queues
+            .idle
+            .wait_timeout_while(extensions, timeout, |extensions| !all_idle(extensions))
+            .unwrap();
+        !waited.1.timed_out()
     }
 
     fn request<T: Send + 'static>(
         &self,
         extension: &str,
         kind: &'static str,
+        queue_as: fn(Request) -> Queued,
         steps: Option<MigrationSteps>,
         run: impl FnOnce(&mut Connection, &str, &mut SchemaCache) -> Result<T, DataError>
         + Send
         + 'static,
     ) -> Reply<T> {
         let queued = Instant::now();
-        let extension = extension.to_owned();
-        let readiness = self.readiness.clone();
-        let outstanding = Outstanding::new(&self.outstanding);
         let (answer, receiver) = oneshot::channel();
-        let mut state = self.readiness.lock().unwrap();
-        let order = state.entry(extension.clone()).or_default();
-        order.pending += 1;
-        let job: Request = Box::new(move |database| {
-            let _outstanding = outstanding;
-            let started = Instant::now();
-            let _span = tracing::trace_span!(
-                "data-request",
-                extension,
-                kind,
-                wait_us = started.duration_since(queued).as_micros() as u64
-            )
-            .entered();
-            let result = database.run(&extension, steps, run);
-            tracing::trace!(
-                run_us = started.elapsed().as_micros() as u64,
-                "request finished"
-            );
-            let mut state = readiness.lock().unwrap();
-            let order = state.get_mut(&extension).unwrap();
-            order.pending -= 1;
-            order.ready = result.is_ok() && !database.has_temp_schema();
-            drop(state);
-            drop(_span);
+        let name = extension.to_owned();
+        let request: Request = Box::new(move |database| {
+            let result = database.and_then(|database| {
+                let started = Instant::now();
+                let _span = tracing::trace_span!(
+                    "data-request",
+                    extension = name,
+                    kind,
+                    wait_us = started.duration_since(queued).as_micros() as u64
+                )
+                .entered();
+                let result = database.run(&name, steps, run);
+                tracing::trace!(
+                    run_us = started.elapsed().as_micros() as u64,
+                    "request finished"
+                );
+                result
+            });
             // Fails only when the caller dropped the Reply future.
             answer.send(result).ok();
         });
-        order.waiting.push_back(Waiting::Write(job));
-        let failed = order.admit(&self.requests);
-        drop(state);
-        drop(failed);
+        let mut extensions = self.queues.extensions.lock().unwrap();
+        let queue = extensions.entry(extension.to_owned()).or_default();
+        queue.waiting.push_back(queue_as(request));
+        let unsent = queue.start(extension, &self.queues);
+        drop(extensions);
+        drop(unsent);
         Reply { receiver }
     }
+}
+
+fn all_idle(extensions: &HashMap<String, ExtensionQueue>) -> bool {
+    extensions.values().all(ExtensionQueue::is_idle)
 }
 
 /// The answer to one request.
@@ -666,16 +653,22 @@ impl From<MigrationRefusal> for DataError {
 }
 
 impl DatabaseThread {
-    fn has_temp_schema(&self) -> bool {
-        self.connection
-            .as_ref()
-            .and_then(|connection| connection.as_ref().ok())
-            .is_some_and(|connection| {
-                connection
-                    .query_row("PRAGMA temp.schema_version", [], |row| row.get::<_, i64>(0))
-                    .unwrap_or(0)
-                    != 0
-            })
+    fn reads(&self, extension: &str) -> Option<Threads> {
+        let Some(Ok(connection)) = &self.connection else {
+            return None;
+        };
+        // A refused migration stays pending.
+        if self.pending_migrations.contains_key(extension) {
+            return None;
+        }
+        let temp_version = connection
+            .query_row("PRAGMA temp.schema_version", [], |row| row.get::<_, i64>(0))
+            .unwrap_or(0);
+        Some(if temp_version == 0 {
+            Threads::Readers
+        } else {
+            Threads::Writer
+        })
     }
 
     fn fail_connection(&mut self, permanent: bool) {

@@ -64,7 +64,7 @@ fn retry_of_field_repair_preserves_a_new_wrong_shaped_section(cx: &mut TestAppCo
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = std::env::temp_dir().join(format!("round-four-retry-{}.json", std::process::id()));
+    let path = std::env::temp_dir().join(format!("field-repair-retry-{}.json", std::process::id()));
     std::fs::write(&path, br#"{"sample":{"folders":42,"greeting":"keep"}}"#).unwrap();
     cx.update(|cx| {
         yard_settings::init(cx);

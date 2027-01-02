@@ -120,3 +120,103 @@ fn nonobject_section_is_visible_and_untouched_until_confirmed(cx: &mut TestAppCo
     assert!(f.json().get("sample").is_none());
     assert!(String::from_utf8(f.bytes()).unwrap().contains(OTHER));
 }
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn stale_immediate_field_repair_never_becomes_a_section_reset(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r#"{"sample":{"folders":42,"greeting":"keep"}}"#);
+    f.open();
+    f.click("settings-nav:app:sample");
+    let fresh = br#"{"sample":42,"other":{"keep":true}}"#;
+    std::fs::write(&f.path, fresh).unwrap();
+    f.click("repair-field:sample.folders");
+    assert_eq!(f.bytes(), fresh, "field authorization must never widen");
+    assert!(
+        f.visual
+            .debug_bounds("repair-field:sample.folders")
+            .is_none()
+    );
+    assert!(
+        f.visual.debug_bounds("repair-section:sample").is_some(),
+        "show the fresh section diagnosis"
+    );
+    f.click("repair-section:sample");
+    assert_eq!(
+        f.bytes(),
+        fresh,
+        "section reset still requires confirmation"
+    );
+    f.click("repair-confirm");
+    assert!(f.json().get("sample").is_none());
+    assert_eq!(f.json()["other"]["keep"], true);
+}
+
+#[cfg(feature = "dev")]
+#[path = "support/repair_policy.rs"]
+mod policy;
+
+#[cfg(feature = "dev")]
+fn register_theme(cx: &mut gpui::App) {
+    yard_shell::Extension::new(cx, "theme")
+        .unwrap()
+        .register_editable_settings::<policy::DarkFirst>(cx);
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn extensions_scalar_section_can_be_repaired_after_confirmation(cx: &mut TestAppContext) {
+    let bytes = format!(r#"{{"extensions":42, {OTHER}}}"#);
+    let mut f = Fixture::new(cx, &bytes);
+    f.open();
+    f.click("settings-nav:extensions");
+    assert_eq!(f.bytes(), bytes.as_bytes());
+    f.click("repair-section:extensions");
+    assert_eq!(f.bytes(), bytes.as_bytes());
+    f.click("repair-cancel");
+    assert_eq!(f.bytes(), bytes.as_bytes());
+    f.click("repair-section:extensions");
+    f.click("repair-confirm");
+    assert!(
+        f.json().get("extensions").is_none(),
+        "confirmed reset must remove the bad scalar extensions section"
+    );
+    assert!(String::from_utf8(f.bytes()).unwrap().contains(OTHER));
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn managed_bad_field_has_no_repair_control_but_unlocked_sibling_does(cx: &mut TestAppContext) {
+    let mut f = Fixture::with_policies(
+        cx,
+        r#"{"theme":{"mode":42,"ui_font_size":"bad","dark":"keep"}}"#,
+        &policy::Source,
+        register_theme,
+    );
+    f.open();
+    f.click("settings-nav:appearance");
+    assert!(
+        f.visual
+            .debug_bounds("repair-field:theme.ui_font_size")
+            .is_some()
+    );
+    assert!(
+        f.visual.debug_bounds("repair-field:theme.mode").is_none(),
+        "a locked key must never offer repair"
+    );
+    f.click("repair-section:theme");
+    f.click("repair-confirm");
+    assert_eq!(f.json()["theme"], json!({"mode":42,"dark":"keep"}));
+}
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn scalar_section_with_managed_key_offers_no_destructive_repair(cx: &mut TestAppContext) {
+    let mut f = Fixture::with_policies(cx, r#"{"theme":42}"#, &policy::Source, register_theme);
+    f.open();
+    f.click("settings-nav:appearance");
+    assert!(
+        f.visual.debug_bounds("repair-section:theme").is_none(),
+        "removing a scalar section would also remove a locked key's raw override"
+    );
+    assert_eq!(f.bytes(), br#"{"theme":42}"#);
+}

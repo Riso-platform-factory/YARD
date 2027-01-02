@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use yard_product::Product;
@@ -27,70 +27,30 @@ const NEXT_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 // that it runs inside the bundle its parent test built.
 const INSIDE_BUNDLE: &str = "YARD_UPDATE_INSTALL_INSIDE_BUNDLE";
 
-// Every test in this file shares one process-wide diagnostic logger and runs
-// under one lock, so a test never sees another test's records.
-static RECORDS: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
-static LOCK: Mutex<()> = Mutex::new(());
+yard_log_capture::install_before_main!();
 
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+fn records(trace: &yard_log_capture::Trace) -> Vec<(log::Level, String)> {
+    trace
+        .records()
+        .into_iter()
+        .filter(|r| r.target.starts_with("yard_update"))
+        .map(|r| (r.level, r.message))
+        .collect()
 }
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("yard_update")
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            RECORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push((record.level(), record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
-fn lock() -> MutexGuard<'static, ()> {
-    // A panicked test poisons the shared state; recover so the next test
-    // still reports its own verdict.
-    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    guard
-}
-
-fn records() -> Vec<(log::Level, String)> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn warnings() -> Vec<String> {
-    records()
+fn warnings(trace: &yard_log_capture::Trace) -> Vec<String> {
+    records(trace)
         .into_iter()
         .filter(|(level, _)| *level == log::Level::Warn)
         .map(|(_, message)| message)
         .collect()
 }
-
-fn errors() -> Vec<String> {
-    records()
+fn errors(trace: &yard_log_capture::Trace) -> Vec<String> {
+    records(trace)
         .into_iter()
         .filter(|(level, _)| *level == log::Level::Error)
         .map(|(_, message)| message)
         .collect()
 }
-
-// The product the check and the install run against: `yard-check` 0.1.0.
 fn product() -> Product {
     Product::new(NAME, "0.1.0", IDENTIFIER)
 }
@@ -249,7 +209,11 @@ fn install(
 
 // A release `install` must refuse: `Err`, one `WARN`, never an `ERROR`, and
 // the bundle and its folder byte for byte as they were.
-fn refused(client: Arc<dyn http_client::HttpClient>, sha256: &str) {
+fn refused(
+    trace: &yard_log_capture::Trace,
+    client: Arc<dyn http_client::HttpClient>,
+    sha256: &str,
+) {
     let temp = tempfile::tempdir().unwrap();
     let bundle = make_bundle(
         temp.path(),
@@ -262,18 +226,22 @@ fn refused(client: Arc<dyn http_client::HttpClient>, sha256: &str) {
     let result = install(client, bundle.clone(), "0.2.0", sha256);
     assert!(result.is_err(), "the release is refused");
     assert_eq!(
-        warnings().len(),
+        warnings(trace).len(),
         1,
         "a failure warns once: {:?}",
-        warnings()
+        warnings(trace)
     );
-    assert!(errors().is_empty(), "never an ERROR: {:?}", errors());
     assert!(
-        records()
+        errors(trace).is_empty(),
+        "never an ERROR: {:?}",
+        errors(trace)
+    );
+    assert!(
+        records(trace)
             .iter()
             .all(|(_, message)| !message.contains("channel") && !message.contains("download/")),
         "the release URL's path and query are never exposed: {:?}",
-        records()
+        records(trace)
     );
     assert_eq!(snapshot(&bundle), before, "the bundle is untouched");
     assert_eq!(
@@ -420,160 +388,185 @@ fn settle(cx: &TestAppContext) {
 
 #[test]
 fn a_good_release_is_installed_in_place_and_no_old_bundle_is_left() {
-    let _lock = lock();
-    let temp = tempfile::tempdir().unwrap();
-    let bundle = make_bundle(
-        temp.path(),
-        NAME,
-        IDENTIFIER,
-        "0.1.0",
-        "the running version",
-    );
-    let release_dir = tempfile::tempdir().unwrap();
-    let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
-    let requests = Requests::default();
-    let installed = install(requests.client(zip), bundle.clone(), "0.2.0", &sha256);
-    assert!(installed.is_ok(), "the release installs: {installed:?}");
-    assert_eq!(
-        entries(temp.path()),
-        vec![format!("{NAME}.app")],
-        "the new bundle is in place and nothing else is left"
-    );
-    assert_eq!(
-        plist_value(&bundle, "CFBundleShortVersionString").as_deref(),
-        Some("0.2.0"),
-        "the installed bundle is the release's"
-    );
-    assert!(
-        std::fs::read_to_string(bundle.join("Contents/MacOS").join(NAME))
-            .unwrap()
-            .contains("version 0.2.0"),
-        "the installed executable is the release's"
-    );
-    assert_eq!(
-        requests.count(ZIP_URL),
-        1,
-        "the release was downloaded once"
-    );
-    assert!(warnings().is_empty(), "{:?}", warnings());
-    assert!(errors().is_empty(), "{:?}", errors());
-    assert!(
-        records()
-            .iter()
-            .all(|(_, message)| !message.contains("channel") && !message.contains("download/")),
-        "the release URL's path and query are never exposed: {:?}",
-        records()
-    );
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let temp = tempfile::tempdir().unwrap();
+        let bundle = make_bundle(
+            temp.path(),
+            NAME,
+            IDENTIFIER,
+            "0.1.0",
+            "the running version",
+        );
+        let release_dir = tempfile::tempdir().unwrap();
+        let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
+        let requests = Requests::default();
+        let installed = install(requests.client(zip), bundle.clone(), "0.2.0", &sha256);
+        assert!(installed.is_ok(), "the release installs: {installed:?}");
+        assert_eq!(
+            entries(temp.path()),
+            vec![format!("{NAME}.app")],
+            "the new bundle is in place and nothing else is left"
+        );
+        assert_eq!(
+            plist_value(&bundle, "CFBundleShortVersionString").as_deref(),
+            Some("0.2.0"),
+            "the installed bundle is the release's"
+        );
+        assert!(
+            std::fs::read_to_string(bundle.join("Contents/MacOS").join(NAME))
+                .unwrap()
+                .contains("version 0.2.0"),
+            "the installed executable is the release's"
+        );
+        assert_eq!(
+            requests.count(ZIP_URL),
+            1,
+            "the release was downloaded once"
+        );
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+        assert!(
+            records(trace)
+                .iter()
+                .all(|(_, message)| !message.contains("channel") && !message.contains("download/")),
+            "the release URL's path and query are never exposed: {:?}",
+            records(trace)
+        );
+    });
 }
 
 #[test]
 fn a_wrong_digest_leaves_the_running_bundle_untouched() {
-    let _lock = lock();
-    let release_dir = tempfile::tempdir().unwrap();
-    let (zip, _) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
-    let requests = Requests::default();
-    refused(requests.client(zip), WRONG_SHA256);
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let release_dir = tempfile::tempdir().unwrap();
+        let (zip, _) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
+        let requests = Requests::default();
+        refused(trace, requests.client(zip), WRONG_SHA256);
+    });
 }
 
 #[test]
 fn a_zip_with_two_apps_leaves_the_running_bundle_untouched() {
-    let _lock = lock();
-    let release_dir = tempfile::tempdir().unwrap();
-    let apps = release_dir.path().join("apps");
-    make_bundle(&apps, NAME, IDENTIFIER, "0.2.0", "one app");
-    make_bundle(&apps, "other", "com.example.other", "0.2.0", "another app");
-    let zip = release_dir.path().join("two-apps.zip");
-    ditto_zip(&apps, &zip);
-    let requests = Requests::default();
-    refused(requests.client(std::fs::read(&zip).unwrap()), &sha256(&zip));
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let release_dir = tempfile::tempdir().unwrap();
+        let apps = release_dir.path().join("apps");
+        make_bundle(&apps, NAME, IDENTIFIER, "0.2.0", "one app");
+        make_bundle(&apps, "other", "com.example.other", "0.2.0", "another app");
+        let zip = release_dir.path().join("two-apps.zip");
+        ditto_zip(&apps, &zip);
+        let requests = Requests::default();
+        refused(
+            trace,
+            requests.client(std::fs::read(&zip).unwrap()),
+            &sha256(&zip),
+        );
+    });
 }
 
 #[test]
 fn a_zip_with_no_app_leaves_the_running_bundle_untouched() {
-    let _lock = lock();
-    let release_dir = tempfile::tempdir().unwrap();
-    let files = release_dir.path().join("files");
-    std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(files.join("readme.txt"), "there is no application here\n").unwrap();
-    let zip = release_dir.path().join("no-app.zip");
-    ditto_zip(&files, &zip);
-    let requests = Requests::default();
-    refused(requests.client(std::fs::read(&zip).unwrap()), &sha256(&zip));
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let release_dir = tempfile::tempdir().unwrap();
+        let files = release_dir.path().join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("readme.txt"), "there is no application here\n").unwrap();
+        let zip = release_dir.path().join("no-app.zip");
+        ditto_zip(&files, &zip);
+        let requests = Requests::default();
+        refused(
+            trace,
+            requests.client(std::fs::read(&zip).unwrap()),
+            &sha256(&zip),
+        );
+    });
 }
 
 #[test]
 fn a_release_with_another_identifier_leaves_the_running_bundle_untouched() {
-    let _lock = lock();
-    let release_dir = tempfile::tempdir().unwrap();
-    let (zip, sha256) = release_zip(release_dir.path(), "com.example.other", "0.2.0");
-    let requests = Requests::default();
-    refused(requests.client(zip), &sha256);
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let release_dir = tempfile::tempdir().unwrap();
+        let (zip, sha256) = release_zip(release_dir.path(), "com.example.other", "0.2.0");
+        let requests = Requests::default();
+        refused(trace, requests.client(zip), &sha256);
+    });
 }
 
 #[test]
 fn a_release_with_another_version_leaves_the_running_bundle_untouched() {
-    let _lock = lock();
-    let release_dir = tempfile::tempdir().unwrap();
-    // The release says 0.2.0, the bundle inside the zip says 0.3.0.
-    let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.3.0");
-    let requests = Requests::default();
-    refused(requests.client(zip), &sha256);
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let release_dir = tempfile::tempdir().unwrap();
+        // The release says 0.2.0, the bundle inside the zip says 0.3.0.
+        let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.3.0");
+        let requests = Requests::default();
+        refused(trace, requests.client(zip), &sha256);
+    });
 }
 
 #[test]
 fn an_unsigned_release_leaves_the_running_bundle_untouched() {
-    let _lock = lock();
-    let release_dir = tempfile::tempdir().unwrap();
-    let app = make_bundle(release_dir.path(), NAME, IDENTIFIER, "0.2.0", "unsigned");
-    std::fs::remove_dir_all(app.join("Contents/_CodeSignature")).unwrap();
-    let zip = release_dir.path().join("unsigned.zip");
-    ditto_zip(&app, &zip);
-    let requests = Requests::default();
-    refused(requests.client(std::fs::read(&zip).unwrap()), &sha256(&zip));
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let release_dir = tempfile::tempdir().unwrap();
+        let app = make_bundle(release_dir.path(), NAME, IDENTIFIER, "0.2.0", "unsigned");
+        std::fs::remove_dir_all(app.join("Contents/_CodeSignature")).unwrap();
+        let zip = release_dir.path().join("unsigned.zip");
+        ditto_zip(&app, &zip);
+        let requests = Requests::default();
+        refused(
+            trace,
+            requests.client(std::fs::read(&zip).unwrap()),
+            &sha256(&zip),
+        );
+    });
 }
 
 #[test]
 fn a_bundle_in_a_read_only_folder_is_an_error() {
-    let _lock = lock();
-    let temp = tempfile::tempdir().unwrap();
-    let folder = temp.path().join("folder");
-    std::fs::create_dir_all(&folder).unwrap();
-    let bundle = make_bundle(&folder, NAME, IDENTIFIER, "0.1.0", "the running version");
-    let before = snapshot(&bundle);
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let release_dir = tempfile::tempdir().unwrap();
-    let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
-    let requests = Requests::default();
-    let result = install(requests.client(zip), bundle.clone(), "0.2.0", &sha256);
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        result.is_err(),
-        "a bundle in a read-only folder cannot be replaced"
-    );
-    assert_eq!(snapshot(&bundle), before, "the bundle is untouched");
-    assert_eq!(
-        entries(&folder),
-        vec![format!("{NAME}.app")],
-        "nothing beside the bundle is left"
-    );
-    let not_installable = records()
-        .iter()
-        .any(|(level, message)| *level == log::Level::Debug && message.contains("not installable"));
-    assert!(
-        !warnings().is_empty() || not_installable,
-        "a failed install warns, a refused one says `not installable`: {:?}",
-        records()
-    );
-    assert!(errors().is_empty(), "never an ERROR: {:?}", errors());
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let bundle = make_bundle(&folder, NAME, IDENTIFIER, "0.1.0", "the running version");
+        let before = snapshot(&bundle);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let release_dir = tempfile::tempdir().unwrap();
+        let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
+        let requests = Requests::default();
+        let result = install(requests.client(zip), bundle.clone(), "0.2.0", &sha256);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            result.is_err(),
+            "a bundle in a read-only folder cannot be replaced"
+        );
+        assert_eq!(snapshot(&bundle), before, "the bundle is untouched");
+        assert_eq!(
+            entries(&folder),
+            vec![format!("{NAME}.app")],
+            "nothing beside the bundle is left"
+        );
+        let not_installable = records(trace).iter().any(|(level, message)| {
+            *level == log::Level::Debug && message.contains("not installable")
+        });
+        assert!(
+            !warnings(trace).is_empty() || not_installable,
+            "a failed install warns, a refused one says `not installable`: {:?}",
+            records(trace)
+        );
+        assert!(
+            errors(trace).is_empty(),
+            "never an ERROR: {:?}",
+            errors(trace)
+        );
+    });
 }
 
 #[test]
 fn running_bundle_outside_an_app_is_an_error() {
-    let _lock = lock();
-    let reason = yard_update::running_bundle()
-        .expect_err("a test binary is not inside an .app")
-        .to_string();
-    assert!(!reason.is_empty(), "the error says why there is no bundle");
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let reason = yard_update::running_bundle()
+            .expect_err("a test binary is not inside an .app")
+            .to_string();
+        assert!(!reason.is_empty(), "the error says why there is no bundle");
+    });
 }
 
 // `running_bundle` finds the bundle only from a running executable inside
@@ -581,34 +574,35 @@ fn running_bundle_outside_an_app_is_an_error() {
 // `yard-check.app`, gives the inner test exactly that.
 #[test]
 fn through_start_a_newer_release_is_installed_and_downloaded_once() {
-    let _lock = lock();
-    let temp = tempfile::tempdir().unwrap();
-    let app = temp.path().join(format!("{NAME}.app"));
-    let macos = app.join("Contents/MacOS");
-    std::fs::create_dir_all(&macos).unwrap();
-    std::fs::write(
-        app.join("Contents/Info.plist"),
-        info_plist(IDENTIFIER, "0.1.0", NAME),
-    )
-    .unwrap();
-    let executable = macos.join(NAME);
-    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
-    run(Command::new("codesign")
-        .args(["--force", "--deep", "--sign", "-"])
-        .arg(&app));
-    let status = Command::new(&executable)
-        .args([
-            "--exact",
-            "inside_a_bundle_start_installs_the_release_and_downloads_it_once",
-            "--nocapture",
-        ])
-        .env(INSIDE_BUNDLE, "1")
-        .status()
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join(format!("{NAME}.app"));
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            info_plist(IDENTIFIER, "0.1.0", NAME),
+        )
         .unwrap();
-    assert!(
-        status.success(),
-        "the run inside the bundle failed: {status}"
-    );
+        let executable = macos.join(NAME);
+        std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        run(Command::new("codesign")
+            .args(["--force", "--deep", "--sign", "-"])
+            .arg(&app));
+        let status = Command::new(&executable)
+            .args([
+                "--exact",
+                "inside_a_bundle_start_installs_the_release_and_downloads_it_once",
+                "--nocapture",
+            ])
+            .env(INSIDE_BUNDLE, "1")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "the run inside the bundle failed: {status}"
+        );
+    });
 }
 
 // Runs inside the fake `yard-check.app` the parent test built around this
@@ -616,65 +610,66 @@ fn through_start_a_newer_release_is_installed_and_downloaded_once() {
 // installs it, and shows its toast with `Restart`.
 #[gpui::test]
 fn inside_a_bundle_start_installs_the_release_and_downloads_it_once(cx: &mut TestAppContext) {
-    if std::env::var_os(INSIDE_BUNDLE).is_none() {
-        return;
-    }
-    let _lock = lock();
-    let (extension, window) = open_app(cx);
-    let bundle = yard_update::running_bundle().unwrap();
-    let release_dir = tempfile::tempdir().unwrap();
-    let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
-    let requests = Requests::default();
-    let client = requests.client_with_release(release("0.2.0", &sha256), zip);
-    cx.update(move |cx| yard_update::start(cx, &extension, product(), URL, client));
-    advance(cx, FIRST_CHECK);
-    assert!(
-        wait_until(cx, |cx| has_toast(window, cx)),
-        "the toast `{NAME} 0.2.0 is installed` is shown"
-    );
-    assert_eq!(
-        plist_value(&bundle, "CFBundleShortVersionString").as_deref(),
-        Some("0.2.0"),
-        "the release is installed in place of the running bundle"
-    );
-    assert_eq!(
-        entries(bundle.parent().unwrap()),
-        vec![format!("{NAME}.app")],
-        "no `.old` and no temporary folder is left"
-    );
-    assert_eq!(
-        requests.count(ZIP_URL),
-        1,
-        "the release was downloaded once"
-    );
-    // The toast offers `Restart`, which restarts the application.
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    draw(window, cx);
-    let action = visual
-        .debug_bounds("TOAST-ACTION")
-        .expect("the toast offers `Restart`");
-    let restarted = cx.expect_restart();
-    visual.simulate_click(action.center(), gpui::Modifiers::none());
-    assert!(
-        matches!(
-            cx.foreground_executor()
-                .block_with_timeout(Duration::from_secs(10), restarted),
-            Ok(Ok(_))
-        ),
-        "`Restart` restarts the application"
-    );
-    // The next check does not download the same version again.
-    advance(cx, NEXT_CHECK);
-    assert!(
-        wait_until(cx, |_| requests.count(URL) == 2),
-        "the next check ran"
-    );
-    settle(cx);
-    assert_eq!(
-        requests.count(ZIP_URL),
-        1,
-        "one download per version per run"
-    );
-    assert!(warnings().is_empty(), "{:?}", warnings());
-    assert!(errors().is_empty(), "{:?}", errors());
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        if std::env::var_os(INSIDE_BUNDLE).is_none() {
+            return;
+        }
+        let (extension, window) = open_app(cx);
+        let bundle = yard_update::running_bundle().unwrap();
+        let release_dir = tempfile::tempdir().unwrap();
+        let (zip, sha256) = release_zip(release_dir.path(), IDENTIFIER, "0.2.0");
+        let requests = Requests::default();
+        let client = requests.client_with_release(release("0.2.0", &sha256), zip);
+        cx.update(move |cx| yard_update::start(cx, &extension, product(), URL, client));
+        advance(cx, FIRST_CHECK);
+        assert!(
+            wait_until(cx, |cx| has_toast(window, cx)),
+            "the toast `{NAME} 0.2.0 is installed` is shown"
+        );
+        assert_eq!(
+            plist_value(&bundle, "CFBundleShortVersionString").as_deref(),
+            Some("0.2.0"),
+            "the release is installed in place of the running bundle"
+        );
+        assert_eq!(
+            entries(bundle.parent().unwrap()),
+            vec![format!("{NAME}.app")],
+            "no `.old` and no temporary folder is left"
+        );
+        assert_eq!(
+            requests.count(ZIP_URL),
+            1,
+            "the release was downloaded once"
+        );
+        // The toast offers `Restart`, which restarts the application.
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        draw(window, cx);
+        let action = visual
+            .debug_bounds("TOAST-ACTION")
+            .expect("the toast offers `Restart`");
+        let restarted = cx.expect_restart();
+        visual.simulate_click(action.center(), gpui::Modifiers::none());
+        assert!(
+            matches!(
+                cx.foreground_executor()
+                    .block_with_timeout(Duration::from_secs(10), restarted),
+                Ok(Ok(_))
+            ),
+            "`Restart` restarts the application"
+        );
+        // The next check does not download the same version again.
+        advance(cx, NEXT_CHECK);
+        assert!(
+            wait_until(cx, |_| requests.count(URL) == 2),
+            "the next check ran"
+        );
+        settle(cx);
+        assert_eq!(
+            requests.count(ZIP_URL),
+            1,
+            "one download per version per run"
+        );
+        assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
+        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
+    });
 }

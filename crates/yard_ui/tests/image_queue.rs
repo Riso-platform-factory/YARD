@@ -15,17 +15,13 @@ use std::{
     borrow::Cow,
     fs, io,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime},
 };
 use support::{Fixture, JPEG, PNG};
-use tracing::{
-    Event, Subscriber,
-    field::{Field, Visit},
-};
-use tracing_subscriber::{Layer, layer::Context, prelude::*};
+yard_log_capture::install_before_main!();
 use yard_ui::{
     Image, ImageSource,
     image::test_support::{
@@ -112,374 +108,306 @@ fn large_l8_png() -> Vec<u8> {
     data
 }
 
-// Tracing caches callsite interest per binary, so tests that capture tracing
-// events must not run concurrently with other tests hitting the same lines.
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
-
-fn trace_lock() -> MutexGuard<'static, ()> {
-    TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+fn file_reads(trace: &yard_log_capture::Trace) -> usize {
+    trace
+        .lines()
+        .iter()
+        .filter(|line| line.fields.contains_key("encoded_file_bytes_read"))
+        .count()
 }
-
-#[derive(Default)]
-struct ReadCounts {
-    file_reads: usize,
-    disk_hits: usize,
+fn disk_hits(trace: &yard_log_capture::Trace) -> usize {
+    trace
+        .lines()
+        .iter()
+        .filter(|line| {
+            line.message.contains("read disk image cache")
+                && line.fields.get("hit").is_some_and(|hit| hit == "true")
+        })
+        .count()
 }
-
-#[derive(Clone, Default)]
-struct ReadCounter(Arc<Mutex<ReadCounts>>);
-
-impl ReadCounter {
-    fn file_reads(&self) -> usize {
-        self.0.lock().unwrap().file_reads
-    }
-
-    fn disk_hits(&self) -> usize {
-        self.0.lock().unwrap().disk_hits
-    }
-}
-
-struct ReadEventVisitor {
-    is_file_read: bool,
-    message: Option<String>,
-    hit: Option<String>,
-}
-
-impl Visit for ReadEventVisitor {
-    fn record_u64(&mut self, field: &Field, _: u64) {
-        if field.name() == "encoded_file_bytes_read" {
-            self.is_file_read = true;
-        }
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        if field.name() == "hit" {
-            self.hit = Some(value.to_string());
-        }
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
-            self.message = Some(value.to_owned());
-        }
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        match field.name() {
-            "encoded_file_bytes_read" => self.is_file_read = true,
-            "hit" => self.hit = Some(format!("{value:?}")),
-            "message" => self.message = Some(format!("{value:?}")),
-            _ => {}
-        }
-    }
-}
-
-impl<S: Subscriber> Layer<S> for ReadCounter {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut visitor = ReadEventVisitor {
-            is_file_read: false,
-            message: None,
-            hit: None,
-        };
-        event.record(&mut visitor);
-        let mut counts = self.0.lock().unwrap();
-        if visitor.is_file_read {
-            counts.file_reads += 1;
-        }
-        if visitor
-            .message
-            .as_deref()
-            .is_some_and(|m| m.contains("read disk image cache"))
-            && visitor.hit.as_deref() == Some("true")
-        {
-            counts.disk_hits += 1;
-        }
-    }
-}
-
-fn with_read_counter<R>(counter: &ReadCounter, f: impl FnOnce() -> R) -> R {
-    let subscriber = tracing_subscriber::registry().with(counter.clone());
-    tracing::subscriber::with_default(subscriber, f)
-}
-
 #[test]
 fn ordinary_and_injected_transports_share_the_limit_of_eight_requests() {
-    let _guard = trace_lock();
-    let ordinary = remote::Script::default();
-    let injected = remote::Script::default();
-    let mut senders = Vec::new();
-    for script in [&ordinary, &injected] {
-        for _ in 0..6 {
-            let (tx, rx) = oneshot::channel();
-            senders.push(tx);
-            script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let ordinary = remote::Script::default();
+        let injected = remote::Script::default();
+        let mut senders = Vec::new();
+        for script in [&ordinary, &injected] {
+            for _ in 0..6 {
+                let (tx, rx) = oneshot::channel();
+                senders.push(tx);
+                script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
+            }
         }
-    }
 
-    let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
-    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-    install_remote(&mut fixture, None, &ordinary, clock);
-    let inj = transport(&injected);
+        let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+        install_remote(&mut fixture, None, &ordinary, clock);
+        let inj = transport(&injected);
 
-    // 6 ordinary across hosts a/b + 6 injected across hosts c/d = 12 total (at most 3 per host).
-    fixture.replace(Box::new(move |_, _| {
-        div()
-            .children((0usize..6).map(|i| {
-                let host = if i % 2 == 0 { "a" } else { "b" };
-                Image::new(ImageSource::Url(
-                    format!("https://{host}.invalid/{i}").into(),
-                ))
-                .decorative()
-                .id(("ord", i))
-            }))
-            .children((0usize..6).map(|i| {
-                let host = if i % 2 == 0 { "c" } else { "d" };
-                with_remote_transport_for_test(
+        // 6 ordinary across hosts a/b + 6 injected across hosts c/d = 12 total (at most 3 per host).
+        fixture.replace(Box::new(move |_, _| {
+            div()
+                .children((0usize..6).map(|i| {
+                    let host = if i % 2 == 0 { "a" } else { "b" };
                     Image::new(ImageSource::Url(
                         format!("https://{host}.invalid/{i}").into(),
                     ))
                     .decorative()
-                    .id(("inj", i)),
-                    inj.clone(),
-                )
-            }))
-            .into_any_element()
-    }));
-    fixture.settle();
+                    .id(("ord", i))
+                }))
+                .children((0usize..6).map(|i| {
+                    let host = if i % 2 == 0 { "c" } else { "d" };
+                    with_remote_transport_for_test(
+                        Image::new(ImageSource::Url(
+                            format!("https://{host}.invalid/{i}").into(),
+                        ))
+                        .decorative()
+                        .id(("inj", i)),
+                        inj.clone(),
+                    )
+                }))
+                .into_any_element()
+        }));
+        fixture.settle();
 
-    let started = ordinary.hits().len() + injected.hits().len();
-    assert_eq!(
-        started,
-        8,
-        "ordinary ({}) + injected ({}) must share the cap of 8",
-        ordinary.hits().len(),
-        injected.hits().len()
-    );
+        let started = ordinary.hits().len() + injected.hits().len();
+        assert_eq!(
+            started,
+            8,
+            "ordinary ({}) + injected ({}) must share the cap of 8",
+            ordinary.hits().len(),
+            injected.hits().len()
+        );
 
-    drop(senders);
+        drop(senders);
+    });
 }
 
 #[test]
 fn host_cap_of_four_preserves_order_unblocks_on_drop_and_leaves_room_for_other_hosts_and_locals() {
-    let _guard = trace_lock();
-    let dir = tempfile::tempdir().unwrap();
-    let local_file = dir.path().join("local.png");
-    fs::write(&local_file, PNG).unwrap();
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let dir = tempfile::tempdir().unwrap();
+        let local_file = dir.path().join("local.png");
+        fs::write(&local_file, PNG).unwrap();
 
-    let assets = Arc::new(CountingAssets::new());
-    let script = remote::Script::default();
-    let mut stalled = Vec::new();
-    for i in 0..8 {
-        // The fast host makes the fifth request, before any slow slot is freed.
-        if i == 4 {
-            script.respond(remote::response(200, "image/jpeg", JPEG));
-        }
-        let (tx, rx) = oneshot::channel();
-        stalled.push(tx);
-        script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
-    }
-
-    let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
-    let mut fixture = Fixture::with_assets(Box::new(|_, _| div().into_any_element()), assets);
-    install_remote(&mut fixture, None, &script, clock);
-
-    let mount_slow = |fixture: &mut Fixture, start: usize, extras: bool| {
-        let file = local_file.clone();
-        fixture.replace(Box::new(move |_, _| {
-            let mut row = div().children((start..8).map(|i| {
-                Image::new(ImageSource::Url(format!("https://slow.invalid/{i}").into()))
-                    .decorative()
-                    .id(("slow", i))
-            }));
-            if extras {
-                row = row
-                    .child(
-                        Image::new(ImageSource::Url("https://fast.invalid/0".into()))
-                            .decorative()
-                            .id("fast"),
-                    )
-                    .child(
-                        Image::new(ImageSource::Asset("sample/red.png".into()))
-                            .decorative()
-                            .id("asset"),
-                    )
-                    .child(
-                        Image::new(ImageSource::File(file.clone()))
-                            .decorative()
-                            .id("file"),
-                    );
+        let assets = Arc::new(CountingAssets::new());
+        let script = remote::Script::default();
+        let mut stalled = Vec::new();
+        for i in 0..8 {
+            // The fast host makes the fifth request, before any slow slot is freed.
+            if i == 4 {
+                script.respond(remote::response(200, "image/jpeg", JPEG));
             }
-            row.into_any_element()
-        }));
-        fixture.settle();
-    };
+            let (tx, rx) = oneshot::channel();
+            stalled.push(tx);
+            script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
+        }
 
-    mount_slow(&mut fixture, 0, false);
-    let mut initial = script.hits();
-    initial.sort();
-    assert_eq!(
-        initial,
-        [
-            "https://slow.invalid/0",
-            "https://slow.invalid/1",
-            "https://slow.invalid/2",
-            "https://slow.invalid/3",
-        ]
-    );
+        let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
+        let mut fixture = Fixture::with_assets(Box::new(|_, _| div().into_any_element()), assets);
+        install_remote(&mut fixture, None, &script, clock);
 
-    // While all four slow.invalid requests stall, another host and local images still load.
-    mount_slow(&mut fixture, 0, true);
-    assert!(is_blue(pixel(&fixture.snapshot("fast").paint)));
-    assert!(is_red(pixel(&fixture.snapshot("asset").paint)));
-    assert!(is_red(pixel(&fixture.snapshot("file").paint)));
-    assert_eq!(script.hits().len(), 5);
-    assert_eq!(
-        script.hits().last().map(String::as_str),
-        Some("https://fast.invalid/0")
-    );
+        let mount_slow = |fixture: &mut Fixture, start: usize, extras: bool| {
+            let file = local_file.clone();
+            fixture.replace(Box::new(move |_, _| {
+                let mut row = div().children((start..8).map(|i| {
+                    Image::new(ImageSource::Url(format!("https://slow.invalid/{i}").into()))
+                        .decorative()
+                        .id(("slow", i))
+                }));
+                if extras {
+                    row = row
+                        .child(
+                            Image::new(ImageSource::Url("https://fast.invalid/0".into()))
+                                .decorative()
+                                .id("fast"),
+                        )
+                        .child(
+                            Image::new(ImageSource::Asset("sample/red.png".into()))
+                                .decorative()
+                                .id("asset"),
+                        )
+                        .child(
+                            Image::new(ImageSource::File(file.clone()))
+                                .decorative()
+                                .id("file"),
+                        );
+                }
+                row.into_any_element()
+            }));
+            fixture.settle();
+        };
 
-    // Dropping stalled images one by one starts the queued images in FIFO order.
-    for (start, expected_next) in [(1, 4), (2, 5), (3, 6), (4, 7)] {
-        mount_slow(&mut fixture, start, true);
-        let hits = script.hits();
-        assert_eq!(hits.len(), 5 + start);
+        mount_slow(&mut fixture, 0, false);
+        let mut initial = script.hits();
+        initial.sort();
         assert_eq!(
-            hits.last().map(String::as_str),
-            Some(format!("https://slow.invalid/{expected_next}").as_str())
+            initial,
+            [
+                "https://slow.invalid/0",
+                "https://slow.invalid/1",
+                "https://slow.invalid/2",
+                "https://slow.invalid/3",
+            ]
         );
-    }
 
-    drop(stalled);
+        // While all four slow.invalid requests stall, another host and local images still load.
+        mount_slow(&mut fixture, 0, true);
+        assert!(is_blue(pixel(&fixture.snapshot("fast").paint)));
+        assert!(is_red(pixel(&fixture.snapshot("asset").paint)));
+        assert!(is_red(pixel(&fixture.snapshot("file").paint)));
+        assert_eq!(script.hits().len(), 5);
+        assert_eq!(
+            script.hits().last().map(String::as_str),
+            Some("https://fast.invalid/0")
+        );
+
+        // Dropping stalled images one by one starts the queued images in FIFO order.
+        for (start, expected_next) in [(1, 4), (2, 5), (3, 6), (4, 7)] {
+            mount_slow(&mut fixture, start, true);
+            let hits = script.hits();
+            assert_eq!(hits.len(), 5 + start);
+            assert_eq!(
+                hits.last().map(String::as_str),
+                Some(format!("https://slow.invalid/{expected_next}").as_str())
+            );
+        }
+
+        drop(stalled);
+    });
 }
 
 #[test]
 fn ordinary_and_injected_transports_share_the_per_host_cap_of_four() {
-    let _guard = trace_lock();
-    let ordinary = remote::Script::default();
-    let injected = remote::Script::default();
-    let mut senders = Vec::new();
-    for script in [&ordinary, &injected] {
-        for _ in 0..3 {
-            let (tx, rx) = oneshot::channel();
-            senders.push(tx);
-            script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let ordinary = remote::Script::default();
+        let injected = remote::Script::default();
+        let mut senders = Vec::new();
+        for script in [&ordinary, &injected] {
+            for _ in 0..3 {
+                let (tx, rx) = oneshot::channel();
+                senders.push(tx);
+                script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
+            }
         }
-    }
 
-    let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
-    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-    install_remote(&mut fixture, None, &ordinary, clock);
-    let inj = transport(&injected);
+        let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+        install_remote(&mut fixture, None, &ordinary, clock);
+        let inj = transport(&injected);
 
-    fixture.replace(Box::new(move |_, _| {
-        div()
-            .children((0usize..3).map(|i| {
-                Image::new(ImageSource::Url(
-                    format!("https://shared.invalid/ord/{i}").into(),
-                ))
-                .decorative()
-                .id(("ord", i))
-            }))
-            .children((0usize..3).map(|i| {
-                with_remote_transport_for_test(
+        fixture.replace(Box::new(move |_, _| {
+            div()
+                .children((0usize..3).map(|i| {
                     Image::new(ImageSource::Url(
-                        format!("https://shared.invalid/inj/{i}").into(),
+                        format!("https://shared.invalid/ord/{i}").into(),
                     ))
                     .decorative()
-                    .id(("inj", i)),
-                    inj.clone(),
-                )
-            }))
-            .into_any_element()
-    }));
-    fixture.settle();
+                    .id(("ord", i))
+                }))
+                .children((0usize..3).map(|i| {
+                    with_remote_transport_for_test(
+                        Image::new(ImageSource::Url(
+                            format!("https://shared.invalid/inj/{i}").into(),
+                        ))
+                        .decorative()
+                        .id(("inj", i)),
+                        inj.clone(),
+                    )
+                }))
+                .into_any_element()
+        }));
+        fixture.settle();
 
-    assert_eq!(
-        ordinary.hits().len() + injected.hits().len(),
-        4,
-        "ordinary ({}) + injected ({}) must share the per-host cap of 4",
-        ordinary.hits().len(),
-        injected.hits().len()
-    );
-    drop(senders);
+        assert_eq!(
+            ordinary.hits().len() + injected.hits().len(),
+            4,
+            "ordinary ({}) + injected ({}) must share the per-host cap of 4",
+            ordinary.hits().len(),
+            injected.hits().len()
+        );
+        drop(senders);
+    });
 }
 
 #[test]
 fn paused_decodes_keep_delivered_url_requests_bounded_at_eight_until_resumed() {
-    let _guard = trace_lock();
-    let script = remote::Script::default();
-    for _ in 0..12 {
-        script.respond(remote::png());
-    }
-    let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
-    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-    install_remote(&mut fixture, None, &script, clock);
-    fixture.probe.pause_decodes();
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let script = remote::Script::default();
+        for _ in 0..12 {
+            script.respond(remote::png());
+        }
+        let clock = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + remote::DAY * 20_000));
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+        install_remote(&mut fixture, None, &script, clock);
+        fixture.probe.pause_decodes();
 
-    fixture.replace(Box::new(|_, _| {
-        div()
-            .children((0usize..12).map(|i| {
-                Image::new(ImageSource::Url(
-                    format!("https://h{}.invalid/img/{i}", i % 4).into(),
-                ))
-                .decorative()
-                .id(("url", i))
-            }))
-            .into_any_element()
-    }));
-    fixture.settle();
+        fixture.replace(Box::new(|_, _| {
+            div()
+                .children((0usize..12).map(|i| {
+                    Image::new(ImageSource::Url(
+                        format!("https://h{}.invalid/img/{i}", i % 4).into(),
+                    ))
+                    .decorative()
+                    .id(("url", i))
+                }))
+                .into_any_element()
+        }));
+        fixture.settle();
 
-    assert_eq!(
-        script.hits().len(),
-        8,
-        "a network slot must stay held until its body is decoded or dropped"
-    );
-    assert_eq!(fixture.probe.waiting_decodes().len(), 3);
+        assert_eq!(
+            script.hits().len(),
+            8,
+            "a network slot must stay held until its body is decoded or dropped"
+        );
+        assert_eq!(fixture.probe.waiting_decodes().len(), 3);
 
-    fixture.probe.resume_decodes();
-    fixture.settle();
-    assert_eq!(script.hits().len(), 12);
-    for i in 0usize..12 {
-        assert!(is_red(pixel(
-            &fixture.probe.snapshot(("url", i)).unwrap().paint
-        )));
-    }
+        fixture.probe.resume_decodes();
+        fixture.settle();
+        assert_eq!(script.hits().len(), 12);
+        for i in 0usize..12 {
+            assert!(is_red(pixel(
+                &fixture.probe.snapshot(("url", i)).unwrap().paint
+            )));
+        }
+    });
 }
 
 #[test]
 fn paused_decodes_keep_asset_loads_bounded_at_eight_until_resumed() {
-    let _guard = trace_lock();
-    let assets = Arc::new(CountingAssets::new());
-    let mut fixture =
-        Fixture::with_assets(Box::new(|_, _| div().into_any_element()), assets.clone());
-    fixture.probe.pause_decodes();
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let assets = Arc::new(CountingAssets::new());
+        let mut fixture =
+            Fixture::with_assets(Box::new(|_, _| div().into_any_element()), assets.clone());
+        fixture.probe.pause_decodes();
 
-    fixture.replace(Box::new(|_, _| {
-        div()
-            .children((0usize..12).map(|i| {
-                Image::new(ImageSource::Asset(format!("sample/{i}.png").into()))
-                    .decorative()
-                    .id(("asset", i))
-            }))
-            .into_any_element()
-    }));
-    fixture.settle();
+        fixture.replace(Box::new(|_, _| {
+            div()
+                .children((0usize..12).map(|i| {
+                    Image::new(ImageSource::Asset(format!("sample/{i}.png").into()))
+                        .decorative()
+                        .id(("asset", i))
+                }))
+                .into_any_element()
+        }));
+        fixture.settle();
 
-    assert_eq!(
-        assets.count(),
-        8,
-        "expected exactly 8 asset loads held before decode"
-    );
-    assert_eq!(fixture.probe.waiting_decodes().len(), 3);
+        assert_eq!(
+            assets.count(),
+            8,
+            "expected exactly 8 asset loads held before decode"
+        );
+        assert_eq!(fixture.probe.waiting_decodes().len(), 3);
 
-    fixture.probe.resume_decodes();
-    fixture.settle();
-    assert_eq!(assets.count(), 12);
-    for i in 0usize..12 {
-        assert!(is_red(pixel(
-            &fixture.probe.snapshot(("asset", i)).unwrap().paint
-        )));
-    }
+        fixture.probe.resume_decodes();
+        fixture.settle();
+        assert_eq!(assets.count(), 12);
+        for i in 0usize..12 {
+            assert!(is_red(pixel(
+                &fixture.probe.snapshot(("asset", i)).unwrap().paint
+            )));
+        }
+    });
 }
 
 fn seed_expired_entry(
@@ -513,266 +441,268 @@ fn seed_expired_entry(
 
 #[test]
 fn expired_disk_entry_rereads_after_failure_and_reflects_deletion_replacement_or_presence() {
-    let _guard = trace_lock();
-    let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
-    let t1 = t0 + Duration::from_secs(2);
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
+        let t1 = t0 + Duration::from_secs(2);
 
-    // 1. Deleted while request waits -> fails (bytes were not kept).
-    {
-        let cache = tempfile::tempdir().unwrap();
-        let entry = seed_expired_entry(
-            cache.path(),
-            remote::URL,
-            remote::cached_as("max-age=0"),
-            t0,
-        );
-        let script = remote::Script::default();
-        let (tx, rx) = oneshot::channel::<gpui::Result<_>>();
-        script.enqueue(Box::pin(async move { rx.await.unwrap() }));
+        // 1. Deleted while request waits -> fails (bytes were not kept).
+        {
+            let cache = tempfile::tempdir().unwrap();
+            let entry = seed_expired_entry(
+                cache.path(),
+                remote::URL,
+                remote::cached_as("max-age=0"),
+                t0,
+            );
+            let script = remote::Script::default();
+            let (tx, rx) = oneshot::channel::<gpui::Result<_>>();
+            script.enqueue(Box::pin(async move { rx.await.unwrap() }));
 
-        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-        install_remote(
-            &mut fixture,
-            Some(cache.path()),
-            &script,
-            Arc::new(Mutex::new(t1)),
-        );
-        fixture.replace(Box::new(|_, _| {
-            Image::new(ImageSource::Url(remote::URL.into()))
-                .decorative()
-                .id("img")
-                .into_any_element()
-        }));
-        fixture.settle();
-        assert_eq!(script.hits(), [remote::URL]);
+            let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+            install_remote(
+                &mut fixture,
+                Some(cache.path()),
+                &script,
+                Arc::new(Mutex::new(t1)),
+            );
+            fixture.replace(Box::new(|_, _| {
+                Image::new(ImageSource::Url(remote::URL.into()))
+                    .decorative()
+                    .id("img")
+                    .into_any_element()
+            }));
+            fixture.settle();
+            assert_eq!(script.hits(), [remote::URL]);
 
-        fs::remove_file(&entry).unwrap();
-        assert!(tx.send(Err(io::Error::other("offline").into())).is_ok());
-        fixture.settle();
-        assert!(matches!(fixture.snapshot("img").paint, Paint::Fallback));
-    }
+            fs::remove_file(&entry).unwrap();
+            assert!(tx.send(Err(io::Error::other("offline").into())).is_ok());
+            fixture.settle();
+            assert!(matches!(fixture.snapshot("img").paint, Paint::Fallback));
+        }
 
-    // 2. Not deleted while request waits -> stale picture shows as today.
-    {
-        let cache = tempfile::tempdir().unwrap();
-        let _entry = seed_expired_entry(
-            cache.path(),
-            remote::URL,
-            remote::cached_as("max-age=0"),
-            t0,
-        );
-        let script = remote::Script::default();
-        let (tx, rx) = oneshot::channel::<gpui::Result<_>>();
-        script.enqueue(Box::pin(async move { rx.await.unwrap() }));
+        // 2. Not deleted while request waits -> stale picture shows as today.
+        {
+            let cache = tempfile::tempdir().unwrap();
+            let _entry = seed_expired_entry(
+                cache.path(),
+                remote::URL,
+                remote::cached_as("max-age=0"),
+                t0,
+            );
+            let script = remote::Script::default();
+            let (tx, rx) = oneshot::channel::<gpui::Result<_>>();
+            script.enqueue(Box::pin(async move { rx.await.unwrap() }));
 
-        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-        install_remote(
-            &mut fixture,
-            Some(cache.path()),
-            &script,
-            Arc::new(Mutex::new(t1)),
-        );
-        fixture.replace(Box::new(|_, _| {
-            Image::new(ImageSource::Url(remote::URL.into()))
-                .decorative()
-                .id("img")
-                .into_any_element()
-        }));
-        fixture.settle();
-        assert_eq!(script.hits(), [remote::URL]);
+            let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+            install_remote(
+                &mut fixture,
+                Some(cache.path()),
+                &script,
+                Arc::new(Mutex::new(t1)),
+            );
+            fixture.replace(Box::new(|_, _| {
+                Image::new(ImageSource::Url(remote::URL.into()))
+                    .decorative()
+                    .id("img")
+                    .into_any_element()
+            }));
+            fixture.settle();
+            assert_eq!(script.hits(), [remote::URL]);
 
-        assert!(tx.send(Err(io::Error::other("offline").into())).is_ok());
-        fixture.settle();
-        assert!(is_red(pixel(&fixture.snapshot("img").paint)));
-    }
+            assert!(tx.send(Err(io::Error::other("offline").into())).is_ok());
+            fixture.settle();
+            assert!(is_red(pixel(&fixture.snapshot("img").paint)));
+        }
 
-    // 3. Replaced while request waits -> replacement picture shows.
-    {
-        let cache = tempfile::tempdir().unwrap();
-        let other_cache = tempfile::tempdir().unwrap();
-        let entry = seed_expired_entry(
-            cache.path(),
-            remote::URL,
-            remote::cached_as("max-age=0"),
-            t0,
-        );
-        let mut blue_reply = remote::response(200, "image/jpeg", JPEG);
-        blue_reply
-            .headers_mut()
-            .insert("cache-control", "max-age=0".parse().unwrap());
-        let replacement = seed_expired_entry(other_cache.path(), remote::URL, blue_reply, t0);
+        // 3. Replaced while request waits -> replacement picture shows.
+        {
+            let cache = tempfile::tempdir().unwrap();
+            let other_cache = tempfile::tempdir().unwrap();
+            let entry = seed_expired_entry(
+                cache.path(),
+                remote::URL,
+                remote::cached_as("max-age=0"),
+                t0,
+            );
+            let mut blue_reply = remote::response(200, "image/jpeg", JPEG);
+            blue_reply
+                .headers_mut()
+                .insert("cache-control", "max-age=0".parse().unwrap());
+            let replacement = seed_expired_entry(other_cache.path(), remote::URL, blue_reply, t0);
 
-        let script = remote::Script::default();
-        let (tx, rx) = oneshot::channel::<gpui::Result<_>>();
-        script.enqueue(Box::pin(async move { rx.await.unwrap() }));
+            let script = remote::Script::default();
+            let (tx, rx) = oneshot::channel::<gpui::Result<_>>();
+            script.enqueue(Box::pin(async move { rx.await.unwrap() }));
 
-        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-        install_remote(
-            &mut fixture,
-            Some(cache.path()),
-            &script,
-            Arc::new(Mutex::new(t1)),
-        );
-        fixture.replace(Box::new(|_, _| {
-            Image::new(ImageSource::Url(remote::URL.into()))
-                .decorative()
-                .id("img")
-                .into_any_element()
-        }));
-        fixture.settle();
-        assert_eq!(script.hits(), [remote::URL]);
+            let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+            install_remote(
+                &mut fixture,
+                Some(cache.path()),
+                &script,
+                Arc::new(Mutex::new(t1)),
+            );
+            fixture.replace(Box::new(|_, _| {
+                Image::new(ImageSource::Url(remote::URL.into()))
+                    .decorative()
+                    .id("img")
+                    .into_any_element()
+            }));
+            fixture.settle();
+            assert_eq!(script.hits(), [remote::URL]);
 
-        fs::copy(&replacement, &entry).unwrap();
-        assert!(tx.send(Err(io::Error::other("offline").into())).is_ok());
-        fixture.settle();
-        assert!(is_blue(pixel(&fixture.snapshot("img").paint)));
-    }
+            fs::copy(&replacement, &entry).unwrap();
+            assert!(tx.send(Err(io::Error::other("offline").into())).is_ok());
+            fixture.settle();
+            assert!(is_blue(pixel(&fixture.snapshot("img").paint)));
+        }
+    });
 }
 
 #[test]
 fn mixed_expired_entries_files_large_photos_and_small_images_all_finish() {
-    let _guard = trace_lock();
-    const EXPIRED: usize = 100;
-    const FILES: usize = 12;
-    const PHOTOS: usize = 3;
-    const SMALL_ASSETS: usize = 12;
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        const EXPIRED: usize = 100;
+        const FILES: usize = 12;
+        const PHOTOS: usize = 3;
+        const SMALL_ASSETS: usize = 12;
 
-    let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
-    let t1 = t0 + Duration::from_secs(2);
-    let cache = tempfile::tempdir().unwrap();
-    let files_dir = tempfile::tempdir().unwrap();
-    let large = large_l8_png();
+        let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
+        let t1 = t0 + Duration::from_secs(2);
+        let cache = tempfile::tempdir().unwrap();
+        let files_dir = tempfile::tempdir().unwrap();
+        let large = large_l8_png();
 
-    let urls: Vec<String> = (0..EXPIRED)
-        .map(|i| format!("https://exp-{}.invalid/item/{i}", i % 10))
-        .collect();
+        let urls: Vec<String> = (0..EXPIRED)
+            .map(|i| format!("https://exp-{}.invalid/item/{i}", i % 10))
+            .collect();
 
-    // Seed all 100 expired disk entries in one fixture.
-    {
-        let script = remote::Script::default();
-        for _ in 0..EXPIRED {
-            script.respond(remote::cached_as("max-age=0"));
+        // Seed all 100 expired disk entries in one fixture.
+        {
+            let script = remote::Script::default();
+            for _ in 0..EXPIRED {
+                script.respond(remote::cached_as("max-age=0"));
+            }
+            let mut seed = Fixture::new(Box::new(|_, _| div().into_any_element()));
+            install_remote(
+                &mut seed,
+                Some(cache.path()),
+                &script,
+                Arc::new(Mutex::new(t0)),
+            );
+            let seed_urls = urls.clone();
+            seed.replace(Box::new(move |_, _| {
+                div()
+                    .children(seed_urls.iter().enumerate().map(|(i, url)| {
+                        Image::new(ImageSource::Url(url.clone().into()))
+                            .decorative()
+                            .id(("seed", i))
+                    }))
+                    .into_any_element()
+            }));
+            seed.settle();
+            assert_eq!(remote::entries(cache.path()).len(), EXPIRED);
         }
-        let mut seed = Fixture::new(Box::new(|_, _| div().into_any_element()));
+
+        let file_paths: Vec<_> = (0..FILES)
+            .map(|i| {
+                let p = files_dir.path().join(format!("small-{i}.jpg"));
+                fs::write(&p, JPEG).unwrap();
+                p
+            })
+            .collect();
+        let photo_paths: Vec<_> = (0..PHOTOS)
+            .map(|i| {
+                let p = files_dir.path().join(format!("photo-{i}.png"));
+                fs::write(&p, &large).unwrap();
+                p
+            })
+            .collect();
+
+        let script = remote::Script::default();
+        for i in 0..EXPIRED {
+            if i % 2 == 0 {
+                script.offline();
+            } else if i == 1 || i == 3 {
+                script.respond(remote::response(200, "image/png", &large));
+            } else {
+                script.respond(remote::png());
+            }
+        }
+
+        let assets = Arc::new(CountingAssets::new());
+        let mut fixture = Fixture::with_assets(Box::new(|_, _| div().into_any_element()), assets);
         install_remote(
-            &mut seed,
+            &mut fixture,
             Some(cache.path()),
             &script,
-            Arc::new(Mutex::new(t0)),
+            Arc::new(Mutex::new(t1)),
         );
-        let seed_urls = urls.clone();
-        seed.replace(Box::new(move |_, _| {
+
+        fixture.replace(Box::new(move |_, _| {
             div()
-                .children(seed_urls.iter().enumerate().map(|(i, url)| {
+                .children(urls.iter().enumerate().map(|(i, url)| {
                     Image::new(ImageSource::Url(url.clone().into()))
                         .decorative()
-                        .id(("seed", i))
+                        .id(("exp", i))
+                }))
+                .children(file_paths.iter().enumerate().map(|(i, p)| {
+                    Image::new(ImageSource::File(p.clone()))
+                        .decorative()
+                        .id(("file", i))
+                }))
+                .children(photo_paths.iter().enumerate().map(|(i, p)| {
+                    Image::new(ImageSource::File(p.clone()))
+                        .decorative()
+                        .id(("photo", i))
+                }))
+                .children((0..SMALL_ASSETS).map(|i| {
+                    Image::new(ImageSource::Asset(format!("sample/{i}.png").into()))
+                        .decorative()
+                        .id(("asset", i))
                 }))
                 .into_any_element()
         }));
-        seed.settle();
-        assert_eq!(remote::entries(cache.path()).len(), EXPIRED);
-    }
+        fixture.settle();
 
-    let file_paths: Vec<_> = (0..FILES)
-        .map(|i| {
-            let p = files_dir.path().join(format!("small-{i}.jpg"));
-            fs::write(&p, JPEG).unwrap();
-            p
-        })
-        .collect();
-    let photo_paths: Vec<_> = (0..PHOTOS)
-        .map(|i| {
-            let p = files_dir.path().join(format!("photo-{i}.png"));
-            fs::write(&p, &large).unwrap();
-            p
-        })
-        .collect();
-
-    let script = remote::Script::default();
-    for i in 0..EXPIRED {
-        if i % 2 == 0 {
-            script.offline();
-        } else if i == 1 || i == 3 {
-            script.respond(remote::response(200, "image/png", &large));
-        } else {
-            script.respond(remote::png());
+        assert_eq!(script.hits().len(), EXPIRED);
+        assert!(fixture.probe.waiting_decodes().is_empty());
+        for i in 0..EXPIRED {
+            assert!(
+                matches!(
+                    fixture.probe.snapshot(("exp", i)).unwrap().paint,
+                    Paint::Raster { .. }
+                ),
+                "expired image {i} did not finish"
+            );
         }
-    }
-
-    let assets = Arc::new(CountingAssets::new());
-    let mut fixture = Fixture::with_assets(Box::new(|_, _| div().into_any_element()), assets);
-    install_remote(
-        &mut fixture,
-        Some(cache.path()),
-        &script,
-        Arc::new(Mutex::new(t1)),
-    );
-
-    fixture.replace(Box::new(move |_, _| {
-        div()
-            .children(urls.iter().enumerate().map(|(i, url)| {
-                Image::new(ImageSource::Url(url.clone().into()))
-                    .decorative()
-                    .id(("exp", i))
-            }))
-            .children(file_paths.iter().enumerate().map(|(i, p)| {
-                Image::new(ImageSource::File(p.clone()))
-                    .decorative()
-                    .id(("file", i))
-            }))
-            .children(photo_paths.iter().enumerate().map(|(i, p)| {
-                Image::new(ImageSource::File(p.clone()))
-                    .decorative()
-                    .id(("photo", i))
-            }))
-            .children((0..SMALL_ASSETS).map(|i| {
-                Image::new(ImageSource::Asset(format!("sample/{i}.png").into()))
-                    .decorative()
-                    .id(("asset", i))
-            }))
-            .into_any_element()
-    }));
-    fixture.settle();
-
-    assert_eq!(script.hits().len(), EXPIRED);
-    assert!(fixture.probe.waiting_decodes().is_empty());
-    for i in 0..EXPIRED {
-        assert!(
-            matches!(
-                fixture.probe.snapshot(("exp", i)).unwrap().paint,
-                Paint::Raster { .. }
-            ),
-            "expired image {i} did not finish"
-        );
-    }
-    for i in 0..FILES {
-        assert!(
-            matches!(
-                fixture.probe.snapshot(("file", i)).unwrap().paint,
-                Paint::Raster { .. }
-            ),
-            "file {i} did not finish"
-        );
-    }
-    for i in 0..PHOTOS {
-        assert!(
-            matches!(
-                fixture.probe.snapshot(("photo", i)).unwrap().paint,
-                Paint::Raster { .. }
-            ),
-            "photo {i} did not finish"
-        );
-    }
-    for i in 0..SMALL_ASSETS {
-        assert!(
-            matches!(
-                fixture.probe.snapshot(("asset", i)).unwrap().paint,
-                Paint::Raster { .. }
-            ),
-            "asset {i} did not finish"
-        );
-    }
+        for i in 0..FILES {
+            assert!(
+                matches!(
+                    fixture.probe.snapshot(("file", i)).unwrap().paint,
+                    Paint::Raster { .. }
+                ),
+                "file {i} did not finish"
+            );
+        }
+        for i in 0..PHOTOS {
+            assert!(
+                matches!(
+                    fixture.probe.snapshot(("photo", i)).unwrap().paint,
+                    Paint::Raster { .. }
+                ),
+                "photo {i} did not finish"
+            );
+        }
+        for i in 0..SMALL_ASSETS {
+            assert!(
+                matches!(
+                    fixture.probe.snapshot(("asset", i)).unwrap().paint,
+                    Paint::Raster { .. }
+                ),
+                "asset {i} did not finish"
+            );
+        }
+    });
 }
 
 #[cfg(unix)]
@@ -830,7 +760,8 @@ fn run_fifo_test(use_symlink: bool) {
         fixture.settle();
         assert!(matches!(fixture.snapshot("fifo").paint, Paint::Fallback));
         assert!(is_red(pixel(&fixture.snapshot("after").paint)));
-        let _ = tx.send(());
+        // The receiver may time out while diagnosing a blocked file read.
+        tx.send(()).ok();
     });
 
     if rx.recv_timeout(Duration::from_secs(5)).is_err() {
@@ -854,281 +785,283 @@ fn run_fifo_test(use_symlink: bool) {
 #[cfg(unix)]
 #[test]
 fn file_source_fifo_fails_without_blocking_later_files() {
-    let _guard = trace_lock();
-    run_fifo_test(false);
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        run_fifo_test(false);
+    });
 }
 
 #[cfg(unix)]
 #[test]
 fn file_source_symlink_to_fifo_fails_without_blocking_later_files() {
-    let _guard = trace_lock();
-    run_fifo_test(true);
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        run_fifo_test(true);
+    });
 }
 
 #[test]
 fn paused_decodes_keep_file_reads_bounded_at_eight_until_resumed() {
-    let _guard = trace_lock();
-    let dir = tempfile::tempdir().unwrap();
-    let paths: Vec<_> = (0..12)
-        .map(|i| {
-            let p = dir.path().join(format!("file-{i}.png"));
-            fs::write(&p, PNG).unwrap();
-            p
-        })
-        .collect();
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..12)
+            .map(|i| {
+                let p = dir.path().join(format!("file-{i}.png"));
+                fs::write(&p, PNG).unwrap();
+                p
+            })
+            .collect();
 
-    let counter = ReadCounter::default();
-    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-    fixture.probe.pause_decodes();
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
+        fixture.probe.pause_decodes();
 
-    with_read_counter(&counter, || {
-        fixture.replace(Box::new(move |_, _| {
-            div()
-                .children(paths.iter().enumerate().map(|(i, p)| {
-                    Image::new(ImageSource::File(p.clone()))
-                        .decorative()
-                        .id(("file", i))
-                }))
-                .into_any_element()
-        }));
-        fixture.settle();
+        {
+            fixture.replace(Box::new(move |_, _| {
+                div()
+                    .children(paths.iter().enumerate().map(|(i, p)| {
+                        Image::new(ImageSource::File(p.clone()))
+                            .decorative()
+                            .id(("file", i))
+                    }))
+                    .into_any_element()
+            }));
+            fixture.settle();
 
-        assert_eq!(
-            counter.file_reads(),
-            8,
-            "expected exactly 8 file reads held before decode"
-        );
-        assert_eq!(fixture.probe.waiting_decodes().len(), 3);
+            assert_eq!(
+                file_reads(_trace),
+                8,
+                "expected exactly 8 file reads held before decode"
+            );
+            assert_eq!(fixture.probe.waiting_decodes().len(), 3);
 
-        fixture.probe.resume_decodes();
-        fixture.settle();
+            fixture.probe.resume_decodes();
+            fixture.settle();
+        };
+
+        assert_eq!(file_reads(_trace), 12);
+        for i in 0usize..12 {
+            assert!(is_red(pixel(
+                &fixture.probe.snapshot(("file", i)).unwrap().paint
+            )));
+        }
     });
-
-    assert_eq!(counter.file_reads(), 12);
-    for i in 0usize..12 {
-        assert!(is_red(pixel(
-            &fixture.probe.snapshot(("file", i)).unwrap().paint
-        )));
-    }
 }
 
 #[test]
 fn paused_decodes_keep_disk_cached_url_reads_bounded_at_eight_until_resumed() {
-    let _guard = trace_lock();
-    let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
-    let cache = tempfile::tempdir().unwrap();
-    let urls: Vec<String> = (0..12)
-        .map(|i| format!("https://disk-{}.invalid/item/{i}", i % 4))
-        .collect();
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
+        let cache = tempfile::tempdir().unwrap();
+        let urls: Vec<String> = (0..12)
+            .map(|i| format!("https://disk-{}.invalid/item/{i}", i % 4))
+            .collect();
 
-    // Seed 12 fresh disk entries.
-    {
-        let script = remote::Script::default();
-        for _ in 0..12 {
-            script.respond(remote::png());
+        // Seed 12 fresh disk entries.
+        {
+            let script = remote::Script::default();
+            for _ in 0..12 {
+                script.respond(remote::png());
+            }
+            let mut seed = Fixture::new(Box::new(|_, _| div().into_any_element()));
+            install_remote(
+                &mut seed,
+                Some(cache.path()),
+                &script,
+                Arc::new(Mutex::new(t0)),
+            );
+            let seed_urls = urls.clone();
+            seed.replace(Box::new(move |_, _| {
+                div()
+                    .children(seed_urls.iter().enumerate().map(|(i, url)| {
+                        Image::new(ImageSource::Url(url.clone().into()))
+                            .decorative()
+                            .id(("seed", i))
+                    }))
+                    .into_any_element()
+            }));
+            seed.settle();
+            assert_eq!(remote::entries(cache.path()).len(), 12);
         }
-        let mut seed = Fixture::new(Box::new(|_, _| div().into_any_element()));
+
+        let script = remote::Script::default();
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
         install_remote(
-            &mut seed,
+            &mut fixture,
             Some(cache.path()),
             &script,
             Arc::new(Mutex::new(t0)),
         );
-        let seed_urls = urls.clone();
-        seed.replace(Box::new(move |_, _| {
-            div()
-                .children(seed_urls.iter().enumerate().map(|(i, url)| {
-                    Image::new(ImageSource::Url(url.clone().into()))
-                        .decorative()
-                        .id(("seed", i))
-                }))
-                .into_any_element()
-        }));
-        seed.settle();
-        assert_eq!(remote::entries(cache.path()).len(), 12);
-    }
+        fixture.probe.pause_decodes();
 
-    let counter = ReadCounter::default();
-    let script = remote::Script::default();
-    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-    install_remote(
-        &mut fixture,
-        Some(cache.path()),
-        &script,
-        Arc::new(Mutex::new(t0)),
-    );
-    fixture.probe.pause_decodes();
+        {
+            fixture.replace(Box::new(move |_, _| {
+                div()
+                    .children(urls.iter().enumerate().map(|(i, url)| {
+                        Image::new(ImageSource::Url(url.clone().into()))
+                            .decorative()
+                            .id(("disk", i))
+                    }))
+                    .into_any_element()
+            }));
+            fixture.settle();
 
-    with_read_counter(&counter, || {
-        fixture.replace(Box::new(move |_, _| {
-            div()
-                .children(urls.iter().enumerate().map(|(i, url)| {
-                    Image::new(ImageSource::Url(url.clone().into()))
-                        .decorative()
-                        .id(("disk", i))
-                }))
-                .into_any_element()
-        }));
-        fixture.settle();
+            assert_eq!(
+                disk_hits(_trace),
+                8,
+                "expected exactly 8 disk-cached URL reads held before decode"
+            );
+            assert_eq!(fixture.probe.waiting_decodes().len(), 3);
+            assert!(script.hits().is_empty());
 
-        assert_eq!(
-            counter.disk_hits(),
-            8,
-            "expected exactly 8 disk-cached URL reads held before decode"
-        );
-        assert_eq!(fixture.probe.waiting_decodes().len(), 3);
+            fixture.probe.resume_decodes();
+            fixture.settle();
+        };
+
+        assert_eq!(disk_hits(_trace), 12);
         assert!(script.hits().is_empty());
-
-        fixture.probe.resume_decodes();
-        fixture.settle();
+        for i in 0usize..12 {
+            assert!(is_red(pixel(
+                &fixture.probe.snapshot(("disk", i)).unwrap().paint
+            )));
+        }
     });
-
-    assert_eq!(counter.disk_hits(), 12);
-    assert!(script.hits().is_empty());
-    for i in 0usize..12 {
-        assert!(is_red(pixel(
-            &fixture.probe.snapshot(("disk", i)).unwrap().paint
-        )));
-    }
 }
 
 #[test]
 fn paused_network_keeps_no_encoded_slot_for_twelve_expired_disk_entries() {
-    let _guard = trace_lock();
-    let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
-    let t1 = t0 + Duration::from_secs(2);
-    let cache = tempfile::tempdir().unwrap();
-    let files_dir = tempfile::tempdir().unwrap();
-    let urls: Vec<String> = (0..12)
-        .map(|i| format!("https://exp-{}.invalid/item/{i}", i % 4))
-        .collect();
+    yard_log_capture::capture_logs_on_all_threads(|_trace| {
+        let t0 = SystemTime::UNIX_EPOCH + remote::DAY * 20_000;
+        let t1 = t0 + Duration::from_secs(2);
+        let cache = tempfile::tempdir().unwrap();
+        let files_dir = tempfile::tempdir().unwrap();
+        let urls: Vec<String> = (0..12)
+            .map(|i| format!("https://exp-{}.invalid/item/{i}", i % 4))
+            .collect();
 
-    // Seed 12 expired disk entries across 4 hosts (3 per host).
-    {
-        let script = remote::Script::default();
-        for _ in 0..12 {
-            script.respond(remote::cached_as("max-age=0"));
+        // Seed 12 expired disk entries across 4 hosts (3 per host).
+        {
+            let script = remote::Script::default();
+            for _ in 0..12 {
+                script.respond(remote::cached_as("max-age=0"));
+            }
+            let mut seed = Fixture::new(Box::new(|_, _| div().into_any_element()));
+            install_remote(
+                &mut seed,
+                Some(cache.path()),
+                &script,
+                Arc::new(Mutex::new(t0)),
+            );
+            let seed_urls = urls.clone();
+            seed.replace(Box::new(move |_, _| {
+                div()
+                    .children(seed_urls.iter().enumerate().map(|(i, url)| {
+                        Image::new(ImageSource::Url(url.clone().into()))
+                            .decorative()
+                            .id(("seed", i))
+                    }))
+                    .into_any_element()
+            }));
+            seed.settle();
+            assert_eq!(remote::entries(cache.path()).len(), 12);
         }
-        let mut seed = Fixture::new(Box::new(|_, _| div().into_any_element()));
+
+        let file_paths: Vec<_> = (0..8)
+            .map(|i| {
+                let p = files_dir.path().join(format!("local-{i}.png"));
+                fs::write(&p, PNG).unwrap();
+                p
+            })
+            .collect();
+
+        let script = remote::Script::default();
+        let mut senders = Vec::new();
+        for _ in 0..12 {
+            let (tx, rx) = oneshot::channel();
+            senders.push(tx);
+            script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
+        }
+
+        let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
         install_remote(
-            &mut seed,
+            &mut fixture,
             Some(cache.path()),
             &script,
-            Arc::new(Mutex::new(t0)),
-        );
-        let seed_urls = urls.clone();
-        seed.replace(Box::new(move |_, _| {
-            div()
-                .children(seed_urls.iter().enumerate().map(|(i, url)| {
-                    Image::new(ImageSource::Url(url.clone().into()))
-                        .decorative()
-                        .id(("seed", i))
-                }))
-                .into_any_element()
-        }));
-        seed.settle();
-        assert_eq!(remote::entries(cache.path()).len(), 12);
-    }
-
-    let file_paths: Vec<_> = (0..8)
-        .map(|i| {
-            let p = files_dir.path().join(format!("local-{i}.png"));
-            fs::write(&p, PNG).unwrap();
-            p
-        })
-        .collect();
-
-    let script = remote::Script::default();
-    let mut senders = Vec::new();
-    for _ in 0..12 {
-        let (tx, rx) = oneshot::channel();
-        senders.push(tx);
-        script.enqueue(Box::pin(async move { Ok(rx.await.unwrap()) }));
-    }
-
-    let counter = ReadCounter::default();
-    let mut fixture = Fixture::new(Box::new(|_, _| div().into_any_element()));
-    install_remote(
-        &mut fixture,
-        Some(cache.path()),
-        &script,
-        Arc::new(Mutex::new(t1)),
-    );
-
-    with_read_counter(&counter, || {
-        let urls_initial = urls.clone();
-        fixture.replace(Box::new(move |_, _| {
-            div()
-                .children(urls_initial.iter().enumerate().map(|(i, url)| {
-                    Image::new(ImageSource::Url(url.clone().into()))
-                        .decorative()
-                        .id(("exp", i))
-                }))
-                .into_any_element()
-        }));
-        fixture.settle();
-
-        assert_eq!(script.hits().len(), 8);
-        assert_eq!(
-            counter.disk_hits(),
-            12,
-            "all 12 expired disk entries must release their encoded slot before waiting on the network"
+            Arc::new(Mutex::new(t1)),
         );
 
-        // With 8 expired requests still paused on the network, all 8 encoded slots
-        // must still be available to local files while decodes are paused.
-        fixture.probe.pause_decodes();
-        let urls_with_files = urls.clone();
-        let files = file_paths.clone();
-        fixture.replace(Box::new(move |_, _| {
-            div()
-                .children(urls_with_files.iter().enumerate().map(|(i, url)| {
-                    Image::new(ImageSource::Url(url.clone().into()))
-                        .decorative()
-                        .id(("exp", i))
-                }))
-                .children(files.iter().enumerate().map(|(i, p)| {
-                    Image::new(ImageSource::File(p.clone()))
-                        .decorative()
-                        .id(("file", i))
-                }))
-                .into_any_element()
-        }));
-        fixture.settle();
+        {
+            let urls_initial = urls.clone();
+            fixture.replace(Box::new(move |_, _| {
+                div()
+                    .children(urls_initial.iter().enumerate().map(|(i, url)| {
+                        Image::new(ImageSource::Url(url.clone().into()))
+                            .decorative()
+                            .id(("exp", i))
+                    }))
+                    .into_any_element()
+            }));
+            fixture.settle();
 
-        assert_eq!(
-            counter.file_reads(),
-            8,
-            "waiting network requests must hold zero encoded slots"
-        );
-        assert_eq!(fixture.probe.waiting_decodes().len(), 3);
-        assert_eq!(counter.disk_hits(), 12);
+            assert_eq!(script.hits().len(), 8);
+            assert_eq!(
+                disk_hits(_trace),
+                12,
+                "all 12 expired disk entries must release their encoded slot before waiting on the network"
+            );
 
-        fixture.probe.resume_decodes();
-        for tx in senders.drain(..4) {
-            assert!(tx.send(remote::png()).is_ok());
+            // With 8 expired requests still paused on the network, all 8 encoded slots
+            // must still be available to local files while decodes are paused.
+            fixture.probe.pause_decodes();
+            let urls_with_files = urls.clone();
+            let files = file_paths.clone();
+            fixture.replace(Box::new(move |_, _| {
+                div()
+                    .children(urls_with_files.iter().enumerate().map(|(i, url)| {
+                        Image::new(ImageSource::Url(url.clone().into()))
+                            .decorative()
+                            .id(("exp", i))
+                    }))
+                    .children(files.iter().enumerate().map(|(i, p)| {
+                        Image::new(ImageSource::File(p.clone()))
+                            .decorative()
+                            .id(("file", i))
+                    }))
+                    .into_any_element()
+            }));
+            fixture.settle();
+
+            assert_eq!(
+                file_reads(_trace),
+                8,
+                "waiting network requests must hold zero encoded slots"
+            );
+            assert_eq!(fixture.probe.waiting_decodes().len(), 3);
+            assert_eq!(disk_hits(_trace), 12);
+
+            fixture.probe.resume_decodes();
+            for tx in senders.drain(..4) {
+                assert!(tx.send(remote::png()).is_ok());
+            }
+            fixture.settle();
+            assert_eq!(
+                script.hits().len(),
+                12,
+                "all 12 expired disk entries must reach the network once slots open"
+            );
+
+            for tx in senders {
+                assert!(tx.send(remote::png()).is_ok());
+            }
+            fixture.settle();
+        };
+
+        for i in 0usize..12 {
+            assert!(is_red(pixel(
+                &fixture.probe.snapshot(("exp", i)).unwrap().paint
+            )));
         }
-        fixture.settle();
-        assert_eq!(
-            script.hits().len(),
-            12,
-            "all 12 expired disk entries must reach the network once slots open"
-        );
-
-        for tx in senders {
-            assert!(tx.send(remote::png()).is_ok());
+        for i in 0usize..8 {
+            assert!(is_red(pixel(
+                &fixture.probe.snapshot(("file", i)).unwrap().paint
+            )));
         }
-        fixture.settle();
     });
-
-    for i in 0usize..12 {
-        assert!(is_red(pixel(
-            &fixture.probe.snapshot(("exp", i)).unwrap().paint
-        )));
-    }
-    for i in 0usize..8 {
-        assert!(is_red(pixel(
-            &fixture.probe.snapshot(("file", i)).unwrap().paint
-        )));
-    }
 }

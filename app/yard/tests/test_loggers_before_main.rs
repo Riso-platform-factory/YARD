@@ -6,6 +6,10 @@
 //! - Capture files contain `yard_test::install_before_main!();` or
 //!   `yard_log_capture::install_before_main!();`.
 
+#[path = "support/test_sources.rs"]
+mod test_sources;
+use test_sources::{collect_files, repository, strip_source};
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -14,10 +18,6 @@ use std::{
 
 /// Special files exempted from this check, each with its reason.
 const ALLOW: &[(&str, &str)] = &[
-    (
-        "crates/yard_shell/src/file_dialog/tests.rs",
-        "unit test module in src/ that intentionally installs no process-wide log::set_logger per AGENTS.md",
-    ),
     (
         "crates/yard_log_capture/tests/logs_capture_logs_subscriber_conflict.rs",
         "intentionally installs a conflicting global tracing subscriber and log logger inside the test body",
@@ -34,14 +34,6 @@ const CAPTURE_FNS: &[&str] = &[
     "capture_logs_on_all_threads",
 ];
 
-fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("the repository root exists")
-        .to_path_buf()
-}
-
 fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
@@ -52,224 +44,6 @@ fn is_word_boundary(bytes: &[u8], idx: usize) -> bool {
 
 fn is_word_end(bytes: &[u8], idx: usize) -> bool {
     idx >= bytes.len() || !bytes[idx].is_ascii_alphanumeric() && bytes[idx] != b'_'
-}
-
-/// Strips comments and optionally replaces string/char literal contents with empty
-/// quotes so plain-text checks ignore comments and string text while preserving offsets
-/// of code outside literals.
-fn strip_source(src: &str, keep_strings: bool) -> String {
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0;
-
-    while i < len {
-        // Line comment.
-        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        // Nested block comment.
-        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            let mut depth = 1usize;
-            i += 2;
-            while i < len && depth > 0 {
-                if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    if bytes[i] == b'\n' {
-                        out.push('\n');
-                    }
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        // Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#.
-        let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-        if !prev_is_ident {
-            let mut j = i;
-            if (bytes[i] == b'b' || bytes[i] == b'c') && i + 1 < len && bytes[i + 1] == b'r' {
-                j += 2;
-            } else if bytes[i] == b'r' {
-                j += 1;
-            }
-            if j > i {
-                let mut k = j;
-                while k < len && bytes[k] == b'#' {
-                    k += 1;
-                }
-                if k < len && bytes[k] == b'"' {
-                    let hashes = k - j;
-                    let mut end = None;
-                    let mut p = k + 1;
-                    while p < len {
-                        if bytes[p] == b'"'
-                            && p + hashes < len
-                            && bytes[p + 1..=p + hashes].iter().all(|&b| b == b'#')
-                        {
-                            end = Some(p + 1 + hashes);
-                            break;
-                        }
-                        p += 1;
-                    }
-                    if let Some(end) = end {
-                        let raw = &src[i..end];
-                        if keep_strings {
-                            out.push_str(raw);
-                        } else {
-                            out.push_str("\"\"");
-                            for _ in raw.bytes().filter(|&b| b == b'\n') {
-                                out.push('\n');
-                            }
-                        }
-                        i = end;
-                        continue;
-                    }
-                }
-            }
-        }
-        // Character literal (avoid lifetimes such as 'a or 'static).
-        if bytes[i] == b'\'' {
-            if i + 2 < len && bytes[i + 1] == b'\\' {
-                if let Some(rel_end) = src[i + 2..].find('\'')
-                    && rel_end <= 10
-                {
-                    let end = i + 2 + rel_end + 1;
-                    if keep_strings {
-                        out.push_str(&src[i..end]);
-                    } else {
-                        out.push_str("''");
-                    }
-                    i = end;
-                    continue;
-                }
-            } else if i + 2 < len && bytes[i + 2] == b'\'' {
-                if keep_strings {
-                    out.push_str(&src[i..i + 3]);
-                } else {
-                    out.push_str("''");
-                }
-                i += 3;
-                continue;
-            } else if let Some(ch) = src[i + 1..].chars().next() {
-                let end = i + 1 + ch.len_utf8();
-                if end < len && bytes[end] == b'\'' {
-                    if keep_strings {
-                        out.push_str(&src[i..end + 1]);
-                    } else {
-                        out.push_str("''");
-                    }
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        // Byte/C/regular string literal.
-        if bytes[i] == b'"' {
-            let mut j = i + 1;
-            while j < len {
-                if bytes[j] == b'\\' {
-                    j = (j + 2).min(len);
-                    continue;
-                }
-                if bytes[j] == b'"' {
-                    j += 1;
-                    break;
-                }
-                j += 1;
-            }
-            let lit = &src[i..j];
-            if keep_strings {
-                out.push_str(lit);
-            } else {
-                out.push_str("\"\"");
-                for _ in lit.bytes().filter(|&b| b == b'\n') {
-                    out.push('\n');
-                }
-            }
-            i = j;
-            continue;
-        }
-        let ch = src[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn collect_rs_recursive(
-    dir: &Path,
-    only_unit_tests: bool,
-    repo: &Path,
-    out: &mut BTreeSet<String>,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_rs_recursive(&path, only_unit_tests, repo, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if only_unit_tests && name != "tests.rs" && !name.ends_with("_tests.rs") {
-                continue;
-            }
-            let rel = path
-                .strip_prefix(repo)
-                .expect("scanned path is inside repository")
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.insert(rel);
-        }
-    }
-}
-
-fn collect_files(repo: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for base in ["crates", "extensions", "examples", "app"] {
-        let base_dir = repo.join(base);
-        let Ok(members) = fs::read_dir(&base_dir) else {
-            continue;
-        };
-        for member in members.flatten() {
-            let mdir = member.path();
-            if !mdir.is_dir() {
-                continue;
-            }
-            collect_rs_recursive(&mdir.join("tests"), false, repo, &mut out);
-            collect_rs_recursive(&mdir.join("src"), base != "examples", repo, &mut out);
-        }
-    }
-    let nested = repo.join("examples/pocket_tasks/extensions");
-    if let Ok(members) = fs::read_dir(nested) {
-        for member in members.flatten() {
-            let mdir = member.path();
-            if !mdir.is_dir() {
-                continue;
-            }
-            collect_rs_recursive(&mdir.join("tests"), false, repo, &mut out);
-            collect_rs_recursive(&mdir.join("src"), true, repo, &mut out);
-        }
-    }
-    let templates = repo.join("tooling/xtask/templates");
-    if let Ok(members) = fs::read_dir(templates) {
-        for member in members.flatten() {
-            let mdir = member.path();
-            if !mdir.is_dir() {
-                continue;
-            }
-            collect_rs_recursive(&mdir.join("tests"), false, repo, &mut out);
-        }
-    }
-    out
 }
 
 fn has_gpui_test(ns: &str) -> bool {

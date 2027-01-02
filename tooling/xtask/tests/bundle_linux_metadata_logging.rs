@@ -18,16 +18,13 @@
 //!   with structured fields for `categories` (integer count), `comment` (bool),
 //!   and `metainfo` (bool).
 //!
-//! This test captures `tracing` output and starts `yard_log`, which installs a
-//! process-wide `log` logger, so it is alone in its file and no other test in
-//! this binary reaches the same log lines.
+//! Uses the shared trace and diagnostic capture.
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use support::{FakeRunner, tempdir, under_test};
 use tracing::Level;
@@ -47,152 +44,80 @@ const PLANTED_META_URL_TOKEN: &str = "PLANTED_META_URL_6288";
 const PLANTED_WRONG_ID_TOKEN: &str = "PLANTED_WRONG_ID_4092";
 const PLANTED_ICON_NAME: &str = "planted_linux_icon_4821.png";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldValue {
-    Str(String),
-    U64(u64),
-    I64(i64),
-    Bool(bool),
-    Debug(String),
-}
-
-impl FieldValue {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Str(v) | Self::Debug(v) => v.clone(),
-            Self::U64(v) => v.to_string(),
-            Self::I64(v) => v.to_string(),
-            Self::Bool(v) => v.to_string(),
-        }
-    }
-}
-
 #[derive(Debug)]
 enum Record {
     Group {
         id: tracing::span::Id,
         parent: Option<tracing::span::Id>,
-        name: &'static str,
-        fields: Vec<(String, FieldValue)>,
+        name: String,
+        fields: Vec<(String, String)>,
     },
     Line {
         group: Option<tracing::span::Id>,
         level: Level,
-        fields: Vec<(String, FieldValue)>,
+        fields: Vec<(String, String)>,
     },
 }
 
-#[derive(Default)]
-struct Fields(Vec<(String, FieldValue)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0
-            .push((field.name().into(), FieldValue::Str(value.into())));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), FieldValue::U64(value)));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), FieldValue::I64(value)));
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.push((field.name().into(), FieldValue::Bool(value)));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0
-            .push((field.name().into(), FieldValue::Debug(value.into())));
-    }
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
+fn records(trace: &yard_log_capture::Trace) -> Vec<Record> {
+    let mut records: Vec<_> = trace
+        .groups()
+        .into_iter()
+        .map(|g| {
+            (
+                g.order,
+                Record::Group {
+                    id: tracing::span::Id::from_u64(g.id),
+                    parent: g.parent.map(tracing::span::Id::from_u64),
+                    name: g.name.clone(),
+                    fields: g.fields.into_iter().collect(),
+                },
+            )
+        })
+        .collect();
+    records.extend(trace.lines().into_iter().map(|l| {
+        (
+            l.order,
+            Record::Line {
+                group: l.group.map(tracing::span::Id::from_u64),
+                level: l.level,
+                fields: {
+                    let mut fields = l.fields;
+                    fields.insert("message".into(), l.message);
+                    fields.into_iter().collect()
+                },
+            },
+        )
+    }));
+    records.extend(trace.records().into_iter().map(|r| {
+        (
+            r.order,
+            Record::Line {
+                group: r.group.map(tracing::span::Id::from_u64),
+                level: match r.level {
+                    log::Level::Error => Level::ERROR,
+                    log::Level::Warn => Level::WARN,
+                    log::Level::Info => Level::INFO,
+                    log::Level::Debug => Level::DEBUG,
+                    log::Level::Trace => Level::TRACE,
+                },
+                fields: vec![("message".into(), r.message), ("target".into(), r.target)],
+            },
+        )
+    }));
+    records.sort_by_key(|(order, _)| *order);
+    records.into_iter().map(|(_, record)| record).collect()
 }
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = self.open.lock().unwrap().last().cloned();
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            parent,
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut records = self.records.lock().unwrap();
-        for record in records.iter_mut() {
-            if let Record::Group {
-                id: span_id,
-                fields: span_fields,
-                ..
-            } = record
-                && span_id == id
-            {
-                span_fields.extend(fields.0);
-                break;
-            }
-        }
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_LINUX_META_LOG_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-linux-meta-log",
-        "0.1.0",
-        "dev.yard.xtask-linux-meta-log",
-    ));
-}
-
 fn capture_run(
     args: &LinuxArgs,
     runner: &mut FakeRunner,
 ) -> (Result<xtask::LinuxBundled, xtask::Failure>, Vec<Record>) {
-    let trace = Trace::default();
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        bundle_linux(args, "linux", &Interrupt::default(), runner)
-    });
-    let records = Arc::try_unwrap(trace.records)
-        .expect("trace has no remaining clones")
-        .into_inner()
-        .unwrap();
-    (result, records)
+    yard_log_capture::capture_logs(|trace| {
+        let result = { bundle_linux(args, "linux", &Interrupt::default(), runner) };
+        (result, records(trace))
+    })
 }
 
 fn span_parents(records: &[Record]) -> HashMap<tracing::span::Id, Option<tracing::span::Id>> {
@@ -219,7 +144,7 @@ fn in_subtree<'a>(
     false
 }
 
-fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, FieldValue)>) {
+fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, String)>) {
     let groups: Vec<_> = records
         .iter()
         .filter_map(|record| match record {
@@ -237,11 +162,11 @@ fn bundle_linux_group(records: &[Record]) -> (tracing::span::Id, Vec<(String, Fi
     groups.into_iter().next().unwrap()
 }
 
-fn message_of(fields: &[(String, FieldValue)]) -> String {
+fn message_of(fields: &[(String, String)]) -> String {
     fields
         .iter()
         .find(|(k, _)| k == "message")
-        .map(|(_, v)| v.as_text())
+        .map(|(_, v)| v.clone())
         .unwrap_or_default()
 }
 
@@ -274,7 +199,7 @@ fn assert_metadata_step(
     expected_comment: bool,
     expected_metainfo: bool,
 ) {
-    let direct_debug_lines: Vec<&[(String, FieldValue)]> = records
+    let direct_debug_lines: Vec<&[(String, String)]> = records
         .iter()
         .filter_map(|record| match record {
             Record::Line {
@@ -291,17 +216,14 @@ fn assert_metadata_step(
         let has_metadata_msg = msg.contains("metadata");
         let categories_ok = fields.iter().any(|(k, v)| {
             k.to_ascii_lowercase().contains("categories")
-                && match *v {
-                    FieldValue::U64(n) => n == expected_categories,
-                    FieldValue::I64(n) => n >= 0 && n as u64 == expected_categories,
-                    _ => false,
-                }
+                && v.parse::<u64>() == Ok(expected_categories)
         });
         let comment_ok = fields.iter().any(|(k, v)| {
-            k.to_ascii_lowercase().contains("comment") && *v == FieldValue::Bool(expected_comment)
+            k.to_ascii_lowercase().contains("comment") && v.parse::<bool>() == Ok(expected_comment)
         });
         let metainfo_ok = fields.iter().any(|(k, v)| {
-            k.to_ascii_lowercase().contains("metainfo") && *v == FieldValue::Bool(expected_metainfo)
+            k.to_ascii_lowercase().contains("metainfo")
+                && v.parse::<bool>() == Ok(expected_metainfo)
         });
         has_metadata_msg && categories_ok && comment_ok && metainfo_ok
     });
@@ -354,8 +276,12 @@ fn assert_no_leaked_paths_or_content(
             Record::Group { fields, .. } => ("span", fields.as_slice()),
             Record::Line { fields, .. } => ("event", fields.as_slice()),
         };
-        for (key, value) in fields {
-            let text = value.as_text();
+        let mut inspected_fields = fields.to_vec();
+        if let Record::Group { name, .. } = record {
+            inspected_fields.push(("group".into(), name.clone()));
+        }
+        for (key, value) in &inspected_fields {
+            let text = value.clone();
             for marker in content_markers {
                 assert!(
                     !key.contains(marker) && !text.contains(marker),
@@ -398,7 +324,6 @@ fn assert_no_leaked_paths_or_content(
 
 #[test]
 fn bundle_linux_logs_metadata_counts_and_presence_and_emits_no_other_paths_or_content() {
-    start_logs();
     let temp = tempdir();
 
     const CFG_FULL_MARKER: &str = "planted_linux_full_cfg_9181.toml";

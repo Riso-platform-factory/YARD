@@ -1,36 +1,27 @@
-use std::sync::{Arc, Mutex};
-use tracing_subscriber::{Layer, layer::SubscriberExt, registry::LookupSpan};
 use yard_state::{decode, encode};
-
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<(&'static str, tracing::Level)>>>);
-
-impl<S: tracing::Subscriber + for<'span> LookupSpan<'span>> Layer<S> for Capture {
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        context: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        if let Some(span) = context.event_span(event) {
-            self.0
-                .lock()
-                .unwrap()
-                .push((span.name(), *event.metadata().level()));
-        }
-    }
-}
+yard_log_capture::install_before_main!();
 
 #[test]
 fn format_operations_log_within_their_groups() {
-    let capture = Capture::default();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(capture.clone()), || {
+    yard_log_capture::capture_trace(|trace| {
         assert_eq!(decode(&encode(&[])).unwrap().len(), 0);
+        let groups = trace.groups();
+        let lines: Vec<_> = trace
+            .lines()
+            .iter()
+            .filter_map(|line| {
+                groups
+                    .iter()
+                    .find(|group| Some(group.id) == line.group)
+                    .map(|group| (group.name.as_str(), line.level))
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("state-encode", tracing::Level::DEBUG),
+                ("state-decode", tracing::Level::DEBUG)
+            ]
+        );
     });
-    assert_eq!(
-        *capture.0.lock().unwrap(),
-        [
-            ("state-encode", tracing::Level::DEBUG),
-            ("state-decode", tracing::Level::DEBUG),
-        ]
-    );
 }

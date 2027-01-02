@@ -9738,7 +9738,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "tracing-subscriber",
+ "yard_log_capture",
  "yard_migrate",
 ]
 
@@ -9815,7 +9815,6 @@ dependencies = [
 name = "yard_update"
 version = "0.1.0"
 dependencies = [
- "ctor",
  "futures",
  "gpui",
  "gpui_http_client",

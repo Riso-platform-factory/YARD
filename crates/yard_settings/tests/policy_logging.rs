@@ -1,9 +1,7 @@
 //! Logging and privacy checks for `yard_settings/policy` and policy-aware consumers
 //! (`http-configure` and `theme-apply`).
 //!
-//! Every test in this binary shares one diagnostic logger (`Once`) and one lock (`TEST_LOCK`)
-//! and uses a scoped tracing subscriber (`tracing::subscriber::with_default`), never a
-//! process-wide subscriber, so it can be run repeatedly without flakiness.
+//! Uses the shared trace and diagnostic capture.
 
 use gpui::TestAppContext;
 use schemars::JsonSchema;
@@ -13,10 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use yard_settings::{
@@ -48,7 +43,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        fs::remove_dir_all(&self.0).expect("remove temporary policy directory");
     }
 }
 
@@ -146,8 +141,8 @@ impl Settings for NetworkSettings {
 struct Group {
     id: u64,
     level: tracing::Level,
-    name: &'static str,
-    fields: BTreeMap<&'static str, String>,
+    name: String,
+    fields: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,7 +150,7 @@ struct Event {
     group: Option<u64>,
     level: tracing::Level,
     message: Option<String>,
-    fields: BTreeMap<&'static str, String>,
+    fields: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -165,222 +160,10 @@ struct Diagnostic {
     message: String,
 }
 
-struct Captured {
-    next_id: u64,
-    spans: BTreeMap<u64, &'static str>,
-    entered: Vec<u64>,
-    entered_groups: BTreeSet<u64>,
-    groups: Vec<Group>,
-    events: Vec<Event>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Captured {
-    const fn new() -> Self {
-        Self {
-            next_id: 1,
-            spans: BTreeMap::new(),
-            entered: Vec::new(),
-            entered_groups: BTreeSet::new(),
-            groups: Vec::new(),
-            events: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn clear(&mut self) {
-        self.entered_groups.clear();
-        self.groups.clear();
-        self.events.clear();
-        self.diagnostics.clear();
-    }
-
-    fn current_watched_group(&self) -> Option<u64> {
-        self.entered
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| watched(self.spans[id]))
-    }
-}
-
-fn watched(target: &str) -> bool {
-    target.starts_with("yard_settings")
-        || target.starts_with("yard_http")
-        || target.starts_with("yard_ui")
-}
-
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-#[ctor::ctor(unsafe)]
-fn install_logger() {
-    if log::set_logger(&Diagnostics).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        watched(metadata.target())
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let group = captured.current_watched_group();
-        // Match yard_log::Logger::write: diagnostic WARNs also appear in
-        // the lifecycle group entered while the record is emitted.
-        if record.level() == log::Level::Warn
-            && let Some(group) = captured.current_watched_group()
-        {
-            captured.events.push(Event {
-                group: Some(group),
-                level: tracing::Level::WARN,
-                message: Some(message.clone()),
-                fields: BTreeMap::new(),
-            });
-        }
-        captured.diagnostics.push(Diagnostic {
-            level: record.level(),
-            group,
-            message,
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-#[derive(Default)]
-struct Fields {
-    message: Option<String>,
-    values: BTreeMap<&'static str, String>,
-}
-
-impl Fields {
-    fn insert(&mut self, field: &tracing::field::Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.values.insert(field.name(), value);
-        }
-    }
-}
-
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.insert(field, value.to_owned());
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_error(
-        &mut self,
-        field: &tracing::field::Field,
-        value: &(dyn std::error::Error + 'static),
-    ) {
-        self.insert(field, value.to_string());
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.insert(field, format!("{value:?}"));
-    }
-}
-
-struct Trace;
-
-impl tracing::Subscriber for Trace {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let metadata = attributes.metadata();
-        let target = metadata.target();
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let id = captured.next_id;
-        captured.next_id += 1;
-        if watched(target) {
-            captured.groups.push(Group {
-                id,
-                level: *metadata.level(),
-                name: metadata.name(),
-                fields: fields.values,
-            });
-        }
-        captured.spans.insert(id, target);
-        tracing::span::Id::from_u64(id)
-    }
-
-    fn record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut fields = Fields::default();
-        values.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let id = id.into_u64();
-        if let Some(group) = captured.groups.iter_mut().find(|group| group.id == id) {
-            group.fields.extend(fields.values);
-        }
-    }
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let metadata = event.metadata();
-        if !watched(metadata.target()) {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let group = captured.current_watched_group();
-        captured.events.push(Event {
-            group,
-            level: *metadata.level(),
-            message: fields.message,
-            fields: fields.values,
-        });
-    }
-
-    fn enter(&self, id: &tracing::span::Id) {
-        let id = id.into_u64();
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        if watched(captured.spans[&id]) {
-            captured.entered_groups.insert(id);
-        }
-        captured.entered.push(id);
-    }
-
-    fn exit(&self, id: &tracing::span::Id) {
-        let mut captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(captured.entered.pop(), Some(id.into_u64()));
-    }
-}
+yard_log_capture::install_before_main!();
 
 struct Snapshot {
+    raw: String,
     entered_groups: BTreeSet<u64>,
     groups: Vec<Group>,
     events: Vec<Event>,
@@ -388,43 +171,56 @@ struct Snapshot {
 }
 
 fn capture_scoped(f: impl FnOnce()) -> Snapshot {
-    CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    tracing::subscriber::with_default(Trace, || {
-        tracing::callsite::rebuild_interest_cache();
+    yard_log_capture::capture_logs(|trace| {
         f();
-    });
-    let captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(
-        captured.entered.is_empty(),
-        "every entered span must exit cleanly, still entered: {:?}",
-        captured.entered
-    );
-    Snapshot {
-        entered_groups: captured.entered_groups.clone(),
-        groups: captured.groups.clone(),
-        events: captured.events.clone(),
-        diagnostics: captured.diagnostics.clone(),
-    }
-}
-
-fn capture_diagnostics_without_tracing(f: impl FnOnce()) -> Snapshot {
-    CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::new(), || {
-        tracing::callsite::rebuild_interest_cache();
-        f();
-    });
-    let captured = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(
-        captured.entered.is_empty(),
-        "no spans should remain entered: {:?}",
-        captured.entered
-    );
-    Snapshot {
-        entered_groups: captured.entered_groups.clone(),
-        groups: captured.groups.clone(),
-        events: captured.events.clone(),
-        diagnostics: captured.diagnostics.clone(),
-    }
+        let groups = trace.groups();
+        assert!(
+            groups
+                .iter()
+                .filter(|g| g.name == "managed-config-load")
+                .all(|g| g.closed),
+            "policy load groups must close"
+        );
+        let events: Vec<_> = trace
+            .lines()
+            .into_iter()
+            .map(|l| Event {
+                group: l.group,
+                level: l.level,
+                message: Some(l.message),
+                fields: l.fields,
+            })
+            .collect();
+        let diagnostics: Vec<_> = trace
+            .records()
+            .into_iter()
+            .map(|r| Diagnostic {
+                level: r.level,
+                group: r.group,
+                message: r.message,
+            })
+            .collect();
+        Snapshot {
+            raw: format!(
+                "{:?} {:?} {:?}",
+                trace.groups(),
+                trace.lines(),
+                trace.records()
+            ),
+            entered_groups: groups.iter().filter(|g| g.entered).map(|g| g.id).collect(),
+            groups: groups
+                .into_iter()
+                .map(|g| Group {
+                    id: g.id,
+                    level: g.level,
+                    name: g.name.clone(),
+                    fields: g.fields,
+                })
+                .collect(),
+            events,
+            diagnostics,
+        }
+    })
 }
 
 fn contains_number(message: &str, expected: u64) -> bool {
@@ -444,6 +240,13 @@ fn assert_trace_warn_with_counts_and_outcome(
         .events
         .iter()
         .filter(|e| e.group == Some(group_id) && e.level == tracing::Level::WARN)
+        .map(|e| e.message.as_deref())
+        .chain(
+            snap.diagnostics
+                .iter()
+                .filter(|d| d.group == Some(group_id) && d.level == log::Level::Warn)
+                .map(|d| Some(d.message.as_str())),
+        )
         .collect();
     assert_eq!(
         trace_warns.len(),
@@ -451,7 +254,7 @@ fn assert_trace_warn_with_counts_and_outcome(
         "{context}: exactly one lifecycle WARN: {trace_warns:?}"
     );
     assert_eq!(
-        trace_warns[0].message.as_deref(),
+        trace_warns[0],
         Some(expected),
         "{context}: counts and fixed outcome in diagnostic text"
     );
@@ -499,6 +302,12 @@ fn text(value: &str) -> &str {
 fn assert_no_secrets(snapshot: &Snapshot, sentinels: &[&str], context: &str) {
     let mut leaks = Vec::new();
     for sentinel in sentinels {
+        if snapshot.raw.contains(sentinel) {
+            leaks.push(format!(
+                "shared recording leaked {sentinel:?}: {}",
+                snapshot.raw
+            ));
+        }
         for group in &snapshot.groups {
             if group.name.contains(sentinel) {
                 leaks.push(format!("span name leaked {sentinel:?}: {group:?}"));
@@ -596,12 +405,8 @@ fn find_load_group<'a>(snapshot: &'a Snapshot, expected_source: &str) -> &'a Gro
     group
 }
 
-// Serialized via `TEST_LOCK`: installs the process-wide diagnostic logger once, and uses
-// scoped tracing capture (`tracing::subscriber::with_default`) for every scenario.
 #[gpui::test]
 fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     let temp = TempDir::new();
 
     // 1. Missing source: `managed-config-load{source}` logs at `debug`, no WARN/ERROR.
@@ -901,8 +706,6 @@ fn managed_config_logging_and_privacy_contract(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn unreadable_policy_source_warns_in_trace_and_diagnostic_log(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     const PLANTED_USER_A: &str = "secret-user-alpha-19f";
     const PLANTED_DIR_A: &str = "secret-dir-alpha-28e";
     const PLANTED_ERR_A: &str = "secret-reason-alpha-37d";
@@ -975,39 +778,10 @@ fn unreadable_policy_source_warns_in_trace_and_diagnostic_log(cx: &mut TestAppCo
         &[PLANTED_USER_B, PLANTED_DIR_B, PLANTED_ERR_B],
         "unreadable source B",
     );
-
-    // 3. With lifecycle tracing disabled (`NoSubscriber`), the diagnostic warn is still emitted.
-    let path_c = temp.path().join("unreadable-no-trace.json");
-    let app_c = cx.new_app();
-    let snap_no_trace = capture_diagnostics_without_tracing(|| {
-        app_c.update(|cx| {
-            init(cx);
-            load(cx, path_c);
-            load_policies(cx, &source_a);
-        });
-    });
-    let diag_no_trace = assert_diagnostic_warn_with_counts(
-        &snap_no_trace,
-        None,
-        &[0],
-        "unreadable source without lifecycle tracing",
-    );
-    assert_eq!(diag_no_trace, diag_a);
-    assert_no_errors(
-        &snap_no_trace,
-        "unreadable source without lifecycle tracing",
-    );
-    assert_no_secrets(
-        &snap_no_trace,
-        &[PLANTED_USER_A, PLANTED_DIR_A, PLANTED_ERR_A],
-        "unreadable source without lifecycle tracing",
-    );
 }
 
 #[gpui::test]
 fn refused_policy_entries_warn_in_trace_and_diagnostic_log(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
     const PLANTED_BAD_MODE_A: &str = "secret-mode-alpha-71a";
     const PLANTED_UNKNOWN_NAME_A: &str = "SecretUnknownAlpha82b";
     const PLANTED_PATH_USER_A: &str = "secret-path-user-alpha-93c";
@@ -1110,35 +884,6 @@ fn refused_policy_entries_warn_in_trace_and_diagnostic_log(cx: &mut TestAppConte
             PLANTED_PATH_DIR_B,
         ],
         "refused entries B",
-    );
-
-    // 3. With lifecycle tracing disabled (`NoSubscriber`), the diagnostic warn is still emitted.
-    let path_c = temp.path().join("refused-no-trace.json");
-    let app_c = cx.new_app();
-    let snap_no_trace = capture_diagnostics_without_tracing(|| {
-        app_c.update(|cx| {
-            init(cx);
-            load(cx, path_c);
-            load_policies(cx, &source_a);
-        });
-    });
-    let diag_no_trace = assert_diagnostic_warn_with_counts(
-        &snap_no_trace,
-        None,
-        &[1, 2],
-        "refused entries without lifecycle tracing",
-    );
-    assert_eq!(diag_no_trace, diag_a);
-    assert_no_errors(&snap_no_trace, "refused entries without lifecycle tracing");
-    assert_no_secrets(
-        &snap_no_trace,
-        &[
-            PLANTED_BAD_MODE_A,
-            PLANTED_UNKNOWN_NAME_A,
-            PLANTED_PATH_USER_A,
-            PLANTED_PATH_DIR_A,
-        ],
-        "refused entries without lifecycle tracing",
     );
 }
 

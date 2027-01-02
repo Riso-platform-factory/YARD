@@ -1,4 +1,4 @@
-//! undo-stack (#73) part C: regression tests from the two part C reviews.
+//! Undo menu availability and shortcuts follow focus and current bindings.
 //!
 //! - Availability follows the focus tree as last drawn, even when a focused element moves
 //!   between bound parts without a focus change.

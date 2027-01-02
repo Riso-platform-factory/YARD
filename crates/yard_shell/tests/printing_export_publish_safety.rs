@@ -1,4 +1,4 @@
-//! Regression tests for `yard_shell/printing` (#79 part B review findings 1–7).
+//! Export publication protects files, approvals, and cleanup across races.
 //!
 //! Covers:
 //! 1. A chosen name free at approval and created by another process before the
@@ -73,7 +73,7 @@ impl PdfChooser for ScriptedChooser {
     ) -> oneshot::Receiver<PdfChooserOutcome> {
         let (tx, rx) = oneshot::channel();
         if let Some(outcome) = self.outcomes.lock().unwrap().pop_front() {
-            let _ = tx.send(outcome);
+            assert!(tx.send(outcome).is_ok(), "new chooser receiver is waiting");
         }
         rx
     }
@@ -97,7 +97,7 @@ impl BarrierGate {
 
     fn wait(&self) {
         if let Some(tx) = self.arrived.lock().unwrap().take() {
-            let _ = tx.send(());
+            tx.send(()).expect("arrival receiver is waiting");
         }
         self.release.wait();
     }
@@ -197,7 +197,8 @@ impl PdfWriter for HookWriter {
         if fail_remove {
             // Simulate a cleanup failure reported by the writer seam without
             // leaving a second copy of the PDF behind.
-            let _ = self.inner.remove_temp(temp);
+            // The injected failure is returned even if the temporary file is already gone.
+            self.inner.remove_temp(temp).ok();
             return Err(PdfExportFailure::Cleanup);
         }
         self.inner.remove_temp(temp)
@@ -659,7 +660,7 @@ fn window_close_vs_publish_barrier_close_first_cancels_and_leaves_no_file() {
     let target_in_app = target.clone();
     platform::run_with_real_worker(move |cx, control| {
         // Match production startup: keep pumping export results after the last
-        // window closes, including on Linux (YARD#40).
+        // window closes, including on Linux.
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         yard_ui::init(cx);
         set_pdf_writer(cx, writer);
@@ -740,7 +741,7 @@ fn window_close_vs_publish_barrier_publish_claimed_first_saves() {
     let target_in_app = target.clone();
     platform::run_with_real_worker(move |cx, control| {
         // Match production startup: keep pumping export results after the last
-        // window closes, including on Linux (YARD#40).
+        // window closes, including on Linux.
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         yard_ui::init(cx);
         set_pdf_writer(cx, writer);

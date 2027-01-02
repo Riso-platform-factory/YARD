@@ -1,4 +1,4 @@
-//! Spelling menu regressions, including events delivered before the next frame.
+//! Spelling menu actions remain valid across pending updates.
 //! 1. Left mouse-down on `Ignore` while loading must never turn into a
 //!    replacement when suggestions arrive before mouse-up at the same spot.
 //! 2. An `en-US` -> `vi-VN` -> `en-US` language round trip while the menu stays
@@ -717,7 +717,7 @@ fn vietnamese_failed_learn_toast_reads_expected_copy(cx: &mut TestAppContext) {
     assert_eq!(
         seen[0].1.as_ref(),
         "Không thể thêm từ vào từ điển của ứng dụng.",
-        "Vietnamese failed-Learn toast text must match the reviewed wording"
+        "Vietnamese failed-Learn toast text must match the expected wording"
     );
     assert!(
         !seen[0].1.contains("flurb"),

@@ -4,19 +4,17 @@
 //! emit no diagnostic errors, and never leak planted document text, link labels,
 //! link URLs, or refused text.
 //!
-//! Uses a typed `Visit` subscriber (`support/typed_trace.rs`) to distinguish
-//! numeric count fields from strings and verify that every span was entered.
+//! Count fields are parsed as numbers from the shared capture.
 //!
 //! Assumed API and seams are documented in `support/print_layout.rs`.
 
-#[path = "support/typed_trace.rs"]
-mod typed_trace;
+#[path = "support/print_trace_snapshot.rs"]
+mod print_trace_snapshot;
+yard_log_capture::install_before_main!();
 
+use print_trace_snapshot::{Captured, DiagnosticRecord, EventRecord, SpanRecord, capture_scoped};
 use std::cell::Cell;
 use tracing::Level;
-use typed_trace::{
-    Captured, DiagnosticRecord, EventRecord, SpanRecord, capture_scoped, lock_logging,
-};
 use yard_ui::{
     RichText, Span,
     print_layout::{
@@ -91,7 +89,7 @@ fn assert_print_trace_contract(captured: &Captured, context: &str) {
     let print_spans: Vec<&SpanRecord> = captured
         .spans
         .iter()
-        .filter(|span| is_print_layout_target(span.target))
+        .filter(|span| is_print_layout_target(&span.target))
         .collect();
     assert!(
         !print_spans.is_empty(),
@@ -135,7 +133,7 @@ fn assert_print_trace_contract(captured: &Captured, context: &str) {
     let print_events: Vec<&EventRecord> = captured
         .events
         .iter()
-        .filter(|event| is_print_layout_target(event.target))
+        .filter(|event| is_print_layout_target(&event.target))
         .collect();
     assert!(
         !print_events.is_empty(),
@@ -185,8 +183,6 @@ fn assert_print_trace_contract(captured: &Captured, context: &str) {
 
 #[test]
 fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
-    let guard = lock_logging();
-
     let mut rich = RichText::new()
         .text(CANARY_BODY)
         .text(" ")
@@ -217,7 +213,7 @@ fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
         },
     ] {
         // 1. Scoped capture around `layout`.
-        let (pages, layout_logs) = capture_scoped(&guard, || {
+        let (pages, layout_logs) = capture_scoped(|| {
             layout(&doc, options).expect("multi-page canary document must lay out")
         });
         assert!(
@@ -229,7 +225,7 @@ fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
         let layout_has_span_count = layout_logs
             .spans
             .iter()
-            .filter(|span| is_print_layout_target(span.target))
+            .filter(|span| is_print_layout_target(&span.target))
             .any(|span| span.fields.numeric.contains_key("span_count"));
         assert!(
             layout_has_span_count,
@@ -239,7 +235,7 @@ fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
         let layout_has_page_count = layout_logs
             .events
             .iter()
-            .filter(|event| is_print_layout_target(event.target))
+            .filter(|event| is_print_layout_target(&event.target))
             .any(|event| {
                 event.fields.numeric.get("page_count").copied() == Some(pages.page_count() as u128)
             });
@@ -251,14 +247,14 @@ fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
         );
 
         // 2. Scoped capture around `write_pdf`.
-        let (pdf_bytes, pdf_logs) = capture_scoped(&guard, || write_pdf(&pages));
+        let (pdf_bytes, pdf_logs) = capture_scoped(|| write_pdf(&pages));
         assert!(pdf_bytes.starts_with(b"%PDF-"));
         assert_print_trace_contract(&pdf_logs, "write_pdf");
 
         let pdf_span_has_page_count = pdf_logs
             .spans
             .iter()
-            .filter(|span| is_print_layout_target(span.target))
+            .filter(|span| is_print_layout_target(&span.target))
             .any(|span| {
                 span.fields.numeric.get("page_count").copied() == Some(pages.page_count() as u128)
             });
@@ -271,7 +267,7 @@ fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
         let pdf_event_has_counts = pdf_logs
             .events
             .iter()
-            .filter(|event| is_print_layout_target(event.target))
+            .filter(|event| is_print_layout_target(&event.target))
             .any(|event| {
                 event.fields.numeric.get("page_count").copied() == Some(pages.page_count() as u128)
                     && event.fields.numeric.get("byte_count").copied()
@@ -289,8 +285,6 @@ fn layout_and_write_pdf_log_at_trace_with_counts_and_never_leak_text() {
 
 #[test]
 fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
-    let guard = lock_logging();
-
     let refusal_docs = [
         ("cjk", format!("{CANARY_CJK} 漢字")),
         ("emoji", format!("{CANARY_EMOJI} 🚀")),
@@ -302,7 +296,7 @@ fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
 
     for (label, text) in refusal_docs {
         let doc = PrintDocument::from_rich_text(&RichText::new().text(text));
-        let (err, captured) = capture_scoped(&guard, || {
+        let (err, captured) = capture_scoped(|| {
             layout(&doc, PrintOptions::default())
                 .expect_err(&format!("{label} refusal case must be refused"))
         });
@@ -319,7 +313,7 @@ fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
         let has_refusal_count = captured
             .events
             .iter()
-            .filter(|event| is_print_layout_target(event.target))
+            .filter(|event| is_print_layout_target(&event.target))
             .any(|event| event.fields.numeric.get("refusal_count").copied() == Some(1));
         assert!(
             has_refusal_count,
@@ -334,7 +328,7 @@ fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
         ("geom-max-width", f32::MAX, 100.0, 0.0),
         ("geom-subnormal-width", f32::from_bits(1), 100.0, 0.0),
     ] {
-        let (geom_err, captured) = capture_scoped(&guard, || {
+        let (geom_err, captured) = capture_scoped(|| {
             layout_with_geometry(&geom_doc, PrintOptions::default(), width, height, margin)
                 .expect_err(&format!("{label} geometry must be refused"))
         });
@@ -343,7 +337,7 @@ fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
         let has_refusal_count = captured
             .events
             .iter()
-            .filter(|event| is_print_layout_target(event.target))
+            .filter(|event| is_print_layout_target(&event.target))
             .any(|event| event.fields.numeric.get("refusal_count").copied() == Some(1));
         assert!(
             has_refusal_count,
@@ -355,8 +349,6 @@ fn refused_layouts_log_at_trace_with_counts_never_error_and_never_leak_text() {
 
 #[test]
 fn layout_until_logs_at_trace_only_and_never_leaks_text() {
-    let guard = lock_logging();
-
     let mut rich = RichText::new()
         .text(CANARY_BODY)
         .text(" ")
@@ -369,7 +361,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
     let options = PrintOptions::default();
 
     // 1. Completing layout_until follows the same trace contract as layout.
-    let (completed, completed_logs) = capture_scoped(&guard, || {
+    let (completed, completed_logs) = capture_scoped(|| {
         layout_until(&doc, options, &|| false)
             .expect("canary document must lay out")
             .expect("never-stopping layout_until must return Some(Pages)")
@@ -379,7 +371,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
 
     // 2. Stopping early emits TRACE-only spans/events, no diagnostic logs, and no canaries.
     let calls = Cell::new(0usize);
-    let (stopped, stopped_logs) = capture_scoped(&guard, || {
+    let (stopped, stopped_logs) = capture_scoped(|| {
         layout_until(&doc, options, &|| {
             let n = calls.get() + 1;
             calls.set(n);
@@ -393,7 +385,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
     for span in stopped_logs
         .spans
         .iter()
-        .filter(|span| is_print_layout_target(span.target))
+        .filter(|span| is_print_layout_target(&span.target))
     {
         assert_eq!(
             span.level,
@@ -404,7 +396,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
     for event in stopped_logs
         .events
         .iter()
-        .filter(|event| is_print_layout_target(event.target))
+        .filter(|event| is_print_layout_target(&event.target))
     {
         assert_eq!(
             event.level,
@@ -428,7 +420,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
     let pre_refused_doc = PrintDocument::from_rich_text(
         &RichText::new().text(format!("{CANARY_BODY}\n{CANARY_EMOJI} 🚀")),
     );
-    let (pre_err, pre_logs) = capture_scoped(&guard, || {
+    let (pre_err, pre_logs) = capture_scoped(|| {
         layout_until(&pre_refused_doc, options, &|| true)
             .expect_err("pre-layout emoji refusal must precede stopping")
     });
@@ -438,7 +430,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
         pre_logs
             .events
             .iter()
-            .filter(|event| is_print_layout_target(event.target))
+            .filter(|event| is_print_layout_target(&event.target))
             .any(|event| event.fields.numeric.get("refusal_count").copied() == Some(1)),
         "pre-layout refusal must record refusal_count == 1: {:#?}",
         pre_logs.events
@@ -450,7 +442,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
         "{CANARY_BODY} paragraph 1\n{CANARY_BODY} paragraph 2\n{CANARY_CJK} 漢字"
     )));
     let late_calls = Cell::new(0usize);
-    let (late_stopped, late_logs) = capture_scoped(&guard, || {
+    let (late_stopped, late_logs) = capture_scoped(|| {
         layout_until(&late_missing_doc, options, &|| {
             let n = late_calls.get() + 1;
             late_calls.set(n);
@@ -463,7 +455,7 @@ fn layout_until_logs_at_trace_only_and_never_leaks_text() {
     let late_print_events: Vec<&EventRecord> = late_logs
         .events
         .iter()
-        .filter(|event| is_print_layout_target(event.target))
+        .filter(|event| is_print_layout_target(&event.target))
         .collect();
     assert!(
         late_print_events.iter().any(|event| event

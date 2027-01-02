@@ -2,7 +2,7 @@ use gpui::{App, AssetSource, SharedString};
 use std::{
     borrow::Cow,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -32,24 +32,8 @@ impl AssetSource for SampleAssets {
     }
 }
 
-static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static INSPECTED: AtomicBool = AtomicBool::new(false);
-
-struct Diagnostics;
-
-impl log::Log for Diagnostics {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            WARNINGS.lock().unwrap().push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
+yard_test::install_before_main!();
 
 fn inspect_startup_assets(cx: &mut App, _: &Extension) {
     let assets = cx.asset_source();
@@ -72,17 +56,17 @@ fn inspect_startup_assets(cx: &mut App, _: &Extension) {
 
 #[test]
 fn boot_routes_injected_application_assets_and_yards_icons() {
-    // This binary contains one test because the diagnostic logger is process-wide.
-    log::set_logger(&Diagnostics).unwrap();
-    log::set_max_level(log::LevelFilter::Warn);
-    let (_app, _cx) = TestApp::builder()
-        .asset_source("sample/", Arc::new(SampleAssets))
-        .extension("asset-inspector", inspect_startup_assets)
-        .boot_headless();
-    assert!(INSPECTED.load(Ordering::Relaxed));
-    let warnings = WARNINGS.lock().unwrap();
-    assert!(
-        warnings.iter().all(|line| !line.contains(MISSING)),
-        "asset miss leaked or invoked YARD icon warnings: {warnings:?}"
-    );
+    yard_test::capture_logs(|trace| {
+        let (_app, _cx) = TestApp::builder()
+            .asset_source("sample/", Arc::new(SampleAssets))
+            .extension("asset-inspector", inspect_startup_assets)
+            .boot_headless();
+        assert!(INSPECTED.load(Ordering::Relaxed));
+        let warnings = trace.warnings();
+        trace.assert_absent(&[MISSING], "application assets");
+        assert!(
+            warnings.iter().all(|line| !line.contains(MISSING)),
+            "asset miss leaked or invoked YARD icon warnings: {warnings:?}"
+        );
+    });
 }

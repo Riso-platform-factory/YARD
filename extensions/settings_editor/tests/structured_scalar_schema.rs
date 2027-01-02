@@ -185,3 +185,50 @@ fn literal_null_in_nullable_strings_remains_text_in_existing_items_and_drafts(
         json!("null")
     );
 }
+
+#[cfg(feature = "dev")]
+#[gpui::test]
+fn new_nullable_enum_map_entry_uses_dropdown_and_saves_present_null(cx: &mut TestAppContext) {
+    let mut f = Fixture::with(cx, "{}", |cx| {
+        nullable_schema::register(cx);
+        schema::register(cx);
+    });
+    f.open();
+    // The text 'null' in a nullable string map draft remains text.
+    f.click("settings-nav:app:schema_probe");
+    f.focus("add:schema_probe.nullable_map");
+    f.visual.simulate_keystrokes("enter");
+    f.draw();
+    f.edit_with_keyboard("new-key:schema_probe.nullable_map", "literal");
+    f.edit_with_keyboard("new-value:schema_probe.nullable_map", "null");
+    f.focus("confirm-add:schema_probe.nullable_map");
+    f.visual.simulate_keystrokes("enter");
+    f.draw();
+    assert_eq!(
+        f.json()["schema_probe"]["nullable_map"]["literal"],
+        json!("null")
+    );
+
+    f.click("settings-nav:app:enum_probe");
+    f.focus("add:enum_probe.enum_map");
+    f.visual.simulate_keystrokes("enter");
+    f.draw();
+    f.edit_with_keyboard("new-key:enum_probe.enum_map", "added");
+    f.click("new-value:enum_probe.enum_map");
+    assert!(
+        f.visual.debug_bounds("MENU_ITEM-Follow system").is_some(),
+        "new optional-enum map value must offer the same Dropdown as an existing value"
+    );
+    f.click("MENU_ITEM-Follow system");
+    f.focus("confirm-add:enum_probe.enum_map");
+    f.visual.simulate_keystrokes("enter");
+    f.draw();
+    let saved = f.json();
+    let map = saved["enum_probe"]["enum_map"].as_object().unwrap();
+    assert!(
+        map.contains_key("added"),
+        "null must be a saved entry, not an absent key"
+    );
+    assert_eq!(map["added"], json!(null));
+    assert_eq!(map["initial"], json!("dark"));
+}

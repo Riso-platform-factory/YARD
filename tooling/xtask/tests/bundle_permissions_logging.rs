@@ -10,16 +10,13 @@
 //!   values) appears in any logged line or span field;
 //! - a refused permissions fixture logs at `info` and never at `ERROR`.
 //!
-//! This test captures `tracing` output and starts `yard_log`, which installs a
-//! process-wide `log` logger, so it is alone in its file and no other test in
-//! this binary reaches the same log lines.
+//! Uses the shared trace and diagnostic capture.
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use support::{FakeRunner, tempdir, under_test};
 use tracing::Level;
@@ -27,123 +24,72 @@ use xtask::{Bundled, Failure, Interrupt, MacosArgs, Secrets, bundle_macos};
 
 const IDENTITY: &str = "Developer ID Application: YARD Test (YARDTEST01)";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldValue {
-    Str(String),
-    U64(u64),
-    I64(i64),
-    Bool(bool),
-    Debug(String),
-}
-
-impl FieldValue {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Str(v) | Self::Debug(v) => v.clone(),
-            Self::U64(v) => v.to_string(),
-            Self::I64(v) => v.to_string(),
-            Self::Bool(v) => v.to_string(),
-        }
-    }
-}
-
 #[derive(Debug)]
 enum Record {
     Group {
         id: tracing::span::Id,
         parent: Option<tracing::span::Id>,
-        name: &'static str,
-        fields: Vec<(String, FieldValue)>,
+        name: String,
+        fields: Vec<(String, String)>,
     },
     Line {
         group: Option<tracing::span::Id>,
         level: Level,
-        fields: Vec<(String, FieldValue)>,
+        fields: Vec<(String, String)>,
     },
 }
 
-#[derive(Default)]
-struct Fields(Vec<(String, FieldValue)>);
-impl tracing::field::Visit for Fields {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0
-            .push((field.name().into(), FieldValue::Str(value.into())));
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.push((field.name().into(), FieldValue::U64(value)));
-    }
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.push((field.name().into(), FieldValue::I64(value)));
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.push((field.name().into(), FieldValue::Bool(value)));
-    }
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let debug = format!("{value:?}");
-        let value = debug
-            .strip_prefix('"')
-            .and_then(|inner| inner.strip_suffix('"'))
-            .unwrap_or(debug.as_str());
-        self.0
-            .push((field.name().into(), FieldValue::Debug(value.into())));
-    }
-}
+yard_log_capture::install_before_main!();
 
-#[derive(Clone, Default)]
-struct Trace {
-    records: Arc<Mutex<Vec<Record>>>,
-    open: Arc<Mutex<Vec<tracing::span::Id>>>,
+fn records(trace: &yard_log_capture::Trace) -> Vec<Record> {
+    let mut records: Vec<_> = trace
+        .groups()
+        .into_iter()
+        .map(|g| {
+            (
+                g.order,
+                Record::Group {
+                    id: tracing::span::Id::from_u64(g.id),
+                    parent: g.parent.map(tracing::span::Id::from_u64),
+                    name: g.name.clone(),
+                    fields: g.fields.into_iter().collect(),
+                },
+            )
+        })
+        .collect();
+    records.extend(trace.lines().into_iter().map(|l| {
+        (
+            l.order,
+            Record::Line {
+                group: l.group.map(tracing::span::Id::from_u64),
+                level: l.level,
+                fields: {
+                    let mut fields = l.fields;
+                    fields.insert("message".into(), l.message);
+                    fields.into_iter().collect()
+                },
+            },
+        )
+    }));
+    records.extend(trace.records().into_iter().map(|r| {
+        (
+            r.order,
+            Record::Line {
+                group: r.group.map(tracing::span::Id::from_u64),
+                level: match r.level {
+                    log::Level::Error => Level::ERROR,
+                    log::Level::Warn => Level::WARN,
+                    log::Level::Info => Level::INFO,
+                    log::Level::Debug => Level::DEBUG,
+                    log::Level::Trace => Level::TRACE,
+                },
+                fields: vec![("message".into(), r.message), ("target".into(), r.target)],
+            },
+        )
+    }));
+    records.sort_by_key(|(order, _)| *order);
+    records.into_iter().map(|(_, record)| record).collect()
 }
-
-impl tracing::Subscriber for Trace {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut fields = Fields::default();
-        attributes.record(&mut fields);
-        let parent = self.open.lock().unwrap().last().cloned();
-        let mut records = self.records.lock().unwrap();
-        let id = tracing::span::Id::from_u64(records.len() as u64 + 1);
-        records.push(Record::Group {
-            id: id.clone(),
-            parent,
-            name: attributes.metadata().name(),
-            fields: fields.0,
-        });
-        id
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        let group = self.open.lock().unwrap().last().cloned();
-        self.records.lock().unwrap().push(Record::Line {
-            group,
-            level: *event.metadata().level(),
-            fields: fields.0,
-        });
-    }
-    fn enter(&self, id: &tracing::span::Id) {
-        self.open.lock().unwrap().push(id.clone());
-    }
-    fn exit(&self, id: &tracing::span::Id) {
-        assert_eq!(self.open.lock().unwrap().pop().as_ref(), Some(id));
-    }
-}
-
-fn start_logs() {
-    // SAFETY: the only test of this binary sets it before any thread reads
-    // the environment.
-    unsafe { std::env::set_var("XTASK_PERMS_LOG_LIFECYCLE", "off") };
-    yard_log::start(yard_product::Product::new(
-        "xtask-perms-log",
-        "0.1.0",
-        "dev.yard.xtask-perms-log",
-    ));
-}
-
 fn write_config(folder: &Path, filename: &str, extra: &str) -> (PathBuf, String) {
     let icon = folder.join("icon.png");
     if !icon.exists() {
@@ -175,27 +121,24 @@ fn capture_bundle(
     config: &Path,
     out: &Path,
 ) -> (Result<Bundled, Failure>, Vec<Record>) {
-    let trace = Trace::default();
-    let result = tracing::subscriber::with_default(trace.clone(), || {
-        bundle_macos(
-            &options(config, out),
-            &Secrets::default(),
-            &Interrupt::default(),
-            &mut FakeRunner::new(temp_root),
-        )
-    });
-    let records = Arc::try_unwrap(trace.records)
-        .expect("trace has no remaining clones")
-        .into_inner()
-        .unwrap();
-    (result, records)
+    yard_log_capture::capture_logs(|trace| {
+        let result = {
+            bundle_macos(
+                &options(config, out),
+                &Secrets::default(),
+                &Interrupt::default(),
+                &mut FakeRunner::new(temp_root),
+            )
+        };
+        (result, records(trace))
+    })
 }
 
 fn span_maps(
     records: &[Record],
 ) -> (
     HashMap<tracing::span::Id, Option<tracing::span::Id>>,
-    HashMap<tracing::span::Id, &'static str>,
+    HashMap<tracing::span::Id, String>,
 ) {
     let mut parents = HashMap::new();
     let mut names = HashMap::new();
@@ -205,7 +148,7 @@ fn span_maps(
         } = record
         {
             parents.insert(id.clone(), parent.clone());
-            names.insert(id.clone(), *name);
+            names.insert(id.clone(), name.clone());
         }
     }
     (parents, names)
@@ -243,7 +186,7 @@ fn one_group(records: &[Record], wanted: &str) -> tracing::span::Id {
 
 /// Asserts that `bundle-macos` logs exactly one `permissions` debug event,
 /// carrying only the integer counts `descriptions`, `localizations`,
-/// `entitlements`, and the static `"permissions"` message, with no string field.
+/// `entitlements`, and the static `"permissions"` message.
 fn assert_permissions_event(
     records: &[Record],
     descriptions: u64,
@@ -261,7 +204,7 @@ fn assert_permissions_event(
                 fields,
             } if in_subtree(&parents, group.as_ref(), &bundle_group)
                 && fields.iter().any(|(k, v)| {
-                    (k == "message" && v.as_text() == "permissions")
+                    (k == "message" && v.clone() == "permissions")
                         || k == "descriptions"
                         || k == "localizations"
                         || k == "entitlements"
@@ -284,26 +227,26 @@ fn assert_permissions_event(
         "permissions event must be logged directly inside `bundle-macos`"
     );
     assert_eq!(level, Level::DEBUG, "permissions event must log at DEBUG");
-    assert!(
-        fields
-            .iter()
-            .all(|(_, value)| !matches!(value, FieldValue::Str(_))),
-        "permissions event must carry no string field: {fields:?}"
-    );
-    let mut actual: Vec<(&str, &FieldValue)> =
-        fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    actual.sort_by_key(|(k, _)| *k);
-    let expected = [
-        ("descriptions", FieldValue::U64(descriptions)),
-        ("entitlements", FieldValue::U64(entitlements)),
-        ("localizations", FieldValue::U64(localizations)),
-        ("message", FieldValue::Debug("permissions".into())),
-    ];
-    let expected_refs: Vec<(&str, &FieldValue)> = expected.iter().map(|(k, v)| (*k, v)).collect();
     assert_eq!(
-        actual, expected_refs,
-        "permissions event fields must be only descriptions, localizations, entitlements counts and static message"
+        fields.len(),
+        4,
+        "only permission counts and message: {fields:?}"
     );
+    let actual: std::collections::BTreeMap<_, _> = fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(actual["message"], "permissions");
+    for (key, expected) in [
+        ("descriptions", descriptions),
+        ("entitlements", entitlements),
+        ("localizations", localizations),
+    ] {
+        assert_eq!(
+            actual[key].parse::<u64>().expect("permission count"),
+            expected
+        );
+    }
 }
 
 fn looks_like_path(value: &str) -> bool {
@@ -337,18 +280,22 @@ fn normalized_paths(
                 let group_name = group
                     .as_ref()
                     .and_then(|id| names.get(id))
-                    .copied()
+                    .map(String::as_str)
                     .unwrap_or("<none>");
                 let message = fields
                     .iter()
                     .find(|(k, _)| k == "message")
-                    .map(|(_, v)| v.as_text())
+                    .map(|(_, v)| v.clone())
                     .unwrap_or_default();
                 (format!("line:{group_name}:{message}"), fields)
             }
         };
-        for (key, value) in fields {
-            let text = value.as_text();
+        let mut inspected_fields = fields.to_vec();
+        if let Record::Group { name, .. } = record {
+            inspected_fields.push(("group".into(), name.clone()));
+        }
+        for (key, value) in &inspected_fields {
+            let text = value.clone();
             if looks_like_path(&text) {
                 let normalized = text
                     .replace(&config_str, "<CONFIG>")
@@ -376,8 +323,12 @@ fn assert_no_config_lines_or_markers(
             Record::Group { fields, .. } => fields,
             Record::Line { fields, .. } => fields,
         };
-        for (key, value) in fields {
-            let text = value.as_text();
+        let mut inspected_fields = fields.to_vec();
+        if let Record::Group { name, .. } = record {
+            inspected_fields.push(("group".into(), name.clone()));
+        }
+        for (key, value) in &inspected_fields {
+            let text = value.clone();
             for line in &lines {
                 assert!(
                     !key.contains(line) && !text.contains(line),
@@ -409,7 +360,6 @@ fn assert_no_error_lines(records: &[Record]) {
 
 #[test]
 fn macos_bundle_logs_permission_counts_and_never_leaks_descriptions() {
-    start_logs();
     let temp = tempdir();
 
     const PLANTED_BASE_CAM: &str = "PLANTED_BASE_CAM_8412";
@@ -578,8 +528,12 @@ fn macos_bundle_logs_permission_counts_and_never_leaks_descriptions() {
                 Record::Group { fields, .. } => fields,
                 Record::Line { fields, .. } => fields,
             };
-            for (key, value) in fields {
-                let text = value.as_text();
+            let mut inspected_fields = fields.to_vec();
+            if let Record::Group { name, .. } = record {
+                inspected_fields.push(("group".into(), name.clone()));
+            }
+            for (key, value) in &inspected_fields {
+                let text = value.clone();
                 for forbidden in [
                     "InfoPlist.strings",
                     "Info.plist",

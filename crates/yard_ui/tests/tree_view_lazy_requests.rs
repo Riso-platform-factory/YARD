@@ -43,11 +43,14 @@ struct CountingAllocator;
 
 impl CountingAllocator {
     fn record_allocation() {
-        let _ = KEY_ALLOCATIONS.try_with(|count| {
-            if let Some(previous) = count.get() {
-                count.set(Some(previous + 1));
-            }
-        });
+        // The thread-local counter may be gone during thread teardown.
+        KEY_ALLOCATIONS
+            .try_with(|count| {
+                if let Some(previous) = count.get() {
+                    count.set(Some(previous + 1));
+                }
+            })
+            .ok();
     }
 }
 

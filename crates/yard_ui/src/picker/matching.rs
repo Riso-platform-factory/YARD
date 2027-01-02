@@ -132,20 +132,22 @@ impl Candidate {
         if m > n {
             return None;
         }
-        let mut best_start = None;
-        for (start, chars) in self.chars.windows(m).enumerate() {
-            if self.word_starts[start] && chars == query_chars {
-                let is_whole = start + m == n || !self.chars[start + m].is_alphanumeric();
-                if is_whole {
-                    best_start = Some((start, true));
-                    break;
+        let mut first_prefix = None;
+        let whole_start = self
+            .chars
+            .windows(m)
+            .enumerate()
+            .position(|(start, chars)| {
+                if !self.word_starts[start] || chars != query_chars {
+                    return false;
                 }
-                if best_start.is_none() {
-                    best_start = Some((start, false));
-                }
-            }
-        }
-        if let Some((start, is_whole)) = best_start {
+                first_prefix.get_or_insert(start);
+                start + m == n || !self.chars[start + m].is_alphanumeric()
+            });
+        if let Some((start, is_whole)) = whole_start
+            .map(|start| (start, true))
+            .or_else(|| first_prefix.map(|start| (start, false)))
+        {
             positions.extend(start..start + m);
             return Some(MatchRank {
                 non_whole_words: usize::from(!is_whole),

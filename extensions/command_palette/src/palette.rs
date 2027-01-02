@@ -3,12 +3,7 @@ use gpui::{
     Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, rems,
 };
-use std::{
-    cell::RefCell,
-    cmp::Ordering,
-    collections::{BTreeSet, HashMap},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use yard_i18n::t;
 use yard_keymap::humanize_action_name;
 use yard_shell::Extension;
@@ -77,37 +72,16 @@ fn collect_commands(window: &Window, cx: &App) -> Vec<CommandEntry> {
     commands
 }
 
-fn parse_recent(value: serde_json::Value) -> Option<Vec<String>> {
-    let serde_json::Value::Array(items) = value else {
-        return None;
-    };
-    items
-        .into_iter()
-        .map(|item| match item {
-            serde_json::Value::String(name) => Some(name),
-            _ => None,
-        })
-        .collect()
-}
-
-fn read_recent(ext: &Extension, cx: &mut App, warn: bool) -> Vec<String> {
-    let Some(value) = ext.stored(cx, RECENT_KEY) else {
-        return Vec::new();
-    };
-    match parse_recent(value) {
-        Some(recent) => recent,
-        None => {
-            if warn {
-                tracing::warn!("recent commands store value is not an array of strings");
-                log::warn!("recent commands store value is not an array of strings");
-            }
-            Vec::new()
-        }
+fn read_recent(ext: &Extension, cx: &mut App) -> Result<Vec<String>, serde_json::Error> {
+    match ext.stored(cx, RECENT_KEY) {
+        Some(value) => serde_json::from_value(value),
+        None => Ok(Vec::new()),
     }
 }
 
 fn record_recent(ext: &Extension, action: &str, cx: &mut App) {
-    let mut recent = read_recent(ext, cx, false);
+    // Opening the palette already reported an invalid stored value.
+    let mut recent = read_recent(ext, cx).unwrap_or_default();
     recent.retain(|name| name != action);
     recent.insert(0, action.to_owned());
     recent.truncate(RECENT_LIMIT);
@@ -119,24 +93,13 @@ fn record_recent(ext: &Extension, action: &str, cx: &mut App) {
 }
 
 fn picker_items(commands: &mut [CommandEntry], recent: &[String]) -> Vec<PickerItem> {
-    let mut positions = HashMap::with_capacity(recent.len());
-    for (index, name) in recent.iter().enumerate() {
-        positions.entry(name.as_str()).or_insert(index);
-    }
-    commands.sort_by(|left, right| {
-        match (
-            positions.get(left.action.name()),
-            positions.get(right.action.name()),
-        ) {
-            (Some(l), Some(r)) => l.cmp(r),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => left
-                .readable
-                .as_ref()
-                .cmp(right.readable.as_ref())
-                .then_with(|| left.action.name().cmp(right.action.name())),
-        }
+    commands.sort_by_cached_key(|command| {
+        let name = command.action.name();
+        let rank = recent
+            .iter()
+            .position(|entry| entry == name)
+            .unwrap_or(usize::MAX);
+        (rank, command.readable.clone(), name)
     });
     commands
         .iter()
@@ -171,7 +134,10 @@ impl CommandPalette {
     fn new(ext: Extension, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let previous_focus = window.focused(cx);
         let mut commands = collect_commands(window, cx);
-        let recent = read_recent(&ext, cx, true);
+        let recent = read_recent(&ext, cx).unwrap_or_else(|_| {
+            log::warn!("recent commands store value is not an array of strings");
+            Vec::new()
+        });
         let items = picker_items(&mut commands, &recent);
         tracing::debug!(count = commands.len(), "commands listed");
         let palette = cx.weak_entity();

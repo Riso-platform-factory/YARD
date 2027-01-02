@@ -221,9 +221,6 @@ impl Picker {
     /// Updates the query field's accessible name.
     pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
         let label = label.into();
-        if self.label.as_ref() == Some(&label) {
-            return;
-        }
         self.label = Some(label.clone());
         self.input
             .update(cx, |input, cx| input.set_label(label, cx));

@@ -2,12 +2,14 @@ use super::{
     LinkA11y, OnLink, RichText, RichTextLink, activate, moved_past, node_id, style_link,
     write_link_node,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::text_area::RunInfo;
 use crate::{
     Menu, Space,
     menu::{attach_context_menu, menu_contains_point},
     text::CARET_WIDTH,
     text_area::{
-        Affinity, RunInfo,
+        Affinity,
         actions::*,
         layout::{Layout, LayoutKey, Motion},
         runs::A11yRuns,
@@ -15,25 +17,22 @@ use crate::{
     text_input::editing::{Boundaries, Selection},
     theming::rich_text_keys::{ClearSelection, KEY_CONTEXT},
 };
+#[cfg(any(test, feature = "test-support"))]
+use gpui::accesskit::{Node, TreeId, TreeInfo, TreeUpdate};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, Context, CursorStyle,
     DispatchPhase, Div, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, KeyboardButton, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
     SharedString, Stateful, StatefulInteractiveElement, Style, Styled, TextAlign, Window,
-    accesskit::{
-        Action, ActionData, Node, NodeId, Role, TextSelection, TreeId, TreeInfo, TreeUpdate,
-    },
+    accesskit::{Action, ActionData, NodeId, Role, TextSelection},
     div, fill,
     prelude::FluentBuilder,
     relative, size,
 };
-use std::{
-    cell::RefCell,
-    hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
-    rc::Rc,
-};
+#[cfg(any(test, feature = "test-support"))]
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 type ExtendMenu = Box<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
 pub(crate) type OnCopy = Rc<dyn Fn(&str, &mut App)>;
@@ -56,6 +55,7 @@ struct VisibleLink {
 }
 
 struct Frame {
+    #[cfg(any(test, feature = "test-support"))]
     id: NodeId,
     bounds: Bounds<Pixels>,
     layout: Rc<Layout>,
@@ -431,6 +431,7 @@ impl SelectableRichText {
         Some((menu, anchor))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn visual_rows(&self) -> Vec<Range<usize>> {
         self.frame
@@ -438,6 +439,7 @@ impl SelectableRichText {
             .map_or_else(Vec::new, |frame| frame.layout.rows().collect())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn bounds_for_bytes(&mut self, range: Range<usize>, _: &Window) -> Vec<Bounds<Pixels>> {
         let Some(frame) = &self.frame else {
@@ -455,6 +457,7 @@ impl SelectableRichText {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_runs(&mut self, _: &Window) -> Vec<RunInfo> {
         if self.frame.is_none() {
@@ -466,6 +469,7 @@ impl SelectableRichText {
             .map_or_else(Vec::new, |runs| runs.as_ref().clone())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_tree_update(&mut self, window: &Window) -> TreeUpdate {
         let root = self.frame.as_ref().map_or(NodeId(1), |frame| frame.id);
@@ -520,8 +524,18 @@ impl SelectableRichText {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_a11y_selection_by_id(
+        &mut self,
+        selection: TextSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_a11y_selection_by_id(selection, window, cx)
+    }
+
+    fn apply_a11y_selection_by_id(
         &mut self,
         selection: TextSelection,
         window: &mut Window,
@@ -554,6 +568,7 @@ impl SelectableRichText {
         true
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn dispatch_a11y_link_action(
         &self,
@@ -645,7 +660,7 @@ impl SelectableRichText {
                         // Fails only when the view or window has gone.
                         entity
                             .update(cx, |this, cx| {
-                                this.set_a11y_selection_by_id(selection, window, cx)
+                                this.apply_a11y_selection_by_id(selection, window, cx)
                             })
                             .ok();
                     }
@@ -983,11 +998,14 @@ impl Element for SelectableElement {
                     (node_id(id), links)
                 });
             let frame = Rc::new(Frame {
+                #[cfg(any(test, feature = "test-support"))]
                 id,
                 bounds,
                 layout,
                 links,
             });
+            #[cfg(not(any(test, feature = "test-support")))]
+            let _ = id;
             {
                 let mut a11y = text.a11y.borrow_mut();
                 a11y.set_source(
@@ -1056,6 +1074,7 @@ impl Element for SelectableElement {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn set_node_bounds(node: &mut Node, bounds: Bounds<Pixels>, window: &Window) {
     let scale = window.scale_factor();
     let coordinate = |value| f64::from(f32::from(value) * scale);

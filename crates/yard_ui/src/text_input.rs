@@ -106,7 +106,7 @@ pub use history_actions::{Redo, Undo};
 
 // The shell re-exports these commands. They live here so the text controls
 // can handle them without depending on the shell.
-#[doc(hidden)]
+/// Undo and redo actions shared with the shell's command routing.
 pub mod history_actions {
     #[derive(Clone, PartialEq, Default, gpui::Action)]
     #[action(namespace = yard, deprecated_aliases = ["text_input::Undo", "text_area::Undo"])]
@@ -130,7 +130,6 @@ pub(crate) fn track_text_history_target(focus: &FocusHandle, cx: &mut App) -> Su
 }
 
 /// Reports whether the focus belongs to a text history, even with no available edit.
-#[doc(hidden)]
 pub fn is_text_history_target(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
     cx.try_global::<TextHistoryTargets>()
         .is_some_and(|targets| {
@@ -419,6 +418,7 @@ pub struct TextInput {
     read_only: bool,
     masked: bool,
     max_length: Option<usize>,
+    #[cfg(any(test, feature = "test-support"))]
     limit_scanned: usize,
     layout: Option<Rc<Layout>>,
     scroll: Pixels,
@@ -450,8 +450,19 @@ impl TextInput {
     }
 
     /// Dispatches the production accessibility editing handler.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn perform_a11y_action(
+        &mut self,
+        action: AccessibleAction,
+        data: Option<ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.handle_a11y_action(action, data, window, cx)
+    }
+
+    fn handle_a11y_action(
         &mut self,
         action: AccessibleAction,
         data: Option<ActionData>,
@@ -463,7 +474,7 @@ impl TextInput {
         }
         match (action, data) {
             (AccessibleAction::SetValue, Some(ActionData::Value(value))) => {
-                self.set_value_from_assistive_technology(value.to_string(), window, cx);
+                self.set_value_from_a11y(value.to_string(), window, cx);
             }
             (AccessibleAction::ReplaceSelectedText, Some(ActionData::Value(value))) => {
                 let Some(value) = SingleLine.normalize(&value, None).into_edit() else {
@@ -560,6 +571,7 @@ impl TextInput {
             read_only: false,
             masked: false,
             max_length: None,
+            #[cfg(any(test, feature = "test-support"))]
             limit_scanned: 0,
             layout: None,
             scroll: Pixels::ZERO,
@@ -792,6 +804,7 @@ impl TextInput {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_node(&self) -> Node {
         let mut node = Node::new(self.a11y_role());
@@ -839,6 +852,7 @@ impl TextInput {
     }
 
     /// Replaces the value as an edit and moves the caret to the end.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_value_from_assistive_technology(
         &mut self,
@@ -846,6 +860,10 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_value_from_a11y(value, window, cx);
+    }
+
+    fn set_value_from_a11y(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editable() {
             return;
         }
@@ -924,11 +942,13 @@ impl TextInput {
     }
 
     /// Cumulative character visits made by the completion scan.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn completion_chars_scanned(&self) -> usize {
         self.completion.chars_scanned
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn limit_grapheme_bytes_scanned(&self) -> usize {
         self.limit_scanned
@@ -948,7 +968,12 @@ impl TextInput {
             return Some(insertion);
         }
         let (kept, scanned) = self.measure_limited_input(range, insertion, truncate, limit);
-        self.limit_scanned = self.limit_scanned.saturating_add(scanned);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.limit_scanned = self.limit_scanned.saturating_add(scanned);
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = scanned;
         if kept == insertion.len() {
             return Some(insertion);
         }
@@ -2091,7 +2116,7 @@ impl TextInput {
                         input.on_a11y_action(action, move |data, window, cx| {
                             // Fails only when the view or window has gone.
                             view.update(cx, |input, cx| {
-                                input.perform_a11y_action(action, data.cloned(), window, cx);
+                                input.handle_a11y_action(action, data.cloned(), window, cx);
                             })
                             .ok();
                         })

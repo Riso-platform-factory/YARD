@@ -60,7 +60,9 @@ fn creation_controls(cx: &mut App) -> Rc<CreationControls> {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn observe_window_creation(cx: &mut App, observe: impl Fn(&WindowOptions) + 'static) {
-    *creation_controls(cx).observer.borrow_mut() = Some(Box::new(observe));
+    if cx.is_test() {
+        *creation_controls(cx).observer.borrow_mut() = Some(Box::new(observe));
+    }
 }
 
 /// Makes the next YARD window creation return a platform refusal.
@@ -74,7 +76,9 @@ pub fn refuse_window_creation(cx: &mut App) {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn refuse_window_creations(cx: &mut App, count: usize) {
-    creation_controls(cx).refuse.set(count);
+    if cx.is_test() {
+        creation_controls(cx).refuse.set(count);
+    }
 }
 
 /// Makes the next YARD window creation fail asynchronously after the builder
@@ -82,11 +86,16 @@ pub fn refuse_window_creations(cx: &mut App, count: usize) {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn refuse_next_window_creation_async(cx: &mut App) {
-    creation_controls(cx).refuse_async.set(true);
+    if cx.is_test() {
+        creation_controls(cx).refuse_async.set(true);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_async_window_refusal(cx: &mut App) -> bool {
+    if !cx.is_test() {
+        return false;
+    }
     cx.try_global::<CreationControlsGlobal>()
         .is_some_and(|controls| controls.0.refuse_async.replace(false))
 }
@@ -95,7 +104,9 @@ pub(crate) fn take_async_window_refusal(cx: &mut App) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn override_visible_area(cx: &mut App, area: Bounds<Pixels>) {
-    cx.set_global(VisibleAreaOverride(area));
+    if cx.is_test() {
+        cx.set_global(VisibleAreaOverride(area));
+    }
 }
 
 fn extension_error(error: WindowOpenError) -> yard_shell::WindowOpenError {

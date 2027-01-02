@@ -424,8 +424,19 @@ impl NumberField {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_action(
+        &mut self,
+        action: Action,
+        data: Option<ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_a11y_action(action, data, window, cx);
+    }
+
+    fn handle_a11y_action(
         &mut self,
         action: Action,
         data: Option<ActionData>,
@@ -575,7 +586,7 @@ impl Render for NumberField {
         let numeric = self.numeric_accessibility(move |action, data, window, cx| {
             // Fails only when the view or window has gone.
             weak.update(cx, |field, cx| {
-                field.a11y_action(action, data.cloned(), window, cx)
+                field.handle_a11y_action(action, data.cloned(), window, cx)
             })
             .ok();
         });

@@ -1,8 +1,10 @@
 //! The text, selection, IME composition, and undo history of a text input.
 //! Pure state: nothing here knows about windows or layout.
 
+#[cfg(any(test, feature = "test-support"))]
+use std::cell::Cell;
 use std::{
-    cell::{Cell, OnceCell},
+    cell::OnceCell,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -333,8 +335,10 @@ impl Selection {
 /// Grapheme and word boundaries shared by editable and selectable text.
 pub(crate) struct Boundaries<'a> {
     text: &'a str,
+    #[cfg(any(test, feature = "test-support"))]
     scanned: Option<&'a Cell<usize>>,
     cache: Option<&'a OnceCell<Vec<usize>>>,
+    #[cfg(any(test, feature = "test-support"))]
     indexed: Option<&'a Cell<usize>>,
 }
 
@@ -342,8 +346,10 @@ impl<'a> Boundaries<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
         Self {
             text,
+            #[cfg(any(test, feature = "test-support"))]
             scanned: None,
             cache: None,
+            #[cfg(any(test, feature = "test-support"))]
             indexed: None,
         }
     }
@@ -356,6 +362,7 @@ impl<'a> Boundaries<'a> {
         self.cache.map(|cache| {
             cache
                 .get_or_init(|| {
+                    #[cfg(any(test, feature = "test-support"))]
                     if let Some(indexed) = self.indexed {
                         indexed.set(indexed.get() + self.text.len());
                     }
@@ -381,9 +388,11 @@ impl<'a> Boundaries<'a> {
     /// Counts the bytes between `from` and `to`, plus the characters on either
     /// side that the rules read. This is an estimate: the cursor does not
     /// report what it reads.
-    fn scanned(&self, from: usize, to: usize) {
+    #[inline]
+    fn scanned(&self, _from: usize, _to: usize) {
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(scanned) = self.scanned {
-            scanned.set(scanned.get() + from.abs_diff(to) + 8);
+            scanned.set(scanned.get() + _from.abs_diff(_to) + 8);
         }
     }
 
@@ -522,7 +531,9 @@ pub(crate) struct Editing {
     history_bytes: usize,
     /// The bytes grapheme boundary work has examined, for the text area's
     /// work counters.
+    #[cfg(any(test, feature = "test-support"))]
     grapheme_scanned: Cell<usize>,
+    #[cfg(any(test, feature = "test-support"))]
     grapheme_indexed: Cell<usize>,
 }
 
@@ -539,7 +550,9 @@ impl Editing {
             composition: None,
             limit: None,
             history_bytes: 0,
+            #[cfg(any(test, feature = "test-support"))]
             grapheme_scanned: Cell::new(0),
+            #[cfg(any(test, feature = "test-support"))]
             grapheme_indexed: Cell::new(0),
         }
     }
@@ -553,6 +566,7 @@ impl Editing {
     }
 
     /// How many undo entries are kept.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn undo_len(&self) -> usize {
         self.undo.len()
     }
@@ -686,7 +700,9 @@ impl Editing {
         let end = text.len();
         *self = Self {
             limit: self.limit,
+            #[cfg(any(test, feature = "test-support"))]
             grapheme_scanned: Cell::new(self.grapheme_scanned.get()),
+            #[cfg(any(test, feature = "test-support"))]
             grapheme_indexed: Cell::new(self.grapheme_indexed.get()),
             ..Self::new()
         };
@@ -700,19 +716,23 @@ impl Editing {
 
     pub(crate) fn boundaries(&self) -> Boundaries<'_> {
         Boundaries {
+            #[cfg(any(test, feature = "test-support"))]
             scanned: Some(&self.grapheme_scanned),
             cache: Some(&self.graphemes),
+            #[cfg(any(test, feature = "test-support"))]
             indexed: Some(&self.grapheme_indexed),
             ..Boundaries::new(&self.text)
         }
     }
 
     /// Bytes segmented to build revision indexes.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn grapheme_index_bytes_scanned(&self) -> usize {
         self.grapheme_indexed.get()
     }
 
     /// Bytes examined by uncached cursor traversal, estimated by `scanned`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn grapheme_bytes_scanned(&self) -> usize {
         self.grapheme_scanned.get()
     }

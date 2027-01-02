@@ -180,6 +180,12 @@ pub(super) fn utf16_range(text: &str, bytes: Range<usize>) -> Range<usize> {
     start..start + text[bytes].encode_utf16().count()
 }
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "windows",
+    test,
+    feature = "test-support"
+))]
 pub(super) fn utf8_char_range(text: &str, units: Range<usize>) -> Option<&str> {
     if units.is_empty() {
         return None;

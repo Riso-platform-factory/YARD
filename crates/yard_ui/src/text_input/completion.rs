@@ -159,6 +159,7 @@ pub(crate) struct State {
     pub anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub visible: Rc<Cell<bool>>,
     warned_limit: bool,
+    #[cfg(any(test, feature = "test-support"))]
     pub chars_scanned: usize,
 }
 
@@ -308,11 +309,15 @@ impl State {
         };
         let mut candidate = None;
         let mut unchecked_trigger = None;
+        #[cfg(any(test, feature = "test-support"))]
         let mut scanned = 0;
         let mut long = false;
         let mut whitespace = false;
         for (count, (offset, ch)) in text[..cursor].char_indices().rev().enumerate() {
-            scanned += 1;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                scanned += 1;
+            }
             // The next backward step validates the preceding trigger without
             // reading its look-behind twice. Step 258 is only that look-behind.
             if let Some(trigger) = unchecked_trigger.take()
@@ -384,7 +389,10 @@ impl State {
                 )
             });
         let state = host.completion();
-        state.chars_scanned = state.chars_scanned.saturating_add(scanned);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            state.chars_scanned = state.chars_scanned.saturating_add(scanned);
+        }
         state.whitespace_input = false;
         state.suppressed = suppressed;
         if candidate.is_none() {

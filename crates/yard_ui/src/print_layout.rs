@@ -20,7 +20,6 @@ pub use pdf::write_pdf;
 
 /// Shaped ink for a native printer, in points from the paper corner.
 #[cfg(windows)]
-#[doc(hidden)]
 pub struct NativePrintRun {
     pub font: &'static [u8],
     pub code: bool,
@@ -32,7 +31,7 @@ pub struct NativePrintRun {
 
 #[cfg(windows)]
 impl Pages {
-    #[doc(hidden)]
+    /// Returns each page's shaped ink runs for native Windows printing.
     pub fn native_print_runs(&self) -> Vec<Vec<NativePrintRun>> {
         use krilla::text::Glyph as _;
         self.pages()
@@ -346,6 +345,7 @@ pub fn layout_until(
     layout_with_geometry_until(document, options, width, height, MARGIN_PT, should_stop)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn layout_with_geometry(
     document: &PrintDocument,

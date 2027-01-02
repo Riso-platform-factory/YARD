@@ -105,7 +105,13 @@ pub use list::*;
 pub use markdown::Markdown;
 pub use menu::*;
 pub use modal::*;
-pub use modal_layer::*;
+pub use modal_layer::{
+    ModalHideReason, ModalLayer, ModalView, OverlayCloseReason, close_window_overlay,
+    may_restore_overlay_focus, render_menu_overlay, window_overlay_origin,
+};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use modal_layer::{OverlayFrame, WindowOverlay, set_window_overlay};
 pub use modal_surface::*;
 pub use number_field::*;
 pub use picker::*;

@@ -1,14 +1,16 @@
 use super::popover::{PopupTrigger, popover_contains_point};
 use crate::{
-    Button, Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, OverlayFrame,
-    Space, TextColor, WindowOverlay, close_top_window_overlay, close_window_overlay,
-    focus_window_overlay_origin, may_restore_overlay_focus,
-    modal_layer::{active_menu, set_menu_overlay, set_menu_overlay_focus},
+    Button, Icon, IconId, IconName, IconSize, Label, LabelSize, OverlayCloseReason, Space,
+    TextColor, close_window_overlay, may_restore_overlay_focus,
+    modal_layer::{
+        OverlayFrame, WindowOverlay, active_menu, close_top_window_overlay,
+        focus_window_overlay_origin, set_menu_overlay, set_menu_overlay_focus,
+        window_overlay_contains_focus, window_overlay_has_child, window_overlay_origin_for,
+    },
     raised_frame,
     theming::*,
     type_ahead::TypeAhead,
-    window_overlay_contains_focus, window_overlay_has_child, window_overlay_origin,
-    window_overlay_origin_for,
+    window_overlay_origin,
 };
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Display, Element,
@@ -31,7 +33,7 @@ use std::{
 use theme::ActiveTheme;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[doc(hidden)]
+/// Root menu node and row nodes reported by accessibility queries.
 pub type MenuAccessibility = (NodeId, Node, Vec<(NodeId, Node)>);
 
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -149,7 +151,6 @@ type BarEdge = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type BarClose = Rc<dyn Fn(OverlayCloseReason, bool, &mut Window, &mut App) -> bool>;
 
 /// Connects a menu to its title bar's focus and keyboard navigation.
-#[doc(hidden)]
 pub struct MenuBarNavigation {
     pub origin: Option<FocusHandle>,
     pub on_edge: BarEdge,
@@ -230,7 +231,6 @@ impl Item {
 }
 
 /// How a menu was opened. Supplies the log word, initial selection, and anchor rule.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuOpen {
     Pointer,
@@ -430,7 +430,6 @@ impl Menu {
 
     /// Adds an action row whose caller supplies availability and rechecks it on
     /// activation. Its shortcut is still resolved from the live keymap.
-    #[doc(hidden)]
     pub fn guarded_action(
         self,
         label: impl Into<SharedString>,
@@ -501,7 +500,6 @@ impl Menu {
     }
 
     /// Expands the submenu at this row when the menu opens.
-    #[doc(hidden)]
     pub fn expand_submenu(mut self, index: usize) -> Self {
         self.initial_submenu = Some(index);
         self
@@ -529,7 +527,7 @@ impl Menu {
         }
     }
 
-    #[doc(hidden)]
+    /// Attaches title-bar focus and keyboard navigation callbacks to this menu.
     pub fn with_bar_navigation(mut self, navigation: MenuBarNavigation) -> Self {
         self.bar_navigation = Some(Box::new(navigation));
         self
@@ -566,7 +564,6 @@ impl Menu {
     }
 
     /// Opens a title-bar menu at its button and replaces the window overlay.
-    #[doc(hidden)]
     pub fn open_from_bar(
         mut self,
         window: &mut Window,
@@ -579,7 +576,7 @@ impl Menu {
         self.open_at(window, cx, anchor, via, Some(trigger), None);
     }
 
-    #[doc(hidden)]
+    /// Returns the element id of the currently open title-bar menu, if any.
     pub fn open_bar_id(window: &Window, cx: &App) -> Option<ElementId> {
         let state = active(window, cx)?;
         let state = state.read(cx);
@@ -654,7 +651,7 @@ impl Menu {
             return None;
         }
         Self::dropdown_is_open(trigger, window, cx)
-            .then(|| crate::render_window_overlay(window, cx))
+            .then(|| crate::modal_layer::render_window_overlay(window, cx))
     }
 
     fn resolve_actions(&mut self, origin: Option<&FocusHandle>, window: &Window, cx: &mut App) {
@@ -879,6 +876,7 @@ impl Menu {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_nodes(window: &Window, cx: &App) -> Option<MenuAccessibility> {
         let state = active(window, cx)?;
@@ -893,6 +891,7 @@ impl Menu {
         ))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn submenu_a11y_nodes(window: &Window, cx: &App) -> Option<MenuAccessibility> {
         let state = active(window, cx)?;
@@ -920,6 +919,7 @@ fn has_global_action(action: &dyn Action, window: &Window, cx: &mut App) -> bool
     cx.is_action_available(action)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn menu_nodes(
     menu: &Menu,
     selected: Option<usize>,
@@ -2492,6 +2492,7 @@ pub(super) fn attach_context_menu_actions<T: StatefulInteractiveElement>(
 
 gpui::actions!(yard_context_menu, [AccessibleContextMenu]);
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn show_context_menu_for_element(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
     focus.dispatch_action(&AccessibleContextMenu, window, cx);
@@ -2537,15 +2538,17 @@ impl MenuButton {
         self
     }
 
+    pub(crate) fn is_expanded(&self, window: &Window, cx: &App) -> bool {
+        active(window, cx).is_some_and(|state| state.read(cx).trigger.as_ref() == Some(&self.id))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_node(&self, window: &Window, cx: &App) -> Node {
         let mut node = Node::new(Role::Button);
         node.set_label(self.label.to_string());
         node.set_has_popup(HasPopup::Menu);
-        node.set_expanded(
-            active(window, cx)
-                .is_some_and(|state| state.read(cx).trigger.as_ref() == Some(&self.id)),
-        );
+        node.set_expanded(self.is_expanded(window, cx));
         node
     }
 }

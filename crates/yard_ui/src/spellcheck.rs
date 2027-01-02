@@ -11,7 +11,12 @@ mod native;
 mod ranges;
 mod words;
 
-pub use backend::{PendingSpellcheckCheck, SpellcheckBackend, SpellcheckCall, SpellcheckOp};
+pub use backend::SpellcheckBackend;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use backend::{PendingSpellcheckCheck, SpellcheckCall, SpellcheckOp};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub use native::collect_windows_spelling_errors;
 
 use self::{languages::Language, ranges::Viewport, words::Words};
@@ -136,14 +141,14 @@ pub fn set_spellcheck_data_dir(cx: &mut App, dir: PathBuf) {
     cx.set_global(Learned::default());
 }
 
-#[doc(hidden)]
+/// Installs the application's spellcheck backend.
 pub fn set_spellcheck_backend(cx: &mut App, backend: SpellcheckBackend) {
     let service = cx.default_global::<Service>();
     service.backend = backend;
     service.explicitly_installed = true;
 }
 
-#[doc(hidden)]
+/// Returns the explicitly installed spellcheck backend, if any.
 pub fn spellcheck_backend(cx: &App) -> Option<&SpellcheckBackend> {
     let service = cx.try_global::<Service>()?;
     service.explicitly_installed.then_some(&service.backend)

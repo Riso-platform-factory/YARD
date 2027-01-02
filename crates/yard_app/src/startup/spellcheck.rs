@@ -8,11 +8,11 @@ use yard_ui::{
 pub(crate) fn install_spellcheck(cx: &mut App, data_dir: &Path) {
     let installed = spellcheck_backend(cx);
     let backend = installed.cloned().unwrap_or_else(|| {
+        #[cfg(any(test, feature = "test-support"))]
         if cx.is_test() {
-            SpellcheckBackend::memory()
-        } else {
-            SpellcheckBackend::system()
+            return SpellcheckBackend::memory();
         }
+        SpellcheckBackend::system()
     });
     if backend.is_system()
         && let Err(reason) = init_spellcheck()

@@ -87,7 +87,7 @@ impl Render for Markdown {
                         // Fails only when the view or window has gone.
                         entity
                             .update(cx, |this, cx| {
-                                this.set_a11y_selection_by_id(*selection, window, cx)
+                                this.apply_a11y_selection_by_id(*selection, window, cx)
                             })
                             .ok();
                     }
@@ -257,6 +257,7 @@ impl Markdown {
                                 header: row == 0,
                                 align: align[column],
                                 first_link: 0,
+                                #[cfg(any(test, feature = "test-support"))]
                                 count: self.laid_out.clone(),
                             };
                             let layout = element.shape(Pixels::MAX, window, cx);
@@ -548,6 +549,7 @@ impl Markdown {
                         header: false,
                         align: Alignment::Left,
                         first_link: counts.link,
+                        #[cfg(any(test, feature = "test-support"))]
                         count: self.laid_out.clone(),
                     };
                     let layout = text_element.shape(Pixels::MAX, window, cx);
@@ -811,6 +813,7 @@ impl Markdown {
             header: cell.is_some_and(|(_, _, header, _)| header),
             align: cell.map_or(Alignment::Left, |(_, _, _, align)| align),
             first_link,
+            #[cfg(any(test, feature = "test-support"))]
             count: self.laid_out.clone(),
         }
         .into_any_element()
@@ -824,6 +827,7 @@ struct TextElement {
     header: bool,
     align: Alignment,
     first_link: usize,
+    #[cfg(any(test, feature = "test-support"))]
     count: Rc<Cell<usize>>,
 }
 type MeasuredTextLayout = Rc<RefCell<Option<Rc<Layout>>>>;
@@ -878,6 +882,7 @@ impl TextElement {
             cache.push(layout.clone());
             return layout;
         }
+        #[cfg(any(test, feature = "test-support"))]
         self.count.set(self.count.get() + 1);
         let mut runs = self.leaf.content.runs(cx);
         for run in &mut runs {
@@ -925,6 +930,7 @@ impl Element for TextElement {
         let muted = self.muted;
         let header = self.header;
         let align = self.align;
+        #[cfg(any(test, feature = "test-support"))]
         let count = self.count.clone();
         let measured = MeasuredTextLayout::default();
         let last_measured = measured.clone();
@@ -944,6 +950,7 @@ impl Element for TextElement {
                 header,
                 align,
                 first_link: 0,
+                #[cfg(any(test, feature = "test-support"))]
                 count: count.clone(),
             };
             let layout = this.shape(width, window, cx);

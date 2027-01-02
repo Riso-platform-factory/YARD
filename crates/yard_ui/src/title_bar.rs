@@ -110,7 +110,6 @@ impl TitleBar {
     }
 
     /// Adds a leading control and measures its available width. The compact control must fit in 1.75 rem.
-    #[doc(hidden)]
     pub fn left_prefix(
         mut self,
         child: impl IntoElement,

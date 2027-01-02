@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = ["dev"]
-dev = ["yard_ui/dev"]
+dev = ["yard_ui/dev", "yard_ui/test-support"]
 
 [dependencies]
 yard_i18n = { workspace = true, default-features = false }

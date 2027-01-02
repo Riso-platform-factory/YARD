@@ -1,22 +1,31 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::ranges::{MAX_RESULTS, utf8_char_range, utf16_range};
 use super::{
     SpellcheckUnavailable,
     languages::{Language, Languages},
     native,
-    ranges::{MAX_RESULTS, utf8_char_range, utf16_range},
 };
 use futures::channel::oneshot;
+#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+use std::sync::Mutex;
+#[cfg(any(test, feature = "test-support"))]
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    sync::MutexGuard,
+    thread::ThreadId,
+};
+use std::{
     fmt,
     ops::Range,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    thread::{self, ThreadId},
+    thread,
 };
 use tracing::Span;
+#[cfg(any(test, feature = "test-support"))]
 use unicode_segmentation::UnicodeSegmentation as _;
 
 type Result<T> = std::result::Result<T, SpellcheckUnavailable>;
@@ -31,6 +40,7 @@ pub struct SpellcheckBackend(Arc<Backend>);
 struct Backend {
     #[cfg(any(target_os = "linux", feature = "test-support"))]
     hunspell: Option<(Vec<std::path::PathBuf>, Vec<String>)>,
+    #[cfg(any(test, feature = "test-support"))]
     memory: Option<Arc<Mutex<Memory>>>,
     worker: OnceLock<Result<mpsc::Sender<Job>>>,
     warned: AtomicBool,
@@ -39,6 +49,7 @@ struct Backend {
 enum Driver {
     #[cfg(any(target_os = "linux", feature = "test-support"))]
     Hunspell(super::hunspell::Native),
+    #[cfg(any(test, feature = "test-support"))]
     Memory(Arc<Mutex<Memory>>),
     System(Result<native::Native>),
 }
@@ -51,6 +62,7 @@ impl fmt::Debug for SpellcheckBackend {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct SpellcheckCall {
@@ -58,6 +70,7 @@ pub struct SpellcheckCall {
     pub thread: ThreadId,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[derive(Clone)]
 pub enum SpellcheckOp {
@@ -79,6 +92,7 @@ pub enum SpellcheckOp {
     SystemDictionary,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl fmt::Debug for SpellcheckOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -91,6 +105,7 @@ impl fmt::Debug for SpellcheckOp {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct Memory {
     installed: Vec<String>,
@@ -105,12 +120,14 @@ struct Memory {
     calls: Vec<SpellcheckCall>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub struct PendingSpellcheckCheck {
     text: Arc<str>,
     reply: CheckReply,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl PendingSpellcheckCheck {
     pub fn text(&self) -> &str {
         &self.text
@@ -126,7 +143,7 @@ impl SpellcheckBackend {
     #[cfg(target_os = "macos")]
     pub fn system() -> Self {
         static SYSTEM: OnceLock<SpellcheckBackend> = OnceLock::new();
-        SYSTEM.get_or_init(|| Self::new(None)).clone()
+        SYSTEM.get_or_init(Self::new).clone()
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -137,19 +154,23 @@ impl SpellcheckBackend {
         if let Some(backend) = system.upgrade() {
             return Self(backend);
         }
-        let backend = Self::new(None);
+        let backend = Self::new();
         *system = Arc::downgrade(&backend.0);
         backend
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn memory() -> Self {
-        Self::new(Some(Arc::default()))
+        let mut backend = Self::new();
+        Arc::get_mut(&mut backend.0).unwrap().memory = Some(Arc::default());
+        backend
     }
 
-    fn new(memory: Option<Arc<Mutex<Memory>>>) -> Self {
+    fn new() -> Self {
         Self(Arc::new(Backend {
-            memory,
+            #[cfg(any(test, feature = "test-support"))]
+            memory: None,
             #[cfg(any(target_os = "linux", feature = "test-support"))]
             hunspell: None,
             worker: OnceLock::new(),
@@ -159,12 +180,13 @@ impl SpellcheckBackend {
 
     #[cfg(any(target_os = "linux", feature = "test-support"))]
     pub fn hunspell(folders: Vec<std::path::PathBuf>, preferred: &[&str]) -> Self {
-        let mut backend = Self::new(None);
+        let mut backend = Self::new();
         Arc::get_mut(&mut backend.0).unwrap().hunspell =
             Some((folders, preferred.iter().map(|s| (*s).to_owned()).collect()));
         backend
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn memory_state(&self) -> MutexGuard<'_, Memory> {
         self.0
             .memory
@@ -174,26 +196,31 @@ impl SpellcheckBackend {
             .unwrap()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_languages(&self, languages: &[&str]) {
         self.memory_state().installed = languages.iter().map(|tag| (*tag).to_owned()).collect();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_preferred_languages(&self, languages: &[&str]) {
         self.memory_state().preferred = languages.iter().map(|tag| (*tag).to_owned()).collect();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_unordered_languages(&self, unordered: bool) {
         self.memory_state().unordered = unordered;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_unavailable(&self, reason: Option<SpellcheckUnavailable>) {
         self.memory_state().unavailable = reason;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn misspell(&self, language: &str, word: &str, suggestions: &[&str]) {
         let language = super::languages::canonical(language).unwrap_or_else(|| language.to_owned());
@@ -207,17 +234,20 @@ impl SpellcheckBackend {
             );
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn fail_next_check(&self) {
         self.memory_state().fail_check = true;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_manual(&self, manual: bool) {
         self.memory_state().manual = manual;
     }
 
     /// Pauses queued memory operations until the sender is signaled or dropped.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn pause_worker(&self) -> mpsc::Sender<()> {
         assert!(self.0.memory.is_some(), "memory spellcheck backend");
@@ -230,6 +260,7 @@ impl SpellcheckBackend {
         resume
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn take_pending_check(&self) -> Option<PendingSpellcheckCheck> {
         let mut memory = self.memory_state();
@@ -237,14 +268,22 @@ impl SpellcheckBackend {
         memory.pending.pop_front()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn calls(&self) -> Vec<SpellcheckCall> {
         self.memory_state().calls.clone()
     }
 
-    #[doc(hidden)]
+    /// Reports whether this backend uses the operating system's spell checker.
     pub fn is_system(&self) -> bool {
-        self.0.memory.is_none()
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.0.memory.is_none()
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            true
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -278,6 +317,7 @@ impl SpellcheckBackend {
             .0
             .worker
             .get_or_init(|| {
+                #[cfg(any(test, feature = "test-support"))]
                 let memory = self.0.memory.clone();
                 #[cfg(any(target_os = "linux", feature = "test-support"))]
                 let hunspell = self.0.hunspell.clone();
@@ -285,9 +325,12 @@ impl SpellcheckBackend {
                 thread::Builder::new()
                     .name("yard-spellcheck".into())
                     .spawn(move || {
-                        let system = || match memory {
-                            Some(memory) => Driver::Memory(memory),
-                            None => Driver::System(native::Native::new()),
+                        let system = || {
+                            #[cfg(any(test, feature = "test-support"))]
+                            if let Some(memory) = memory {
+                                return Driver::Memory(memory);
+                            }
+                            Driver::System(native::Native::new())
                         };
                         #[cfg(any(target_os = "linux", feature = "test-support"))]
                         let mut driver = match hunspell {
@@ -342,15 +385,19 @@ impl SpellcheckBackend {
             let language = languages
                 .resolve(&requested)
                 .ok_or(SpellcheckUnavailable::NoLanguage)?;
-            if let Driver::System(native) = driver {
-                native
-                    .as_mut()
-                    .map_err(|reason| *reason)?
-                    .resolve(&language.native)?;
-            }
-            #[cfg(any(target_os = "linux", feature = "test-support"))]
-            if let Driver::Hunspell(native) = driver {
-                native.resolve(&language.native)?;
+            match driver {
+                Driver::System(native) => {
+                    native
+                        .as_mut()
+                        .map_err(|reason| *reason)?
+                        .resolve(&language.native)?;
+                }
+                #[cfg(any(target_os = "linux", feature = "test-support"))]
+                Driver::Hunspell(native) => {
+                    native.resolve(&language.native)?;
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Driver::Memory(_) => {}
             }
             Ok(language)
         })
@@ -469,7 +516,7 @@ impl SpellcheckBackend {
 
     pub(super) fn close_document(&self, field: isize) {
         if self.0.worker.get().is_some()
-            && (cfg!(target_os = "macos") || self.0.memory.is_some())
+            && (cfg!(target_os = "macos") || !self.is_system())
             && self
                 .queue(move |driver| driver.close_document(field))
                 .is_err()
@@ -481,12 +528,15 @@ impl SpellcheckBackend {
 
 impl Driver {
     fn close_document(&mut self, field: isize) {
+        #[cfg(not(any(target_os = "macos", test, feature = "test-support")))]
+        let _ = field;
         match self {
             #[cfg(target_os = "macos")]
             Self::System(Ok(native)) => native.close_document(field),
             Self::System(_) => (),
             #[cfg(any(target_os = "linux", feature = "test-support"))]
             Self::Hunspell(_) => (),
+            #[cfg(any(test, feature = "test-support"))]
             Self::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 if memory.documents.remove(&field) {
@@ -503,6 +553,7 @@ impl Driver {
             Self::System(native) => native.as_mut().map_err(|reason| *reason)?.languages(),
             #[cfg(any(target_os = "linux", feature = "test-support"))]
             Self::Hunspell(native) => native.languages(),
+            #[cfg(any(test, feature = "test-support"))]
             Self::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 memory.record(SpellcheckOp::Discover);
@@ -532,6 +583,7 @@ impl Driver {
                 .as_mut()
                 .map_err(|reason| *reason)
                 .and_then(|native| native.check(field, language, &text)),
+            #[cfg(any(test, feature = "test-support"))]
             Self::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 memory.documents.insert(field);
@@ -578,6 +630,7 @@ impl Driver {
                 .as_mut()
                 .map_err(|reason| *reason)?
                 .suggest(field, language, text, range),
+            #[cfg(any(test, feature = "test-support"))]
             Self::Memory(memory) => {
                 let mut memory = memory.lock().unwrap();
                 memory.record(SpellcheckOp::Suggest {
@@ -595,6 +648,7 @@ impl Driver {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Memory {
     fn record(&mut self, op: SpellcheckOp) {
         self.calls.push(SpellcheckCall {

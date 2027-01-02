@@ -27,6 +27,8 @@ use gpui::{
 };
 pub use layout::Affinity;
 use layout::{Layout, LayoutKey, Motion};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub use runs::RunInfo;
 use runs::{A11yRuns, Endpoint};
 use std::{
@@ -294,12 +296,14 @@ pub struct TextArea {
     metrics: Option<Metrics>,
     layout: Option<Rc<Layout>>,
     utf16: RefCell<Option<Utf16Index>>,
+    #[cfg(any(test, feature = "test-support"))]
     utf16_scanned: Cell<usize>,
     /// The value for assistive technology, per revision.
     a11y_value: Option<(u64, SharedString)>,
     /// The text runs and selection for assistive technology, shared with the
     /// accessibility tree's callback.
     a11y: Rc<RefCell<A11yRuns>>,
+    #[cfg(any(test, feature = "test-support"))]
     fragments_computed: usize,
     selecting: bool,
     /// Where the pointer is during a drag, and the task that keeps scrolling
@@ -376,9 +380,11 @@ impl TextArea {
             metrics: None,
             layout: None,
             utf16: RefCell::new(None),
+            #[cfg(any(test, feature = "test-support"))]
             utf16_scanned: Cell::new(0),
             a11y_value: None,
             a11y: Rc::default(),
+            #[cfg(any(test, feature = "test-support"))]
             fragments_computed: 0,
             selecting: false,
             drag_position: None,
@@ -492,6 +498,7 @@ impl TextArea {
     }
 
     /// Cumulative character visits made by the completion scan.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn completion_chars_scanned(&self) -> usize {
         self.completion.chars_scanned
@@ -524,21 +531,25 @@ impl TextArea {
     }
 
     /// The caret's byte offset and its row affinity.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn caret(&self) -> (usize, Affinity) {
         (self.editing.cursor(), self.affinity())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn selection(&self) -> Range<usize> {
         self.editing.selection()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn selection_reversed(&self) -> bool {
         self.editing.reversed()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn scroll_y(&self) -> Pixels {
         self.scroll_y
@@ -551,6 +562,7 @@ impl TextArea {
     }
 
     /// The byte extents of the visual rows from the last layout.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn visual_rows(&self) -> Vec<Range<usize>> {
         self.layout
@@ -559,18 +571,21 @@ impl TextArea {
             .unwrap_or_default()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn undo_len(&self) -> usize {
         self.editing.undo_len()
     }
 
     /// The text kept by undo and redo together, in bytes, without the value.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn history_bytes(&self) -> usize {
         self.editing.history_bytes()
     }
 
     /// The selection fragments the last frame computed, before clipping.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn selection_fragments_computed_in_last_paint(&self) -> usize {
         self.fragments_computed
@@ -578,24 +593,28 @@ impl TextArea {
 
     /// The wrap boundaries examined while building the rows of the last
     /// layout.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn wrap_boundaries_visited_in_last_layout(&self) -> usize {
         self.layout.as_ref().map_or(0, |layout| layout.wrap_visits)
     }
 
     /// Bytes segmented to construct revision indexes, separate from cursor traversal.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn grapheme_index_bytes_scanned(&self) -> usize {
         self.editing.grapheme_index_bytes_scanned()
     }
 
     /// Bytes examined by uncached grapheme cursor traversal, in total.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn grapheme_bytes_scanned(&self) -> usize {
         self.editing.grapheme_bytes_scanned()
     }
 
     /// The bytes examined by UTF-16 conversions and their index, in total.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn utf16_bytes_scanned(&self) -> usize {
         self.utf16_scanned.get()
@@ -625,6 +644,7 @@ impl TextArea {
     }
 
     /// The text runs the accessibility tree is made from.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_runs(&mut self, window: &Window) -> Vec<RunInfo> {
         if !self.current_a11y(window) {
@@ -638,6 +658,7 @@ impl TextArea {
     }
 
     /// The selection's anchor and focus as (run, grapheme slot).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_selection(&mut self, window: &Window) -> (Endpoint, Endpoint) {
         self.current_a11y(window);
@@ -648,6 +669,7 @@ impl TextArea {
     }
 
     /// The bytes examined while segmenting the text into runs, in total.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_grapheme_bytes_scanned(&self) -> usize {
         self.a11y.borrow().scanned()
@@ -656,6 +678,7 @@ impl TextArea {
     /// A complete accessibility tree of the text area: its node, its runs in
     /// logical order, and the selection. Built like the window's tree, and
     /// recorded as published.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_tree_update(&mut self, window: &Window) -> gpui::accesskit::TreeUpdate {
         use gpui::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -700,8 +723,18 @@ impl TextArea {
     /// The nodes must be from the last published tree, built from the
     /// current text and layout; otherwise the request is refused at `INFO`
     /// and nothing changes.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_a11y_selection_by_id(
+        &mut self,
+        selection: gpui::accesskit::TextSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_a11y_selection_by_id(selection, window, cx)
+    }
+
+    fn apply_a11y_selection_by_id(
         &mut self,
         selection: gpui::accesskit::TextSelection,
         window: &mut Window,
@@ -717,7 +750,7 @@ impl TextArea {
                 .and_then(|anchor| Ok((anchor, a11y.published_run(selection.focus.node)?)))
         };
         match resolved {
-            Ok((anchor, focus)) => self.set_a11y_selection(
+            Ok((anchor, focus)) => self.apply_a11y_selection(
                 (anchor, selection.anchor.character_index),
                 (focus, selection.focus.character_index),
                 window,
@@ -732,6 +765,7 @@ impl TextArea {
     }
 
     /// How many times the runs were built.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_runs_built(&self) -> usize {
         self.a11y.borrow().builds()
@@ -740,8 +774,19 @@ impl TextArea {
     /// Selects from `anchor` to `focus`, given as (run, grapheme slot), as
     /// assistive technology asks. Also works when read-only. An endpoint that
     /// does not exist is refused at `INFO` and changes nothing.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_a11y_selection(
+        &mut self,
+        anchor: Endpoint,
+        focus: Endpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_a11y_selection(anchor, focus, window, cx)
+    }
+
+    fn apply_a11y_selection(
         &mut self,
         anchor: Endpoint,
         focus: Endpoint,
@@ -921,6 +966,12 @@ impl TextArea {
         self.spelling_eligible() && self.editing.marked().is_none()
     }
 
+    #[inline]
+    fn record_utf16_scan(&self, _bytes: usize) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.utf16_scanned.set(self.utf16_scanned.get() + _bytes);
+    }
+
     /// The UTF-16 index of the current revision, built on first use.
     fn with_utf16_index<R>(&self, f: impl FnOnce(&Utf16Index) -> R) -> R {
         let mut index = self.utf16.borrow_mut();
@@ -943,8 +994,7 @@ impl TextArea {
                     last = offset + 1;
                 }
             }
-            self.utf16_scanned
-                .set(self.utf16_scanned.get() + text.len());
+            self.record_utf16_scan(text.len());
             *index = Some(Utf16Index {
                 revision: self.revision,
                 checkpoints,
@@ -963,8 +1013,7 @@ impl TextArea {
             index.checkpoints[checkpoint]
         });
         let scanned = &self.text()[start..offset];
-        self.utf16_scanned
-            .set(self.utf16_scanned.get() + scanned.len());
+        self.record_utf16_scan(scanned.len());
         utf16 + scanned.chars().map(char::len_utf16).sum::<usize>()
     }
 
@@ -985,8 +1034,7 @@ impl TextArea {
             }
             utf16 += c.len_utf16();
         }
-        self.utf16_scanned
-            .set(self.utf16_scanned.get() + offset - start);
+        self.record_utf16_scan(offset - start);
         offset
     }
 
@@ -1161,7 +1209,10 @@ impl TextArea {
             text_origin: point(bounds.left() + padding_x, inner.top()),
             inner,
         });
-        self.fragments_computed = 0;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.fragments_computed = 0;
+        }
         let Some(layout) = self.layout(window) else {
             self.spelling
                 .update(self.spelling_eligible(), self.editing.text(), |_| {}, cx);
@@ -1240,7 +1291,10 @@ impl TextArea {
             Vec::new()
         } else {
             let fragments = self.fragments(&layout, selection, visible_rows.clone(), usize::MAX);
-            self.fragments_computed = fragments.len();
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.fragments_computed = fragments.len();
+            }
             let color = selection_color(selection_has_focus(&self.focus, window, cx), cx);
             fragments
                 .into_iter()
@@ -2029,7 +2083,7 @@ impl Render for TextArea {
                         let selection = *selection;
                         // Fails only when the view or window has gone.
                         view.update(cx, |area, cx| {
-                            area.set_a11y_selection_by_id(selection, window, cx);
+                            area.apply_a11y_selection_by_id(selection, window, cx);
                         })
                         .ok();
                     }

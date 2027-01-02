@@ -54,6 +54,7 @@ pub struct FileDropTarget {
     content: Option<AnyView>,
     chooser: Rc<Chooser>,
     probe: Arc<MetadataProbe>,
+    #[cfg(any(test, feature = "test-support"))]
     validation_timeout: Duration,
     mounts: HashMap<WindowId, Weak<Mount>>,
 }
@@ -86,6 +87,7 @@ impl FileDropTarget {
             }),
             #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
             probe: Arc::new(|path| Box::pin(async move { path.metadata() })),
+            #[cfg(any(test, feature = "test-support"))]
             validation_timeout: VALIDATION_TIMEOUT,
             mounts: HashMap::new(),
         }
@@ -120,6 +122,7 @@ impl FileDropTarget {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_metadata_probe(
         mut self,
@@ -129,6 +132,7 @@ impl FileDropTarget {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_validation_timeout(mut self, timeout: Duration) -> Self {
         self.validation_timeout = timeout;
@@ -160,7 +164,10 @@ impl FileDropTarget {
 
         let paths = paths.into_owned();
         let executor = cx.background_executor().clone();
+        #[cfg(any(test, feature = "test-support"))]
         let timeout = self.validation_timeout;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let timeout = VALIDATION_TIMEOUT;
         let started = executor.now();
         let timer = executor.timer(timeout);
         let policy = self.policy.clone();

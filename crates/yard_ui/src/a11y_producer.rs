@@ -52,7 +52,7 @@ impl<E: gpui::Styled> Produced<E> {
         self.element.style().mouse_cursor
     }
 }
-#[doc(hidden)]
+/// Wraps an element so its AccessKit node and children are produced from live state.
 pub fn produce<E: Element>(
     element: E,
     prepare: impl FnMut(NodeId, &mut Node, &mut Window, &mut App) -> Nodes + 'static,

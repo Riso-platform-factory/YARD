@@ -29,7 +29,6 @@ pub(crate) type Endpoint = (usize, usize);
 const SLOTS: usize = u8::MAX as usize;
 
 /// One AccessKit text run.
-#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunInfo {
     /// Stable while the run's logical line keeps its index and its text.
@@ -159,6 +158,7 @@ fn build(
 ) -> (Vec<RunInfo>, usize) {
     let previous = std::mem::take(&mut generations.lines);
     let mut graphemes = text.grapheme_indices(true).peekable();
+    #[cfg(any(test, feature = "test-support"))]
     let mut scanned = 0;
     let mut runs: Vec<RunInfo> = Vec::new();
     for line in 0..layout.line_count() {
@@ -181,7 +181,10 @@ fn build(
                 break;
             }
             graphemes.next();
-            scanned += grapheme.len();
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                scanned += grapheme.len();
+            }
             if !lf {
                 while row + 1 < rows.len() && start >= layout.row_range(rows[row]).end {
                     row += 1;
@@ -245,7 +248,10 @@ fn build(
             run.id_key = hasher.finish();
         }
     }
-    (runs, scanned)
+    #[cfg(any(test, feature = "test-support"))]
+    return (runs, scanned);
+    #[cfg(not(any(test, feature = "test-support")))]
+    (runs, 0)
 }
 
 /// Ends the current run and starts one at `start` on `row`, linked to the
@@ -317,7 +323,9 @@ pub(crate) struct A11yRuns {
     selection: (usize, usize, Affinity),
     built: Option<Built>,
     generations: Generations,
+    #[cfg(any(test, feature = "test-support"))]
     builds: usize,
+    #[cfg(any(test, feature = "test-support"))]
     scanned: usize,
     published: Option<Published>,
 }
@@ -338,10 +346,12 @@ impl A11yRuns {
         self.selection = (anchor, caret, affinity);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn builds(&self) -> usize {
         self.builds
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn scanned(&self) -> usize {
         self.scanned
     }
@@ -360,8 +370,13 @@ impl A11yRuns {
                 key.visible_rows,
                 &mut self.generations,
             );
-            self.scanned += scanned;
-            self.builds += 1;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.scanned += scanned;
+                self.builds += 1;
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            let _ = scanned;
             let nodes = runs.iter().map(node).collect();
             tracing::trace!(runs = runs.len(), "text area accessibility runs built");
             self.built = Some(Built {

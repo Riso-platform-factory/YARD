@@ -161,6 +161,7 @@ pub(crate) struct Layout {
     lines: Vec<Line>,
     rows: Vec<Row>,
     /// The wrap boundaries examined while building the rows.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) wrap_visits: usize,
 }
 
@@ -207,10 +208,15 @@ impl Layout {
         let mut lines = Vec::new();
         let mut rows = Vec::new();
         let mut start = 0;
+        #[cfg(any(test, feature = "test-support"))]
         let mut wrap_visits = 0;
         for shaped in shaped {
             let first_row = rows.len();
-            push_rows(&mut rows, &shaped, start, lines.len(), &mut wrap_visits);
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                wrap_visits += shaped.wrap_boundaries.len();
+            }
+            push_rows(&mut rows, &shaped, start, lines.len());
             let line_rows = &rows[first_row..];
             let ordered = line_rows.iter().all(|row| row.forward)
                 && line_rows
@@ -245,6 +251,7 @@ impl Layout {
             key,
             lines,
             rows,
+            #[cfg(any(test, feature = "test-support"))]
             wrap_visits,
         })
     }
@@ -383,6 +390,7 @@ impl Layout {
         self.rows[row].range.clone()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn rows(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.rows.iter().map(|row| row.range.clone())
     }
@@ -592,13 +600,7 @@ impl Layout {
 }
 
 /// Adds the visual rows of one shaped logical line that starts at `start`.
-fn push_rows(
-    rows: &mut Vec<Row>,
-    shaped: &WrappedLine,
-    start: usize,
-    line: usize,
-    visits: &mut usize,
-) {
+fn push_rows(rows: &mut Vec<Row>, shaped: &WrappedLine, start: usize, line: usize) {
     let layout = &shaped.unwrapped_layout;
     let len = shaped.len();
     let glyphs: Vec<(usize, Pixels)> = layout
@@ -619,7 +621,6 @@ fn push_rows(
     }
     let mut breaks: Vec<usize> = Vec::with_capacity(shaped.wrap_boundaries.len());
     for wrap in shaped.wrap_boundaries.iter() {
-        *visits += 1;
         if let Some(run_start) = run_starts.get(wrap.run_ix) {
             breaks.push(run_start + wrap.glyph_ix);
         }

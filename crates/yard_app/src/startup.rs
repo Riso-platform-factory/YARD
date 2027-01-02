@@ -93,7 +93,9 @@ impl gpui::Global for PackageIdentityProbe {}
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_package_identity_probe(cx: &mut App, probe: impl Fn() -> bool + 'static) {
-    cx.set_global(PackageIdentityProbe(Box::new(probe)));
+    if cx.is_test() {
+        cx.set_global(PackageIdentityProbe(Box::new(probe)));
+    }
 }
 
 /// Initial and minimum window sizes in logical pixels.
@@ -627,7 +629,9 @@ fn init_app(
 ) -> Option<(HttpClient, yard_shell::Extension)> {
     let packaging = Packaging::detect_with(app.packaging, || {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(probe) = cx.try_global::<PackageIdentityProbe>() {
+        if cx.is_test()
+            && let Some(probe) = cx.try_global::<PackageIdentityProbe>()
+        {
             return (probe.0)();
         }
         has_package_identity()

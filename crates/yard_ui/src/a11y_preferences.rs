@@ -158,7 +158,6 @@ pub(crate) fn apply(cx: &mut App, high_contrast: bool) -> (EnteredSpan, bool) {
 }
 
 /// Registers the accessibility preferences section and its schema.
-#[doc(hidden)]
 pub fn register_accessibility_setting(cx: &mut App) {
     yard_settings::register_described::<Accessibility>(cx);
 }

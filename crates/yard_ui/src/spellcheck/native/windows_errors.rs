@@ -2,7 +2,6 @@ use super::super::{SpellcheckUnavailable, ranges::MAX_RESULTS};
 use std::ops::Range;
 
 /// Collects ranges from Win32 `IEnumSpellingError::Next`, independently of COM.
-#[doc(hidden)]
 pub fn collect_windows_spelling_errors<T>(
     mut next: impl FnMut() -> (i32, Option<T>),
     mut read: impl FnMut(T) -> Result<(u32, u32), SpellcheckUnavailable>,

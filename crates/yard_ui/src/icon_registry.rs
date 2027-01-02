@@ -158,7 +158,7 @@ fn validate_svg(cx: &App, bytes: &[u8]) -> Result<(), IconError> {
         .map_err(|error| IconError::InvalidSvg(error.to_string()))
 }
 
-#[doc(hidden)]
+/// Registers a validated SVG icon owned by `extension` during its initialization.
 pub fn register_owned_icon(
     cx: &mut App,
     extension: &str,
@@ -194,7 +194,7 @@ pub fn register_owned_icon(
     result
 }
 
-#[doc(hidden)]
+/// Registers a product icon theme owned by `extension` during its initialization.
 pub fn register_owned_product_icon_theme(
     cx: &mut App,
     extension: &str,

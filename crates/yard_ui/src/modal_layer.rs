@@ -443,7 +443,6 @@ impl Render for ModalLayer {
 use std::{collections::HashMap, rc::Rc};
 
 /// Why a window overlay was dismissed.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayCloseReason {
     Escape,
@@ -506,7 +505,7 @@ impl OverlayCloseReason {
 type OverlayRender = Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>;
 type OverlayClose = Rc<dyn Fn(&mut Window, &mut App, OverlayCloseReason)>;
 
-#[doc(hidden)]
+/// Active window overlay entry tracked by the modal layer.
 pub struct WindowOverlay {
     pub owner: &'static str,
     /// The factory is running and its new controls have no dispatch nodes yet.
@@ -517,7 +516,7 @@ pub struct WindowOverlay {
     pub close: OverlayClose,
 }
 
-#[doc(hidden)]
+/// Render and focus-loss hooks for a window overlay surface.
 pub struct OverlayFrame {
     /// Bar popups are drawn with the window bars.
     pub draw: Option<OverlayRender>,
@@ -564,7 +563,6 @@ fn check_overlay(surface: FocusHandle, window: &mut Window, cx: &mut App) {
 }
 
 /// A close must leave a focus move to a different, visible control intact.
-#[doc(hidden)]
 pub fn may_restore_overlay_focus<'a>(
     handles: impl IntoIterator<Item = &'a FocusHandle>,
     window: &Window,
@@ -661,7 +659,7 @@ fn overlays_mut<'a>(window: &Window, cx: &'a mut App) -> &'a mut OverlayState {
         .or_default()
 }
 
-#[doc(hidden)]
+/// Returns the focus handle that opened the active or recently closed overlay.
 pub fn window_overlay_origin(window: &Window, cx: &App) -> Option<FocusHandle> {
     window_overlay_origin_for(&window.focused(cx)?, window, cx)
 }
@@ -712,8 +710,8 @@ pub(crate) fn window_overlay_root(window: &Window, cx: &App) -> Option<FocusHand
         .and_then(gpui::WeakFocusHandle::upgrade)
 }
 
-#[doc(hidden)]
-pub fn finish_window_overlay(
+/// Completes a pending window overlay once its surface has been built.
+pub(crate) fn finish_window_overlay(
     window: &Window,
     cx: &mut App,
     focus: &FocusHandle,
@@ -735,7 +733,7 @@ pub fn finish_window_overlay(
     true
 }
 
-#[doc(hidden)]
+/// Replaces the active window overlay with `overlay`.
 pub fn set_window_overlay(window: &mut Window, cx: &mut App, overlay: WindowOverlay) {
     close_window_overlay(window, cx, OverlayCloseReason::Replaced);
     overlays_mut(window, cx).active = Some(overlay);
@@ -805,23 +803,7 @@ pub(crate) fn set_menu_overlay_focus(window: &Window, cx: &mut App, focus: Vec<F
     }
 }
 
-#[doc(hidden)]
-pub fn clear_window_overlay(window: &Window, cx: &mut App, owner: &'static str) {
-    if overlays(window, cx)
-        .and_then(|state| state.active.as_ref())
-        .is_some_and(|entry| entry.owner == owner)
-    {
-        let state = overlays_mut(window, cx);
-        if let Some(entry) = state.active.take() {
-            if entry.owner == "menu" {
-                state.menu = None;
-            }
-            record_dangling_overlay(entry, window, cx);
-        }
-    }
-}
-
-#[doc(hidden)]
+/// Closes the active window overlay and any underlay beneath it.
 pub fn close_window_overlay(window: &mut Window, cx: &mut App, reason: OverlayCloseReason) {
     if overlays(window, cx).is_none() {
         return;
@@ -887,7 +869,6 @@ fn prune_closed_overlay(window: &mut Window, cx: &mut App) {
 }
 
 /// Identifies a window with a dedicated overlay host so controls need no local host.
-#[doc(hidden)]
 pub fn render_menu_overlay(
     root: &FocusHandle,
     window: &mut Window,

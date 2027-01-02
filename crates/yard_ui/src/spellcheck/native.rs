@@ -56,8 +56,12 @@ mod unsupported {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(super) use unsupported::Native;
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 mod windows_errors;
+#[cfg(any(test, feature = "test-support"))]
 pub use windows_errors::collect_windows_spelling_errors;
+#[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
+pub(super) use windows_errors::collect_windows_spelling_errors;
 
 #[cfg(target_os = "linux")]
 pub(super) use super::hunspell::Native;

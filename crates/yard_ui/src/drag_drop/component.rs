@@ -196,11 +196,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
         let preview = self.preview.clone();
         let source = cx.weak_entity();
         self.button_id = ("component-move-button", cx.entity_id()).into();
-        let expanded = self
-            .move_button(cx)
-            .a11y_node(window, cx)
-            .is_expanded()
-            .unwrap_or(false);
+        let expanded = self.move_button(cx).is_expanded(window, cx);
         let trigger = Button::new(
             self.button_id.clone(),
             yard_i18n::t(cx, "yard_ui.component_move_to"),
@@ -216,13 +212,7 @@ impl<T: 'static> Render for ComponentDragSource<T> {
         let trigger_id = self.button_id.clone();
         let open = move |via: MenuOpen, window: &mut Window, cx: &mut App| {
             if let Some(source) = source.upgrade() {
-                if source
-                    .read(cx)
-                    .move_button(cx)
-                    .a11y_node(window, cx)
-                    .is_expanded()
-                    == Some(true)
-                {
+                if source.read(cx).move_button(cx).is_expanded(window, cx) {
                     close_top_window_overlay(window, cx, OverlayCloseReason::Toggle);
                     cx.stop_propagation();
                     return;

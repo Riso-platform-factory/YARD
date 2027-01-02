@@ -118,14 +118,12 @@ pub fn apply_theme_setting(cx: &mut App) {
 }
 
 /// Makes the theme settings available during extension initialization.
-#[doc(hidden)]
 pub fn register_theme_setting(cx: &mut App) {
     yard_settings::register::<ThemeSettings>(cx);
 }
 
 /// Finalizes the theme catalog and applies settings after extension initialization.
 /// Only `yard_app` calls this, after every extension's `init` has run.
-#[doc(hidden)]
 pub fn finish_theme_startup(cx: &mut App) {
     if cx.global::<Catalog>().extension_registration_closed {
         log::warn!("theme startup has already finished");

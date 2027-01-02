@@ -1,11 +1,13 @@
 use crate::{LabelSize, Space, TextColor, Tooltip, code_font, ui_font, ui_font_size};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::WindowId;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, CursorStyle, DispatchPhase,
     Div, Element, ElementId, FocusHandle, FontStyle, FontWeight, Global, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, KeyboardButton, LayoutId, MouseButton,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ShapedLine, SharedString, Size,
     Stateful, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
-    Window, WindowId,
+    Window,
     accesskit::{Action, Node, NodeId, Role},
     div, point,
     prelude::FluentBuilder,
@@ -13,11 +15,12 @@ use gpui::{
 };
 use std::{
     cell::Cell,
-    collections::HashMap,
     hash::{Hash, Hasher},
     ops::Range,
-    rc::{Rc, Weak},
+    rc::Rc,
 };
+#[cfg(any(test, feature = "test-support"))]
+use std::{collections::HashMap, rc::Weak};
 use theme::ActiveTheme;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
@@ -492,6 +495,7 @@ impl RichText {
     }
 
     /// Dispatches an action through the link handler from the last rendered test frame.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn dispatch_a11y_action(
         id: impl Into<ElementId>,
@@ -660,15 +664,19 @@ impl LinkA11y {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct RenderedA11y {
     links: HashMap<NodeId, LinkA11y>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct RenderedA11yTrees(HashMap<(WindowId, ElementId), Weak<RenderedA11y>>);
+#[cfg(any(test, feature = "test-support"))]
 impl Global for RenderedA11yTrees {}
 
+#[cfg(any(test, feature = "test-support"))]
 impl RenderedA11y {
     fn lookup(id: ElementId, window: &Window, cx: &App) -> Option<Rc<Self>> {
         cx.try_global::<RenderedA11yTrees>()?
@@ -721,7 +729,7 @@ struct LinkPress {
     dragged: Cell<bool>,
 }
 
-#[doc(hidden)]
+/// Prepainted layout and interactive link overlay for [`RichText`].
 pub struct RichTextPrepaint {
     text: ShapedRichText,
     overlay: AnyElement,
@@ -820,6 +828,7 @@ impl Element for RichText {
                 })
             });
 
+        #[cfg(any(test, feature = "test-support"))]
         let mut rendered = (self.id.is_some() && cx.is_test()).then(RenderedA11y::default);
         for (piece_index, piece) in plan.iter().enumerate() {
             if let AccessiblePiece::Text(_) = piece {
@@ -863,6 +872,7 @@ impl Element for RichText {
                     focus: focus.clone(),
                     handler: self.on_link.clone(),
                 });
+                #[cfg(any(test, feature = "test-support"))]
                 if let (Some(rendered), Some(a11y)) = (&mut rendered, &a11y) {
                     let id = window.with_id(overlay_id.clone(), |window| {
                         window.with_global_id(fragment_id.clone(), |id, _| node_id(id))
@@ -905,6 +915,7 @@ impl Element for RichText {
                 ));
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
         if let (Some(rendered), Some(id)) = (rendered, self.id.clone()) {
             rendered.publish(id, global_id, window, cx);
         }

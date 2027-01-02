@@ -63,6 +63,7 @@ impl CustomControl {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_click(&self, window: &mut Window, cx: &mut App) {
         self.activation()(window, cx);

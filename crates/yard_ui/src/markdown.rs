@@ -88,6 +88,7 @@ pub struct Markdown {
     press: Option<Press>,
     generation: u64,
     installed_generation: u64,
+    #[cfg(any(test, feature = "test-support"))]
     laid_out: Rc<Cell<usize>>,
     state: Rc<RefCell<HashMap<u64, BlockState>>>,
     pointer: Option<Point<Pixels>>,
@@ -97,6 +98,7 @@ pub struct Markdown {
     retired: Vec<RetiredParse>,
     pending_parse: Option<Task<()>>,
     reparse: Option<(tracing::Span, &'static str)>,
+    #[cfg(any(test, feature = "test-support"))]
     parses_run: usize,
     signatures: std::sync::Arc<HashMap<u64, model::background::Signature>>,
 }
@@ -119,6 +121,7 @@ impl Markdown {
             press: None,
             generation: 0,
             installed_generation: 0,
+            #[cfg(any(test, feature = "test-support"))]
             laid_out: Rc::default(),
             state: Rc::default(),
             pointer: None,
@@ -128,6 +131,7 @@ impl Markdown {
             source_leaves: Default::default(),
             pending_parse: None,
             reparse: None,
+            #[cfg(any(test, feature = "test-support"))]
             parses_run: 0,
             signatures: Default::default(),
         };
@@ -160,10 +164,12 @@ impl Markdown {
     pub fn plain_text(&self) -> &str {
         &self.plain
     }
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn blocks_laid_out(&self) -> usize {
         self.laid_out.get()
     }
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn bounds_for_bytes(&self, range: std::ops::Range<usize>) -> Vec<Bounds<Pixels>> {
         self.text_leaves
@@ -190,6 +196,7 @@ impl Markdown {
         self.selection = Selection::default();
         self.parse("set-text", tracing::Span::current(), cx);
     }
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn parses_run(&self) -> usize {
         self.parses_run
@@ -450,7 +457,10 @@ impl Markdown {
                     .copy_focus = Some(focus);
             }
         }
-        self.parses_run += 1;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.parses_run += 1;
+        }
         cx.notify();
     }
 
@@ -959,8 +969,18 @@ impl Markdown {
             .1
             .map(|selection| selection.focus)
     }
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_a11y_selection_by_id(
+        &mut self,
+        selection: TextSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_a11y_selection_by_id(selection, window, cx)
+    }
+
+    fn apply_a11y_selection_by_id(
         &mut self,
         selection: TextSelection,
         window: &mut Window,

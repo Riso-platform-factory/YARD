@@ -169,7 +169,6 @@ impl ColorOwner {
     }
 
     /// Runs the extension's startup callback with icon registration open for its owner.
-    #[doc(hidden)]
     pub fn with_icon_init(&self, cx: &mut App, init: impl FnOnce(&mut App)) {
         let restore = if self.owns(cx, &self.0) {
             let mut state = self.1.lock().unwrap();
@@ -206,14 +205,13 @@ impl ColorOwner {
 }
 
 /// Whether the shell can claim a namespace or the name is already reserved.
-#[doc(hidden)]
 pub enum ColorNamespaceStatus {
     Available,
     Claimed,
     Closed,
 }
 
-#[doc(hidden)]
+/// Reports whether `namespace` is available to claim, already claimed, or closed.
 pub fn color_namespace_status(cx: &App, namespace: &str) -> ColorNamespaceStatus {
     if let Some(registry) = cx.try_global::<Registry>() {
         if registry.owners.contains(namespace) {
@@ -369,7 +367,6 @@ pub fn set_high_contrast(cx: &mut App, high_contrast: bool) {
 }
 
 /// Registers the platform colors used by the window bars.
-#[doc(hidden)]
 pub fn register_window_bar_colors(cx: &mut App) {
     let registry = cx.default_global::<Registry>();
     if !registry.owners.contains("yard") {

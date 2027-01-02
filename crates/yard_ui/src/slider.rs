@@ -201,8 +201,19 @@ impl Slider {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn a11y_action(
+        &self,
+        action: Action,
+        data: Option<ActionData>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.handle_a11y_action(action, data, window, cx);
+    }
+
+    fn handle_a11y_action(
         &self,
         action: Action,
         data: Option<ActionData>,
@@ -447,7 +458,7 @@ impl RenderOnce for Slider {
                     .fold(element, |element, action| {
                         let slider = slider.clone();
                         element.on_a11y_action(action, move |data, window, cx| {
-                            slider.a11y_action(action, data.cloned(), window, cx);
+                            slider.handle_a11y_action(action, data.cloned(), window, cx);
                         })
                     })
                     .child(drag_listener(slider.clone(), state, track_bounds))

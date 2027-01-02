@@ -155,7 +155,7 @@ pub(crate) fn control_focus(id: &ElementId, window: &mut Window, cx: &mut App) -
         .clone()
 }
 
-#[doc(hidden)]
+/// Draws the shared focus ring overlay for keyboard-focused controls.
 pub fn focus_ring(cx: &App) -> Div {
     let colors = crate::palette(cx);
     div()

@@ -3,9 +3,13 @@ use super::menu::{
     use_trigger_anchor,
 };
 use crate::{
-    Button, OverlayCloseReason, OverlayFrame, Space, WindowOverlay, close_window_overlay,
-    finish_window_overlay, focus_window_overlay_origin, may_restore_overlay_focus, raised_frame,
-    set_window_overlay, theming::MenuEscape,
+    Button, OverlayCloseReason, Space, close_window_overlay, may_restore_overlay_focus,
+    modal_layer::{
+        OverlayFrame, WindowOverlay, finish_window_overlay, focus_window_overlay_origin,
+        set_window_overlay,
+    },
+    raised_frame,
+    theming::MenuEscape,
 };
 use gpui::{
     A11ySubtreeBuilder, AnyElement, AnyView, App, Bounds, Div, Element, ElementId, Entity,
@@ -20,7 +24,6 @@ use gpui::{
 use std::{collections::HashMap, rc::Rc};
 
 /// Callback passed to a popover view builder so it can close its own surface.
-#[doc(hidden)]
 pub type OnPopoverDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
 type BuildView = Rc<dyn Fn(&mut Window, &mut App, OnPopoverDismiss) -> PopoverContent>;
@@ -34,7 +37,6 @@ type DrawFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type CloseFn = Rc<dyn Fn(&mut Window, &mut App, OverlayCloseReason)>;
 
 /// Live geometry and placement for an open popover.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct PopupAnchor {
     pub bounds: Bounds<Pixels>,
@@ -44,7 +46,6 @@ pub struct PopupAnchor {
 }
 
 /// A popover view, its focus target, and its dismiss subscription.
-#[doc(hidden)]
 pub struct PopoverContent {
     pub view: AnyView,
     pub focus: FocusHandle,
@@ -52,7 +53,6 @@ pub struct PopoverContent {
 }
 
 /// How [`open_popover`] handles an overlay or modal opened by the factory.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FactoryOverlay {
     Replace,
@@ -60,7 +60,6 @@ pub enum FactoryOverlay {
 }
 
 /// Subscribes to `view`'s `DismissEvent` and bundles it for [`open_popover`].
-#[doc(hidden)]
 pub fn popover_content<V: ManagedView>(
     view: Entity<V>,
     window: &mut Window,
@@ -79,7 +78,6 @@ pub fn popover_content<V: ManagedView>(
 }
 
 /// Parameters for opening a popover in the shared window overlay slot.
-#[doc(hidden)]
 pub struct PopoverSpec {
     pub id: ElementId,
     pub trigger: Option<(ElementId, WeakEntity<TriggerAnchor>)>,
@@ -278,7 +276,6 @@ fn remove_if_open(window_id: WindowId, surface: &FocusHandle, cx: &mut App) {
 }
 
 /// Closes the open popover (and any menu above it) if `surface` is still open.
-#[doc(hidden)]
 pub fn close_popover(
     window: &mut Window,
     cx: &mut App,
@@ -308,8 +305,7 @@ impl<T: PopoverTrigger> Popover<T> {
     }
 
     /// Lets a managed view scroll its own body while keeping its surrounding chrome in place.
-    #[doc(hidden)]
-    pub fn with_scroll_body(mut self, min_height: Pixels) -> Self {
+    pub(crate) fn with_scroll_body(mut self, min_height: Pixels) -> Self {
         self.scroll_body_min_height = Some(min_height);
         self
     }
@@ -368,7 +364,6 @@ fn popover_overlay(
 }
 
 /// Opens a popover view inside the window's shared overlay slot.
-#[doc(hidden)]
 pub fn open_popover(spec: PopoverSpec, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
     let window_id = window.window_handle().window_id();
     close_window_overlay(window, cx, OverlayCloseReason::Replaced);
@@ -592,7 +587,6 @@ impl<T: PopoverTrigger> RenderOnce for Popover<T> {
 }
 
 /// Side of an anchor on which a popup prefers to open.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PopupSide {
     Below,
@@ -601,7 +595,6 @@ pub enum PopupSide {
 }
 
 /// Alignment of a popup along the axis perpendicular to its side.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PopupAlign {
     Start,
@@ -609,7 +602,7 @@ pub enum PopupAlign {
     End,
 }
 
-#[doc(hidden)]
+/// Placement options used when positioning a popup against its anchor.
 #[derive(Clone, Copy, Debug)]
 pub struct PopupPlacement {
     pub side: PopupSide,
@@ -663,8 +656,7 @@ fn outward(
 
 /// Places a popup of `size` relative to `anchor`: prefers `side`, flips when
 /// the opposite side overflows less, then moves inside the viewport margins.
-#[doc(hidden)]
-pub fn popup_origin(
+fn popup_origin(
     anchor: Bounds<Pixels>,
     size: Size<Pixels>,
     viewport: Size<Pixels>,

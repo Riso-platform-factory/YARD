@@ -106,7 +106,6 @@ pub(super) fn load_embedded(
 
 /// Adds an embedded extension contribution at its application's registration order.
 /// Called by `yard_shell::Extension::register_theme`.
-#[doc(hidden)]
 pub fn register_theme_asset(cx: &mut App, extension: &str, order: usize, asset: ThemeAsset) {
     let _register = tracing::info_span!("theme-register", extension).entered();
     if cx.global::<Catalog>().extension_registration_closed {

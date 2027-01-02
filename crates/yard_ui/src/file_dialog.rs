@@ -19,7 +19,7 @@ impl FileDialogError {
         yard_i18n::t(cx, key)
     }
 
-    #[doc(hidden)]
+    /// Classifies a platform file chooser error by inspecting its error chain.
     pub fn classify(mut error: &dyn std::error::Error) -> Self {
         // YARD receives no typed portal error, so match GPUI's missing-chooser
         // message or the D-Bus error names it passes through when the service is absent.
@@ -40,7 +40,7 @@ impl FileDialogError {
         }
     }
 
-    #[doc(hidden)]
+    /// Returns the diagnostic log level and short reason word for this error.
     pub fn diagnostic(self) -> (log::Level, &'static str) {
         match self {
             Self::Unavailable => (log::Level::Warn, "unavailable"),

@@ -1,4 +1,6 @@
 //! #5: read concurrency must retain extension isolation and request ordering.
+mod common;
+
 use std::{
     path::Path,
     sync::{
@@ -236,13 +238,13 @@ fn newer_edited_and_failed_migrations_refuse_every_read_without_running_its_clos
         db.migrate("a", A).wait().unwrap();
         db.flush();
         drop(db);
-        let db = Database::new(path);
         let steps: MigrationSteps = match kind {
             "newer" => &[],
             "edited" => &[r#"CREATE TABLE "a.t" (changed TEXT)"#],
             _ => FAILED,
         };
-        assert!(db.migrate("a", steps).wait().is_err());
+        let (db, mig) = common::reopen(path, |db| db.migrate("a", steps).wait());
+        assert!(mig.is_err());
         for _ in 0..8 {
             let error = db
                 .read("a", |_| -> rusqlite::Result<()> {

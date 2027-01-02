@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use yard_data::rusqlite::config::DbConfig;
@@ -120,8 +122,8 @@ fn owned_fts5_lifecycle_and_reopen() {
         db.flush();
     }
 
-    let db = Database::new(file);
-    db.migrate("a", MIGRATIONS).wait().unwrap();
+    let (db, mig) = common::reopen(file, |db| db.migrate("a", MIGRATIONS).wait());
+    mig.unwrap();
     let rowids: Vec<i64> = db
         .read("a", |conn| {
             let mut stmt = conn.prepare(
@@ -197,8 +199,8 @@ fn external_content_fts5_with_triggers_and_reopen() {
         db.flush();
     }
 
-    let db = Database::new(file);
-    db.migrate("a", MIGRATIONS).wait().unwrap();
+    let (db, mig) = common::reopen(file, |db| db.migrate("a", MIGRATIONS).wait());
+    mig.unwrap();
     let old_hits: i64 = db
         .read("a", |conn| {
             conn.query_row(
@@ -245,8 +247,8 @@ fn contentless_fts5_allowed_and_persists() {
         db.flush();
     }
 
-    let db = Database::new(file);
-    db.migrate("a", MIGRATIONS).wait().unwrap();
+    let (db, mig) = common::reopen(file, |db| db.migrate("a", MIGRATIONS).wait());
+    mig.unwrap();
     let ids: Vec<i64> = db
         .read("a", |conn| {
             let mut stmt =
@@ -818,8 +820,8 @@ fn owner_cannot_modify_or_drop_shadow_tables_and_drop_vtab_removes_them() {
         db.flush();
     }
 
-    let db = Database::new(file.clone());
-    db.migrate("a", &[STEP_1, STEP_2]).wait().unwrap();
+    let (db, mig) = common::reopen(file.clone(), |db| db.migrate("a", &[STEP_1, STEP_2]).wait());
+    mig.unwrap();
     db.flush();
 
     let remaining = schema_names(&file);

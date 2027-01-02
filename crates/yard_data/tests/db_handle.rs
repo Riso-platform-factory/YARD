@@ -1,6 +1,8 @@
 //! Schema rewriting is refused and closures receive `&yard_data::Db`, not `rusqlite`'s
 //! `Connection` or `Transaction`.
 
+mod common;
+
 use yard_data::{DataError, Database, Db, rusqlite};
 
 const B_ITEMS_STEP: &[&str] =
@@ -65,14 +67,15 @@ fn schema_cannot_be_rewritten() {
     }
 
     // Reopen on the same file and verify `b` still reads its row intact.
-    let db = Database::new(file);
-    let text: String = db
-        .read("b", |db: &Db| {
-            db.query_row(r#"SELECT text FROM "b.items""#, [], |row| row.get(0))
+    let (_db, text) = common::reopen(file, |db| {
+        db.read("b", |db: &Db| {
+            db.query_row(r#"SELECT text FROM "b.items""#, [], |row| {
+                row.get::<_, String>(0)
+            })
         })
         .wait()
-        .unwrap();
-    assert_eq!(text, "keep-b");
+    });
+    assert_eq!(text.unwrap(), "keep-b");
 }
 
 #[test]

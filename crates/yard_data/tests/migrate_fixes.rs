@@ -8,6 +8,8 @@
 //! A migration step is SQL text, so the public API gives no way to make a step panic. The
 //! "foreign keys are on again" tests cover every way a migration can end through that API.
 
+mod common;
+
 use std::{
     fs,
     io::Write,
@@ -270,11 +272,10 @@ fn assert_orphan_refused(db: &Database, ext: &'static str, when: &str) {
 fn rebuilding_a_parent_keeps_children(kind: OnDelete) {
     let ext = kind.extension();
     let seeded = seeded(ext, kind.clause());
-    let db = Database::new(seeded.file.clone());
-
-    let migrated = db
-        .migrate(ext, steps(&[&seeded.create, &rebuild_parent(ext, "")]))
-        .wait();
+    let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+        db.migrate(ext, steps(&[&seeded.create, &rebuild_parent(ext, "")]))
+            .wait()
+    });
     assert!(
         migrated.is_ok(),
         "{kind:?}: a step that rebuilds the parent table (create, copy, DROP, RENAME) must \
@@ -432,13 +433,13 @@ fn step_that_loses_a_parent_is_rolled_back(kind: OnDelete) {
     let what = format!("{kind:?}, a step that leaves a child without its parent");
 
     {
-        let db = Database::new(seeded.file.clone());
-        let migrated = db
-            .migrate(
+        let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+            db.migrate(
                 ext,
                 steps(&[&seeded.create, &rebuild_parent(ext, " WHERE id <> 2")]),
             )
-            .wait();
+            .wait()
+        });
         assert!(
             matches!(migrated, Err(DataError::Migration)),
             "{what}: migrate must return Migration, got {migrated:?}"
@@ -457,10 +458,11 @@ fn step_that_loses_a_parent_is_rolled_back(kind: OnDelete) {
     }
 
     // The next start, with the step corrected, runs it and keeps every row.
-    let db = Database::new(seeded.file.clone());
-    db.migrate(ext, steps(&[&seeded.create, &rebuild_parent(ext, "")]))
-        .wait()
-        .unwrap();
+    let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+        db.migrate(ext, steps(&[&seeded.create, &rebuild_parent(ext, "")]))
+            .wait()
+    });
+    migrated.unwrap();
     assert_eq!(
         rows(&db, ext).unwrap(),
         (seeded_parents(), seeded_children()),
@@ -501,10 +503,10 @@ fn step_that_inserts_an_orphan_row_is_rolled_back() {
 INSERT INTO "{ext}.child" (id, parent_id, label) VALUES (13, 999, 'orphan')"#
         );
 
-        let db = Database::new(seeded.file.clone());
-        let migrated = db
-            .migrate(ext, steps(&[&seeded.create, &orphan_step]))
-            .wait();
+        let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+            db.migrate(ext, steps(&[&seeded.create, &orphan_step]))
+                .wait()
+        });
         assert!(
             matches!(migrated, Err(DataError::Migration)),
             "{what}: migrate must return Migration, got {migrated:?}"
@@ -524,10 +526,10 @@ fn step_that_deletes_a_parent_is_rolled_back(kind: OnDelete) {
     let what = format!("{kind:?}, a step that deletes a parent and not its child");
     let delete_parent = format!(r#"DELETE FROM "{ext}.parent" WHERE id = 2"#);
 
-    let db = Database::new(seeded.file.clone());
-    let migrated = db
-        .migrate(ext, steps(&[&seeded.create, &delete_parent]))
-        .wait();
+    let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+        db.migrate(ext, steps(&[&seeded.create, &delete_parent]))
+            .wait()
+    });
     assert!(
         matches!(migrated, Err(DataError::Migration)),
         "{what}: the DELETE must not cascade in a step, so the step leaves an orphan row and \
@@ -564,10 +566,10 @@ fn step_that_deletes_the_children_then_the_parent_succeeds() {
 DELETE FROM "{ext}.parent" WHERE id = 2"#
         );
 
-        let db = Database::new(seeded.file.clone());
-        let migrated = db
-            .migrate(ext, steps(&[&seeded.create, &delete_both]))
-            .wait();
+        let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+            db.migrate(ext, steps(&[&seeded.create, &delete_both]))
+                .wait()
+        });
         assert!(
             migrated.is_ok(),
             "{kind:?}: a step that deletes a parent's children and then the parent leaves no \
@@ -611,17 +613,17 @@ fn another_extensions_orphan_row_does_not_stop_a_migration() {
     let mut expected = seeded_children();
     expected.push((13, Some(999), "orphan".to_owned()));
 
-    let db = Database::new(seeded.file.clone());
     let create = format!("{};\n{}", create_tables("fresh", ""), seed_rows("fresh"));
-    let migrated = db
-        .migrate(
+    let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+        db.migrate(
             "fresh",
             steps(&[
                 &create,
                 r#"ALTER TABLE "fresh.parent" ADD COLUMN note TEXT NOT NULL DEFAULT ''"#,
             ]),
         )
-        .wait();
+        .wait()
+    });
     assert!(
         migrated.is_ok(),
         "an orphan row in another extension's table must not stop this extension's steps, \
@@ -646,9 +648,10 @@ fn foreign_keys_are_on_after_every_way_a_migration_ends() {
     const KEPT: &str = "kept";
     let seeded = seeded(KEPT, OnDelete::Restrict.clause());
     let kept_steps = steps(&[&seeded.create]);
-    let db = Database::new(seeded.file.clone());
-
-    db.migrate(KEPT, kept_steps).wait().unwrap();
+    let (db, migrated) = common::reopen(seeded.file.clone(), |db| {
+        db.migrate(KEPT, kept_steps).wait()
+    });
+    migrated.unwrap();
     assert_orphan_refused(&db, KEPT, "after a migration with nothing to run");
 
     // A step that succeeds.
@@ -810,8 +813,7 @@ fn count_notes(db: &Database) -> Result<i64, DataError> {
 /// same steps: no error, nothing run again, and the extension works.
 fn check_same_steps(name: &str, declared: MigrationSteps, failures: &mut Failures) {
     let (_dir, file) = migrated_notes();
-    let db = Database::new(file.clone());
-    let migrated = db.migrate("fmt", declared).wait();
+    let (db, migrated) = common::reopen(file.clone(), |db| db.migrate("fmt", declared).wait());
     if let Err(error) = &migrated {
         failures.push(format!(
             "{name}: must be the same step as the recorded one, but migrate returned {error:?}"
@@ -893,10 +895,10 @@ fn step_with_other_spaces_line_endings_and_comments_is_the_same_step() {
 fn new_step_after_reformatted_steps_runs_alone() {
     let (_dir, file) = migrated_notes();
     let crlf_1 = COMMENTED_1.replace('\n', "\r\n");
-    let db = Database::new(file.clone());
-    let migrated = db
-        .migrate("fmt", steps(&[&crlf_1, INDENTED_2, NOTES_3]))
-        .wait();
+    let (db, migrated) = common::reopen(file.clone(), |db| {
+        db.migrate("fmt", steps(&[&crlf_1, INDENTED_2, NOTES_3]))
+            .wait()
+    });
     assert!(
         migrated.is_ok(),
         "reformatted steps 1 and 2 are the recorded ones, so only the new step 3 runs, \
@@ -1023,8 +1025,9 @@ fn edits_that_are_not_refused(edits: &[Edit]) -> Failures {
             db.flush();
         }
 
-        let db = Database::new(file.clone());
-        let migrated = db.migrate("ed", steps(&[&edited])).wait();
+        let (db, migrated) = common::reopen(file.clone(), |db| {
+            db.migrate("ed", steps(&[&edited])).wait()
+        });
         if !matches!(migrated, Err(DataError::Migration)) {
             failures.push(format!(
                 "{name}: migrate must return Migration, got {migrated:?}"
@@ -1095,8 +1098,9 @@ fn reopen_with(ext: &'static str, recorded: &str, declared: &str) -> Reopened {
         db.flush();
     }
     let before = raw_count(&file, &count);
-    let db = Database::new(file.clone());
-    let migrated = db.migrate(ext, steps(&[declared])).wait();
+    let (db, migrated) = common::reopen(file.clone(), |db| {
+        db.migrate(ext, steps(&[declared])).wait()
+    });
     db.flush();
     (migrated, before, raw_count(&file, &count))
 }
@@ -1687,8 +1691,8 @@ mod reopening {
     fn unreadable_file_is_opened_again_by_the_read_pool() {
         const READS: usize = 8;
         let (_dir, file) = migrated_file();
-        let db = Database::new(file.clone());
-        db.migrate("a", A_STEPS).wait().unwrap();
+        let (db, migrated) = common::reopen(file.clone(), |db| db.migrate("a", A_STEPS).wait());
+        migrated.unwrap();
         insert_text(&db, "second").unwrap();
         db.flush();
 

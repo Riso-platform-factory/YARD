@@ -2,6 +2,9 @@
 //! `docs/src/development/data-store.md`. Each case reports its failures on its
 //! own, so one run shows every case that does not hold.
 
+#[cfg(unix)]
+mod common;
+
 use std::{fs, io::Write, path::Path, thread, time::Duration};
 use yard_data::{DataError, Database};
 use yard_log_capture::Trace;
@@ -716,8 +719,8 @@ mod unreadable {
         const READS: usize = 8;
         const POOL: usize = 4;
         let file = migrated_file(dir, "unreadable-readers.sqlite");
-        let db = Database::new(file.clone());
-        db.migrate("a", A_STEPS).wait().unwrap();
+        let (db, migrated) = common::reopen(file.clone(), |db| db.migrate("a", A_STEPS).wait());
+        migrated.unwrap();
         insert(&db).unwrap();
         db.flush();
         let Some(unreadable) = Unreadable::new(&file) else {

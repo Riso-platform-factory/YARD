@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use yard_data::{DataError, Database, rusqlite};
 
@@ -47,8 +49,8 @@ fn migrations_run_once_and_in_order() {
 
     // Reopening with the same steps runs nothing and preserves the row.
     {
-        let db = Database::new(file.clone());
-        db.migrate("a", A_TWO_STEPS).wait().unwrap();
+        let (db, mig) = common::reopen(file.clone(), |db| db.migrate("a", A_TWO_STEPS).wait());
+        mig.unwrap();
         let rows = db
             .read("a", |conn| {
                 let mut stmt = conn.prepare(r#"SELECT text, done FROM "a.t" ORDER BY id"#)?;
@@ -65,8 +67,8 @@ fn migrations_run_once_and_in_order() {
 
     // Reopening with one additional step runs only that step.
     {
-        let db = Database::new(file.clone());
-        db.migrate("a", A_THREE_STEPS).wait().unwrap();
+        let (db, mig) = common::reopen(file.clone(), |db| db.migrate("a", A_THREE_STEPS).wait());
+        mig.unwrap();
         let rows = db
             .read("a", |conn| {
                 let mut stmt = conn.prepare(r#"SELECT text, done, note FROM "a.t" ORDER BY id"#)?;
@@ -131,12 +133,17 @@ fn two_extensions_steps_are_recorded_apart() {
         }
 
         // Reopen and migrate in the opposite order; both extensions still work.
-        let db = Database::new(file.clone());
+        let (db, mig) = common::reopen(file.clone(), |db| {
+            if a_first {
+                db.migrate("b", B_ONE_STEP).wait()
+            } else {
+                db.migrate("a", A_TWO_STEPS).wait()
+            }
+        });
+        mig.unwrap();
         if a_first {
-            db.migrate("b", B_ONE_STEP).wait().unwrap();
             db.migrate("a", A_TWO_STEPS).wait().unwrap();
         } else {
-            db.migrate("a", A_TWO_STEPS).wait().unwrap();
             db.migrate("b", B_ONE_STEP).wait().unwrap();
         }
         let a_row: (String, i64) = db
@@ -186,8 +193,7 @@ fn newer_file_refuses_only_that_extension_and_keeps_rows() {
     }
 
     {
-        let db = Database::new(file.clone());
-        let mig = db.migrate("a", A_ONE_STEP).wait();
+        let (db, mig) = common::reopen(file.clone(), |db| db.migrate("a", A_ONE_STEP).wait());
         assert!(
             matches!(
                 mig,
@@ -273,8 +279,7 @@ fn edited_step_refuses_only_that_extension() {
         db.flush();
     }
 
-    let db = Database::new(file.clone());
-    let mig = db.migrate("a", A_EDITED_STEP_2).wait();
+    let (db, mig) = common::reopen(file.clone(), |db| db.migrate("a", A_EDITED_STEP_2).wait());
     assert!(
         matches!(mig, Err(DataError::Migration)),
         "expected Migration for edited step, got {mig:?}"
@@ -343,8 +348,8 @@ fn failing_step_rolls_back_and_is_not_recorded() {
     }
 
     // With a corrected step 2 on the next open, step 2 runs and succeeds.
-    let db = Database::new(file.clone());
-    db.migrate("a", A_TWO_STEPS).wait().unwrap();
+    let (db, mig) = common::reopen(file.clone(), |db| db.migrate("a", A_TWO_STEPS).wait());
+    mig.unwrap();
     db.write("a", |tx| {
         tx.execute(
             r#"INSERT INTO "a.t" (text, done) VALUES (?1, ?2)"#,
@@ -1198,8 +1203,7 @@ fn view_over_other_extension_table_is_refused() {
 
     // Refused as a migration step.
     {
-        let db = Database::new(file.clone());
-        let mig = db.migrate("b", B_BAD_VIEW).wait();
+        let (db, mig) = common::reopen(file.clone(), |db| db.migrate("b", B_BAD_VIEW).wait());
         assert!(
             matches!(mig, Err(DataError::Migration)),
             "CREATE VIEW over another extension's table in migration must fail with DataError::Migration, got {mig:?}"
@@ -1208,13 +1212,13 @@ fn view_over_other_extension_table_is_refused() {
     }
 
     // Refused inside a write, then `a` can rename its table and column, and `b`'s own view works.
-    let db = Database::new(file);
-    let write_view = db
-        .write("b", |tx| {
+    let (db, write_view) = common::reopen(file, |db| {
+        db.write("b", |tx| {
             tx.execute(r#"CREATE VIEW "b.v" AS SELECT x FROM "a.t""#, [])?;
             Ok(())
         })
-        .wait();
+        .wait()
+    });
     assert!(
         matches!(write_view, Err(DataError::Sql(_))),
         "CREATE VIEW over another extension's table inside write must fail with DataError::Sql, got {write_view:?}"
@@ -1274,8 +1278,7 @@ fn temp_view_over_other_extension_table_is_refused() {
 
     // Refused as a migration step.
     {
-        let db = Database::new(file.clone());
-        let mig = db.migrate("b", B_BAD_TEMP_VIEW).wait();
+        let (db, mig) = common::reopen(file.clone(), |db| db.migrate("b", B_BAD_TEMP_VIEW).wait());
         assert!(
             matches!(mig, Err(DataError::Migration)),
             "CREATE TEMP VIEW over another extension's table in migration must fail with DataError::Migration, got {mig:?}"
@@ -1285,13 +1288,13 @@ fn temp_view_over_other_extension_table_is_refused() {
 
     // Refused inside a write, then `a` can rename its table and column on the same connection,
     // and `b`'s own temp view works.
-    let db = Database::new(file);
-    let write_temp_view = db
-        .write("b", |tx| {
+    let (db, write_temp_view) = common::reopen(file, |db| {
+        db.write("b", |tx| {
             tx.execute(r#"CREATE TEMP VIEW "b.tv" AS SELECT x FROM "a.t""#, [])?;
             Ok(())
         })
-        .wait();
+        .wait()
+    });
     assert!(
         matches!(write_temp_view, Err(DataError::Sql(_))),
         "CREATE TEMP VIEW over another extension's table inside write must fail with DataError::Sql, got {write_temp_view:?}"
@@ -1363,8 +1366,9 @@ fn trigger_naming_other_extension_table_is_refused() {
 
     // Trigger whose body reads `"a.t"` is refused as a migration step.
     {
-        let db = Database::new(file.clone());
-        let mig = db.migrate("b", B_BAD_TRIGGER_READ).wait();
+        let (db, mig) = common::reopen(file.clone(), |db| {
+            db.migrate("b", B_BAD_TRIGGER_READ).wait()
+        });
         assert!(
             matches!(mig, Err(DataError::Migration)),
             "CREATE TRIGGER reading another extension's table in migration must fail with DataError::Migration, got {mig:?}"
@@ -1374,8 +1378,9 @@ fn trigger_naming_other_extension_table_is_refused() {
 
     // Trigger whose body writes `"a.t"` is refused as a migration step.
     {
-        let db = Database::new(file.clone());
-        let mig = db.migrate("b", B_BAD_TRIGGER_WRITE).wait();
+        let (db, mig) = common::reopen(file.clone(), |db| {
+            db.migrate("b", B_BAD_TRIGGER_WRITE).wait()
+        });
         assert!(
             matches!(mig, Err(DataError::Migration)),
             "CREATE TRIGGER writing another extension's table in migration must fail with DataError::Migration, got {mig:?}"
@@ -1385,16 +1390,16 @@ fn trigger_naming_other_extension_table_is_refused() {
 
     // Both trigger forms are refused inside writes, then `a` can rename its table and column,
     // and `b`'s own-table trigger still works.
-    let db = Database::new(file);
-    let write_read_trigger = db
-        .write("b", |tx| {
+    let (db, write_read_trigger) = common::reopen(file, |db| {
+        db.write("b", |tx| {
             tx.execute(
                 r#"CREATE TRIGGER "b.tr_read" AFTER INSERT ON "b.t" BEGIN SELECT x FROM "a.t"; END"#,
                 [],
             )?;
             Ok(())
         })
-        .wait();
+        .wait()
+    });
     assert!(
         matches!(write_read_trigger, Err(DataError::Sql(_))),
         "CREATE TRIGGER reading another extension's table inside write must fail with DataError::Sql, got {write_read_trigger:?}"

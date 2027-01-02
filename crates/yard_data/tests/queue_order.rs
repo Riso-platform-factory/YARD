@@ -1,6 +1,8 @@
 //! Request ordering, concurrency, failure propagation, TEMP session routing,
 //! shutdown draining, and load guarantees for `yard_data::Database`.
 
+mod common;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -153,8 +155,8 @@ fn ready_extension_reads_run_concurrently_and_bypass_migrating_or_refused_extens
         db.flush();
     }
 
-    let db = Database::new(path.clone());
-    db.migrate("a", A).wait().unwrap();
+    let (db, mig) = common::reopen(path.clone(), |db| db.migrate("a", A).wait());
+    mig.unwrap();
     db.migrate("c", C).wait().unwrap();
     // Warm `c` into the ready state so its reads go directly to the reader pool.
     assert_eq!(read_all_values(&db, "c").wait().unwrap(), vec![11]);
@@ -256,8 +258,8 @@ fn waiting_and_later_requests_for_a_refused_migration_all_fail_without_running()
             db.flush();
         }
 
-        let db = Database::new(path);
-        db.migrate("b", B).wait().unwrap();
+        let (db, mig) = common::reopen(path, |db| db.migrate("b", B).wait());
+        mig.unwrap();
         let steps: MigrationSteps = match kind {
             "newer" => A,
             "edited" => A_EDITED,

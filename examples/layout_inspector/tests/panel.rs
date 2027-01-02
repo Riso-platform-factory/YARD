@@ -9,7 +9,9 @@ fn panel_lists_every_node_with_depth_and_refreshes_hidden_rows(cx: &mut TestAppC
     }
     let (host, window) = support::setup(cx);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let nodes = cx.update(|cx| shell::inspect(cx));
+    let nodes = window
+        .update(cx, |_, window, cx| shell::inspect(window, cx))
+        .unwrap();
     assert_eq!(nodes.len(), 5);
     for selector in [
         "INSPECTOR-ROW-tour_frame-depth-0-hidden-false",
@@ -46,7 +48,9 @@ fn panel_lists_every_node_with_depth_and_refreshes_hidden_rows(cx: &mut TestAppC
     let root = x(&mut visual, "INSPECTOR-ID-root");
     let a = x(&mut visual, "INSPECTOR-ID-a");
     assert!(frame < root && root < a, "rows indent by tree depth");
-    cx.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(cx, |_, window, cx| host.set_hidden(window, cx, "a", true))
+        .unwrap();
     support::draw(window, cx);
     assert!(
         visual

@@ -206,7 +206,7 @@ fn twenty_operations_write_the_layout_once(cx: &mut TestAppContext) {
             for i in 0..6 {
                 host.place(cx, &format!("s{i}"), "tour.card", "side", "children");
             }
-            host.set_hidden(cx, "s5", true);
+            host.hide_at_start(cx, "s5");
             host.place_with_props(
                 cx,
                 "toggle_s5",
@@ -220,13 +220,20 @@ fn twenty_operations_write_the_layout_once(cx: &mut TestAppContext) {
         let mut visual = VisualTestContext::from_window(window.into(), &app);
 
         // 20 layout operations plus an `alone` toggle hiding 5 siblings and showing `s5`.
-        app.update(|cx| {
-            for i in 0..20 {
-                host.set_hidden(cx, &format!("c{i}"), true);
-            }
-        });
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                for i in 0..20 {
+                    host.set_hidden(window, cx, &format!("c{i}"), true);
+                }
+            })
+            .unwrap();
         click_toggle_plus(&mut visual);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 26);
+        assert_eq!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            26
+        );
 
         // Before 100 ms passes, nothing is written.
         settle(&app, Duration::from_millis(99));
@@ -305,10 +312,14 @@ fn continuous_changes_are_written_by_the_two_second_cap(cx: &mut TestAppContext)
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (host, shown) = setup_extension(&mut app);
         place_basic_cards(&mut app, &host, &["a"]);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
 
         // Changes every 50 ms extend the 100 ms sliding debounce and must not write before 2 s.
-        app.update(|cx| host.set_props(cx, "a", json!({"step": 0})));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "a", json!({"step": 0}));
+            })
+            .unwrap();
         app.run_until_parked();
         for step in 1..40 {
             settle(&app, Duration::from_millis(50));
@@ -320,7 +331,11 @@ fn continuous_changes_are_written_by_the_two_second_cap(cx: &mut TestAppContext)
                 groups_named(trace, "layout-save").is_empty(),
                 "layout-save ran before the 2 s cap at step {step}"
             );
-            app.update(|cx| host.set_props(cx, "a", json!({"step": step})));
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    host.set_props(window, cx, "a", json!({"step": step}));
+                })
+                .unwrap();
             app.run_until_parked();
         }
 
@@ -338,9 +353,17 @@ fn continuous_changes_are_written_by_the_two_second_cap(cx: &mut TestAppContext)
         );
 
         // Keep editing past the cap, then pause so the trailing edit flushes too.
-        app.update(|cx| host.set_props(cx, "a", json!({"step": 40})));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "a", json!({"step": 40}));
+            })
+            .unwrap();
         settle(&app, Duration::from_millis(50));
-        app.update(|cx| host.set_props(cx, "a", json!({"step": 41})));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "a", json!({"step": 41}));
+            })
+            .unwrap();
         settle(&app, Duration::from_millis(150));
         let final_text = fs::read_to_string(&layout_path).unwrap();
         assert!(
@@ -366,7 +389,11 @@ fn a_held_layout_write_does_not_block_the_ui(cx: &mut TestAppContext) {
         .expect("save write gate in test");
 
     // Start the first write and confirm it is parked on the gate.
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(100));
     assert!(
         !layout_path.exists(),
@@ -374,10 +401,12 @@ fn a_held_layout_write_does_not_block_the_ui(cx: &mut TestAppContext) {
     );
 
     // While the write is held, the UI continues handling operations and drawing.
-    app.update(|cx| {
-        host.set_hidden(cx, "b", true);
-        host.set_props(cx, "c", json!({"during_hold": true}));
-    });
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+            host.set_props(window, cx, "c", json!({"during_hold": true}));
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(*shown.borrow(), ["c"]);
     settle(&app, Duration::from_millis(150));
@@ -418,11 +447,19 @@ fn switching_named_layouts_keeps_pending_changes_for_both_files(cx: &mut TestApp
     let window = open_and_draw(&mut app, &shown);
 
     // Edit default, switch to tour.alt before the timer fires, then edit tour.alt.
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     assert!(!default_path.exists());
     show_layout(window, &mut app, &host, "tour.alt");
     draw(window, &mut app, &shown);
-    app.update(|cx| host.set_hidden(cx, "b", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     assert!(!default_path.exists());
     assert!(!alt_path.exists());
 
@@ -467,7 +504,11 @@ fn switching_back_before_the_write_restores_the_pending_layout(cx: &mut TestAppC
     let gate = app
         .update(shell::hold_save_writes)
         .expect("save write gate in test");
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(100));
     // Disk still holds only the older layout while the new write is held.
     let stale_ops = saved_ops(&default_path);
@@ -485,7 +526,12 @@ fn switching_back_before_the_write_restores_the_pending_layout(cx: &mut TestAppC
         ["b"],
         "switching back while write is held must restore pending changes, not stale disk"
     );
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        2
+    );
 
     app.update(|cx| gate.release(cx));
     settle(&app, Duration::from_millis(150));
@@ -506,16 +552,29 @@ fn reset_while_a_save_is_pending_writes_the_reset_layout(cx: &mut TestAppContext
     let window = open_and_draw(&mut app, &shown);
 
     // Persist an initial change so disk is non-empty.
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(150));
     assert_eq!(saved_ops(&layout_path).len(), 1);
 
     // Queue another change and reset before the 100 ms debounce fires.
-    app.update(|cx| host.set_hidden(cx, "b", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     reset_layout(window, &mut app, &host);
     draw(window, &mut app, &shown);
     assert_eq!(*shown.borrow(), ["a", "b", "c"]);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 
     settle(&app, Duration::from_millis(150));
     let ops = saved_ops(&layout_path);
@@ -561,7 +620,11 @@ fn quit_flushes_a_pending_layout_save(cx: &mut TestAppContext) {
     app.run_until_parked();
 
     // Change the layout and immediately dispatch yard::Quit before 100 ms.
-    app.update(|cx| host.set_hidden(cx, "b", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     assert!(
         !layout_path.exists(),
         "layout change must still be pending before yard::Quit"
@@ -595,13 +658,15 @@ fn a_protected_layout_file_is_still_skipped_once(cx: &mut TestAppContext) {
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (host, shown) = setup_extension(&mut app);
         place_basic_cards(&mut app, &host, &["a", "b"]);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
 
-        app.update(|cx| {
-            host.set_hidden(cx, "a", true);
-            host.set_hidden(cx, "b", true);
-            host.set_hidden(cx, "a", false);
-        });
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+                host.set_hidden(window, cx, "b", true);
+                host.set_hidden(window, cx, "a", false);
+            })
+            .unwrap();
         app.run_until_parked();
         assert!(
             trace
@@ -637,7 +702,11 @@ fn a_protected_layout_file_is_still_skipped_once(cx: &mut TestAppContext) {
         assert_eq!(fs::read(&layout_path).unwrap(), newer);
 
         // A later batch does not log `save skipped` a second time.
-        app.update(|cx| host.set_hidden(cx, "b", false));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", false);
+            })
+            .unwrap();
         settle(&app, Duration::from_millis(150));
         assert_eq!(skipped().len(), 1, "save skipped must be logged only once");
         assert!(groups_named(trace, "file-write").is_empty());

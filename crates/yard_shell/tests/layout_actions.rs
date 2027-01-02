@@ -76,7 +76,9 @@ fn focused(visual: &mut gpui::VisualTestContext) -> Option<String> {
 
 /// The node shown by the `tabs` container, if any.
 fn selected(visual: &mut gpui::VisualTestContext, tabs: &str) -> Option<String> {
-    visual.update(|_, cx| yard_shell::selected_tab(cx, tabs).map(|node| node.to_string()))
+    visual.update(|window, cx| {
+        yard_shell::selected_tab(window, cx, tabs).map(|node| node.to_string())
+    })
 }
 
 /// Clicks the center of the element with `selector` and returns its bounds.
@@ -101,10 +103,18 @@ fn toggle_zoom_on_a_focused_card_zooms_it_then_zooms_out(cx: &mut TestAppContext
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)).as_deref(), Some("b"));
+    assert_eq!(
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
+        Some("b")
+    );
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
 }
 
 #[gpui::test]
@@ -117,7 +127,7 @@ fn hide_on_a_focused_card_hides_it_and_focuses_the_next_card(cx: &mut TestAppCon
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
     visual.dispatch_action(Hide);
     draw(window, cx);
-    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "b")));
+    assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "b")));
     assert_eq!(focused(&mut visual).as_deref(), Some("c"));
 }
 
@@ -188,9 +198,12 @@ fn actions_change_nothing_when_no_node_is_focused(cx: &mut TestAppContext) {
     visual.dispatch_action(SelectNextTab);
     visual.dispatch_action(SelectPreviousTab);
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
-    assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "a")));
-    assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "b")));
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
+    assert!(!visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
+    assert!(!visual.update(|window, cx| yard_shell::is_hidden(window, cx, "b")));
     assert_eq!(selected(&mut visual, "right").as_deref(), Some("b"));
     assert_eq!(focused(&mut visual), None);
 }
@@ -207,7 +220,10 @@ fn toggle_zoom_on_the_focused_root_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual).as_deref(), Some("root"));
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
     assert_eq!(focused(&mut visual).as_deref(), Some("root"));
 }
 
@@ -223,7 +239,7 @@ fn hide_on_the_focused_root_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual).as_deref(), Some("root"));
     visual.dispatch_action(Hide);
     draw(window, cx);
-    assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "root")));
+    assert!(!visual.update(|window, cx| yard_shell::is_hidden(window, cx, "root")));
     assert_eq!(focused(&mut visual).as_deref(), Some("root"));
 }
 
@@ -256,10 +272,12 @@ fn a_zoom_outside_the_tabs_stays_when_a_tab_is_selected(cx: &mut TestAppContext)
     click(&mut visual, "CARD-b");
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
-    cx.update(|cx| ext.set_zoomed(cx, "tabs"));
+    visual.update(|window, cx| ext.set_zoomed(window, cx, "tabs"));
     draw(window, cx);
     assert_eq!(
-        cx.update(|cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("tabs")
     );
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
@@ -267,7 +285,9 @@ fn a_zoom_outside_the_tabs_stays_when_a_tab_is_selected(cx: &mut TestAppContext)
     draw(window, cx);
     assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("c"));
     assert_eq!(
-        cx.update(|cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("tabs")
     );
     assert_eq!(focused(&mut visual).as_deref(), Some("tabs"));
@@ -283,9 +303,9 @@ fn a_tabs_container_with_no_shown_tab_changes_nothing(cx: &mut TestAppContext) {
         }
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    cx.update(|cx| {
-        ext.set_hidden(cx, "a", true);
-        ext.set_hidden(cx, "b", true);
+    visual.update(|window, cx| {
+        ext.set_hidden(window, cx, "a", true);
+        ext.set_hidden(window, cx, "b", true);
     });
     draw(window, cx);
     assert_eq!(selected(&mut visual, "tabs"), None);
@@ -309,8 +329,13 @@ fn an_action_right_after_hide_acts_on_the_next_card(cx: &mut TestAppContext) {
     visual.dispatch_action(Hide);
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
-    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "b")));
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)).as_deref(), Some("c"));
+    assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "b")));
+    assert_eq!(
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
+        Some("c")
+    );
     assert_eq!(focused(&mut visual).as_deref(), Some("c"));
 }
 

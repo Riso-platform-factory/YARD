@@ -26,7 +26,11 @@ struct ProbeCard {
 }
 
 impl gpui::Render for ProbeCard {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         let mut card = v_flex()
             .id("probe-card")
             .role(Role::Group)
@@ -36,7 +40,7 @@ impl gpui::Render for ProbeCard {
             .child(Button::new("bg-btn", "Background").on_click(|_, cx| {
                 cx.default_global::<ProbeState>().bg_clicks += 1;
             }));
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             card = card
                 .track_focus(&handle)
                 .key_context("palette_nav_test")
@@ -163,7 +167,11 @@ struct ToolbarProbeCard {
 }
 
 impl gpui::Render for ToolbarProbeCard {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         let mut card = v_flex()
             .id("toolbar-probe-card")
             .role(Role::Group)
@@ -180,7 +188,7 @@ impl gpui::Render for ToolbarProbeCard {
                         cx.default_global::<ProbeState>().bg_clicks += 1;
                     })),
             );
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             card = card
                 .track_focus(&handle)
                 .key_context("palette_nav_test")

@@ -311,7 +311,8 @@ fn hidden_item_command_opens_empty_state_and_escape_restores_focus(cx: &mut Test
     });
     let mut visual = open_window(cx);
     let original = visual.update(|window, app| {
-        let focus = yard_shell::node_focus_handle(app, "original").expect("card focus handle");
+        let focus =
+            yard_shell::node_focus_handle(window, app, "original").expect("card focus handle");
         focus.focus(window, app);
         focus
     });
@@ -850,7 +851,7 @@ fn keyboard_show_jobs_from_toast_restores_body_focus_on_escape(cx: &mut TestAppC
     });
     let mut visual = open_window(cx);
     let original = visual.update(|window, app| {
-        let focus = yard_shell::node_focus_handle(app, "original").unwrap();
+        let focus = yard_shell::node_focus_handle(window, app, "original").unwrap();
         focus.focus(window, app);
         focus
     });

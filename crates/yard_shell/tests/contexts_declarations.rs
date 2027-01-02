@@ -43,45 +43,53 @@ fn declarations_refuse_bugs_and_keep_first_models_with_window_fallback(cx: &mut 
             (ext, slot)
         });
         cx.run_until_parked();
-        let _ = slot
+        let window = slot
             .borrow_mut()
             .take()
             .expect("window open task completed")
             .unwrap();
-        cx.update(|cx| {
-            assert!(errors_of(trace).is_empty());
-            ext.provide::<Model>(cx, "bad component", |_, cx| cx.new(|_| Model(0)));
-            ext.provide::<Model>(cx, "guest.giver", |_, cx| cx.new(|_| Model(0)));
-            ext.provide::<Model>(cx, "edge.giver", |_, cx| cx.new(|_| Model(0)));
-            ext.require_context::<Model>(cx, "bad component");
-            ext.require_context::<Model>(cx, "guest.leaf");
-            ext.require_context::<Model>(cx, "edge.leaf");
-            let second = cx.new(|_| Model(2));
-            ext.provide_window(cx, second);
-            let errors = errors_of(trace);
-            assert_eq!(errors.len(), 7, "{errors:?}");
-            for (text, count) in [
-                ("bad component", 2),
-                ("guest", 2),
-                ("edge.giver", 1),
-                ("edge.leaf", 1),
-                ("window", 1),
-            ] {
+        window
+            .update(cx, |_, window, cx| {
+                assert!(errors_of(trace).is_empty());
+                ext.provide::<Model>(cx, "bad component", |_, cx| cx.new(|_| Model(0)));
+                ext.provide::<Model>(cx, "guest.giver", |_, cx| cx.new(|_| Model(0)));
+                ext.provide::<Model>(cx, "edge.giver", |_, cx| cx.new(|_| Model(0)));
+                ext.require_context::<Model>(cx, "bad component");
+                ext.require_context::<Model>(cx, "guest.leaf");
+                ext.require_context::<Model>(cx, "edge.leaf");
+                let second = cx.new(|_| Model(2));
+                ext.provide_window(cx, second);
+                let errors = errors_of(trace);
+                assert_eq!(errors.len(), 7, "{errors:?}");
+                for (text, count) in [
+                    ("bad component", 2),
+                    ("guest", 2),
+                    ("edge.giver", 1),
+                    ("edge.leaf", 1),
+                    ("window", 1),
+                ] {
+                    assert_eq!(
+                        errors.iter().filter(|line| line.contains(text)).count(),
+                        count,
+                        "{errors:?}"
+                    );
+                }
                 assert_eq!(
-                    errors.iter().filter(|line| line.contains(text)).count(),
-                    count,
-                    "{errors:?}"
+                    shell::context::<Model>(window, cx, "inside")
+                        .unwrap()
+                        .read(cx)
+                        .0,
+                    10
                 );
-            }
-            assert_eq!(
-                shell::context::<Model>(cx, "inside").unwrap().read(cx).0,
-                10
-            );
-            assert_eq!(
-                shell::context::<Model>(cx, "outside").unwrap().read(cx).0,
-                1
-            );
-            assert!(shell::context::<String>(cx, "inside").is_none());
-        });
+                assert_eq!(
+                    shell::context::<Model>(window, cx, "outside")
+                        .unwrap()
+                        .read(cx)
+                        .0,
+                    1
+                );
+                assert!(shell::context::<String>(window, cx, "inside").is_none());
+            })
+            .unwrap();
     });
 }

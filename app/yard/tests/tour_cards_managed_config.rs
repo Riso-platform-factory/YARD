@@ -307,7 +307,7 @@ fn locked_opens_editor_and_shows_real_refused_change() {
         press(&mut tour, OPEN);
         assert!(
             tour.visual()
-                .read(yard_shell::open_pages)
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&"settings_editor.settings".to_owned())
         );
         assert!(

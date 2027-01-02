@@ -129,7 +129,7 @@ fn fresh_window_without_variables_opens_tours_sidebar_with_activity_icon_and_hin
 
         // Left side bar is open on `tours` with its Activity Bar icon.
         let left_state = visual
-            .update(|_, cx| yard_shell::side_bar_state(cx, SideBar::Left))
+            .update(|window, cx| yard_shell::side_bar_state(window, cx, SideBar::Left))
             .expect("tours view must register in the left side bar");
         assert!(left_state.open, "fresh dev window opens the left side bar");
         assert_eq!(left_state.view.as_deref(), Some("tours"));
@@ -161,7 +161,11 @@ fn fresh_window_without_variables_opens_tours_sidebar_with_activity_icon_and_hin
                 && (hint.center().y - body.center().y).abs() <= px(4.),
             "tours-hint must be centered in the body: hint={hint:?}, body={body:?}"
         );
-        assert!(cx.read(yard_shell::open_pages).is_empty());
+        assert!(
+            visual
+                .update(|window, cx| yard_shell::open_pages(window, cx))
+                .is_empty()
+        );
         assert!(visual.debug_bounds("page-tabs").is_none());
         assert!(visual.debug_bounds("window-title").is_some());
 
@@ -263,7 +267,11 @@ fn click_keeps_focus_in_view_second_click_selects_and_enter_focuses_page(cx: &mu
 
         // Click opens the tab and keeps focus on the row in the Tours view.
         click(&app, cx, "tour-row:cache_tour");
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
         selected(&app, cx, "Cache folder");
         assert!(app.visual(cx).debug_bounds("tours-hint").is_none());
         let clicked_focus = app
@@ -294,13 +302,15 @@ fn click_keeps_focus_in_view_second_click_selects_and_enter_focuses_page(cx: &mu
         // Open a second tour by click, then click the first tour again: only selects, no duplicate.
         click(&app, cx, "tour-row:keyboard_nav_tour");
         assert_eq!(
-            cx.read(yard_shell::open_pages),
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
             ["tour:cache_tour", "tour:keyboard_nav_tour"]
         );
         selected(&app, cx, "Keyboard navigation");
         click(&app, cx, "tour-row:cache_tour");
         assert_eq!(
-            cx.read(yard_shell::open_pages),
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
             ["tour:cache_tour", "tour:keyboard_nav_tour"],
             "second click must not open a duplicate tab"
         );
@@ -337,7 +347,8 @@ fn click_keeps_focus_in_view_second_click_selects_and_enter_focuses_page(cx: &mu
         press_key(&mut visual, "enter");
         app.draw(cx);
         assert!(
-            cx.read(yard_shell::open_pages)
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&"tour:a11y_prefs_tour".to_owned())
         );
         selected(&app, cx, "Accessibility preferences");
@@ -411,7 +422,11 @@ fn selected_row_follows_selection_ctrl_tab_close_and_non_tour_pages(cx: &mut Tes
 
         // Closing the last tour shows the hint root and clears all row selection.
         close(&app, cx, "cache_tour");
-        assert!(cx.read(yard_shell::open_pages).is_empty());
+        assert!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx))
+                .is_empty()
+        );
         assert!(app.visual(cx).debug_bounds("tours-hint").is_some());
         assert!(selected_list_items(&app, cx).is_empty());
     });
@@ -474,7 +489,7 @@ fn page_tour_variable_starts_sidebar_closed_with_icon_and_selected_tab(cx: &mut 
         let mut visual = app.visual(cx);
 
         let left_state = visual
-            .update(|_, cx| yard_shell::side_bar_state(cx, SideBar::Left))
+            .update(|window, cx| yard_shell::side_bar_state(window, cx, SideBar::Left))
             .expect("tours view stays registered with a page tour variable");
         assert!(
             !left_state.open,
@@ -488,7 +503,11 @@ fn page_tour_variable_starts_sidebar_closed_with_icon_and_selected_tab(cx: &mut 
         assert!(visual.debug_bounds("tours-hint").is_none());
 
         let mut toggled_failures = Vec::new();
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:a11y_prefs_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:a11y_prefs_tour"]
+        );
         selected(&app, cx, "Accessibility preferences");
         check_tours_icon_toggled(
             &app,
@@ -528,7 +547,7 @@ fn own_window_variable_registers_no_tours_view_and_owns_root(cx: &mut TestAppCon
 
         assert!(
             visual
-                .update(|_, cx| yard_shell::side_bar_state(cx, SideBar::Left))
+                .update(|window, cx| yard_shell::side_bar_state(window, cx, SideBar::Left))
                 .is_none(),
             "own-window tour variable must register no Tours view"
         );
@@ -538,9 +557,14 @@ fn own_window_variable_registers_no_tours_view_and_owns_root(cx: &mut TestAppCon
         assert!(visual.debug_bounds("tours-hint").is_none());
         assert!(visual.debug_bounds("page-tabs").is_none());
         assert!(visual.debug_bounds("window-title").is_some());
-        assert!(cx.read(yard_shell::open_pages).is_empty());
         assert!(
-            cx.read(|cx| yard_shell::node_focus_handle(cx, "root"))
+            visual
+                .update(|window, cx| yard_shell::open_pages(window, cx))
+                .is_empty()
+        );
+        assert!(
+            visual
+                .update(|window, cx| yard_shell::node_focus_handle(window, cx, "root"))
                 .is_some(),
             "layout_tour owns the root"
         );

@@ -36,13 +36,17 @@ struct Card {
 }
 
 impl gpui::Render for Card {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         let mut card = gpui::div()
             .debug_selector(|| format!("CARD-{}", self.node))
             .size_full();
         // The element handling the card's actions tracks the node's own
         // handle: they are available only while this card has the focus.
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             card = card
                 .track_focus(&handle)
                 .key_context("palette_test")
@@ -364,7 +368,9 @@ fn the_list_holds_the_cards_and_the_shells_actions_by_readable_name(cx: &mut Tes
     draw(window, cx);
     assert!(!has_modal(&mut visual));
     assert_eq!(
-        cx.update(|cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("a"),
         "the `yard: toggle zoom` match ran `yard::ToggleZoom` on `a`"
     );

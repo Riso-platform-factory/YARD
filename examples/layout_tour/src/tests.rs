@@ -21,6 +21,7 @@ fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext
         let task = cx.update(|cx| {
             let ext = shell::Extension::new(cx, "layout_tour").unwrap();
             let notifications = notifications.clone();
+            let ext_for_factory = ext.clone();
             ext.register(
                 cx,
                 "layout_tour.card",
@@ -28,9 +29,11 @@ fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext
                 move |node, slots, _, cx| {
                     let card = cx.new(|_| Card {
                         node: node.to_string(),
+                        item: None,
                         size: Size::default(),
                         count: 0,
                         slots,
+                        ext: ext_for_factory.clone(),
                     });
                     let notifications = notifications.clone();
                     cx.observe(&card, move |_, _| {
@@ -78,7 +81,7 @@ fn the_card_renders_each_measured_size_and_settles(cx: &mut gpui::TestAppContext
             let body_size = window
                 .update(cx, |_, window, cx| {
                     let _ = window.draw(cx);
-                    shell::node_bounds(cx, "body").unwrap().size
+                    shell::node_bounds(window, cx, "body").unwrap().size
                 })
                 .unwrap();
             assert_eq!(
@@ -124,6 +127,7 @@ fn visibility_controls_keep_the_count(cx: &mut gpui::TestAppContext) {
         let task = app.update(|cx| {
             let ext = shell::Extension::new(cx, "layout_tour").unwrap();
             let card = card.clone();
+            let ext_for_factory = ext.clone();
             ext.register(
                 cx,
                 "layout_tour.card",
@@ -131,9 +135,11 @@ fn visibility_controls_keep_the_count(cx: &mut gpui::TestAppContext) {
                 move |node, slots, _, cx| {
                     let view = cx.new(|_| Card {
                         node: node.to_string(),
+                        item: None,
                         size: Size::default(),
                         count: 0,
                         slots,
+                        ext: ext_for_factory.clone(),
                     });
                     if node.as_str() == "b" {
                         *card.borrow_mut() = Some(view.clone());
@@ -205,12 +211,20 @@ fn visibility_controls_keep_the_count(cx: &mut gpui::TestAppContext) {
         assert_eq!(app.update(|cx| card.read(cx).count), 3);
         click(&mut visual, "BUTTON-hide b");
         draw(&mut app);
-        assert!(app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
         assert!(visual.debug_bounds("COUNT-b").is_none());
         assert!(visual.debug_bounds("COUNT-a").is_some());
         click(&mut visual, "BUTTON-show b");
         draw(&mut app);
-        assert!(!app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
         if tabs {
             assert!(visual.debug_bounds("COUNT-b").is_none());
             click(&mut visual, "TAB-b");
@@ -230,6 +244,7 @@ fn operations_controls_apply_and_refuse_through_clicks(cx: &mut gpui::TestAppCon
         let ext = shell::Extension::new(cx, "layout_tour").unwrap();
         let cards = cards.clone();
         let card_windows = card_windows.clone();
+        let ext_for_factory = ext.clone();
         ext.register(
             cx,
             "layout_tour.card",
@@ -240,9 +255,11 @@ fn operations_controls_apply_and_refuse_through_clicks(cx: &mut gpui::TestAppCon
                     .insert(node.to_string(), window.window_handle());
                 let view = cx.new(|_| Card {
                     node: node.to_string(),
+                    item: None,
                     size: Size::default(),
                     count: 0,
                     slots,
+                    ext: ext_for_factory.clone(),
                 });
                 cards
                     .borrow_mut()

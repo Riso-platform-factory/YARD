@@ -41,8 +41,8 @@ type TreeSnapshot = Vec<(
     Origin,
 )>;
 
-fn snapshot(cx: &gpui::App) -> TreeSnapshot {
-    shell::inspect(cx)
+fn snapshot(window: &Window, cx: &gpui::App) -> TreeSnapshot {
+    shell::inspect(window, cx)
         .into_iter()
         .map(|node| {
             (
@@ -274,10 +274,10 @@ fn run_live_op(
                 parent,
                 slot,
                 at,
-            } => ext.move_to(cx, node, parent, slot, at.clone()),
-            Op::Remove { node } => ext.remove(cx, node),
-            Op::SetHidden { node, hidden } => ext.set_hidden(cx, node, *hidden),
-            Op::SetProps { node, props } => ext.set_props(cx, node, props.clone()),
+            } => ext.move_to(window, cx, node, parent, slot, at.clone()),
+            Op::Remove { node } => ext.remove(window, cx, node),
+            Op::SetHidden { node, hidden } => ext.set_hidden(window, cx, node, *hidden),
+            Op::SetProps { node, props } => ext.set_props(window, cx, node, props.clone()),
         })
         .unwrap();
     app.run_until_parked();
@@ -296,7 +296,9 @@ fn run_live_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
         let mut app = cx.new_app();
         let (alpha, beta) = setup_extensions(&mut app, row.without_status_bar);
         let window = open_and_draw(&mut app);
-        let before_tree = app.update(|cx| snapshot(cx));
+        let before_tree = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| snapshot(window, cx))
+            .unwrap();
         let before_lines = trace.lines().len();
 
         run_live_op(window, &mut app, &alpha, &beta, row.actor, &row.op);
@@ -312,11 +314,15 @@ fn run_live_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
                 .cloned()
                 .unwrap_or_else(|| line.message.clone())
         });
-        let accepted_len = app.update(|cx| shell::user_layer_len(cx));
+        let accepted_len = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap();
         let accepted = accepted_len == 1;
         if !accepted {
             assert_eq!(
-                app.update(|cx| snapshot(cx)),
+                AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| snapshot(window, cx))
+                    .unwrap(),
                 before_tree,
                 "live refusal must not change tree for {}",
                 row.name
@@ -324,14 +330,26 @@ fn run_live_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
         }
 
         // Apply the same trailing operation that the replay file carries.
-        app.update(|cx| alpha.set_hidden(cx, "sibling", true));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                alpha.set_hidden(window, cx, "sibling", true);
+            })
+            .unwrap();
         app.run_until_parked();
 
         PathResult {
             accepted,
-            tree: app.update(|cx| snapshot(cx)),
-            user_layer_len: app.update(|cx| shell::user_layer_len(cx)),
-            sibling_hidden: app.update(|cx| shell::is_hidden(cx, "sibling")),
+            tree: AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| snapshot(window, cx))
+                .unwrap(),
+            user_layer_len: AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            sibling_hidden: AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::is_hidden(window, cx, "sibling")
+                })
+                .unwrap(),
             reason,
         }
     })
@@ -378,7 +396,7 @@ fn run_replay_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, path.clone()));
         let (_alpha, _beta) = setup_extensions(&mut app, row.without_status_bar);
-        let _window = open_and_draw(&mut app);
+        let window = open_and_draw(&mut app);
 
         let lines = trace.lines();
         let skipped: Vec<_> = lines
@@ -388,8 +406,15 @@ fn run_replay_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
         let reason = skipped
             .first()
             .and_then(|line| line.fields.get("reason").cloned());
-        let user_layer_len = app.update(|cx| shell::user_layer_len(cx));
-        let sibling_hidden = app.update(|cx| shell::is_hidden(cx, "sibling"));
+        let (user_layer_len, sibling_hidden, tree) = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                (
+                    shell::user_layer_len(window, cx),
+                    shell::is_hidden(window, cx, "sibling"),
+                    snapshot(window, cx),
+                )
+            })
+            .unwrap();
         let accepted = user_layer_len == 2;
         assert!(
             sibling_hidden,
@@ -399,7 +424,7 @@ fn run_replay_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
 
         PathResult {
             accepted,
-            tree: app.update(|cx| snapshot(cx)),
+            tree,
             user_layer_len,
             sibling_hidden,
             reason,
@@ -471,7 +496,14 @@ fn run_named_replay_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
         let reason = skipped
             .first()
             .and_then(|line| line.fields.get("reason").cloned());
-        let sibling_hidden = app.update(|cx| shell::is_hidden(cx, "sibling"));
+        let (sibling_hidden, tree) = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                (
+                    shell::is_hidden(window, cx, "sibling"),
+                    snapshot(window, cx),
+                )
+            })
+            .unwrap();
         assert!(
             sibling_hidden,
             "named replay must still apply trailing hide after {} (skipped={skipped:?})",
@@ -484,7 +516,7 @@ fn run_named_replay_row(cx: &mut TestAppContext, row: &Row) -> PathResult {
 
         PathResult {
             accepted,
-            tree: app.update(|cx| snapshot(cx)),
+            tree,
             user_layer_len,
             sibling_hidden,
             reason,

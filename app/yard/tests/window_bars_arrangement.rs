@@ -207,8 +207,8 @@ fn a_region_left_out_refuses_its_contribution_once(cx: &mut TestAppContext) {
                 "probe-view-outline",
             ],
         );
-        visual.update(|_, cx| {
-            assert!(side_bar_state(cx, SideBar::Right).is_none());
+        visual.update(|window, cx| {
+            assert!(side_bar_state(window, cx, SideBar::Right).is_none());
             assert!(cx.try_global::<Views>().is_none());
         });
         assert!(

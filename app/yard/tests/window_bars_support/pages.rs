@@ -102,9 +102,9 @@ impl Render for PageSurface {
 
 pub fn register_doc_component(cx: &mut App, ext: &Extension) {
     cx.set_global(Probe(ext.clone()));
-    ext.register(cx, "probe.doc", &[], |node, _, _, cx| {
+    ext.register(cx, "probe.doc", &[], |node, _, window, cx| {
         let selector = node.to_string();
-        let focus = yard_shell::focus_handle(cx, &selector)
+        let focus = yard_shell::focus_handle(window, cx, &selector)
             .expect("shell node focus handle")
             .tab_index(0)
             .tab_stop(true);
@@ -264,7 +264,7 @@ pub fn open_ids(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
         .unwrap();
     cx.run_until_parked();
     window
-        .update(cx, |_, _, cx| yard_shell::open_pages(cx))
+        .update(cx, |_, window, cx| yard_shell::open_pages(window, cx))
         .unwrap()
 }
 

@@ -572,7 +572,7 @@ fn column_edges_and_cross_axis_drop(cx: &mut TestAppContext, trace: &Trace) {
         }
         host.place(cx, "hidden", "tour.card", "root", "children");
         host.place(cx, "d", "tour.card", "root", "children");
-        host.set_hidden(cx, "hidden", true);
+        host.hide_at_start(cx, "hidden");
         host
     });
 
@@ -597,7 +597,11 @@ fn column_edges_and_cross_axis_drop(cx: &mut TestAppContext, trace: &Trace) {
     };
     app.simulate_window_resize(window.into(), gpui::size(px(600.), px(600.)));
     draw(window, &mut app, &shown);
-    let body = app.update(|cx| yard_shell::node_bounds(cx, "body").unwrap());
+    let body = window
+        .update(&mut app, |_, window, cx| {
+            yard_shell::node_bounds(window, cx, "body").unwrap()
+        })
+        .unwrap();
     assert_eq!(shown_nodes(&shown), ["a", "d"]);
 
     let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
@@ -693,7 +697,11 @@ fn column_edges_and_cross_axis_drop(cx: &mut TestAppContext, trace: &Trace) {
 
     // Showing `hidden` confirms `b`'s split landed between `hidden` and `d`,
     // and `c` landed after `d`.
-    app.update(|cx| host.set_hidden(cx, "hidden", false));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "hidden", false)
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["hidden", "a", "b", "d", "c"]);
 }
@@ -911,7 +919,11 @@ fn center_drop_on_row_child_logs_drop_ignored(cx: &mut TestAppContext, trace: &T
     app.run_until_parked();
 
     let saved_before = std::fs::read(&file).ok();
-    let len_before = app.update(|cx| yard_shell::user_layer_len(cx));
+    let len_before = window
+        .update(&mut app, |_, window, cx| {
+            yard_shell::user_layer_len(window, cx)
+        })
+        .unwrap();
     let shown_before = shown_nodes(&shown);
     let a_rect = card_bounds(&shown, "a");
     let b_rect = card_bounds(&shown, "b");
@@ -951,6 +963,13 @@ fn center_drop_on_row_child_logs_drop_ignored(cx: &mut TestAppContext, trace: &T
     assert_eq!(shown_nodes(&shown), shown_before);
     assert_eq!(card_bounds(&shown, "a"), a_rect);
     assert_eq!(card_bounds(&shown, "b"), b_rect);
-    assert_eq!(app.update(|cx| yard_shell::user_layer_len(cx)), len_before);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| {
+                yard_shell::user_layer_len(window, cx)
+            })
+            .unwrap(),
+        len_before
+    );
     assert_eq!(std::fs::read(&file).ok(), saved_before);
 }

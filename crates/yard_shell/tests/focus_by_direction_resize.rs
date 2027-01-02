@@ -67,7 +67,7 @@ fn nested_split_focus_uses_resized_bounds(cx: &mut TestAppContext) {
     for (width, height) in [(1440., 900.), (900., 600.)] {
         visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
         draw(&mut visual);
-        let body = visual.update(|_, cx| yard_shell::node_bounds(cx, "body").unwrap());
+        let body = visual.update(|window, cx| yard_shell::node_bounds(window, cx, "body").unwrap());
         let b = visual.debug_bounds("CARD-b").expect("b has bounds");
         let c = visual.debug_bounds("CARD-c").expect("c has bounds");
         assert_eq!(b.size.width, gpui::px(width / 2.));

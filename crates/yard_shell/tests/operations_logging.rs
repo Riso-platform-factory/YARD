@@ -300,9 +300,11 @@ fn lifecycle_and_refusals_contract(cx: &mut TestAppContext) {
     assert_eq!(shown_nodes(&shown), ["a", "b", "sub", "c", "d"]);
 
     // Move `b` (with `sub`) to `root.children` at the end, through `guest`'s handle.
-    app.update(|cx| {
-        guest.move_node(cx, "b", "root", "children", usize::MAX);
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            guest.move_node(window, cx, "b", "root", "children", usize::MAX);
+        })
+        .unwrap();
     assert_eq!(
         slots_by_node.borrow()["b"].views("body")[0].entity_id(),
         sub_view
@@ -328,19 +330,27 @@ fn lifecycle_and_refusals_contract(cx: &mut TestAppContext) {
         .unwrap();
     assert!(weak_views.borrow()["probe"].upgrade().is_some());
     assert_eq!(probe_windows.borrow()["probe"], any_window);
-    app.update(|cx| {
-        guest.remove(cx, "extra_row");
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            guest.remove(window, cx, "extra_row");
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert!(weak_views.borrow()["probe"].upgrade().is_none());
 
     // Move `d` and `b` into `a.body`, checking `a`'s Slots::views directly.
     let d_entity = weak_views.borrow()["d"].upgrade().unwrap().entity_id();
-    app.update(|cx| {
-        host.move_node(cx, "d", "a", "body", 0);
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            host.move_node(window, cx, "d", "a", "body", 0);
+        })
+        .unwrap();
     let d_view = slots_by_node.borrow()["a"].views("body")[0].entity_id();
-    app.update(|cx| host.move_node(cx, "b", "a", "body", 0));
+    any_window
+        .update(&mut app, |_, window, cx| {
+            host.move_node(window, cx, "b", "a", "body", 0);
+        })
+        .unwrap();
     let a_views = slots_by_node.borrow()["a"].views("body");
     assert_eq!(a_views.len(), 2);
     assert_eq!(
@@ -364,20 +374,24 @@ fn lifecycle_and_refusals_contract(cx: &mut TestAppContext) {
     drop(a_views);
 
     // Hide and show through the unified operation path.
-    app.update(|cx| {
-        guest.set_hidden(cx, "b", true);
-        assert!(yard_shell::is_hidden(cx, "b"));
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            guest.set_hidden(window, cx, "b", true);
+            assert!(yard_shell::is_hidden(window, cx, "b"));
+        })
+        .unwrap();
     assert_eq!(slots_by_node.borrow()["a"].views("body").len(), 1);
     assert_eq!(
         slots_by_node.borrow()["a"].views("body")[0].entity_id(),
         d_view
     );
-    app.update(|cx| {
-        guest.set_hidden(cx, "b", false);
-        assert!(!yard_shell::is_hidden(cx, "b"));
-        guest.set_hidden(cx, "b", false);
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            guest.set_hidden(window, cx, "b", false);
+            assert!(!yard_shell::is_hidden(window, cx, "b"));
+            guest.set_hidden(window, cx, "b", false);
+        })
+        .unwrap();
     assert_eq!(slots_by_node.borrow()["a"].views("body").len(), 2);
     assert_eq!(
         slots_by_node.borrow()["a"].views("body")[0].entity_id(),
@@ -402,40 +416,42 @@ fn lifecycle_and_refusals_contract(cx: &mut TestAppContext) {
             );
             guest.add(window, cx, "foreign", "tour.card", "root", "children");
             host.add(window, cx, "bad_slot_add", "tour.card", "a", "side");
-            host.move_node(cx, "c", "b", "side", 0);
+            host.move_node(window, cx, "c", "b", "side", 0);
 
             host.add(window, cx, "d", "tour.card", "root", "children");
             host.add(window, cx, "orphan", "tour.card", "nowhere", "body");
-            host.remove(cx, "missing");
-            host.remove(cx, "root");
-            host.move_node(cx, "missing", "root", "children", 0);
-            host.move_node(cx, "root", "a", "body", 0);
-            host.move_node(cx, "a", "nowhere", "body", 0);
-            host.move_node(cx, "right", "right", "children", 0);
-            host.move_node(cx, "right", "c", "body", 0);
-            host.set_hidden(cx, "missing", true);
-            host.set_hidden(cx, "missing", false);
-            host.set_hidden(cx, "root", true);
-            host.set_hidden(cx, "root", false);
+            host.remove(window, cx, "missing");
+            host.remove(window, cx, "root");
+            host.move_node(window, cx, "missing", "root", "children", 0);
+            host.move_node(window, cx, "root", "a", "body", 0);
+            host.move_node(window, cx, "a", "nowhere", "body", 0);
+            host.move_node(window, cx, "right", "right", "children", 0);
+            host.move_node(window, cx, "right", "c", "body", 0);
+            host.set_hidden(window, cx, "missing", true);
+            host.set_hidden(window, cx, "missing", false);
+            host.set_hidden(window, cx, "root", true);
+            host.set_hidden(window, cx, "root", false);
 
             host.add(window, cx, "Bad", "tour.card", "root", "children");
             host.add(window, cx, "ok", "Bad.Card", "root", "children");
             host.add(window, cx, "ok", "tour.card", "Bad", "children");
             host.add(window, cx, "ok", "tour.card", "root", "Bad");
-            host.remove(cx, "Bad");
-            host.move_node(cx, "Bad", "root", "children", 0);
-            host.move_node(cx, "a", "Bad", "children", 0);
-            host.move_node(cx, "a", "root", "Bad", 0);
-            host.set_hidden(cx, "Bad", true);
+            host.remove(window, cx, "Bad");
+            host.move_node(window, cx, "Bad", "root", "children", 0);
+            host.move_node(window, cx, "a", "Bad", "children", 0);
+            host.move_node(window, cx, "a", "root", "Bad", 0);
+            host.set_hidden(window, cx, "Bad", true);
         })
         .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), snapshot_before);
 
     // Remove `right`, dropping `right` and `c`'s views while keeping `a`, `b`, `sub`, `d`.
-    app.update(|cx| {
-        guest.remove(cx, "right");
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            guest.remove(window, cx, "right");
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert!(weak_views.borrow()["c"].upgrade().is_none());
     for alive in ["a", "b", "sub", "d"] {
@@ -448,9 +464,11 @@ fn lifecycle_and_refusals_contract(cx: &mut TestAppContext) {
     // Remove `b`, dropping both `b` and its child `sub`.
     slots_by_node.borrow_mut().remove("b");
     slots_by_node.borrow_mut().remove("sub");
-    app.update(|cx| {
-        host.remove(cx, "b");
-    });
+    any_window
+        .update(&mut app, |_, window, cx| {
+            host.remove(window, cx, "b");
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert!(weak_views.borrow()["b"].upgrade().is_none());
     assert!(weak_views.borrow()["sub"].upgrade().is_none());
@@ -505,19 +523,29 @@ fn splits_and_visibility_contract(cx: &mut TestAppContext) {
     // Resize `a` and `b` from [1.0, 1.0] to [1.5, 0.5] ([450, 150]).
     drag(&mut visual, 300., 450.);
     // Hiding `b` preserves its 0.5 share when shown again.
-    app.update(|cx| ext.set_hidden(cx, "b", true));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     widths(&shown, &[("a", 600.)]);
-    app.update(|cx| ext.set_hidden(cx, "b", false));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "b", false);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     widths(&shown, &[("a", 450.), ("b", 150.)]);
 
     // Moving `b` out of `root` keeps `b`'s entry in `root`'s `shares` prop, so
     // moving `b` back gives it its share again -> shares [1.5, 0.5] = [450, 150].
-    app.update(|cx| {
-        ext.move_node(cx, "b", "a", "body", 0);
-        ext.move_node(cx, "b", "root", "children", usize::MAX);
-    });
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.move_node(window, cx, "b", "a", "body", 0);
+            ext.move_node(window, cx, "b", "root", "children", usize::MAX);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     widths(&shown, &[("a", 450.), ("b", 150.)]);
 }
@@ -578,20 +606,36 @@ fn tabs_and_visibility_contract(cx: &mut TestAppContext, trace: &Trace) {
     assert_eq!(shown_nodes(&shown), ["c"]);
 
     // Hide `a`; `c` stays selected.
-    app.update(|cx| ext.set_hidden(cx, "a", true));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["c"]);
 
     // Move selected `c` out of `tabs` into `park`: `tabs` falls back to first shown (`b`).
-    app.update(|cx| ext.move_node(cx, "c", "park", "children", 0));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.move_node(window, cx, "c", "park", "children", 0);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["b", "c"]);
 
     // Show `a`: `b` stays selected until `a` is clicked; removing `b` falls back to `a`.
-    app.update(|cx| ext.set_hidden(cx, "a", false));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "a", false);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["b", "c"]);
-    app.update(|cx| ext.remove(cx, "b"));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.remove(window, cx, "b");
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["a", "c"]);
 

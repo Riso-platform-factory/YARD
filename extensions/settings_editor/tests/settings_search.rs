@@ -148,7 +148,9 @@ fn search_placeholder_updates_when_language_changes_while_page_is_open() {
     let (mut cx, recorder) = recorded_app();
     let mut f = Fixture::new(&mut cx, r#"{"language":{"locale":"en"}}"#);
     f.open();
-    let pages = f.visual.read(yard_shell::open_pages);
+    let pages = f
+        .visual
+        .update(|window, cx| yard_shell::open_pages(window, cx));
     let search_id = support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput);
     for (locale, expected, previous) in [
         ("vi", "Tìm cài đặt", "Search settings"),
@@ -171,7 +173,11 @@ fn search_placeholder_updates_when_language_changes_while_page_is_open() {
         };
         assert_eq!(outcome, yard_settings::WriteOutcome::Written);
         f.draw();
-        assert_eq!(f.visual.read(yard_shell::open_pages), pages);
+        assert_eq!(
+            f.visual
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            pages
+        );
         assert_eq!(
             support::control_id(&f.tree(), expected, gpui::Role::TextInput),
             search_id,

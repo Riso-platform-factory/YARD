@@ -74,7 +74,10 @@ fn controls_reset_the_real_user_layer_case(cx: &mut TestAppContext) {
     draw(window, cx);
     visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        1
+    );
     assert!(visual.debug_bounds("TAB-a").unwrap().origin.x > px(800.));
     let point = |x| gpui::point(px(x), px(300.));
     visual.simulate_mouse_move(point(400.), None, Default::default());
@@ -89,7 +92,10 @@ fn controls_reset_the_real_user_layer_case(cx: &mut TestAppContext) {
     draw(window, cx);
     assert!(visual.debug_bounds("TAB-d").is_none());
     // The move, the resize, and the hide are each one recorded operation.
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 3);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        3
+    );
     assert!(visual.debug_bounds("USER-LAYER-3").is_some());
     click(&mut visual, "BUTTON-reset layout");
     draw(window, cx);
@@ -109,7 +115,10 @@ fn controls_reset_the_real_user_layer_case(cx: &mut TestAppContext) {
         visual.debug_bounds("COUNT-b-2").is_some(),
         "empty reset keeps selection and state"
     );
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
 }
 
 fn draw(window: WindowHandle<shell::Shell>, cx: &mut TestAppContext) {

@@ -198,7 +198,11 @@ fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
                 host
             });
             let window = open_and_draw(&mut app);
-            let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+            let names = window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Names>(window, cx, "name").unwrap()
+                })
+                .unwrap();
             // `cy` stays, `dee` and `eve` arrive, `ada` and `bob` leave.
             let mark_change = (trace.lines().len(), trace.records().len());
             app.update(|cx| {
@@ -208,14 +212,22 @@ fn item_slots_log_their_groups_and_each_refusal(cx: &mut TestAppContext) {
                 });
             });
             draw(window, &mut app);
-            assert_eq!(
-                app.update(|cx| shell::item(cx, "name@dee")),
-                Some(SharedString::from("dee"))
-            );
-            assert!(app.update(|cx| shell::item(cx, "name@ada")).is_none());
+            window
+                .update(&mut app, |_, window, cx| {
+                    assert_eq!(
+                        shell::item(window, cx, "name@dee"),
+                        Some(SharedString::from("dee"))
+                    );
+                    assert!(shell::item(window, cx, "name@ada").is_none());
+                })
+                .unwrap();
             // An operation that names a copy is refused with an INFO.
             let mark_refusal = (trace.lines().len(), trace.records().len());
-            app.update(|cx| host.set_hidden(cx, "name@dee", true));
+            window
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, "name@dee", true)
+                })
+                .unwrap();
             // A slot whose model is found nowhere warns once, however many
             // frames it sits through.
             let mut bare = cx.new_app();

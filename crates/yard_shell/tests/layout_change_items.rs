@@ -66,29 +66,37 @@ struct Observed {
 type Observations = Rc<RefCell<Vec<Observed>>>;
 
 fn observe(
+    window: WindowHandle<Shell>,
     app: &mut TestAppContext,
     candidates: &'static [&'static str],
 ) -> (Observations, gpui::Subscription) {
     let seen = Observations::default();
     let out = seen.clone();
-    let sub = app.update(|cx| {
-        shell::observe_layout(cx, move |cx| {
-            let ids = shell::inspect(cx)
-                .into_iter()
-                .map(|node| node.id.to_string())
-                .collect();
-            let items = candidates
-                .iter()
-                .map(|id| (id.to_string(), shell::item(cx, id).map(|k| k.to_string())))
-                .collect();
-            out.borrow_mut().push(Observed { ids, items });
+    let sub = window
+        .update(app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |window, cx| {
+                let ids = shell::inspect(window, cx)
+                    .into_iter()
+                    .map(|node| node.id.to_string())
+                    .collect();
+                let items = candidates
+                    .iter()
+                    .map(|id| {
+                        (
+                            id.to_string(),
+                            shell::item(window, cx, id).map(|k| k.to_string()),
+                        )
+                    })
+                    .collect();
+                out.borrow_mut().push(Observed { ids, items });
+            })
         })
-    });
+        .unwrap();
     (seen, sub)
 }
 
-fn copy_ids(cx: &mut gpui::App) -> Vec<String> {
-    shell::inspect(cx)
+fn copy_ids(window: &gpui::Window, cx: &mut gpui::App) -> Vec<String> {
+    shell::inspect(window, cx)
         .into_iter()
         .filter(|node| node.id.contains('@'))
         .map(|node| node.id.to_string())
@@ -174,7 +182,11 @@ fn drag(
     target: &str,
     zone: &str,
 ) {
-    let bounds = app.update(|cx| shell::node_bounds(cx, target)).unwrap();
+    let bounds = window
+        .update(app, |_, window, cx| {
+            shell::node_bounds(window, cx, target).unwrap()
+        })
+        .unwrap();
     let end = match zone {
         "top" => point(bounds.center().x, bounds.top() + px(8.)),
         "right" => point(bounds.right() - px(8.), bounds.center().y),
@@ -202,8 +214,12 @@ fn add_inside_item_model_update_matches_final_keys(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let (ext, _) = setup(&mut app);
     let window = open_and_draw(&mut app);
-    let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
-    assert_eq!(app.update(copy_ids), ["name@ada", "name@bob"]);
+    let names = window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(copy_ids(window, cx), ["name@ada", "name@bob"]);
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
 
     AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| {
@@ -216,16 +232,17 @@ fn add_inside_item_model_update_matches_final_keys(cx: &mut TestAppContext) {
         .unwrap();
     draw(window, &mut app);
 
-    assert_eq!(
-        app.update(copy_ids),
-        ["name@bob", "extra@bob", "name@cy", "extra@cy"]
-    );
-    assert_eq!(app.update(|cx| shell::item(cx, "name@ada")), None);
-    assert_eq!(app.update(|cx| shell::item(cx, "extra@ada")), None);
-    assert_eq!(
-        app.update(|cx| shell::item(cx, "extra@cy")).as_deref(),
-        Some("cy")
-    );
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(
+                copy_ids(window, cx),
+                ["name@bob", "extra@bob", "name@cy", "extra@cy"]
+            );
+            assert_eq!(shell::item(window, cx, "name@ada"), None);
+            assert_eq!(shell::item(window, cx, "extra@ada"), None);
+            assert_eq!(shell::item(window, cx, "extra@cy").as_deref(), Some("cy"));
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -234,25 +251,35 @@ fn remove_inside_item_model_update_matches_final_keys(cx: &mut TestAppContext) {
     let (ext, _) = setup(&mut app);
     app.update(|cx| ext.place(cx, "extra", "tour.card", "row", "children"));
     let window = open_and_draw(&mut app);
-    let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
-    assert_eq!(
-        app.update(copy_ids),
-        ["name@ada", "extra@ada", "name@bob", "extra@bob"]
-    );
+    let names = window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(
+                copy_ids(window, cx),
+                ["name@ada", "extra@ada", "name@bob", "extra@bob"]
+            );
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
 
-    app.update(|cx| {
-        names.update(cx, |model, cx| {
-            ext.remove(cx, "extra");
-            model.0 = vec!["bob".into(), "cy".into()];
-            cx.notify();
-        });
-    });
+    window
+        .update(&mut app, |_, window, cx| {
+            names.update(cx, |model, cx| {
+                ext.remove(window, cx, "extra");
+                model.0 = vec!["bob".into(), "cy".into()];
+                cx.notify();
+            });
+        })
+        .unwrap();
     draw(window, &mut app);
 
-    assert_eq!(app.update(copy_ids), ["name@bob", "name@cy"]);
-    assert_eq!(app.update(|cx| shell::item(cx, "extra@bob")), None);
-    assert_eq!(app.update(|cx| shell::item(cx, "extra@cy")), None);
-    assert_eq!(app.update(|cx| shell::item(cx, "name@ada")), None);
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(copy_ids(window, cx), ["name@bob", "name@cy"]);
+            assert_eq!(shell::item(window, cx, "extra@bob"), None);
+            assert_eq!(shell::item(window, cx, "extra@cy"), None);
+            assert_eq!(shell::item(window, cx, "name@ada"), None);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -261,22 +288,32 @@ fn set_hidden_inside_item_model_update_matches_final_keys(cx: &mut TestAppContex
     let (ext, _) = setup(&mut app);
     app.update(|cx| ext.place(cx, "extra", "tour.card", "row", "children"));
     let window = open_and_draw(&mut app);
-    let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+    let names = window
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
 
-    app.update(|cx| {
-        names.update(cx, |model, cx| {
-            ext.set_hidden(cx, "extra", true);
-            model.0 = vec!["bob".into(), "cy".into()];
-            cx.notify();
-        });
-    });
+    window
+        .update(&mut app, |_, window, cx| {
+            names.update(cx, |model, cx| {
+                ext.set_hidden(window, cx, "extra", true);
+                model.0 = vec!["bob".into(), "cy".into()];
+                cx.notify();
+            });
+        })
+        .unwrap();
     draw(window, &mut app);
 
-    assert!(app.update(|cx| shell::is_hidden(cx, "extra")));
-    // `extra` was hidden before `cy` appeared, so `extra@cy` is not created.
-    assert_eq!(app.update(copy_ids), ["name@bob", "extra@bob", "name@cy"]);
-    assert_eq!(app.update(|cx| shell::item(cx, "extra@ada")), None);
-    assert_eq!(app.update(|cx| shell::item(cx, "extra@cy")), None);
+    window
+        .update(&mut app, |_, window, cx| {
+            assert!(shell::is_hidden(window, cx, "extra"));
+            // `extra` was hidden before `cy` appeared, so `extra@cy` is not created.
+            assert_eq!(copy_ids(window, cx), ["name@bob", "extra@bob", "name@cy"]);
+            assert_eq!(shell::item(window, cx, "extra@ada"), None);
+            assert_eq!(shell::item(window, cx, "extra@cy"), None);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -285,26 +322,33 @@ fn move_to_inside_item_model_update_matches_final_keys(cx: &mut TestAppContext) 
     let (ext, _) = setup(&mut app);
     app.update(|cx| ext.place(cx, "other", "tour.card", "root", "children"));
     let window = open_and_draw(&mut app);
-    let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+    let names = window
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
 
-    app.update(|cx| {
-        names.update(cx, |model, cx| {
-            ext.move_to(cx, "other", "row", "children", Position::Last);
-            model.0 = vec!["bob".into(), "cy".into()];
-            cx.notify();
-        });
-    });
+    window
+        .update(&mut app, |_, window, cx| {
+            names.update(cx, |model, cx| {
+                ext.move_to(window, cx, "other", "row", "children", Position::Last);
+                model.0 = vec!["bob".into(), "cy".into()];
+                cx.notify();
+            });
+        })
+        .unwrap();
     draw(window, &mut app);
 
-    assert_eq!(
-        app.update(copy_ids),
-        ["name@bob", "other@bob", "name@cy", "other@cy"]
-    );
-    assert_eq!(app.update(|cx| shell::item(cx, "other@ada")), None);
-    assert_eq!(
-        app.update(|cx| shell::item(cx, "other@cy")).as_deref(),
-        Some("cy")
-    );
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(
+                copy_ids(window, cx),
+                ["name@bob", "other@bob", "name@cy", "other@cy"]
+            );
+            assert_eq!(shell::item(window, cx, "other@ada"), None);
+            assert_eq!(shell::item(window, cx, "other@cy").as_deref(), Some("cy"));
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -325,9 +369,14 @@ fn split_on_drop_inside_item_model_update_matches_final_keys(cx: &mut TestAppCon
         ext
     });
     let window = open_and_draw(&mut app);
-    let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
-
-    let bounds = app.update(|cx| shell::node_bounds(cx, "target")).unwrap();
+    let (names, bounds) = window
+        .update(&mut app, |_, window, cx| {
+            (
+                shell::context::<Names>(window, cx, "name").unwrap(),
+                shell::node_bounds(window, cx, "target").unwrap(),
+            )
+        })
+        .unwrap();
     let end = point(bounds.center().x, bounds.top() + px(8.));
     let mut visual = VisualTestContext::from_window(window.into(), &app);
     let start = visual.debug_bounds("TAB-a").unwrap().center();
@@ -361,14 +410,15 @@ fn split_on_drop_inside_item_model_update_matches_final_keys(cx: &mut TestAppCon
         .unwrap();
     draw(window, &mut app);
 
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_some());
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_some());
-    assert_eq!(app.update(copy_ids), ["name@bob", "name@cy"]);
-    assert_eq!(app.update(|cx| shell::item(cx, "name@ada")), None);
-    assert_eq!(
-        app.update(|cx| shell::item(cx, "name@cy")).as_deref(),
-        Some("cy")
-    );
+    window
+        .update(&mut app, |_, window, cx| {
+            assert!(shell::node_bounds(window, cx, "split-1").is_some());
+            assert!(shell::node_bounds(window, cx, "tabs-1").is_some());
+            assert_eq!(copy_ids(window, cx), ["name@bob", "name@cy"]);
+            assert_eq!(shell::item(window, cx, "name@ada"), None);
+            assert_eq!(shell::item(window, cx, "name@cy").as_deref(), Some("cy"));
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -405,7 +455,12 @@ fn add_before_shell_creates_no_view_and_changes_nothing(cx: &mut TestAppContext)
         "no view should be created before shell creation, got {:?}",
         *before_shell.borrow()
     );
-    assert_eq!(app.update(copy_ids), ["name@ada", "name@bob"]);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| copy_ids(window, cx))
+            .unwrap(),
+        ["name@ada", "name@bob"]
+    );
 }
 
 #[gpui::test]
@@ -414,6 +469,7 @@ fn observer_sees_copies_after_add_and_remove(cx: &mut TestAppContext) {
     let (ext, _) = setup(&mut app);
     let window = open_and_draw(&mut app);
     let (seen, _sub) = observe(
+        window,
         &mut app,
         &["name@ada", "name@bob", "extra@ada", "extra@bob"],
     );
@@ -436,7 +492,9 @@ fn observer_sees_copies_after_add_and_remove(cx: &mut TestAppContext) {
     assert_eq!(after_add.items["extra@bob"].as_deref(), Some("bob"));
 
     seen.borrow_mut().clear();
-    app.update(|cx| ext.remove(cx, "extra"));
+    window
+        .update(&mut app, |_, window, cx| ext.remove(window, cx, "extra"))
+        .unwrap();
     draw(window, &mut app);
 
     assert_eq!(seen.borrow().len(), 1);
@@ -457,12 +515,17 @@ fn observer_sees_copies_after_move_out_and_into_slot(cx: &mut TestAppContext) {
     app.update(|cx| ext.place(cx, "other", "tour.card", "root", "children"));
     let window = open_and_draw(&mut app);
     let (seen, _sub) = observe(
+        window,
         &mut app,
         &["name@ada", "name@bob", "other@ada", "other@bob"],
     );
 
     // Move `name` out of the item slot.
-    app.update(|cx| ext.move_to(cx, "name", "root", "children", Position::Last));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.move_to(window, cx, "name", "root", "children", Position::Last)
+        })
+        .unwrap();
     draw(window, &mut app);
 
     assert_eq!(seen.borrow().len(), 1);
@@ -475,7 +538,11 @@ fn observer_sees_copies_after_move_out_and_into_slot(cx: &mut TestAppContext) {
 
     // Move `name` back into the item slot.
     seen.borrow_mut().clear();
-    app.update(|cx| ext.move_to(cx, "name", "row", "children", Position::Last));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.move_to(window, cx, "name", "row", "children", Position::Last)
+        })
+        .unwrap();
     draw(window, &mut app);
 
     assert_eq!(seen.borrow().len(), 1);
@@ -487,7 +554,11 @@ fn observer_sees_copies_after_move_out_and_into_slot(cx: &mut TestAppContext) {
 
     // Move a plain node `other` into the item slot.
     seen.borrow_mut().clear();
-    app.update(|cx| ext.move_to(cx, "other", "row", "children", Position::Last));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.move_to(window, cx, "other", "row", "children", Position::Last)
+        })
+        .unwrap();
     draw(window, &mut app);
 
     assert_eq!(seen.borrow().len(), 1);
@@ -524,9 +595,14 @@ fn observer_sees_copies_after_split_on_drop(cx: &mut TestAppContext) {
         ext
     });
     let window = open_and_draw(&mut app);
-    assert_eq!(app.update(copy_ids), ["name@ada", "name@bob"]);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| copy_ids(window, cx))
+            .unwrap(),
+        ["name@ada", "name@bob"]
+    );
 
-    let (seen, _sub) = observe(&mut app, &["name@ada", "name@bob", "name@cy"]);
+    let (seen, _sub) = observe(window, &mut app, &["name@ada", "name@bob", "name@cy"]);
     drag(window, &mut app, "TAB-a", "target", "top");
 
     assert_eq!(seen.borrow().len(), 1);
@@ -562,11 +638,14 @@ fn observer_sees_copies_after_named_layout_switch(cx: &mut TestAppContext) {
     });
     let window = open_and_draw(&mut app);
     assert_eq!(
-        app.update(copy_ids),
+        window
+            .update(&mut app, |_, window, cx| copy_ids(window, cx))
+            .unwrap(),
         ["name@ada", "gone@ada", "name@bob", "gone@bob"]
     );
 
     let (seen, _sub) = observe(
+        window,
         &mut app,
         &[
             "name@ada",
@@ -630,16 +709,19 @@ fn observer_sees_copies_after_reset(cx: &mut TestAppContext) {
     AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| {
             ext.add(window, cx, "extra", "tour.card", "row", "children");
-            ext.remove(cx, "kept");
+            ext.remove(window, cx, "kept");
         })
         .unwrap();
     draw(window, &mut app);
     assert_eq!(
-        app.update(copy_ids),
+        window
+            .update(&mut app, |_, window, cx| copy_ids(window, cx))
+            .unwrap(),
         ["name@ada", "extra@ada", "name@bob", "extra@bob"]
     );
 
     let (seen, _sub) = observe(
+        window,
         &mut app,
         &[
             "name@ada",

@@ -81,9 +81,9 @@ impl yard_shell::Titled for Surface {
 
 pub fn root(cx: &mut App, ext: &Extension) {
     cx.set_global(Probe(ext.clone()));
-    ext.register(cx, "probe.surface", &[], |node, _, _, cx| {
+    ext.register(cx, "probe.surface", &[], |node, _, window, cx| {
         let selector = node.to_string();
-        let focus = yard_shell::focus_handle(cx, &selector)
+        let focus = yard_shell::focus_handle(window, cx, &selector)
             .expect("shell node focus handle")
             .tab_index(0)
             .tab_stop(true);
@@ -225,7 +225,7 @@ pub fn absent(visual: &mut VisualTestContext, selectors: &[&'static str]) {
 
 pub fn state(visual: &mut VisualTestContext, side: SideBar) -> SideBarState {
     visual
-        .update(|_, cx| side_bar_state(cx, side))
+        .update(|window, cx| side_bar_state(window, cx, side))
         .expect("registered side bar")
 }
 

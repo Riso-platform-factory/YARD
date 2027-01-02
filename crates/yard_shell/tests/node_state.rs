@@ -303,9 +303,7 @@ fn dispatch_new_window(window: gpui::WindowHandle<shell::Shell>, app: &mut TestA
 
 fn user_layer_len(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> usize {
     gpui::AnyWindowHandle::from(window)
-        .update(app, |_, window, cx| {
-            shell::window_user_layer_len(window, cx)
-        })
+        .update(app, |_, window, cx| shell::user_layer_len(window, cx))
         .unwrap()
 }
 
@@ -497,7 +495,10 @@ fn a_window_opened_with_new_window_gets_no_state(cx: &mut TestAppContext) {
         );
 
         activate(main, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        main.update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
         dispatch_new_window(main, &mut app);
         let second = opened.borrow().first().copied().unwrap();
         let second_id = window_id(second, &mut app);
@@ -537,7 +538,11 @@ fn a_view_created_again_in_the_run_starts_from_its_default(cx: &mut TestAppConte
         assert_eq!(count(&views, &mut app, id, "a"), 5);
         let previous = views.borrow()[&id]["a"].clone();
 
-        app.update(|cx| host.remove(cx, "a"));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.remove(window, cx, "a");
+            })
+            .unwrap();
         draw(window, &mut app);
         assert!(previous.upgrade().is_none(), "a's view outlived its node");
         gpui::AnyWindowHandle::from(window)

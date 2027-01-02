@@ -116,7 +116,7 @@ fn closing_restored_last_page_focuses_the_roots_first_control(cx: &mut TestAppCo
         visual.update(|window, cx| page.focus(window, cx));
         close(window, &mut run, "one");
         let first = visual
-            .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+            .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
             .expect("first root control");
         assert!(
             visual.update(|window, _| first.is_focused(window)),
@@ -133,15 +133,15 @@ fn closing_last_page_after_roots_remembered_control_was_removed_focuses_first(
         let (app, window) = app(cx, split_pages);
         let mut visual = app.visual(cx);
         let right = visual
-            .update(|_, cx| yard_shell::node_focus_handle(cx, "right-pane"))
+            .update(|window, cx| yard_shell::node_focus_handle(window, cx, "right-pane"))
             .expect("second root control");
         visual.update(|window, cx| right.focus(window, cx));
         open(window, cx, "one");
-        visual.update(|_, cx| ext(cx).remove(cx, "right-pane"));
+        visual.update(|window, cx| ext(cx).remove(window, cx, "right-pane"));
         draw(window, cx);
         close(window, cx, "one");
         let first = visual
-            .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+            .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
             .expect("remaining root control");
         assert!(
             visual.update(|window, _| first.is_focused(window)),

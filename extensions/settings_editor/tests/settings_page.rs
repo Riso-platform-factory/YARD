@@ -43,7 +43,9 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
         window.focus(&f.previous, cx);
     });
     f.open();
-    let page = f.visual.read(yard_shell::open_pages);
+    let page = f
+        .visual
+        .update(|window, cx| yard_shell::open_pages(window, cx));
     assert_eq!(page.len(), 1);
     assert!(
         !f.visual
@@ -70,7 +72,11 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
     assert!(search.supports_action(gpui::accesskit::Action::ReplaceSelectedText));
     f.search("folders");
     f.open();
-    assert_eq!(f.visual.read(yard_shell::open_pages), page);
+    assert_eq!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        page
+    );
     assert_eq!(
         support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput),
         search_id,
@@ -80,7 +86,8 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
     f.visual.simulate_keystrokes("escape");
     f.draw();
     assert_eq!(
-        f.visual.read(yard_shell::open_pages),
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
         page,
         "Escape keeps Settings open"
     );
@@ -90,7 +97,11 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
         "ctrl-w"
     });
     f.draw();
-    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
     assert!(f.visual.update(|window, _| f.previous.is_focused(window)));
     f.visual.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-,"
@@ -98,7 +109,11 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
         "ctrl-,"
     });
     f.draw();
-    assert_eq!(f.visual.read(yard_shell::open_pages), page);
+    assert_eq!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        page
+    );
     assert_eq!(
         support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput),
         search_id
@@ -114,25 +129,41 @@ fn action_key_and_palette_reuse_one_page_and_restore_the_previous_focus(cx: &mut
     f.visual
         .simulate_mouse_up(at, gpui::MouseButton::Middle, Default::default());
     f.draw();
-    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
     f.visual.dispatch_action(palette::Toggle);
     f.draw();
     f.visual.simulate_input("Settings");
     f.draw();
     f.visual.simulate_keystrokes("enter");
     f.draw();
-    assert_eq!(f.visual.read(yard_shell::open_pages), page);
+    assert_eq!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        page
+    );
     assert_eq!(
         support::control_id(&f.tree(), "Search settings", gpui::Role::TextInput),
         search_id
     );
     support::assert_native_focus(&mut f, "settings-search");
     f.click("page-tab-close:settings_editor.settings");
-    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
     assert!(f.visual.update(|window, _| f.previous.is_focused(window)));
     let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
     other.update(|window, _| window.activate_window());
-    assert!(other.read(yard_shell::open_pages).is_empty());
+    assert!(
+        other
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
     let other_tree = support::a11y::draw_tree(&mut other);
     assert!(
         other_tree.nodes.iter().all(|(_, node)| {

@@ -430,7 +430,9 @@ fn default_keys_work_from_focused_text_field_and_with_open_modal_and_stay_separa
     visual.simulate_keystrokes(KEY_INCREASE_EQ);
     assert_eq!(cx.read(interface_scale), 110);
     assert_eq!(
-        cx.update(|cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("child")
     );
 

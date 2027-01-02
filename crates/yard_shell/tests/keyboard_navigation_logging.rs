@@ -336,7 +336,9 @@ fn keyboard_navigation_logs_trace_only_movements_modal_restore_and_keys_bind_cou
         draw(window, &mut app);
         draw(window, &mut app);
 
-        app.update(|cx| ext.remove(cx, "a"));
+        window
+            .update(&mut app, |_, window, cx| ext.remove(window, cx, "a"))
+            .unwrap();
         draw(window, &mut app);
         draw(window, &mut app);
 

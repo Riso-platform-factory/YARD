@@ -268,7 +268,7 @@ fn tab_moves_through_section_list_and_fields_in_order(cx: &mut TestAppContext) {
     draw_frames(window, cx, 2);
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty())
+            && !yard_shell::open_pages(window, cx).is_empty())
     );
 
     let at = visual
@@ -465,7 +465,7 @@ fn section_list_arrows_move_and_change_shown_section(cx: &mut TestAppContext) {
     draw_frames(window, cx, 2);
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty())
+            && !yard_shell::open_pages(window, cx).is_empty())
     );
     let at = visual
         .debug_bounds("settings-nav:app:alpha")
@@ -651,7 +651,7 @@ fn tabbing_to_an_offscreen_field_scrolls_it_into_view(cx: &mut TestAppContext) {
     draw_frames(window, cx, 2);
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty())
+            && !yard_shell::open_pages(window, cx).is_empty())
     );
 
     let at = visual

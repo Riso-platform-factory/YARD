@@ -204,8 +204,12 @@ struct Card {
 }
 
 impl gpui::Render for Card {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let key = shell::item(cx, &self.node).map(|key| key.to_string());
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let key = shell::item(window, cx, &self.node).map(|key| key.to_string());
         let node = self.node.clone();
         let shown = self.shown.clone();
         gpui::div()
@@ -399,11 +403,15 @@ fn a_yard_row_item_slot_shows_one_copy_per_item_in_order_each_with_its_key(
             ])
         );
         // `item` returns the copy's key; the template itself is not a copy.
-        assert_eq!(
-            app.update(|cx| shell::item(cx, "name@ada")),
-            Some(SharedString::from("ada"))
-        );
-        assert!(app.update(|cx| shell::item(cx, "name")).is_none());
+        window
+            .update(&mut app, |_, window, cx| {
+                assert_eq!(
+                    shell::item(window, cx, "name@ada"),
+                    Some(SharedString::from("ada"))
+                );
+                assert!(shell::item(window, cx, "name").is_none());
+            })
+            .unwrap();
         // Each copy is one column of the row, in the items' order.
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         let ada = visual
@@ -455,7 +463,11 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, views, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+        let names = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "name").unwrap()
+            })
+            .unwrap();
         let layout_on_disk = fs::read_to_string(&layout_path).unwrap();
 
         // A new key: one more copy, created inside `item-copy` inside
@@ -471,11 +483,15 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
             drawn(&shown),
             ["root", "name@ada", "name@bob", "name@cy", "name@dee"]
         );
-        assert_eq!(
-            app.update(|cx| shell::item(cx, "name@dee")),
-            Some(SharedString::from("dee"))
-        );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        window
+            .update(&mut app, |_, window, cx| {
+                assert_eq!(
+                    shell::item(window, cx, "name@dee"),
+                    Some(SharedString::from("dee"))
+                );
+                assert_eq!(shell::user_layer_len(window, cx), 0);
+            })
+            .unwrap();
         app.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
@@ -527,7 +543,12 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
                 "the left key's copies are dropped inside items-changed: {lines:#?}"
             );
         }
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         app.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
@@ -573,7 +594,12 @@ fn items_coming_and_going_make_and_drop_copies_while_reordering_keeps_them(
                 "no copy is dropped on a reorder: {lines:#?}"
             );
         }
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         app.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(
@@ -593,11 +619,25 @@ fn hiding_a_template_hides_every_copy_and_removing_it_removes_them(cx: &mut Test
         let mut app = cx.new_app();
         let (host, _guest, views, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| host.set_hidden(cx, "name", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "name", true)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(drawn(&shown), ["root"]);
-        assert!(app.update(|cx| shell::is_hidden(cx, "name")));
-        app.update(|cx| host.set_hidden(cx, "name", false));
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "name"
+                ))
+                .unwrap()
+        );
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "name", false)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(
             *shown.borrow(),
@@ -609,7 +649,9 @@ fn hiding_a_template_hides_every_copy_and_removing_it_removes_them(cx: &mut Test
             ])
         );
         let before = Marks::now(trace);
-        app.update(|cx| host.remove(cx, "name"));
+        window
+            .update(&mut app, |_, window, cx| host.remove(window, cx, "name"))
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(drawn(&shown), ["root"]);
         for copy in ["name@ada", "name@bob", "name@cy"] {
@@ -631,7 +673,12 @@ fn hiding_a_template_hides_every_copy_and_removing_it_removes_them(cx: &mut Test
                 "missing `view dropped` for {copy} in {lines:#?}"
             );
         }
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            3
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -646,17 +693,24 @@ fn an_operation_that_names_a_copy_is_refused_with_the_info(cx: &mut TestAppConte
         let (host, guest, _views, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
         let before = Marks::now(trace);
-        app.update(|cx| {
-            host.set_hidden(cx, "name@ada", true);
-            guest.remove(cx, "name@ada");
-            host.move_node(cx, "name@ada", "root", "children", 0);
-            host.set_hidden(cx, "name@Ada", true);
-            host.remove(cx, "name@ada@x");
-        });
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "name@ada", true);
+                guest.remove(window, cx, "name@ada");
+                host.move_node(window, cx, "name@ada", "root", "children", 0);
+                host.set_hidden(window, cx, "name@Ada", true);
+                host.remove(window, cx, "name@ada@x");
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         // Every copy is still there, and nothing was recorded.
         assert_eq!(drawn(&shown), ["root", "name@ada", "name@bob", "name@cy"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         let lines = lines_since(trace, &before);
         for (op, extension) in [("hide", "tour"), ("remove", "guest"), ("move", "tour")] {
             let group = format!("layout-op extension={extension} node=name@ada op={op}: INFO");
@@ -713,7 +767,14 @@ fn an_item_slot_with_no_model_shows_nothing_and_warns_once(cx: &mut TestAppConte
         });
         let window = open_and_draw(&mut app, &shown);
         assert!(shown.borrow().is_empty(), "{:?}", *shown.borrow());
-        assert!(app.update(|cx| shell::item(cx, "name@ada")).is_none());
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| shell::item(
+                    window, cx, "name@ada"
+                ))
+                .unwrap()
+                .is_none()
+        );
         // A second frame still warns nothing more: the WARN is logged once.
         draw(window, &mut app, &shown);
         let warnings = warnings(trace);
@@ -733,21 +794,27 @@ fn a_copys_context_finds_the_models_above_its_item_slot(cx: &mut TestAppContext)
     captured(cx, |cx, trace| {
         let mut app = cx.new_app();
         let (_host, _guest, _views, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
-        let (copy_names, template_names, row_names, copy_count) = app.update(|cx| {
-            (
-                shell::context::<Names>(cx, "name@ada").unwrap(),
-                shell::context::<Names>(cx, "name").unwrap(),
-                shell::context::<Names>(cx, "row").unwrap(),
-                shell::context::<Count>(cx, "name@ada").unwrap(),
-            )
-        });
+        let window = open_and_draw(&mut app, &shown);
+        let (copy_names, template_names, row_names, copy_count) = window
+            .update(&mut app, |_, window, cx| {
+                (
+                    shell::context::<Names>(window, cx, "name@ada").unwrap(),
+                    shell::context::<Names>(window, cx, "name").unwrap(),
+                    shell::context::<Names>(window, cx, "row").unwrap(),
+                    shell::context::<Count>(window, cx, "name@ada").unwrap(),
+                )
+            })
+            .unwrap();
         // The same model the item slot reads: `root`'s.
         assert_eq!(copy_names.entity_id(), template_names.entity_id());
         assert_eq!(copy_names.entity_id(), row_names.entity_id());
         // Any model type above the item slot, for every copy.
         assert_eq!(app.update(|cx| copy_count.read(cx).0), 10);
-        let bob_names = app.update(|cx| shell::context::<Names>(cx, "name@bob").unwrap());
+        let bob_names = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "name@bob").unwrap()
+            })
+            .unwrap();
         assert_eq!(bob_names.entity_id(), copy_names.entity_id());
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -856,7 +923,7 @@ fn a_declaration_on_one_yard_row_leaves_another_yard_row_unchanged(cx: &mut Test
             host.place(cx, "other_row", "yard.row", "root", "children");
             host.place(cx, "plain", "tour.card", "other_row", "children");
         });
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         assert_eq!(
             *shown.borrow(),
             shown_pairs(&[
@@ -867,8 +934,12 @@ fn a_declaration_on_one_yard_row_leaves_another_yard_row_unchanged(cx: &mut Test
                 ("plain", None),
             ])
         );
-        assert!(app.update(|cx| shell::item(cx, "plain@ada")).is_none());
-        assert!(app.update(|cx| shell::item(cx, "plain")).is_none());
+        window
+            .update(&mut app, |_, window, cx| {
+                assert!(shell::item(window, cx, "plain@ada").is_none());
+                assert!(shell::item(window, cx, "plain").is_none());
+            })
+            .unwrap();
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -918,7 +989,7 @@ fn zooming_or_hiding_a_focused_copy_is_refused_with_the_info(cx: &mut TestAppCon
             lines_since(trace, &before)
         );
         let before = Marks::now(trace);
-        app.update(|cx| host.set_zoomed(cx, "name@ada"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "name@ada"));
         assert!(
             lines_since(trace, &before).iter().any(|line| {
                 line.contains(": INFO") && line.contains("name@ada is a copy of an item slot")
@@ -929,8 +1000,12 @@ fn zooming_or_hiding_a_focused_copy_is_refused_with_the_info(cx: &mut TestAppCon
         draw(window, &mut app, &shown);
         // Nothing changed: no zoom, no hide, nothing recorded, and the copy
         // still has the focus.
-        assert!(app.update(|cx| shell::zoomed(cx)).is_none());
-        assert!(!app.update(|cx| shell::is_hidden(cx, "name")));
+        assert!(
+            visual
+                .update(|window, cx| shell::zoomed(window, cx))
+                .is_none()
+        );
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "name")));
         assert_eq!(drawn(&shown), ["root", "name@ada", "name@bob", "name@cy"]);
         assert_eq!(
             visual
@@ -940,7 +1015,10 @@ fn zooming_or_hiding_a_focused_copy_is_refused_with_the_info(cx: &mut TestAppCon
                 .as_deref(),
             Some("name@ada")
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -962,7 +1040,10 @@ fn a_copys_tab_has_no_close_button(cx: &mut TestAppContext) {
         let window = open_and_draw(&mut app, &shown);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert_eq!(
-            app.update(|cx| { shell::selected_tab(cx, "tabs").map(|node| node.to_string()) })
+            visual
+                .update(|window, cx| {
+                    shell::selected_tab(window, cx, "tabs").map(|node| node.to_string())
+                })
                 .as_deref(),
             Some("tab_card@ada")
         );
@@ -996,12 +1077,18 @@ fn a_copys_tab_has_no_close_button(cx: &mut TestAppContext) {
             "the copy's view is not dropped"
         );
         assert_eq!(
-            app.update(|cx| { shell::selected_tab(cx, "tabs").map(|node| node.to_string()) })
+            visual
+                .update(|window, cx| {
+                    shell::selected_tab(window, cx, "tabs").map(|node| node.to_string())
+                })
                 .as_deref(),
             Some("tab_card@ada"),
             "the selection does not change"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

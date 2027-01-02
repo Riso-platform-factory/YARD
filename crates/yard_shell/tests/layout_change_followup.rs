@@ -42,8 +42,8 @@ type TreeSnapshot = Vec<(
     Origin,
 )>;
 
-fn snapshot(cx: &gpui::App) -> TreeSnapshot {
-    shell::inspect(cx)
+fn snapshot(window: &gpui::Window, cx: &gpui::App) -> TreeSnapshot {
+    shell::inspect(window, cx)
         .into_iter()
         .map(|node| {
             (
@@ -116,7 +116,11 @@ fn drag(
     target: &str,
     zone: &str,
 ) {
-    let bounds = app.update(|cx| shell::node_bounds(cx, target)).unwrap();
+    let bounds = window
+        .update(app, |_, window, cx| {
+            shell::node_bounds(window, cx, target).unwrap()
+        })
+        .unwrap();
     let end = match zone {
         "top" => gpui::point(bounds.center().x, bounds.top() + px(8.)),
         "right" => gpui::point(bounds.right() - px(8.), bounds.center().y),
@@ -185,7 +189,7 @@ fn setup_base(app: &mut TestAppContext, layout_file: &Path) -> (Extension, Cards
 fn focus_node(window: WindowHandle<Shell>, app: &mut TestAppContext, node: &str) {
     AnyWindowHandle::from(window)
         .update(app, |_, window, cx| {
-            shell::node_focus_handle(cx, node)
+            shell::node_focus_handle(window, cx, node)
                 .unwrap()
                 .focus(window, cx);
         })
@@ -203,18 +207,35 @@ fn operation_notifies_once_saves_once_updates_zoom_and_focus(cx: &mut TestAppCon
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     // Zoom and focus `a`. Hiding unrelated `d` keeps zoom on `a`.
-    app.update(|cx| ext.set_zoomed(cx, "a"));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_zoomed(window, cx, "a");
+        })
+        .unwrap();
     draw(window, &mut app);
     focus_node(window, &mut app, "a");
-    assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
-
-    app.update(|cx| ext.set_hidden(cx, "d", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(shell::zoomed(window, cx).as_deref(), Some("a"));
+            ext.set_hidden(window, cx, "d", true);
+        })
+        .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap()
+            .as_deref(),
+        Some("a")
+    );
     flush_saves(&mut app);
     assert_eq!(
         read_ops(&file),
@@ -224,10 +245,19 @@ fn operation_notifies_once_saves_once_updates_zoom_and_focus(cx: &mut TestAppCon
     // Hiding zoomed and focused `a` (inside `yard.tabs` `left`) clears zoom and
     // moves focus to the `yard.tabs` container `left` (docs/src/layout.md).
     calls.set(0);
-    app.update(|cx| ext.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "a", true)
+        })
+        .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap(),
+        None
+    );
     let focused = AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
         .unwrap();
@@ -248,7 +278,11 @@ fn operation_notifies_once_saves_once_updates_zoom_and_focus(cx: &mut TestAppCon
     draw(window, &mut app);
     focus_node(window, &mut app, "r1");
     calls.set(0);
-    app.update(|cx| ext.set_hidden(cx, "r1", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "r1", true)
+        })
+        .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
     let focused = AnyWindowHandle::from(window)
@@ -257,7 +291,9 @@ fn operation_notifies_once_saves_once_updates_zoom_and_focus(cx: &mut TestAppCon
     assert_eq!(focused.as_ref().map(|id| id.as_str()), Some("r2"));
 
     calls.set(0);
-    app.update(|cx| ext.remove(cx, "r2"));
+    window
+        .update(&mut app, |_, window, cx| ext.remove(window, cx, "r2"))
+        .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
     let focused = AnyWindowHandle::from(window)
@@ -288,17 +324,35 @@ fn split_by_drop_notifies_once_saves_four_ops_and_keeps_zoom_when_shown(cx: &mut
         ext
     });
     let window = open_and_draw(&mut app);
-    app.update(|cx| ext.set_zoomed(cx, "main"));
+    window
+        .update(&mut app, |_, window, cx| ext.set_zoomed(window, cx, "main"))
+        .unwrap();
     draw(window, &mut app);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("main"));
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap()
+            .as_deref(),
+        Some("main")
+    );
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     drag(window, &mut app, "TAB-a", "target", "top");
     assert_eq!(calls.get(), 1);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("main"));
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap()
+            .as_deref(),
+        Some("main")
+    );
 
     flush_saves(&mut app);
     let saved = read_ops(&file);
@@ -336,10 +390,16 @@ fn named_layout_switch_notifies_once_clears_zoom_and_updates_focus(cx: &mut Test
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     // Switch while zoomed and focused on `a` (kept visible in `rules.focus`).
-    app.update(|cx| ext.set_zoomed(cx, "a"));
+    window
+        .update(&mut app, |_, window, cx| ext.set_zoomed(window, cx, "a"))
+        .unwrap();
     draw(window, &mut app);
     focus_node(window, &mut app, "a");
 
@@ -350,7 +410,12 @@ fn named_layout_switch_notifies_once_clears_zoom_and_updates_focus(cx: &mut Test
         .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap(),
+        None
+    );
     let focused = AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
         .unwrap();
@@ -360,7 +425,11 @@ fn named_layout_switch_notifies_once_clears_zoom_and_updates_focus(cx: &mut Test
 
     // Edit in `rules.focus` writes only `focus.json`.
     calls.set(0);
-    app.update(|cx| ext.set_hidden(cx, "c", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "c", true)
+        })
+        .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
     flush_saves(&mut app);
@@ -373,7 +442,11 @@ fn named_layout_switch_notifies_once_clears_zoom_and_updates_focus(cx: &mut Test
     // Focus and zoom `extra` (absent in `yard.default`), switch back:
     // zoom clears and focus returns to window (`focused_node` is `None`).
     calls.set(0);
-    app.update(|cx| ext.set_zoomed(cx, "extra"));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_zoomed(window, cx, "extra")
+        })
+        .unwrap();
     draw(window, &mut app);
     focus_node(window, &mut app, "extra");
     AnyWindowHandle::from(window)
@@ -383,7 +456,12 @@ fn named_layout_switch_notifies_once_clears_zoom_and_updates_focus(cx: &mut Test
         .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap(),
+        None
+    );
     let focused = AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
         .unwrap();
@@ -401,41 +479,60 @@ fn reset_layout_notifies_once_writes_empty_layer_and_clears_zoom(cx: &mut TestAp
     AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| {
             ext.add(window, cx, "extra", "rules.card", "root", "children");
-            ext.set_hidden(cx, "d", true);
+            ext.set_hidden(window, cx, "d", true);
         })
         .unwrap();
     draw(window, &mut app);
     flush_saves(&mut app);
     assert_eq!(read_ops(&file)["operations"].as_array().unwrap().len(), 2);
 
-    app.update(|cx| ext.set_zoomed(cx, "extra"));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_zoomed(window, cx, "extra")
+        })
+        .unwrap();
     draw(window, &mut app);
     focus_node(window, &mut app, "extra");
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| ext.reset_layout(window, cx))
         .unwrap();
     draw(window, &mut app);
     assert_eq!(calls.get(), 1);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(shell::zoomed(window, cx), None);
+            assert_eq!(shell::user_layer_len(window, cx), 0);
+        })
+        .unwrap();
     flush_saves(&mut app);
     assert_eq!(read_ops(&file), json!({ "version": 1, "operations": [] }));
 
     // Zoom-only reset clears zoom without notifying layout or writing layout.json.
     calls.set(0);
-    app.update(|cx| ext.set_zoomed(cx, "a"));
+    window
+        .update(&mut app, |_, window, cx| ext.set_zoomed(window, cx, "a"))
+        .unwrap();
     draw(window, &mut app);
     let before = fs::read(&file).unwrap();
     AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| ext.reset_layout(window, cx))
         .unwrap();
     draw(window, &mut app);
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap(),
+        None
+    );
     assert_eq!(calls.get(), 0);
     flush_saves(&mut app);
     assert_eq!(fs::read(&file).unwrap(), before);
@@ -458,38 +555,52 @@ fn refused_operation_has_no_followup_or_state_change(cx: &mut TestAppContext) {
     let (ext, cards) = setup_base(&mut app, &file);
     let window = open_and_draw(&mut app);
 
-    app.update(|cx| ext.set_hidden(cx, "d", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "d", true)
+        })
+        .unwrap();
     draw(window, &mut app);
     let mut visual = VisualTestContext::from_window(window.into(), &app);
     let tab_b = visual.debug_bounds("TAB-b").unwrap().center();
     visual.simulate_click(tab_b, Default::default());
     draw(window, &mut app);
-    app.update(|cx| ext.set_zoomed(cx, "b"));
+    window
+        .update(&mut app, |_, window, cx| ext.set_zoomed(window, cx, "b"))
+        .unwrap();
     draw(window, &mut app);
     focus_node(window, &mut app, "b");
     flush_saves(&mut app);
 
     let before_file = fs::read(&file).unwrap();
-    let before_tree = app.update(|cx| snapshot(cx));
-    let before_views = view_ids(&cards);
-    let before_selected = app.update(|cx| shell::selected_tab(cx, "left"));
-    let before_bounds = app.update(|cx| shell::node_bounds(cx, "b"));
-    let before_focus = AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
+    let (before_tree, before_selected, before_bounds, before_focus, before_zoom) = window
+        .update(&mut app, |_, window, cx| {
+            (
+                snapshot(window, cx),
+                shell::selected_tab(window, cx, "left"),
+                shell::node_bounds(window, cx, "b"),
+                shell::focused_node(window, cx),
+                shell::zoomed(window, cx),
+            )
+        })
         .unwrap();
-    let before_zoom = app.update(|cx| shell::zoomed(cx));
+    let before_views = view_ids(&cards);
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| {
-            ext.remove(cx, "req");
-            ext.set_hidden(cx, "root", true);
-            ext.move_node(cx, "b", "right", "children", 0);
+            ext.remove(window, cx, "req");
+            ext.set_hidden(window, cx, "root", true);
+            ext.move_node(window, cx, "b", "right", "children", 0);
             ext.add(window, cx, "extra", "rules.card", "frame", "body");
-            ext.remove(cx, "body");
+            ext.remove(window, cx, "body");
         })
         .unwrap();
     draw(window, &mut app);
@@ -497,21 +608,17 @@ fn refused_operation_has_no_followup_or_state_change(cx: &mut TestAppContext) {
 
     assert_eq!(calls.get(), 0);
     assert_eq!(fs::read(&file).unwrap(), before_file);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-    assert_eq!(app.update(|cx| snapshot(cx)), before_tree);
     assert_eq!(view_ids(&cards), before_views);
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "left")),
-        before_selected
-    );
-    assert_eq!(app.update(|cx| shell::node_bounds(cx, "b")), before_bounds);
-    assert_eq!(
-        AnyWindowHandle::from(window)
-            .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
-            .unwrap(),
-        before_focus
-    );
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), before_zoom);
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(shell::user_layer_len(window, cx), 1);
+            assert_eq!(snapshot(window, cx), before_tree);
+            assert_eq!(shell::selected_tab(window, cx, "left"), before_selected);
+            assert_eq!(shell::node_bounds(window, cx, "b"), before_bounds);
+            assert_eq!(shell::focused_node(window, cx), before_focus);
+            assert_eq!(shell::zoomed(window, cx), before_zoom);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -522,7 +629,11 @@ fn refused_splits_have_no_followup_or_state_change(cx: &mut TestAppContext) {
     let (ext, cards) = setup_base(&mut app, &file);
     let window = open_and_draw(&mut app);
 
-    app.update(|cx| ext.set_hidden(cx, "c", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "c", true)
+        })
+        .unwrap();
     draw(window, &mut app);
     let mut visual = VisualTestContext::from_window(window.into(), &app);
     let tab_b = visual.debug_bounds("TAB-b").unwrap().center();
@@ -531,20 +642,36 @@ fn refused_splits_have_no_followup_or_state_change(cx: &mut TestAppContext) {
     flush_saves(&mut app);
 
     let before_file = fs::read(&file).unwrap();
-    let before_tree = app.update(|cx| snapshot(cx));
-    let before_views = view_ids(&cards);
-    let before_left = app.update(|cx| shell::selected_tab(cx, "left"));
-    let before_inside = app.update(|cx| shell::selected_tab(cx, "inside"));
-    let before_b_bounds = app.update(|cx| shell::node_bounds(cx, "b"));
-    let before_d_bounds = app.update(|cx| shell::node_bounds(cx, "d"));
-    let before_focus = AnyWindowHandle::from(window)
-        .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
+    let (
+        before_tree,
+        before_left,
+        before_inside,
+        before_b_bounds,
+        before_d_bounds,
+        before_focus,
+        before_zoom,
+    ) = window
+        .update(&mut app, |_, window, cx| {
+            (
+                snapshot(window, cx),
+                shell::selected_tab(window, cx, "left"),
+                shell::selected_tab(window, cx, "inside"),
+                shell::node_bounds(window, cx, "b"),
+                shell::node_bounds(window, cx, "d"),
+                shell::focused_node(window, cx),
+                shell::zoomed(window, cx),
+            )
+        })
         .unwrap();
-    let before_zoom = app.update(|cx| shell::zoomed(cx));
+    let before_views = view_ids(&cards);
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     // First step refused: `frame.body` is slot_for_one and already holds `inside`.
     drag(window, &mut app, "TAB-a", "e", "bottom");
@@ -556,30 +683,17 @@ fn refused_splits_have_no_followup_or_state_change(cx: &mut TestAppContext) {
 
     assert_eq!(calls.get(), 0);
     assert_eq!(fs::read(&file).unwrap(), before_file);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-    assert_eq!(app.update(|cx| snapshot(cx)), before_tree);
     assert_eq!(view_ids(&cards), before_views);
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "left")),
-        before_left
-    );
-    assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "inside")),
-        before_inside
-    );
-    assert_eq!(
-        app.update(|cx| shell::node_bounds(cx, "b")),
-        before_b_bounds
-    );
-    assert_eq!(
-        app.update(|cx| shell::node_bounds(cx, "d")),
-        before_d_bounds
-    );
-    assert_eq!(
-        AnyWindowHandle::from(window)
-            .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
-            .unwrap(),
-        before_focus
-    );
-    assert_eq!(app.update(|cx| shell::zoomed(cx)), before_zoom);
+    window
+        .update(&mut app, |_, window, cx| {
+            assert_eq!(shell::user_layer_len(window, cx), 1);
+            assert_eq!(snapshot(window, cx), before_tree);
+            assert_eq!(shell::selected_tab(window, cx, "left"), before_left);
+            assert_eq!(shell::selected_tab(window, cx, "inside"), before_inside);
+            assert_eq!(shell::node_bounds(window, cx, "b"), before_b_bounds);
+            assert_eq!(shell::node_bounds(window, cx, "d"), before_d_bounds);
+            assert_eq!(shell::focused_node(window, cx), before_focus);
+            assert_eq!(shell::zoomed(window, cx), before_zoom);
+        })
+        .unwrap();
 }

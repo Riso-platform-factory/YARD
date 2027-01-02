@@ -1037,7 +1037,7 @@ fn zooming_other_node_logs_item_no_longer_shown(cx: &mut TestAppContext) {
             next_frame(&mut visual);
         }
         let reasons = yard_test::capture_trace(|trace| {
-            app.update(|cx| ext.set_zoomed(cx, "zoom-log-other"));
+            visual.update(|window, cx| ext.set_zoomed(window, cx, "zoom-log-other"));
             settle_frames(&mut visual, 3);
             assert_no_secrets(trace);
             overlay_close_reasons(trace)

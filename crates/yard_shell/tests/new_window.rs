@@ -175,18 +175,22 @@ fn dispatch_new_window(window: gpui::WindowHandle<shell::Shell>, app: &mut TestA
     app.dispatch_action(window.into(), shell::NewWindow);
 }
 
-// The ids `inspect` lists for the window the calls act on.
-fn inspected(app: &mut TestAppContext) -> Vec<String> {
-    app.update(|cx| {
-        shell::inspect(cx)
-            .iter()
-            .map(|info| info.id.to_string())
-            .collect()
-    })
+// The ids `inspect` lists for `window`.
+fn inspected(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> Vec<String> {
+    window
+        .update(app, |_, window, cx| {
+            shell::inspect(window, cx)
+                .iter()
+                .map(|info| info.id.to_string())
+                .collect()
+        })
+        .unwrap()
 }
 
-fn hidden(app: &mut TestAppContext, node: &str) -> bool {
-    app.update(|cx| shell::is_hidden(cx, node))
+fn hidden(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, node: &str) -> bool {
+    window
+        .update(app, |_, window, cx| shell::is_hidden(window, cx, node))
+        .unwrap()
 }
 
 fn shown(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> String {
@@ -240,19 +244,35 @@ fn new_window_calls_the_opener_once_and_the_new_window_is_active(cx: &mut TestAp
 
         // The new window shows the default layout, with an empty user layer of
         // its own and no zoom.
-        assert_eq!(inspected(&mut app), ["root", "a", "b", "c"]);
+        assert_eq!(inspected(second, &mut app), ["root", "a", "b", "c"]);
         assert_eq!(shown(second, &mut app), "yard.default");
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+        assert_eq!(
+            second
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            second
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap(),
+            None
+        );
 
-        // The next calls act on the new window, not on the window it took the
-        // focus from.
-        app.update(|cx| host.set_hidden(cx, "a", true));
-        assert!(hidden(&mut app, "a"));
+        // Changes on the new window do not reach the first window.
+        second
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
+        assert!(hidden(second, &mut app, "a"));
         activate(first, &mut app);
-        assert!(!hidden(&mut app, "a"), "the hide reached the first window");
+        assert!(
+            !hidden(first, &mut app, "a"),
+            "the hide reached the first window"
+        );
         activate(second, &mut app);
-        assert!(hidden(&mut app, "a"));
+        assert!(hidden(second, &mut app, "a"));
         assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
 }
@@ -284,22 +304,27 @@ fn a_window_opened_by_new_window_keeps_its_own_layer_out_of_the_saved_file(
 
         // The windows are rearranged differently.
         activate(main, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        main.update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
         activate(second, &mut app);
-        app.update(|cx| {
-            host.set_hidden(cx, "b", true);
-            host.move_node(cx, "c", "root", "children", 0);
-        });
+        second
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true);
+                host.move_node(window, cx, "c", "root", "children", 0);
+            })
+            .unwrap();
 
         // Each keeps its own arrangement and its own layer.
-        assert_eq!(inspected(&mut app), ["root", "c", "a", "b"]);
+        assert_eq!(inspected(second, &mut app), ["root", "c", "a", "b"]);
         activate(main, &mut app);
-        assert_eq!(inspected(&mut app), ["root", "a", "b", "c"]);
-        assert!(hidden(&mut app, "a"));
-        assert!(!hidden(&mut app, "b"));
+        assert_eq!(inspected(main, &mut app), ["root", "a", "b", "c"]);
+        assert!(hidden(main, &mut app, "a"));
+        assert!(!hidden(main, &mut app, "b"));
         activate(second, &mut app);
-        assert!(hidden(&mut app, "b"));
-        assert!(!hidden(&mut app, "a"));
+        assert!(hidden(second, &mut app, "b"));
+        assert!(!hidden(second, &mut app, "a"));
 
         // The saved file holds only the main window's operations.
         let ops = saved_ops(&app, &layout_path);
@@ -309,7 +334,10 @@ fn a_window_opened_by_new_window_keeps_its_own_layer_out_of_the_saved_file(
         // Another operation in the main window is saved; the second window's
         // operations still never reach the file.
         activate(main, &mut app);
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        main.update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "c", true);
+        })
+        .unwrap();
         let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");

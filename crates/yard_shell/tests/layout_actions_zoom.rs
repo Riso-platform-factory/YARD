@@ -70,7 +70,9 @@ fn selecting_adjacent_tabs_from_zoomed_nodes_zooms_out_and_focuses_tabs(cx: &mut
         visual.dispatch_action(ToggleZoom);
         draw(window, cx);
         assert_eq!(
-            cx.update(|cx| yard_shell::zoomed(cx)).as_deref(),
+            visual
+                .update(|window, cx| yard_shell::zoomed(window, cx))
+                .as_deref(),
             Some(card)
         );
         if next {
@@ -79,9 +81,15 @@ fn selecting_adjacent_tabs_from_zoomed_nodes_zooms_out_and_focuses_tabs(cx: &mut
             visual.dispatch_action(SelectPreviousTab);
         }
         draw(window, cx);
-        assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
         assert_eq!(
-            cx.update(|cx| yard_shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+            visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+            None
+        );
+        assert_eq!(
+            visual
+                .update(|window, cx| {
+                    yard_shell::selected_tab(window, cx, "tabs").map(|node| node.to_string())
+                })
                 .as_deref(),
             Some(expected)
         );

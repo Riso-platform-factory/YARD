@@ -1,5 +1,5 @@
 mod support;
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 use std::fmt::Write;
 use yard_log_capture::{Trace, TraceLine};
 
@@ -84,10 +84,15 @@ fn refresh_is_one_group_per_change_and_draws_do_not_inspect(cx: &mut TestAppCont
         let (host, window) = support::setup(cx);
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let counter = calls.clone();
-        let _sentinel =
-            cx.update(|cx| yard_shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+        let _sentinel = window
+            .update(cx, |_, window, cx| {
+                yard_shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+            })
+            .unwrap();
         let before = refreshes(trace).len();
-        cx.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(cx, |_, window, cx| host.set_hidden(window, cx, "a", true))
+            .unwrap();
         assert_eq!(&refreshes(trace)[before..], [" nodes=5"]);
         let inspected = inspected_count(trace);
         let disabled_before = disabled_labels_count(trace);
@@ -105,7 +110,9 @@ fn refresh_is_one_group_per_change_and_draws_do_not_inspect(cx: &mut TestAppCont
             "the panel reads its snapshot on a frame"
         );
         assert_eq!(refreshes(trace).len(), before + 1);
-        cx.update(|cx| host.remove(cx, "b"));
+        window
+            .update(cx, |_, window, cx| host.remove(window, cx, "b"))
+            .unwrap();
         assert_eq!(&refreshes(trace)[before..], [" nodes=5", " nodes=4"]);
         assert_eq!(
             observer_lines(trace).last().unwrap(),
@@ -115,11 +122,30 @@ fn refresh_is_one_group_per_change_and_draws_do_not_inspect(cx: &mut TestAppCont
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();
         assert!(window.update(cx, |_, _, _| ()).is_err());
+        let plain = {
+            let task =
+                cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)));
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.update(|cx| {
+                cx.spawn(async move |_| {
+                    *out.borrow_mut() = Some(task.await);
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            slot.borrow_mut()
+                .take()
+                .expect("window open task completed")
+                .unwrap()
+        };
         let refreshes_before = refreshes(trace).len();
         let before_calls = calls.get();
         let observers_before = observer_lines(trace);
         let no_window = no_window_count(trace);
-        cx.update(|cx| host.set_hidden(cx, "a", false));
+        plain
+            .update(cx, |_, window, cx| host.set_hidden(window, cx, "a", false))
+            .unwrap();
         assert_eq!(calls.get(), before_calls);
         assert_eq!(observer_lines(trace), observers_before);
         assert_eq!(no_window_count(trace), no_window + 1);

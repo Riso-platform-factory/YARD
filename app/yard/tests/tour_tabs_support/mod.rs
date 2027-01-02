@@ -89,7 +89,9 @@ pub fn open(app: &TestApp, cx: &mut TestAppContext, name: &str) {
     driver::open_page(app.window().into(), cx, name);
     app.draw(cx);
     assert!(
-        cx.read(yard_shell::open_pages).contains(&id),
+        app.visual(cx)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .contains(&id),
         "tour page {id} must be registered without its variable"
     );
 }

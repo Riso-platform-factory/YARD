@@ -273,7 +273,8 @@ fn each_close_path_returns_focus_and_releases_the_view(cx: &mut TestAppContext) 
     let mut visual = app.visual(cx);
     let trigger = "yard-item-title-left";
     let panel = "yard-popup-title-left";
-    let body = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let body =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     visual.update(|window, cx| body.focus(window, cx));
     press_key(&mut visual, "shift-f6");
     app.draw(cx);
@@ -371,7 +372,8 @@ fn f6_leaves_the_popup_and_drops_its_view(cx: &mut TestAppContext) {
     bounds(&mut visual, "yard-popup-status-left");
     press_key(&mut visual, "f6");
     app.draw(cx);
-    let document = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let document =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     assert_eq!(focused(&mut visual), document);
     absent(&mut visual, &["yard-popup-status-left"]);
     assert_eq!(counts(cx), (1, 1));
@@ -388,7 +390,8 @@ fn clicking_outside_leaves_the_clicked_body_focused(cx: &mut TestAppContext) {
     visual.simulate_click(at, Default::default());
     app.draw(cx);
     absent(&mut visual, &["yard-popup-title-left"]);
-    let document = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let document =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     assert_eq!(focused(&mut visual), document);
     assert_eq!(counts(cx), (1, 1));
 }
@@ -421,8 +424,8 @@ fn assert_change_closes_both(cx: &mut TestAppContext, change: Change) {
     let mut two = VisualTestContext::from_window(second, cx);
     let mut items = Vec::new();
     for (window, visual) in [(first, &mut one), (second, &mut two)] {
-        let document =
-            visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+        let document = visual
+            .update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
         visual.update(|window, cx| document.focus(window, cx));
         press_key(visual, "f6");
         draw(window, cx);
@@ -745,7 +748,8 @@ fn assert_clipped_trigger_dismissal(cx: &mut TestAppContext, dismissal: ClippedD
     app.draw(cx);
     let clipped = focused(&mut visual);
     let at = bounds(&mut visual, "yard-item-clipped").center();
-    let document = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let document =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
     // Keep a distinct focus target at the instant the click opens the popup.
     visual.update(|window, cx| document.focus(window, cx));
@@ -855,7 +859,8 @@ fn assert_inactive_window_redraw(cx: &mut TestAppContext, open_popup: bool) {
     let first = AnyWindowHandle::from(app.window());
     let mut visual = app.visual(cx);
     let original = bounds(&mut visual, "yard-item-title-left").size.width;
-    let document = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let document =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     visual.update(|window, cx| document.focus(window, cx));
     press_key(&mut visual, "shift-f6");
     app.draw(cx);
@@ -1033,7 +1038,7 @@ impl Render for UpdateCommand {
                 let ext = cx.global::<Probe>().0.clone();
                 ext.update_item(cx, "updatable", |item| item.text("Updated"));
                 let focus_body = |window: &mut Window, cx: &mut App| {
-                    yard_shell::node_focus_handle(cx, "document")
+                    yard_shell::node_focus_handle(window, cx, "document")
                         .unwrap()
                         .focus(window, cx);
                 };
@@ -1089,7 +1094,8 @@ fn assert_popup_command_keeps_body_focus(cx: &mut TestAppContext, defer_body_foc
     click(&mut visual, "update-command");
     app.draw(cx);
     absent(&mut visual, &["yard-popup-updatable"]);
-    let body = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let body =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     assert_eq!(focused(&mut visual), body);
 }
 
@@ -1957,8 +1963,8 @@ fn equal_item_update_does_not_redraw_and_changed_update_draws_inactive_window() 
 
     fn fixture(cx: &mut App, ext: &Extension) {
         cx.set_global(Probe(ext.clone()));
-        ext.register(cx, "probe.counting", &[], |node, _, _, cx| {
-            let focus = yard_shell::focus_handle(cx, node.as_str())
+        ext.register(cx, "probe.counting", &[], |node, _, window, cx| {
+            let focus = yard_shell::focus_handle(window, cx, node.as_str())
                 .unwrap()
                 .tab_stop(true);
             cx.new(|_| CountingBody(focus)).into()

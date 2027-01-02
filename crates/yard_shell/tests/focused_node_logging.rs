@@ -96,10 +96,10 @@ fn focus_changes_and_blurs_log_a_focus_change_group(cx: &mut TestAppContext) {
         click(&mut visual, "CARD-c");
         // Inside the node that already has the focus: nothing is logged.
         click(&mut visual, "CARD-c");
-        cx.update(|cx| ext.set_hidden(cx, "c", true));
+        visual.update(|window, cx| ext.set_hidden(window, cx, "c", true));
         draw(window, cx);
         click(&mut visual, "CARD-b");
-        cx.update(|cx| ext.remove(cx, "b"));
+        visual.update(|window, cx| ext.remove(window, cx, "b"));
         draw(window, cx);
         let groups = trace.groups();
         let lines = trace

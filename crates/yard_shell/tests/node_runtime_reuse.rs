@@ -220,23 +220,36 @@ fn removed_and_readded_node_by_operation_starts_clean(cx: &mut TestAppContext) {
         let old_model_id = old_model.entity_id();
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                shell::node_focus_handle(cx, "x").unwrap().focus(window, cx);
+                shell::node_focus_handle(window, cx, "x")
+                    .unwrap()
+                    .focus(window, cx);
             })
             .unwrap();
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::node_bounds(cx, "x")).is_some());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "x"
+                ))
+                .unwrap()
+                .is_some()
+        );
         assert_mismatch_counts(trace, "x", 1);
 
-        app.update(|cx| ext.remove(cx, "x"));
-        assert!(app.update(|cx| shell::node_bounds(cx, "x")).is_none());
-        assert!(old_model.upgrade().is_none(), "old model must be dropped");
-        assert!(app.update(|cx| shell::node_focus_handle(cx, "x")).is_none());
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.remove(window, cx, "x");
+                assert!(shell::node_bounds(window, cx, "x").is_none());
+                assert!(old_model.upgrade().is_none(), "old model must be dropped");
+                assert!(shell::node_focus_handle(window, cx, "x").is_none());
+            })
+            .unwrap();
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 ext.add(window, cx, "x", "reuse.wrong", "right", "children");
                 // Before drawing the new view, no old bounds exist.
-                assert!(shell::node_bounds(cx, "x").is_none());
+                assert!(shell::node_bounds(window, cx, "x").is_none());
             })
             .unwrap();
         assert_ne!(last_view(&created, "x"), old_view);
@@ -271,24 +284,35 @@ fn removed_and_readded_node_by_reset_starts_clean(cx: &mut TestAppContext) {
         let old_model_id = old_model.entity_id();
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                shell::node_focus_handle(cx, "x").unwrap().focus(window, cx);
+                shell::node_focus_handle(window, cx, "x")
+                    .unwrap()
+                    .focus(window, cx);
             })
             .unwrap();
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::node_bounds(cx, "x")).is_some());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "x"
+                ))
+                .unwrap()
+                .is_some()
+        );
         assert_mismatch_counts(trace, "x", 1);
 
         AnyWindowHandle::from(window)
-            .update(&mut app, |_, window, cx| ext.reset_layout(window, cx))
+            .update(&mut app, |_, window, cx| {
+                ext.reset_layout(window, cx);
+                assert!(shell::node_bounds(window, cx, "x").is_none());
+                assert!(old_model.upgrade().is_none(), "old model must be dropped");
+                assert!(shell::node_focus_handle(window, cx, "x").is_none());
+            })
             .unwrap();
-        assert!(app.update(|cx| shell::node_bounds(cx, "x")).is_none());
-        assert!(old_model.upgrade().is_none(), "old model must be dropped");
-        assert!(app.update(|cx| shell::node_focus_handle(cx, "x")).is_none());
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 ext.add(window, cx, "x", "reuse.wrong", "right", "children");
-                assert!(shell::node_bounds(cx, "x").is_none());
+                assert!(shell::node_bounds(window, cx, "x").is_none());
             })
             .unwrap();
         assert_ne!(last_view(&created, "x"), old_view);
@@ -323,26 +347,35 @@ fn removed_and_readded_node_by_named_layout_starts_clean(cx: &mut TestAppContext
         let old_model_id = old_model.entity_id();
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                shell::node_focus_handle(cx, "x").unwrap().focus(window, cx);
+                shell::node_focus_handle(window, cx, "x")
+                    .unwrap()
+                    .focus(window, cx);
             })
             .unwrap();
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::node_bounds(cx, "x")).is_some());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "x"
+                ))
+                .unwrap()
+                .is_some()
+        );
         assert_mismatch_counts(trace, "x", 1);
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 ext.show_layout(window, cx, "reuse.without");
+                assert!(shell::node_bounds(window, cx, "x").is_none());
+                assert!(old_model.upgrade().is_none(), "old model must be dropped");
+                assert!(shell::node_focus_handle(window, cx, "x").is_none());
             })
             .unwrap();
-        assert!(app.update(|cx| shell::node_bounds(cx, "x")).is_none());
-        assert!(old_model.upgrade().is_none(), "old model must be dropped");
-        assert!(app.update(|cx| shell::node_focus_handle(cx, "x")).is_none());
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 ext.show_layout(window, cx, "yard.default");
-                assert!(shell::node_bounds(cx, "x").is_none());
+                assert!(shell::node_bounds(window, cx, "x").is_none());
             })
             .unwrap();
         assert_ne!(last_view(&created, "x"), old_view);
@@ -378,13 +411,20 @@ fn removed_and_readded_copy_by_closed_item_starts_clean(cx: &mut TestAppContext)
         let old_model_id = old_model.entity_id();
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                shell::node_focus_handle(cx, "tpl@one")
+                shell::node_focus_handle(window, cx, "tpl@one")
                     .unwrap()
                     .focus(window, cx);
             })
             .unwrap();
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::node_bounds(cx, "tpl@one")).is_some());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "tpl@one")
+                })
+                .unwrap()
+                .is_some()
+        );
         assert_mismatch_counts(trace, "tpl@one", 1);
 
         // Close item "one".
@@ -394,12 +434,13 @@ fn removed_and_readded_copy_by_closed_item_starts_clean(cx: &mut TestAppContext)
             })
             .unwrap();
         app.run_until_parked();
-        assert!(app.update(|cx| shell::node_bounds(cx, "tpl@one")).is_none());
-        assert!(old_model.upgrade().is_none(), "old model must be dropped");
-        assert!(
-            app.update(|cx| shell::node_focus_handle(cx, "tpl@one"))
-                .is_none()
-        );
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                assert!(shell::node_bounds(window, cx, "tpl@one").is_none());
+                assert!(old_model.upgrade().is_none(), "old model must be dropped");
+                assert!(shell::node_focus_handle(window, cx, "tpl@one").is_none());
+            })
+            .unwrap();
 
         // Re-add item "one" (wait for `sync_items` to instantiate the fresh copy).
         AnyWindowHandle::from(window)
@@ -434,8 +475,11 @@ fn moved_node_keeps_view_focus_and_model(cx: &mut TestAppContext) {
 
         let before_view = last_view(&created, "mover");
         let before_model = last_model(&models, "mover").entity_id();
-        let before_handle = app
-            .update(|cx| shell::node_focus_handle(cx, "mover"))
+        let before_handle = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_focus_handle(window, cx, "mover")
+            })
+            .unwrap()
             .unwrap();
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
@@ -444,13 +488,21 @@ fn moved_node_keeps_view_focus_and_model(cx: &mut TestAppContext) {
             .unwrap();
         draw(window, &mut app);
 
-        app.update(|cx| ext.move_node(cx, "mover", "root", "children", 0));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.move_node(window, cx, "mover", "root", "children", 0);
+            })
+            .unwrap();
         draw(window, &mut app);
 
         assert_eq!(last_view(&created, "mover"), before_view);
         assert_eq!(last_model(&models, "mover").entity_id(), before_model);
         assert_eq!(
-            app.update(|cx| shell::node_focus_handle(cx, "mover"))
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_focus_handle(window, cx, "mover")
+                })
+                .unwrap()
                 .unwrap(),
             before_handle
         );
@@ -487,7 +539,7 @@ fn failed_factory_retries_after_remove_and_add(cx: &mut TestAppContext) {
         // Reset clears the failure record so `broken` is retried and logs again.
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                ext.set_hidden(cx, "keep", true);
+                ext.set_hidden(window, cx, "keep", true);
                 ext.reset_layout(window, cx);
             })
             .unwrap();
@@ -503,14 +555,21 @@ fn failed_factory_retries_after_remove_and_add(cx: &mut TestAppContext) {
         );
 
         // Removing and adding `broken` with a registered component runs its factory cleanly.
-        app.update(|cx| ext.remove(cx, "broken"));
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
+                ext.remove(window, cx, "broken");
                 ext.add(window, cx, "broken", "reuse.card", "right", "children");
             })
             .unwrap();
         draw(window, &mut app);
         assert_eq!(created.borrow()["broken"].len(), 1);
-        assert!(app.update(|cx| shell::node_bounds(cx, "broken")).is_some());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "broken")
+                })
+                .unwrap()
+                .is_some()
+        );
     });
 }

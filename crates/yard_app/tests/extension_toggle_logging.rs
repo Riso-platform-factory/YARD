@@ -251,14 +251,16 @@ fn turned_off_extension_skips_init_and_logs_turned_off_without_error(cx: &mut Te
             (1, 0),
             "`f` runs once and turned-off `e` does not run"
         );
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert!(nodes.iter().any(|node| node.component.as_ref() == "f.note"));
-            assert!(
-                !nodes.iter().any(|node| node.component.as_ref() == "e.card"),
-                "`e.card` must not be registered or placed: {nodes:?}"
-            );
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                let nodes = yard_shell::inspect(window, cx);
+                assert!(nodes.iter().any(|node| node.component.as_ref() == "f.note"));
+                assert!(
+                    !nodes.iter().any(|node| node.component.as_ref() == "e.card"),
+                    "`e.card` must not be registered or placed: {nodes:?}"
+                );
+            })
+            .unwrap();
         // `e.focus` was not registered either.
         let f = f_handle(&app);
         gpui::AnyWindowHandle::from(window)
@@ -340,18 +342,20 @@ fn true_and_omitted_keep_extensions_on_and_unknown_name_warns_once(cx: &mut Test
         );
 
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
 
         assert_eq!(
             init_counts(&app),
             (1, 1),
             "`true` and omitted entries both leave extensions on"
         );
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert!(nodes.iter().any(|node| node.component.as_ref() == "f.note"));
-            assert!(nodes.iter().any(|node| node.component.as_ref() == "e.card"));
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                let nodes = yard_shell::inspect(window, cx);
+                assert!(nodes.iter().any(|node| node.component.as_ref() == "f.note"));
+                assert!(nodes.iter().any(|node| node.component.as_ref() == "e.card"));
+            })
+            .unwrap();
 
         let warnings = diagnostic_warnings(trace);
         assert_eq!(
@@ -404,7 +408,7 @@ fn changing_extensions_setting_while_running_logs_next_start_and_changes_nothing
         write_settings(&paths, &json!({ "extensions": { "e": false } }));
 
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         let counts_before = init_counts(&app);
 
         let group_cursor = trace.groups().len();
@@ -470,17 +474,19 @@ fn changing_extensions_setting_while_running_logs_next_start_and_changes_nothing
             (1, 0),
             "changing `extensions` at runtime must not load `e` or reload `f`"
         );
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert!(
-                nodes.iter().any(|node| node.component.as_ref() == "f.note"),
-                "`f` stays loaded while running"
-            );
-            assert!(
-                !nodes.iter().any(|node| node.component.as_ref() == "e.card"),
-                "`e` stays unloaded while running"
-            );
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                let nodes = yard_shell::inspect(window, cx);
+                assert!(
+                    nodes.iter().any(|node| node.component.as_ref() == "f.note"),
+                    "`f` stays loaded while running"
+                );
+                assert!(
+                    !nodes.iter().any(|node| node.component.as_ref() == "e.card"),
+                    "`e` stays unloaded while running"
+                );
+            })
+            .unwrap();
 
         let trace_errors = trace_errors_since(trace, event_cursor);
         assert!(
@@ -508,13 +514,15 @@ fn restored_trace_line_records_kept_operations(cx: &mut TestAppContext) {
         // Run 1: two edits on `e`'s nodes and one edit on `f`'s node.
         {
             let mut app = cx.new_app();
-            let _window = start_run(&mut app, &paths);
+            let window = start_run(&mut app, &paths);
             let f = f_handle(&app);
-            app.update(|cx| {
-                f.move_node(cx, "note", "card", "body", 0);
-                f.set_hidden(cx, "side", true);
-                f.set_hidden(cx, "extra", true);
-            });
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    f.move_node(window, cx, "note", "card", "body", 0);
+                    f.set_hidden(window, cx, "side", true);
+                    f.set_hidden(window, cx, "extra", true);
+                })
+                .unwrap();
             app.quit();
         }
 

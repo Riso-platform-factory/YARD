@@ -19,10 +19,10 @@ fn only_title_and_body_draw_without_bar_contributions(cx: &mut TestAppContext) {
         &mut visual,
         &[ACTIVITY, LEFT, RIGHT, STATUS, TOGGLE_LEFT, TOGGLE_RIGHT],
     );
-    visual.update(|_, cx| {
-        assert!(side_bar_state(cx, SideBar::Left).is_none());
-        assert!(side_bar_state(cx, SideBar::Right).is_none());
-        let tree = inspect(cx);
+    visual.update(|window, cx| {
+        assert!(side_bar_state(window, cx, SideBar::Left).is_none());
+        assert!(side_bar_state(window, cx, SideBar::Right).is_none());
+        let tree = inspect(window, cx);
         let document = tree.iter().find(|node| node.id == "document").unwrap();
         assert_eq!(document.depth, 0);
         assert_eq!(document.extension, "probe");
@@ -150,8 +150,8 @@ fn removed_anchors_are_rejected_the_same_way_as_an_unknown_parent(cx: &mut TestA
     let mut visual = app.visual(cx);
     bounds(&mut visual, BODY);
     absent(&mut visual, &["refused-direct-body"]);
-    visual.update(|_, cx| {
-        let tree = inspect(cx);
+    visual.update(|window, cx| {
+        let tree = inspect(window, cx);
         assert!(tree.iter().all(|node| !node.id.starts_with("refused-")));
         let allowed = tree
             .iter()

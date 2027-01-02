@@ -194,12 +194,14 @@ fn an_empty_child_gets_no_room_and_shares_the_height_again(cx: &mut TestAppConte
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        let body = app.update(|cx| shell::node_bounds(cx, "body")).unwrap();
+        let body = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "body"))
+            .unwrap();
         // `top` is empty from the start: it gets no room, and `bottom` has the
         // column's whole height.
-        assert!(app.update(|cx| shell::is_empty(cx, "top")));
-        assert!(!app.update(|cx| shell::is_empty(cx, "bottom")));
-        assert!(!app.update(|cx| shell::is_empty(cx, "root")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "top")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "bottom")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "root")));
         assert_eq!(
             card(&mut visual, "CARD-bottom"),
             Some(body),
@@ -226,7 +228,7 @@ fn an_empty_child_gets_no_room_and_shares_the_height_again(cx: &mut TestAppConte
             "bottom is three quarters: {bottom:?}"
         );
         assert_eq!(top.bottom(), bottom.top(), "top sits above bottom");
-        assert!(!app.update(|cx| shell::is_empty(cx, "top")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "top")));
         // Emptied again it leaves the whole height once more, and a second
         // return gives the same proportions back.
         set_empty(&mut app, &views, "top", true);
@@ -260,14 +262,16 @@ fn a_split_whose_children_are_all_empty_is_itself_empty(cx: &mut TestAppContext)
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        let body = app.update(|cx| shell::node_bounds(cx, "body")).unwrap();
-        assert!(!app.update(|cx| shell::is_empty(cx, "left")));
+        let body = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "body"))
+            .unwrap();
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "left")));
         // One empty child is not enough: `l2` still shows, so `left` is not
         // empty and `l2` takes its whole height.
         set_empty(&mut app, &views, "l1", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "l1")));
-        assert!(!app.update(|cx| shell::is_empty(cx, "left")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "l1")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "left")));
         assert_eq!(drawn_height(&mut visual, "CARD-l1"), px(0.));
         assert_eq!(
             card(&mut visual, "CARD-l2").expect("l2 draws").size.height,
@@ -278,10 +282,10 @@ fn a_split_whose_children_are_all_empty_is_itself_empty(cx: &mut TestAppContext)
         // gives it no room — `right` takes the row.
         set_empty(&mut app, &views, "l2", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "l2")));
-        assert!(app.update(|cx| shell::is_empty(cx, "left")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
-        assert!(!app.update(|cx| shell::is_empty(cx, "root")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "l2")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "root")));
         assert_eq!(
             card(&mut visual, "CARD-right"),
             Some(body),
@@ -291,7 +295,7 @@ fn a_split_whose_children_are_all_empty_is_itself_empty(cx: &mut TestAppContext)
         // A child back: `left` is not empty and has its room again.
         set_empty(&mut app, &views, "l1", false);
         draw(window, &mut app);
-        assert!(!app.update(|cx| shell::is_empty(cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "left")));
         let right = card(&mut visual, "CARD-right").expect("right draws");
         assert!(
             (f32::from(right.size.width) - f32::from(body.size.width) / 2.).abs() < 1.,
@@ -319,7 +323,7 @@ fn a_tabs_container_drops_an_empty_childs_tab_and_selects_the_first_shown(cx: &m
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         click(&mut visual, "TAB-b");
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs")),
             Some(id("b"))
         );
         // `b` becomes empty: its tab is dropped and `a`, the first shown child,
@@ -333,17 +337,17 @@ fn a_tabs_container_drops_an_empty_childs_tab_and_selects_the_first_shown(cx: &m
         assert!(visual.debug_bounds("TAB-a").is_some());
         assert!(visual.debug_bounds("TAB-c").is_some());
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs")),
             Some(id("a"))
         );
-        assert!(app.update(|cx| shell::is_empty(cx, "b")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "b")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "b")));
         // A child that is not selected only loses its tab.
         set_empty(&mut app, &views, "c", true);
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-c").is_none());
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs")),
             Some(id("a"))
         );
         // `b` shown again: its tab is back, and it is not selected on its own.
@@ -351,7 +355,7 @@ fn a_tabs_container_drops_an_empty_childs_tab_and_selects_the_first_shown(cx: &m
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-b").is_some());
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs")),
             Some(id("a"))
         );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
@@ -381,13 +385,18 @@ fn an_empty_node_is_not_hidden_has_no_collapsed_line_and_records_nothing(cx: &mu
         draw(window, &mut app);
         draw(window, &mut app);
         assert_eq!(focused(&mut visual), None);
-        assert!(app.update(|cx| shell::is_empty(cx, "a")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "a")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
         // Becoming empty records nothing.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         // `a` leaves no room and no line: `plain` starts at the row's left edge,
         // and a drag there pulls nothing out.
-        let body = app.update(|cx| shell::node_bounds(cx, "body")).unwrap();
+        let body = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "body"))
+            .unwrap();
         let plain = card(&mut visual, "CARD-plain").expect("plain draws");
         assert_eq!(
             plain.origin.x, body.origin.x,
@@ -419,26 +428,35 @@ fn an_empty_node_is_not_hidden_has_no_collapsed_line_and_records_nothing(cx: &mu
             Some(plain),
             "the drag changed none of the shares"
         );
-        assert!(app.update(|cx| shell::is_empty(cx, "a")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "a")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         // `plain`'s component never said it can be empty: its view saying so
         // changes nothing.
         set_empty(&mut app, &views, "plain", true);
         draw(window, &mut app);
-        assert!(!app.update(|cx| shell::is_empty(cx, "plain")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "plain")));
         assert!(
             card(&mut visual, "CARD-plain").is_some(),
             "plain keeps its room"
         );
         // Feature 8's operations see `a` as shown: hiding it is a real
         // operation, and showing it again is too.
-        app.update(|cx| host.set_hidden(cx, "a", true));
-        assert!(app.update(|cx| shell::is_hidden(cx, "a")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        app.update(|cx| host.set_hidden(cx, "a", false));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
-        assert!(app.update(|cx| shell::is_empty(cx, "a")));
+        visual.update(|window, cx| host.set_hidden(window, cx, "a", true));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
+        visual.update(|window, cx| host.set_hidden(window, cx, "a", false));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            2
+        );
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "a")));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -457,22 +475,28 @@ fn a_hidden_node_that_stops_being_empty_stays_hidden(cx: &mut TestAppContext) {
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        visual.update(|window, cx| host.set_hidden(window, cx, "a", true));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         // Hidden and empty, then no longer empty: hidden either way.
         set_empty(&mut app, &views, "a", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_hidden(cx, "a")));
-        assert!(app.update(|cx| shell::is_empty(cx, "a")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "a")));
         set_empty(&mut app, &views, "a", false);
         draw(window, &mut app);
         assert!(
-            app.update(|cx| shell::is_hidden(cx, "a")),
+            visual.update(|window, cx| shell::is_hidden(window, cx, "a")),
             "a stays hidden when it stops being empty"
         );
-        assert!(!app.update(|cx| shell::is_empty(cx, "a")));
+        assert!(!visual.update(|window, cx| shell::is_empty(window, cx, "a")));
         // Only the hide was recorded; the emptiness changes record nothing.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         // A hidden child keeps the split's collapsed line where it was: `a` is
         // the first child, so its line is at the row's left edge, inside `b`'s
         // leading edge. Dragging it out shows `a` again.
@@ -492,7 +516,7 @@ fn a_hidden_node_that_stops_being_empty_stays_hidden(cx: &mut TestAppContext) {
         );
         draw(window, &mut app);
         assert!(
-            !app.update(|cx| shell::is_hidden(cx, "a")),
+            !visual.update(|window, cx| shell::is_hidden(window, cx, "a")),
             "a's collapsed line drags it back out"
         );
         let a = card(&mut visual, "CARD-a").expect("a draws again");
@@ -502,7 +526,10 @@ fn a_hidden_node_that_stops_being_empty_stays_hidden(cx: &mut TestAppContext) {
         );
         // The drag recorded the split's new shares and the show; the emptiness
         // changes still recorded nothing.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            3
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -548,14 +575,38 @@ fn register_empty_before_and_after_register_both_work(cx: &mut TestAppContext) {
         // Both declarations took: each node's view can say it is empty.
         set_empty(&mut app, &views, "early", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "early")));
-        assert!(!app.update(|cx| shell::is_empty(cx, "late")));
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| shell::is_empty(
+                    window, cx, "early"
+                ))
+                .unwrap()
+        );
+        assert!(
+            !window
+                .update(&mut app, |_, window, cx| shell::is_empty(
+                    window, cx, "late"
+                ))
+                .unwrap()
+        );
         set_empty(&mut app, &views, "late", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "late")));
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| shell::is_empty(
+                    window, cx, "late"
+                ))
+                .unwrap()
+        );
         set_empty(&mut app, &views, "early", false);
         draw(window, &mut app);
-        assert!(!app.update(|cx| shell::is_empty(cx, "early")));
+        assert!(
+            !window
+                .update(&mut app, |_, window, cx| shell::is_empty(
+                    window, cx, "early"
+                ))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -592,6 +643,10 @@ fn register_empty_is_refused_for_an_invalid_id_another_extensions_component_and_
         let window = open_and_draw(&mut app);
         set_empty(&mut app, &views, "a", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "a")));
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| shell::is_empty(window, cx, "a"))
+                .unwrap()
+        );
     });
 }

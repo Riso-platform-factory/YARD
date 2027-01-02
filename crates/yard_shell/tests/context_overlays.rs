@@ -923,7 +923,7 @@ fn removing_source_view_while_menu_is_open_falls_back_to_live_focus_on_escape(
     assert!(visual.debug_bounds("menu-surface").is_some());
 
     // Remove the source view while its menu is still open.
-    cx.update(|cx| ext.remove(cx, "removable-node"));
+    visual.update(|window, cx| ext.remove(window, cx, "removable-node"));
     draw(&mut visual);
     assert!(visual.debug_bounds("removable-menu-target").is_none());
     assert!(visual.debug_bounds("menu-surface").is_some());

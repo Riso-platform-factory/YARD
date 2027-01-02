@@ -161,7 +161,12 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     ext.open_page(window, cx, "tour:window_tour")
                 })
                 .unwrap();
-            assert_eq!(cx.read(yard_shell::open_pages), ["tour:window_tour"]);
+            assert_eq!(
+                handle
+                    .update(cx, |_, window, cx| yard_shell::open_pages(window, cx))
+                    .unwrap(),
+                ["tour:window_tour"]
+            );
             handle
                 .update(cx, |_, window, cx| {
                     window.refresh();
@@ -289,7 +294,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                 if mode == "status-bar" {
                     let before = visual.debug_bounds("window-tour-card").unwrap();
                     let region_before = visual
-                        .update(|_, cx| yard_shell::node_bounds(cx, "body"))
+                        .update(|window, cx| yard_shell::node_bounds(window, cx, "body"))
                         .unwrap();
                     let status_height = visual.debug_bounds("yard-status-bar").unwrap().size.height;
                     let toggle = visual
@@ -306,7 +311,7 @@ fn title_bar_case_places_three_nodes_after_window_frame(cx: &mut TestAppContext)
                     });
                     assert!(visual.debug_bounds("yard-item-ping").is_none());
                     let region_after = visual
-                        .update(|_, cx| yard_shell::node_bounds(cx, "body"))
+                        .update(|window, cx| yard_shell::node_bounds(window, cx, "body"))
                         .unwrap();
                     assert_eq!(
                         region_after.size.height - region_before.size.height,

@@ -38,8 +38,12 @@ struct Asking {
 }
 
 impl gpui::Render for Asking {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let value = shell::context::<Count>(cx, &self.node).map(|model| model.read(cx).0);
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let value = shell::context::<Count>(window, cx, &self.node).map(|model| model.read(cx).0);
         let node = self.node.clone();
         let shown = self.shown.clone();
         gpui::div().size_full().child(
@@ -180,7 +184,11 @@ fn contexts_log_declarations_creation_asks_and_the_refused_move(cx: &mut TestApp
         let window = open_and_draw(&mut app, &shown);
         // A refused move logs its INFO inside layout-op{op=move}: left requires
         // a model that nothing above root gives and the window does not.
-        app.update(|cx| host.move_node(cx, "left", "root", "children", 0));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.move_node(window, cx, "left", "root", "children", 0)
+            })
+            .unwrap();
         // The window is given a model: outside asks for it on the next frame.
         app.update(|cx| {
             let model = cx.new(|_| Count(7));

@@ -14,7 +14,7 @@ fn dev_starts_with_tours_sidebar_open_hint_root_and_no_open_tour(cx: &mut TestAp
         let app = boot(cx);
         let mut visual = app.visual(cx);
         let left_state = visual
-            .update(|_, cx| yard_shell::side_bar_state(cx, yard_app::SideBar::Left))
+            .update(|window, cx| yard_shell::side_bar_state(window, cx, yard_app::SideBar::Left))
             .expect("plain dev must register the Tours left side bar view");
         assert!(left_state.open, "fresh dev window opens on the Tours view");
         assert_eq!(left_state.view.as_deref(), Some("tours"));
@@ -42,7 +42,11 @@ fn dev_starts_with_tours_sidebar_open_hint_root_and_no_open_tour(cx: &mut TestAp
         );
         assert!(visual.debug_bounds("page-tabs").is_none());
         assert!(visual.debug_bounds("window-title").is_some());
-        assert!(cx.read(yard_shell::open_pages).is_empty());
+        assert!(
+            visual
+                .update(|window, cx| yard_shell::open_pages(window, cx))
+                .is_empty()
+        );
         assert_eq!(cx.windows().len(), 1);
         assert_eq!(
             cx.read(|cx| yard_shell::application_window_title(cx).map(ToString::to_string)),
@@ -110,7 +114,11 @@ fn list_click_opens_one_tab_and_repeat_click_only_selects_it(cx: &mut TestAppCon
         type_text(&mut app.visual(cx), "Cache folder");
         app.draw(cx);
         click(&app, cx, "tour-row:cache_tour");
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
         selected(&app, cx, "Cache folder");
         let row_focus = app
             .visual(cx)
@@ -124,7 +132,11 @@ fn list_click_opens_one_tab_and_repeat_click_only_selects_it(cx: &mut TestAppCon
         );
         // A repeat click on the row selects the same tab without duplicating it and keeps row focus.
         click(&app, cx, "tour-row:cache_tour");
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
         assert_eq!(
             app.visual(cx).update(|window, cx| window.focused(cx)),
             Some(row_focus),
@@ -132,7 +144,11 @@ fn list_click_opens_one_tab_and_repeat_click_only_selects_it(cx: &mut TestAppCon
         );
         // A second public open must select the same page, without a duplicate tab.
         open(&app, cx, "cache_tour");
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
     });
 }
 
@@ -151,7 +167,8 @@ fn arrows_move_between_filtered_rows_and_enter_opens_the_highlighted_tour(cx: &m
         press_key(&mut visual, "enter");
         app.draw(cx);
         assert_eq!(
-            cx.read(yard_shell::open_pages),
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
             ["tour:icon_set_tour"],
             "Built-in icons precedes Product icons"
         );
@@ -178,7 +195,11 @@ fn command_palette_opens_tour_with_palette_provenance(cx: &mut TestAppContext) {
         );
         press_key(&mut visual, "enter");
         app.draw(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
         group(
             trace,
             "tour-open",
@@ -197,7 +218,7 @@ fn variables_open_tabs_in_catalog_order_select_requested_case_before_frame(
         let app = boot(cx);
         let left_state = app
             .visual(cx)
-            .update(|_, cx| yard_shell::side_bar_state(cx, yard_app::SideBar::Left))
+            .update(|window, cx| yard_shell::side_bar_state(window, cx, yard_app::SideBar::Left))
             .expect("tours view registered with page tour variables");
         assert!(
             !left_state.open,
@@ -210,7 +231,8 @@ fn variables_open_tabs_in_catalog_order_select_requested_case_before_frame(
         );
         assert!(app.visual(cx).debug_bounds("yard-left-side-bar").is_none());
         assert_eq!(
-            cx.read(yard_shell::open_pages),
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
             ["tour:virtual_list_tour", "tour:websocket_tour"]
         );
         selected(&app, cx, "WebSocket");
@@ -238,16 +260,25 @@ fn own_window_variable_keeps_its_existing_root(cx: &mut TestAppContext) {
         let mut visual = app.visual(cx);
         assert!(
             visual
-                .update(|_, cx| yard_shell::side_bar_state(cx, yard_app::SideBar::Left))
+                .update(|window, cx| yard_shell::side_bar_state(
+                    window,
+                    cx,
+                    yard_app::SideBar::Left
+                ))
                 .is_none(),
             "own-window tour registers no Tours side bar view"
         );
         assert!(visual.debug_bounds("yard-view-icon-tours").is_none());
         assert!(visual.debug_bounds("tour-list").is_none());
         assert!(visual.debug_bounds("tours-hint").is_none());
-        assert!(cx.read(yard_shell::open_pages).is_empty());
         assert!(
-            cx.read(|cx| yard_shell::node_focus_handle(cx, "root"))
+            visual
+                .update(|window, cx| yard_shell::open_pages(window, cx))
+                .is_empty()
+        );
+        assert!(
+            visual
+                .update(|window, cx| yard_shell::node_focus_handle(window, cx, "root"))
                 .is_some(),
             "layout_tour keeps its root"
         );
@@ -259,7 +290,11 @@ fn refused_unknown_case_keeps_a_tab_and_warns(cx: &mut TestAppContext) {
     yard_test::capture_logs(|trace| {
         let _env = Environment::new(&[("WEBSOCKET_TOUR", "not-a-case")]);
         let app = boot(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:websocket_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:websocket_tour"]
+        );
         assert!(
             !trace.warnings().is_empty(),
             "a previously refused case still warns"
@@ -279,7 +314,11 @@ fn ignored_unknown_case_opens_the_first_case(cx: &mut TestAppContext) {
     capture_trace(|_| {
         let _env = Environment::new(&[("A11Y_PREFS_TOUR", "not-on")]);
         let app = boot(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:a11y_prefs_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:a11y_prefs_tour"]
+        );
         selected(&app, cx, "Accessibility preferences");
         assert!(
             app.visual(cx)

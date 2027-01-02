@@ -617,7 +617,9 @@ fn modal_falls_back_to_shell_root_when_earlier_focus_is_gone(cx: &mut TestAppCon
     assert!(has_modal(&mut visual));
 
     // Remove the previously focused node while the modal is open.
-    cx.update(|cx| ext.remove(cx, "a"));
+    window
+        .update(cx, |_, window, cx| ext.remove(window, cx, "a"))
+        .unwrap();
     step_frames(window, cx, 2);
 
     visual.simulate_keystrokes("escape");

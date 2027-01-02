@@ -161,23 +161,31 @@ fn a_reset_selects_the_first_tab_from_fresh_emptiness(cx: &mut TestAppContext) {
         let window = open_and_draw(&mut app);
         set_empty(&mut app, &views, "a", true);
         draw(window, &mut app);
-        assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs")),
-            Some(NodeId::parse("b").unwrap())
-        );
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                assert_eq!(
+                    shell::selected_tab(window, cx, "tabs"),
+                    Some(NodeId::parse("b").unwrap())
+                );
+                host.set_hidden(window, cx, "c", true);
+            })
+            .unwrap();
         // `a` is no longer empty, and no frame has read it yet.
         set_empty(&mut app, &views, "a", false);
         window
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
         draw(window, &mut app);
-        assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs")),
-            Some(NodeId::parse("a").unwrap()),
-            "the reset selects the first tab"
-        );
-        assert!(!app.update(|cx| shell::is_hidden(cx, "c")));
+        window
+            .update(&mut app, |_, window, cx| {
+                assert_eq!(
+                    shell::selected_tab(window, cx, "tabs"),
+                    Some(NodeId::parse("a").unwrap()),
+                    "the reset selects the first tab"
+                );
+                assert!(!shell::is_hidden(window, cx, "c"));
+            })
+            .unwrap();
     });
 }
 
@@ -202,10 +210,19 @@ fn a_container_that_loses_its_empty_child_is_no_longer_empty(cx: &mut TestAppCon
         let left = changes(&lines, "left");
         assert_eq!(left.len(), 1, "{lines:#?}");
         assert!(left[0].contains("empty=true"), "{}", left[0]);
-        assert!(app.update(|cx| shell::node_bounds(cx, "left")).is_none());
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "left")
+                })
+                .unwrap()
+                .is_none()
+        );
 
         let before = trace.mark();
-        app.update(|cx| host.remove(cx, "l1"));
+        window
+            .update(&mut app, |_, window, cx| host.remove(window, cx, "l1"))
+            .unwrap();
         draw(window, &mut app);
         draw(window, &mut app);
         let lines = trace.since(before);
@@ -213,11 +230,15 @@ fn a_container_that_loses_its_empty_child_is_no_longer_empty(cx: &mut TestAppCon
         assert_eq!(left.len(), 1, "once: {lines:#?}");
         assert!(left[0].contains("DEBUG"), "{}", left[0]);
         assert!(left[0].contains("empty=false"), "{}", left[0]);
-        assert!(!app.update(|cx| shell::is_empty(cx, "left")));
-        assert!(
-            app.update(|cx| shell::node_bounds(cx, "left")).is_some(),
-            "left is drawn again"
-        );
+        window
+            .update(&mut app, |_, window, cx| {
+                assert!(!shell::is_empty(window, cx, "left"));
+                assert!(
+                    shell::node_bounds(window, cx, "left").is_some(),
+                    "left is drawn again"
+                );
+            })
+            .unwrap();
     });
 }
 
@@ -241,12 +262,21 @@ fn a_reset_forgets_the_emptiness_of_the_nodes_it_drops(cx: &mut TestAppContext) 
         draw(window, &mut app);
         set_empty(&mut app, &views, "d", true);
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "d")));
+        assert!(
+            window
+                .update(&mut app, |_, window, cx| shell::is_empty(window, cx, "d"))
+                .unwrap()
+        );
         window
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
         draw(window, &mut app);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
 
         let before = trace.mark();
         window
@@ -261,8 +291,12 @@ fn a_reset_forgets_the_emptiness_of_the_nodes_it_drops(cx: &mut TestAppContext) 
             changes(&lines, "d").is_empty(),
             "the new d has no old state: {lines:#?}"
         );
-        assert!(!app.update(|cx| shell::is_empty(cx, "d")));
-        assert!(app.update(|cx| shell::node_bounds(cx, "d")).is_some());
+        window
+            .update(&mut app, |_, window, cx| {
+                assert!(!shell::is_empty(window, cx, "d"));
+                assert!(shell::node_bounds(window, cx, "d").is_some());
+            })
+            .unwrap();
     });
 }
 
@@ -279,7 +313,7 @@ fn a_zoomed_node_that_becomes_empty_is_zoomed_out_of(cx: &mut TestAppContext) {
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "a"));
         draw(window, &mut app);
         let bounds = visual.debug_bounds("CARD-a").expect("a is drawn");
         visual.simulate_click(bounds.center(), Default::default());
@@ -295,15 +329,17 @@ fn a_zoomed_node_that_becomes_empty_is_zoomed_out_of(cx: &mut TestAppContext) {
         draw(window, &mut app);
         draw(window, &mut app);
         draw(window, &mut app);
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+        assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
         assert_eq!(
             visual.update(|window, cx| shell::focused_node(window, cx)),
             None,
             "the focus leaves the empty node"
         );
-        assert!(app.update(|cx| shell::is_empty(cx, "a")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "a")));
         let b = visual.debug_bounds("CARD-b").expect("b is drawn");
-        let body = app.update(|cx| shell::node_bounds(cx, "body")).unwrap();
+        let body = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "body"))
+            .unwrap();
         assert_eq!(b, body, "b takes the row");
         let lines = trace.since(before);
         assert!(
@@ -316,7 +352,10 @@ fn a_zoomed_node_that_becomes_empty_is_zoomed_out_of(cx: &mut TestAppContext) {
             lines.iter().any(|line| line.contains("message=zoomed out")),
             "{lines:#?}"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
     });
 }
 

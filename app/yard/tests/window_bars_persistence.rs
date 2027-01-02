@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, fs, path::Path, time::Duration};
 use window_bars_support::*;
 use yard_app::{Bars, Init, SideBar};
-use yard_shell::{AutostartBackend, SecretStore, TrayBackend, inspect, window_user_layer_len};
+use yard_shell::{AutostartBackend, SecretStore, TrayBackend, inspect, user_layer_len};
 use yard_test::{TestApp, capture_trace};
 
 yard_test::install_before_main!();
@@ -69,8 +69,8 @@ fn layout_replay_skips_each_removed_anchor_and_the_next_save_drops_it(cx: &mut T
         resize(window, &mut cx, 1200., 900.);
         let mut visual = VisualTestContext::from_window(window, &cx);
         visual.update(|window, cx| {
-            assert_eq!(window_user_layer_len(window, cx), 1);
-            let document = inspect(cx)
+            assert_eq!(user_layer_len(window, cx), 1);
+            let document = inspect(window, cx)
                 .into_iter()
                 .find(|node| node.id == "document")
                 .unwrap();
@@ -96,9 +96,9 @@ fn layout_replay_skips_each_removed_anchor_and_the_next_save_drops_it(cx: &mut T
             "replay leaves the file alone"
         );
 
-        visual.update(|_, cx| {
+        visual.update(|window, cx| {
             let ext = cx.global::<Probe>().0.clone();
-            ext.set_props(cx, "document", json!({"next-save": true}));
+            ext.set_props(window, cx, "document", json!({"next-save": true}));
         });
         settle(&mut cx);
         let updated = saved(&file);
@@ -326,11 +326,11 @@ fn retired_descendants_are_not_kept_when_an_extension_is_disabled(cx: &mut TestA
             &[("probe", root), ("off", extension_off)],
         );
         let mut visual = open_visual(cx.windows()[0], &mut cx);
-        visual.update(|_, cx| {
+        visual.update(|window, cx| {
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}))
+                .set_props(window, cx, "document", json!({"save":true}))
         });
         settle(&mut cx);
         let layout = saved(&file);
@@ -380,7 +380,7 @@ fn unshown_session_layers_drop_legacy_descendants_without_being_opened(cx: &mut 
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}));
+                .set_props(window, cx, "document", json!({"save":true}));
         });
         settle(&mut cx);
         let updated = saved(&file);
@@ -431,11 +431,13 @@ fn a_disabled_views_saved_selection_survives_the_fallback_run(cx: &mut TestAppCo
     absent(&mut visual, &["yard-view-icon-search", "probe-view-search"]);
     // Write an unrelated session edit so the on-disk assertion cannot pass
     // just because the old file was left alone.
-    visual.update(|_, cx| {
-        cx.global::<Probe>()
-            .0
-            .clone()
-            .set_props(cx, "document", json!({"fallback-run":true}))
+    visual.update(|window, cx| {
+        cx.global::<Probe>().0.clone().set_props(
+            window,
+            cx,
+            "document",
+            json!({"fallback-run":true}),
+        )
     });
     settle(&mut fallback);
     let frozen = saved(&file);
@@ -568,7 +570,7 @@ fn retired_nodes_in_a_named_definition_are_skipped_in_its_separate_user_file(
                 let ext = cx.global::<Probe>().0.clone();
                 ext.show_layout(window, cx, LEGACY_NAMED_LAYOUT);
                 assert_eq!(yard_shell::shown_layout(cx, window), LEGACY_NAMED_LAYOUT);
-                ext.set_props(cx, "document", json!({"save":true}));
+                ext.set_props(window, cx, "document", json!({"save":true}));
             });
             settle(&mut running);
             let saved = saved(&file);
@@ -619,7 +621,7 @@ fn an_unshown_named_session_layer_tracks_retired_nodes_from_its_definition(
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}));
+                .set_props(window, cx, "document", json!({"save":true}));
         });
         settle(&mut running);
         let updated = saved(&file);
@@ -662,14 +664,19 @@ fn a_remove_ends_retirement_of_an_id_for_the_next_add(cx: &mut TestAppContext) {
             })
             .map(|line| line.fields["op"].clone())
             .collect();
-        let reuse = visual.update(|_, cx| inspect(cx).into_iter().find(|node| node.id == "dock"));
-        let drawn = visual.update(|_, cx| yard_shell::node_bounds(cx, "dock").is_some());
+        let reuse = visual.update(|window, cx| {
+            inspect(window, cx)
+                .into_iter()
+                .find(|node| node.id == "dock")
+        });
+        let drawn =
+            visual.update(|window, cx| yard_shell::node_bounds(window, cx, "dock").is_some());
         let save = json!({"op":"props","node":"document","props":{"save":true}});
-        visual.update(|_, cx| {
+        visual.update(|window, cx| {
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}))
+                .set_props(window, cx, "document", json!({"save":true}))
         });
         settle(&mut running);
         let updated = saved(&file);
@@ -750,8 +757,8 @@ fn a_retired_named_add_does_not_shadow_the_live_dock_when_its_edit_is_replayed(
         let ext = cx.global::<Probe>().0.clone();
         ext.show_layout(window, cx, LEGACY_NAMED_LAYOUT);
         assert_eq!(yard_shell::shown_layout(cx, window), LEGACY_NAMED_LAYOUT);
-        ext.set_props(cx, "dock", edit.clone());
-        let dock = inspect(cx)
+        ext.set_props(window, cx, "dock", edit.clone());
+        let dock = inspect(window, cx)
             .into_iter()
             .find(|node| node.id == "dock")
             .unwrap();
@@ -778,10 +785,10 @@ fn a_retired_named_add_does_not_shadow_the_live_dock_when_its_edit_is_replayed(
     visual.update(|window, cx| {
         assert_eq!(yard_shell::shown_layout(cx, window), LEGACY_NAMED_LAYOUT);
         assert!(
-            yard_shell::node_bounds(cx, "dock").is_some(),
+            yard_shell::node_bounds(window, cx, "dock").is_some(),
             "the live dock still draws"
         );
-        let dock = inspect(cx)
+        let dock = inspect(window, cx)
             .into_iter()
             .find(|node| node.id == "dock")
             .unwrap();
@@ -822,12 +829,12 @@ fn an_invalid_replacement_leaves_the_id_retired_and_drops_its_props_on_save(
         restart(&mut running, &home, Bars::default(), dock_root);
         let mut visual = open_visual(running.windows()[0], &mut running);
         visual.update(|window, cx| {
-            assert!(inspect(cx).iter().all(|node| node.id != "dock"));
-            assert_eq!(window_user_layer_len(window, cx), 0);
+            assert!(inspect(window, cx).iter().all(|node| node.id != "dock"));
+            assert_eq!(user_layer_len(window, cx), 0);
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}));
+                .set_props(window, cx, "document", json!({"save":true}));
         });
         settle(&mut running);
         let updated = saved(&file);
@@ -893,17 +900,17 @@ fn a_duplicate_replacement_does_not_shadow_the_live_docks_props(cx: &mut TestApp
         restart(&mut running, &home, Bars::default(), with_dock);
         let mut visual = open_visual(running.windows()[0], &mut running);
         visual.update(|window, cx| {
-            let dock = inspect(cx)
+            let dock = inspect(window, cx)
                 .into_iter()
                 .find(|node| node.id == "dock")
                 .unwrap();
             assert_eq!(dock.props, json!({"reused":true}));
-            assert!(yard_shell::node_bounds(cx, "dock").is_some());
-            assert_eq!(window_user_layer_len(window, cx), 1);
+            assert!(yard_shell::node_bounds(window, cx, "dock").is_some());
+            assert_eq!(user_layer_len(window, cx), 1);
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}));
+                .set_props(window, cx, "document", json!({"save":true}));
         });
         settle(&mut running);
         assert_eq!(
@@ -940,17 +947,17 @@ fn a_successful_replacement_add_ends_retirement_without_needing_a_remove(cx: &mu
         restart(&mut running, &home, Bars::default(), dock_root);
         let mut visual = open_visual(running.windows()[0], &mut running);
         visual.update(|window, cx| {
-            assert!(yard_shell::node_bounds(cx, "dock").is_some());
-            let dock = inspect(cx)
+            assert!(yard_shell::node_bounds(window, cx, "dock").is_some());
+            let dock = inspect(window, cx)
                 .into_iter()
                 .find(|node| node.id == "dock")
                 .unwrap();
             assert_eq!(dock.props["reused"], true);
-            assert_eq!(window_user_layer_len(window, cx), 2);
+            assert_eq!(user_layer_len(window, cx), 2);
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}));
+                .set_props(window, cx, "document", json!({"save":true}));
         });
         settle(&mut running);
         let skips: Vec<_> = trace
@@ -1096,8 +1103,8 @@ fn retained_dock_round_trip(cx: &mut TestAppContext, shown: bool, missing: Missi
             MissingOnReplay::ParentContainer => probe.clone(),
         };
         contributor.add(window, cx, "dock", component, parent, "children");
-        contributor.set_props(cx, "dock", edit.clone());
-        let dock = inspect(cx)
+        contributor.set_props(window, cx, "dock", edit.clone());
+        let dock = inspect(window, cx)
             .into_iter()
             .find(|node| node.id == "dock")
             .unwrap();
@@ -1137,14 +1144,16 @@ fn retained_dock_round_trip(cx: &mut TestAppContext, shown: bool, missing: Missi
         );
         assert_eq!(yard_shell::shown_layout(cx, window), expected_layout);
         assert!(
-            inspect(cx)
+            inspect(window, cx)
                 .iter()
                 .all(|node| node.id != "dock" && node.id != "optional-container")
         );
-        cx.global::<Probe>()
-            .0
-            .clone()
-            .set_props(cx, "document", json!({"disabled-run":true}));
+        cx.global::<Probe>().0.clone().set_props(
+            window,
+            cx,
+            "document",
+            json!({"disabled-run":true}),
+        );
     });
     settle(&mut disabled);
     let disabled_session = saved(&session_file);
@@ -1184,12 +1193,12 @@ fn retained_dock_round_trip(cx: &mut TestAppContext, shown: bool, missing: Missi
     });
     draw(window, &mut restored);
     let dock = visual
-        .update(|_, cx| {
+        .update(|window, cx| {
             assert!(
                 cx.has_global::<OptionalDock>(),
                 "the optional extension is on again"
             );
-            let nodes = inspect(cx);
+            let nodes = inspect(window, cx);
             if matches!(missing, MissingOnReplay::ParentContainer) {
                 assert!(
                     nodes.iter().any(|node| node.id == parent),
@@ -1297,14 +1306,14 @@ fn assert_positional_retirement(cx: &mut TestAppContext, position: &str, replay:
         visual.update(|window, cx| {
             assert_eq!(yard_shell::shown_layout(cx, window), "yard.default");
             assert!(
-                inspect(cx)
+                inspect(window, cx)
                     .iter()
                     .all(|node| node.id != "dock" && node.id != "panel2")
             );
             cx.global::<Probe>()
                 .0
                 .clone()
-                .set_props(cx, "document", json!({"save":true}));
+                .set_props(window, cx, "document", json!({"save":true}));
         });
         settle(&mut running);
 

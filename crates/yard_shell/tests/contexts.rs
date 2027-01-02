@@ -132,8 +132,12 @@ struct Asking {
 }
 
 impl gpui::Render for Asking {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let value = shell::context::<Count>(cx, &self.node).map(|model| model.read(cx).0);
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let value = shell::context::<Count>(window, cx, &self.node).map(|model| model.read(cx).0);
         let node = self.node.clone();
         let shown = self.shown.clone();
         gpui::div().size_full().child(
@@ -332,12 +336,14 @@ fn two_nodes_under_one_giving_node_share_its_model_and_a_change_shows_in_both(
         let mut app = cx.new_app();
         let (_host, _guest, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        let (left, right) = app.update(|cx| {
-            (
-                shell::context::<Count>(cx, "left").unwrap(),
-                shell::context::<Count>(cx, "right").unwrap(),
-            )
-        });
+        let (left, right) = window
+            .update(&mut app, |_, window, cx| {
+                (
+                    shell::context::<Count>(window, cx, "left").unwrap(),
+                    shell::context::<Count>(window, cx, "right").unwrap(),
+                )
+            })
+            .unwrap();
         // One model for both: counter's, the giving node above them.
         assert_eq!(left.entity_id(), right.entity_id());
         assert_eq!(app.update(|cx| left.read(cx).0), 10);
@@ -349,7 +355,11 @@ fn two_nodes_under_one_giving_node_share_its_model_and_a_change_shows_in_both(
         assert_eq!(seen(&shown, "left"), Some(2));
         assert_eq!(seen(&shown, "right"), Some(2));
         // `needy` under `pair` receives the same model.
-        let needy = app.update(|cx| shell::context::<Count>(cx, "needy").unwrap());
+        let needy = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "needy").unwrap()
+            })
+            .unwrap();
         assert_eq!(needy.entity_id(), left.entity_id());
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -360,15 +370,17 @@ fn a_node_under_two_giving_nodes_receives_the_nearest_ones_model(cx: &mut TestAp
     yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let (_host, _guest, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
-        let (deep, twin, left, deep2) = app.update(|cx| {
-            (
-                shell::context::<Count>(cx, "deep").unwrap(),
-                shell::context::<Count>(cx, "twin").unwrap(),
-                shell::context::<Count>(cx, "left").unwrap(),
-                shell::context::<Count>(cx, "deep2").unwrap(),
-            )
-        });
+        let window = open_and_draw(&mut app, &shown);
+        let (deep, twin, left, deep2) = window
+            .update(&mut app, |_, window, cx| {
+                (
+                    shell::context::<Count>(window, cx, "deep").unwrap(),
+                    shell::context::<Count>(window, cx, "twin").unwrap(),
+                    shell::context::<Count>(window, cx, "left").unwrap(),
+                    shell::context::<Count>(window, cx, "deep2").unwrap(),
+                )
+            })
+            .unwrap();
         // deep and twin share inner's model, not counter's above them all and not
         // counter2's in another subtree.
         assert_eq!(deep.entity_id(), twin.entity_id());
@@ -390,12 +402,20 @@ fn a_node_with_no_giving_node_above_receives_the_windows_model_or_none(cx: &mut 
         let window = open_and_draw(&mut app, &shown);
         // Nothing gives a Count above outside, and the window gives none.
         assert!(
-            app.update(|cx| shell::context::<Count>(cx, "outside"))
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Count>(window, cx, "outside")
+                })
+                .unwrap()
                 .is_none()
         );
         // A type nothing gives is none anywhere.
         assert!(
-            app.update(|cx| shell::context::<String>(cx, "left"))
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<String>(window, cx, "left")
+                })
+                .unwrap()
                 .is_none()
         );
         // The window is given a model.
@@ -405,11 +425,21 @@ fn a_node_with_no_giving_node_above_receives_the_windows_model_or_none(cx: &mut 
             model
         });
         assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "outside").unwrap().entity_id()),
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Count>(window, cx, "outside")
+                        .unwrap()
+                        .entity_id()
+                })
+                .unwrap(),
             window_model.entity_id()
         );
         // The nearest giving node still wins over the window's model.
-        let left = app.update(|cx| shell::context::<Count>(cx, "left").unwrap());
+        let left = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "left").unwrap()
+            })
+            .unwrap();
         assert_ne!(left.entity_id(), window_model.entity_id());
         assert_eq!(app.update(|cx| left.read(cx).0), 10);
         // The asking view draws the window's model too.
@@ -427,23 +457,38 @@ fn after_a_move_under_another_giving_node_context_returns_that_nodes_model(
         let mut app = cx.new_app();
         let (host, _guest, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        let counter_model = app.update(|cx| shell::context::<Count>(cx, "left").unwrap());
+        let counter_model = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "left").unwrap()
+            })
+            .unwrap();
         assert_eq!(app.update(|cx| counter_model.read(cx).0), 10);
-        app.update(|cx| host.move_node(cx, "left", "counter2", "body", 0));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.move_node(window, cx, "left", "counter2", "body", 0)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         // `context` returns counter2's model now, the one deep2 receives.
-        let (left, deep2) = app.update(|cx| {
-            (
-                shell::context::<Count>(cx, "left").unwrap(),
-                shell::context::<Count>(cx, "deep2").unwrap(),
-            )
-        });
+        let (left, deep2) = window
+            .update(&mut app, |_, window, cx| {
+                (
+                    shell::context::<Count>(window, cx, "left").unwrap(),
+                    shell::context::<Count>(window, cx, "deep2").unwrap(),
+                )
+            })
+            .unwrap();
         assert_eq!(left.entity_id(), deep2.entity_id());
         assert_ne!(left.entity_id(), counter_model.entity_id());
         assert_eq!(app.update(|cx| left.read(cx).0), 20);
         // And the view drew the model of its new place.
         assert_eq!(seen(&shown, "left"), Some(20));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -463,22 +508,32 @@ fn placing_adding_and_moving_a_requiring_node_without_a_model_above_are_refused(
         any_window
             .update(&mut app, |_, window, cx| {
                 host.add(window, cx, "added", "tour.count_card", "root", "children");
+                host.move_node(window, cx, "left", "root", "children", 0);
+                // `pair` carries `needy`: moving it out from under the model is
+                // refused too.
+                host.move_node(window, cx, "pair", "root", "children", 0);
             })
             .unwrap();
-        app.update(|cx| {
-            host.move_node(cx, "left", "root", "children", 0);
-            // `pair` carries `needy`: moving it out from under the model is
-            // refused too.
-            host.move_node(cx, "pair", "root", "children", 0);
-        });
         draw(window, &mut app, &shown);
         // The tree is unchanged and nothing was recorded in the user layer.
         assert_eq!(names(&shown), expected_tree());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         // left and needy still receive counter's model.
         for node in ["left", "needy"] {
             assert_eq!(
-                app.update(|cx| shell::context::<Count>(cx, node).unwrap().read(cx).0),
+                window
+                    .update(&mut app, |_, window, cx| {
+                        shell::context::<Count>(window, cx, node)
+                            .unwrap()
+                            .read(cx)
+                            .0
+                    })
+                    .unwrap(),
                 10
             );
         }
@@ -515,12 +570,24 @@ fn moving_a_giving_nodes_parent_carrying_its_requiring_children_is_allowed(
         let mut app = cx.new_app();
         let (host, _guest, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        let before = app.update(|cx| shell::context::<Count>(cx, "deep2").unwrap());
+        let before = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "deep2").unwrap()
+            })
+            .unwrap();
         // `carrier` moves under `other`, a place with no model, and carries
         // counter2 and its requiring deep2 along: allowed.
-        app.update(|cx| host.move_node(cx, "carrier", "other", "body", 0));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.move_node(window, cx, "carrier", "other", "body", 0)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
-        let after = app.update(|cx| shell::context::<Count>(cx, "deep2").unwrap());
+        let after = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "deep2").unwrap()
+            })
+            .unwrap();
         assert_eq!(before.entity_id(), after.entity_id());
         assert_eq!(
             names(&shown),
@@ -529,7 +596,12 @@ fn moving_a_giving_nodes_parent_carrying_its_requiring_children_is_allowed(
                 "carrier", "counter2", "deep2", "outside",
             ]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            window
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -546,10 +618,16 @@ fn a_requiring_node_where_the_window_gives_the_model_is_allowed(cx: &mut TestApp
             host.place(cx, "windowed", "tour.count_card", "root", "children");
             model
         });
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         assert!(names(&shown).contains(&"windowed".to_string()));
         assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "windowed").unwrap().entity_id()),
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Count>(window, cx, "windowed")
+                        .unwrap()
+                        .entity_id()
+                })
+                .unwrap(),
             window_model.entity_id()
         );
         assert_eq!(seen(&shown, "windowed"), Some(77));
@@ -573,15 +651,22 @@ fn a_saved_move_refused_by_the_rule_is_skipped_at_restore(cx: &mut TestAppContex
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         // The refused move is skipped: left stays under counter. The hide of
         // right still applies.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-        assert!(app.update(|cx| shell::is_hidden(cx, "right")));
-        assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "left").unwrap().read(cx).0),
-            10
-        );
+        window
+            .update(&mut app, |_, window, cx| {
+                assert_eq!(shell::user_layer_len(window, cx), 1);
+                assert!(shell::is_hidden(window, cx, "right"));
+                assert_eq!(
+                    shell::context::<Count>(window, cx, "left")
+                        .unwrap()
+                        .read(cx)
+                        .0,
+                    10
+                );
+            })
+            .unwrap();
         assert_eq!(
             names(&shown),
             [
@@ -609,16 +694,28 @@ fn a_nodes_model_is_dropped_when_its_node_is_removed(cx: &mut TestAppContext) {
         let mut app = cx.new_app();
         let (host, _guest, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        let weak = app.update(|cx| shell::context::<Count>(cx, "left").unwrap().downgrade());
+        let weak = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "left")
+                    .unwrap()
+                    .downgrade()
+            })
+            .unwrap();
         assert!(weak.upgrade().is_some());
-        app.update(|cx| host.remove(cx, "counter"));
+        window
+            .update(&mut app, |_, window, cx| host.remove(window, cx, "counter"))
+            .unwrap();
         draw(window, &mut app, &shown);
         assert!(
             weak.upgrade().is_none(),
             "counter's model outlived its node"
         );
         // A surviving node's model lives on.
-        let deep2 = app.update(|cx| shell::context::<Count>(cx, "deep2").unwrap());
+        let deep2 = window
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Count>(window, cx, "deep2").unwrap()
+            })
+            .unwrap();
         assert_eq!(app.update(|cx| deep2.read(cx).0), 20);
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -685,18 +782,25 @@ fn provide_and_require_context_before_and_after_register_both_work(cx: &mut Test
             host.place(cx, "late", "tour.late_giver", "root", "children");
             host.place(cx, "late_card", "tour.late_card", "late", "body");
         });
-        let _window = open_and_draw(&mut app, &shown);
-        assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "early_card")
-                .unwrap()
-                .read(cx)
-                .0),
-            3
-        );
-        assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "late_card").unwrap().read(cx).0),
-            4
-        );
+        let window = open_and_draw(&mut app, &shown);
+        window
+            .update(&mut app, |_, window, cx| {
+                assert_eq!(
+                    shell::context::<Count>(window, cx, "early_card")
+                        .unwrap()
+                        .read(cx)
+                        .0,
+                    3
+                );
+                assert_eq!(
+                    shell::context::<Count>(window, cx, "late_card")
+                        .unwrap()
+                        .read(cx)
+                        .0,
+                    4
+                );
+            })
+            .unwrap();
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -706,7 +810,7 @@ fn the_declaration_refusals_each_log_an_error(cx: &mut TestAppContext) {
     yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let (host, _guest, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         // A component may both give and require the same type: tour.counter now
         // requires a Count too, and tour.count_card gives one. Neither is a
         // refusal.
@@ -749,12 +853,20 @@ fn the_declaration_refusals_each_log_an_error(cx: &mut TestAppContext) {
         }
         // The first window model stays.
         assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "outside").map(|m| m.read(cx).0)),
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Count>(window, cx, "outside").map(|m| m.read(cx).0)
+                })
+                .unwrap(),
             Some(1)
         );
         // The declarations that stand still work.
         assert_eq!(
-            app.update(|cx| shell::context::<Count>(cx, "left").map(|m| m.read(cx).0)),
+            window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Count>(window, cx, "left").map(|m| m.read(cx).0)
+                })
+                .unwrap(),
             Some(10)
         );
     });

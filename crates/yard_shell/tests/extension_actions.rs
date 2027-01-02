@@ -17,7 +17,11 @@ struct Card {
 }
 
 impl gpui::Render for Card {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         let selector = self.node.clone();
         let node = self.node.clone();
         let counts = self.counts.clone();
@@ -26,7 +30,7 @@ impl gpui::Render for Card {
             .size_full();
         // The element that handles the component's action tracks the node's own
         // handle: the action runs only while this card has the focus.
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             card = card.track_focus(&handle).key_context("test_ext").on_action(
                 move |_: &Increment, _, _| {
                     *counts.borrow_mut().entry(node.clone()).or_default() += 1;
@@ -211,8 +215,8 @@ fn handling_a_shell_action_is_refused_and_it_still_hides_the_focused_card(cx: &m
     visual.dispatch_action(yard_shell::Hide);
     draw(window, cx);
     // `Hide` stays the shell's action: it hides the focused card and moves focus to `b`.
-    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "a")));
-    assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "b")));
+    assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
+    assert!(!visual.update(|window, cx| yard_shell::is_hidden(window, cx, "b")));
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
 }
 
@@ -236,5 +240,8 @@ fn an_extension_key_in_shell_overrides_the_shells_default_key(cx: &mut TestAppCo
     visual.simulate_keystrokes("shift-escape");
     draw(window, cx);
     assert_eq!(pings.get(), 1);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
 }

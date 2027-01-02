@@ -50,12 +50,12 @@ fn select_t20_scrolls_it_into_view_and_records_nothing(cx: &mut TestAppContext) 
     cx.simulate_window_resize(window.into(), gpui::size(px(640.), px(600.)));
     draw(window, cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    assert_eq!(selected(cx).as_deref(), Some("t01"));
+    assert_eq!(selected(&mut visual).as_deref(), Some("t01"));
     assert!(!in_view(&mut visual, "TAB-t20"));
 
     click(&mut visual, "BUTTON-select t20");
     draw(window, cx);
-    assert_eq!(selected(cx).as_deref(), Some("t20"));
+    assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
     assert!(in_view(&mut visual, "TAB-t20"));
 
     // From a tab in the middle, too.
@@ -65,13 +65,13 @@ fn select_t20_scrolls_it_into_view_and_records_nothing(cx: &mut TestAppContext) 
     draw(window, cx);
     click(&mut visual, "BUTTON-select t20");
     draw(window, cx);
-    assert_eq!(selected(cx).as_deref(), Some("t20"));
+    assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
     assert!(in_view(&mut visual, "TAB-t20"));
 
     // The next tab after t20 is t01: the bar scrolls back to the start.
     visual.dispatch_action(shell::SelectNextTab);
     draw(window, cx);
-    assert_eq!(selected(cx).as_deref(), Some("t01"));
+    assert_eq!(selected(&mut visual).as_deref(), Some("t01"));
     assert!(in_view(&mut visual, "TAB-t01"));
     assert!(visual.debug_bounds("USER-LAYER-0").is_some());
 }
@@ -83,8 +83,8 @@ fn in_view(visual: &mut VisualTestContext, selector: &'static str) -> bool {
     bounds.origin.x >= px(-0.5) && bounds.right() <= px(640.5)
 }
 
-fn selected(cx: &mut TestAppContext) -> Option<String> {
-    cx.update(|cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+fn selected(visual: &mut VisualTestContext) -> Option<String> {
+    visual.update(|window, cx| shell::selected_tab(window, cx, "tabs").map(|node| node.to_string()))
 }
 
 fn draw(window: WindowHandle<shell::Shell>, cx: &mut TestAppContext) {

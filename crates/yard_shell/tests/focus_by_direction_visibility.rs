@@ -19,7 +19,7 @@ fn draw(window: gpui::WindowHandle<shell::Shell>, cx: &mut TestAppContext) {
 
 fn focus(visual: &mut gpui::VisualTestContext, node: &str) {
     visual.update(|window, cx| {
-        shell::node_focus_handle(cx, node)
+        shell::node_focus_handle(window, cx, node)
             .unwrap()
             .focus(window, cx)
     });
@@ -90,13 +90,13 @@ fn hidden_and_removed_nodes_with_old_bounds_are_not_targets(cx: &mut TestAppCont
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     focus(&mut visual, "a");
-    visual.update(|_, cx| ext.set_hidden(cx, "b", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", true));
     // Before a redraw, b's old rectangle still contains the probe.
     visual.dispatch_action(FocusRight);
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
-    visual.update(|_, cx| ext.set_hidden(cx, "b", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", false));
     draw(window, cx);
-    visual.update(|_, cx| ext.remove(cx, "b"));
+    visual.update(|window, cx| ext.remove(window, cx, "b"));
     visual.dispatch_action(FocusRight);
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
@@ -109,14 +109,14 @@ fn zoom_uses_only_the_zoomed_subtree_even_with_old_neighbor_bounds(cx: &mut Test
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     focus(&mut visual, "a");
-    visual.update(|_, cx| ext.set_zoomed(cx, "a"));
+    visual.update(|window, cx| ext.set_zoomed(window, cx, "a"));
     visual.dispatch_action(FocusRight);
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
     draw(window, cx);
     visual.dispatch_action(FocusRight);
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
-    visual.update(|_, cx| ext.zoom_out(cx));
+    visual.update(|window, cx| ext.zoom_out(window, cx));
     draw(window, cx);
     visual.dispatch_action(FocusRight);
     draw(window, cx);

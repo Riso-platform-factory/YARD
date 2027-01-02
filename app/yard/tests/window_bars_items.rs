@@ -406,7 +406,8 @@ fn mouse_enter_and_space_dispatch_from_the_item_and_hiding_removes_its_focus_sto
 ) {
     let app = large_app(cx, Bars::default(), clickable);
     let mut visual = app.visual(cx);
-    let body = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+    let body =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
     let focus_next_from_body = |visual: &mut VisualTestContext| {
         visual.update(|window, cx| body.focus(window, cx));
         press_key(visual, "tab");
@@ -576,8 +577,8 @@ fn a_mouse_click_dispatches_the_item_action_with_focus_still_in_the_body(cx: &mu
     // Build a separate root so the capture listener is painted in the normal shell.
     fn capture_fixture(cx: &mut App, ext: &Extension) {
         cx.set_global(Probe(ext.clone()));
-        ext.register(cx, "probe.capture", &[], |_, _, _, cx| {
-            let handle = yard_shell::focus_handle(cx, "document")
+        ext.register(cx, "probe.capture", &[], |_, _, window, cx| {
+            let handle = yard_shell::focus_handle(window, cx, "document")
                 .unwrap()
                 .tab_stop(true);
             cx.new(|_| KeepBodyFocus(handle)).into()
@@ -588,7 +589,7 @@ fn a_mouse_click_dispatches_the_item_action_with_focus_still_in_the_body(cx: &mu
     let app = large_app(cx, Bars::default(), capture_fixture);
     let mut visual = app.visual(cx);
     let body = visual.update(|window, cx| {
-        let body = yard_shell::node_focus_handle(cx, "document").unwrap();
+        let body = yard_shell::node_focus_handle(window, cx, "document").unwrap();
         body.focus(window, cx);
         body
     });
@@ -651,7 +652,7 @@ fn short_activity_bar_clips_top_items_and_reserves_room_for_bottom_items(cx: &mu
     assert!(bottom_box.bottom() <= status.top());
     assert!(activity.bottom() - bottom_box.bottom() <= px(8.));
     let body = visual.update(|window, cx| {
-        let body = yard_shell::node_focus_handle(cx, "document").unwrap();
+        let body = yard_shell::node_focus_handle(window, cx, "document").unwrap();
         body.focus(window, cx);
         body
     });
@@ -791,7 +792,7 @@ fn an_overfull_activity_bottom_group_clips_its_paint_hitboxes_and_tab_stops(
     let status = bounds(&mut visual, STATUS);
     assert!(activity.bottom() <= status.top());
     let body = visual.update(|window, cx| {
-        let body = yard_shell::node_focus_handle(cx, "document").unwrap();
+        let body = yard_shell::node_focus_handle(window, cx, "document").unwrap();
         body.focus(window, cx);
         body
     });

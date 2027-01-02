@@ -171,8 +171,8 @@ fn removing_a_focused_button_keeps_the_focus_in_its_node(cx: &mut TestAppContext
             yard_ui::init(cx);
             let host = Extension::new(cx, "tour").unwrap();
             host.bind_keys(cx, &[("f9", Box::new(ListPing), "TestList")]);
-            host.register(cx, "tour.list", &[], move |node, _, _, cx| {
-                let focus = yard_shell::focus_handle(cx, node.as_str())
+            host.register(cx, "tour.list", &[], move |node, _, window, cx| {
+                let focus = yard_shell::focus_handle(window, cx, node.as_str())
                     .expect("node focus handle")
                     .tab_index(0)
                     .tab_stop(true);
@@ -258,8 +258,8 @@ fn open_plain_layout(
     let ext = cx.update(|cx| {
         yard_ui::init(cx);
         let host = Extension::new(cx, "tour").unwrap();
-        host.register(cx, "tour.plain", &[], |node, _, _, cx| {
-            let focus = yard_shell::focus_handle(cx, node.as_str())
+        host.register(cx, "tour.plain", &[], |node, _, window, cx| {
+            let focus = yard_shell::focus_handle(window, cx, node.as_str())
                 .expect("node focus handle")
                 .tab_index(0)
                 .tab_stop(true);
@@ -317,7 +317,7 @@ fn hiding_a_focused_node_moves_focus_to_its_neighbour_or_container(cx: &mut Test
         draw(window, &mut app);
         visual.dispatch_action(Hide);
         draw(window, &mut app);
-        assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
+        assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
             Some(id("b")),
@@ -338,7 +338,7 @@ fn hiding_a_focused_node_moves_focus_to_its_neighbour_or_container(cx: &mut Test
         draw(window, &mut app);
         visual.dispatch_action(Hide);
         draw(window, &mut app);
-        assert!(app.update(|cx| yard_shell::is_hidden(cx, "c")));
+        assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "c")));
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
             Some(id("b")),
@@ -361,7 +361,7 @@ fn hiding_a_focused_node_moves_focus_to_its_neighbour_or_container(cx: &mut Test
         draw(window, &mut app);
         visual.dispatch_action(Hide);
         draw(window, &mut app);
-        assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
+        assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
             Some(id("x")),
@@ -381,7 +381,7 @@ fn hiding_a_focused_node_moves_focus_to_its_neighbour_or_container(cx: &mut Test
         draw(window, &mut app);
         visual.dispatch_action(Hide);
         draw(window, &mut app);
-        assert!(app.update(|cx| yard_shell::is_hidden(cx, "a")));
+        assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
             Some(id("b")),
@@ -403,7 +403,7 @@ fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
         });
         click_selector(&mut visual, "CARD-a");
         draw(window, &mut app);
-        app.update(|cx| ext.remove(cx, "a"));
+        visual.update(|window, cx| ext.remove(window, cx, "a"));
         draw(window, &mut app);
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
@@ -413,7 +413,7 @@ fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
 
         click_selector(&mut visual, "CARD-c");
         draw(window, &mut app);
-        app.update(|cx| ext.remove(cx, "c"));
+        visual.update(|window, cx| ext.remove(window, cx, "c"));
         draw(window, &mut app);
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
@@ -432,7 +432,7 @@ fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
         });
         click_selector(&mut visual, "CARD-a");
         draw(window, &mut app);
-        app.update(|cx| ext.remove(cx, "a"));
+        visual.update(|window, cx| ext.remove(window, cx, "a"));
         draw(window, &mut app);
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
@@ -454,7 +454,7 @@ fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
         });
         click_selector(&mut visual, "CARD-a");
         draw(window, &mut app);
-        app.update(|cx| ext.remove(cx, "a"));
+        visual.update(|window, cx| ext.remove(window, cx, "a"));
         draw(window, &mut app);
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
@@ -473,7 +473,7 @@ fn removing_the_focused_node_moves_focus_the_same_way(cx: &mut TestAppContext) {
         });
         click_selector(&mut visual, "CARD-a");
         draw(window, &mut app);
-        app.update(|cx| ext.remove(cx, "a"));
+        visual.update(|window, cx| ext.remove(window, cx, "a"));
         draw(window, &mut app);
         assert_eq!(
             visual.update(|window, cx| yard_shell::focused_node(window, cx)),
@@ -497,9 +497,9 @@ fn pressing_hide_twice_hides_two_nodes(cx: &mut TestAppContext) {
     draw(window, cx);
     visual.dispatch_action(Hide);
     draw(window, cx);
-    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "a")));
-    assert!(cx.update(|cx| yard_shell::is_hidden(cx, "b")));
-    assert!(!cx.update(|cx| yard_shell::is_hidden(cx, "c")));
+    assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
+    assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "b")));
+    assert!(!visual.update(|window, cx| yard_shell::is_hidden(window, cx, "c")));
     assert_eq!(
         visual.update(|window, cx| yard_shell::focused_node(window, cx)),
         Some(id("c"))
@@ -519,8 +519,8 @@ fn closing_a_focused_side_bar_returns_focus_to_the_body_control(cx: &mut TestApp
             yard_ui::init(cx);
             configure_bars(cx, Bars::default().open_at_first(SideBar::Left));
             let host = Extension::new(cx, "tour").unwrap();
-            host.register(cx, "tour.list", &[], move |node, _, _, cx| {
-                let focus = yard_shell::focus_handle(cx, node.as_str())
+            host.register(cx, "tour.list", &[], move |node, _, window, cx| {
+                let focus = yard_shell::focus_handle(window, cx, node.as_str())
                     .expect("node focus handle")
                     .tab_index(0)
                     .tab_stop(true);
@@ -593,7 +593,8 @@ fn closing_a_focused_side_bar_returns_focus_to_the_body_control(cx: &mut TestApp
     click_selector(&mut visual, "yard-toggle-left");
     draw(window, cx);
     assert_eq!(
-        visual.update(|_, cx| side_bar_state(cx, SideBar::Left).map(|state| state.open)),
+        visual
+            .update(|window, cx| side_bar_state(window, cx, SideBar::Left).map(|state| state.open)),
         Some(false)
     );
     assert_eq!(
@@ -613,8 +614,8 @@ fn a_removed_control_in_a_modal_stays_in_the_modal(cx: &mut TestAppContext) {
     let ext = cx.update(|cx| {
         yard_ui::init(cx);
         let host = Extension::new(cx, "tour").unwrap();
-        host.register(cx, "tour.plain", &[], |node, _, _, cx| {
-            let focus = yard_shell::focus_handle(cx, node.as_str())
+        host.register(cx, "tour.plain", &[], |node, _, window, cx| {
+            let focus = yard_shell::focus_handle(window, cx, node.as_str())
                 .expect("node focus handle")
                 .tab_index(0)
                 .tab_stop(true);

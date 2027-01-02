@@ -339,7 +339,11 @@ fn arrows_focus_named_rows_and_reveal_the_last_row(cx: &mut TestAppContext) {
         );
         yard_test::press_key(&mut app.visual(cx), "enter");
         app.draw(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:websocket_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:websocket_tour"]
+        );
         assert!(
             nodes(&app, cx)
                 .iter()
@@ -400,7 +404,9 @@ fn tab_focus_drives_enter_arrows_and_descriptions_and_modified_keys_pass_through
         for key in ["shift-enter", "cmd-down", "ctrl-down", "alt-up"] {
             yard_test::press_key(&mut app.visual(cx), key);
             assert!(
-                cx.read(yard_shell::open_pages).is_empty(),
+                app.visual(cx)
+                    .update(|window, cx| yard_shell::open_pages(window, cx))
+                    .is_empty(),
                 "{key} must not open a tour"
             );
             assert_eq!(
@@ -412,7 +418,8 @@ fn tab_focus_drives_enter_arrows_and_descriptions_and_modified_keys_pass_through
         }
         yard_test::press_key(&mut app.visual(cx), "enter");
         assert_eq!(
-            cx.read(yard_shell::open_pages),
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
             [format!("tour:{focused}")],
             "Enter follows Tab focus before any arrow selection"
         );
@@ -444,7 +451,11 @@ fn tab_focus_drives_enter_arrows_and_descriptions_and_modified_keys_pass_through
             row_focus
         );
         yard_test::press_key(&mut app.visual(cx), "enter");
-        assert_eq!(cx.read(yard_shell::open_pages), [format!("tour:{focused}")]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            [format!("tour:{focused}")]
+        );
         assert!(
             nodes(&app, cx)
                 .iter()

@@ -89,7 +89,11 @@ fn unsized_nodes_fill_root_split_tabs_and_component_slots(cx: &mut TestAppContex
                 })
                 .unwrap();
             let actual = measured.get().expect("probe rendered");
-            let body = app.update(|cx| yard_shell::node_bounds(cx, "body").unwrap());
+            let body = gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    yard_shell::node_bounds(window, cx, "body").unwrap()
+                })
+                .unwrap();
             let expected = match component {
                 "yard.row" => gpui::Bounds::new(
                     gpui::point(gpui::px(width / 2.), body.top()),

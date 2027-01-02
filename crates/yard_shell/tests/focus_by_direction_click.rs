@@ -81,7 +81,7 @@ fn check_click_direction(cx: &mut TestAppContext, down: bool) {
     draw(&mut visual);
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
     assert!(!visual.update(|_, cx| cx.has_active_drag()));
-    let body = visual.update(|_, cx| yard_shell::node_bounds(cx, "body").unwrap());
+    let body = visual.update(|window, cx| yard_shell::node_bounds(window, cx, "body").unwrap());
     for (node, selector) in [("a", "CARD-a"), ("b", "CARD-b"), ("c", "CARD-c")] {
         let drawn = visual.debug_bounds(selector).expect("card is drawn");
         assert_eq!(drawn.size.width, gpui::px(450.));
@@ -89,7 +89,7 @@ fn check_click_direction(cx: &mut TestAppContext, down: bool) {
             drawn.size.height,
             body.size.height / if node == "a" { 1. } else { 2. }
         );
-        let recorded = visual.update(|_, cx| yard_shell::node_bounds(cx, node));
+        let recorded = visual.update(|window, cx| yard_shell::node_bounds(window, cx, node));
         assert_eq!(
             recorded,
             Some(drawn),

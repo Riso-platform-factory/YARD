@@ -232,7 +232,12 @@ fn a_broken_named_file_warns_and_keeps_the_named_operations(cx: &mut TestAppCont
             std::fs::read_to_string(saved_path.with_file_name("broken.json.corrupt.bak")).unwrap(),
             "not json"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
     });
 }
 
@@ -247,15 +252,39 @@ fn without_files_each_named_layer_survives_in_memory_and_warns_once(cx: &mut Tes
         });
         let window = open(&mut app);
         show(window, &mut app, &host, "tour.one");
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         show(window, &mut app, &host, "tour.two");
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true);
+            })
+            .unwrap();
         show(window, &mut app, &host, "tour.one");
-        assert!(app.update(|cx| shell::is_hidden(cx, "a")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "a"))
+                .unwrap()
+        );
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
         show(window, &mut app, &host, "tour.two");
-        assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
-        assert!(app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "a"))
+                .unwrap()
+        );
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
         assert_eq!(
             diag_lines(trace)
                 .iter()
@@ -428,9 +457,17 @@ fn restart_uses_only_the_default_file_even_when_a_named_file_has_operations(
                 host.named_layout(cx, "tour.saved", |_| {});
             });
             let window = open(&mut app);
-            app.update(|cx| host.set_hidden(cx, "a", true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, "a", true);
+                })
+                .unwrap();
             show(window, &mut app, &host, "tour.saved");
-            app.update(|cx| host.set_hidden(cx, "b", true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, "b", true);
+                })
+                .unwrap();
             app.run_until_parked();
             app.executor()
                 .advance_clock(std::time::Duration::from_millis(150));
@@ -454,12 +491,28 @@ fn restart_uses_only_the_default_file_even_when_a_named_file_has_operations(
                 .as_str(),
             "yard.default"
         );
-        assert!(app.update(|cx| shell::is_hidden(cx, "a")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "a"))
+                .unwrap()
+        );
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
         assert_eq!(std::fs::read_to_string(named).unwrap(), saved_named);
         show(window, &mut app, &host, "tour.saved");
-        assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
-        assert!(app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "a"))
+                .unwrap()
+        );
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
     });
 }
 
@@ -598,8 +651,18 @@ fn a_named_hide_of_a_required_node_is_skipped_at_info_and_later_operations_apply
         });
         let window = open(&mut app);
         show(window, &mut app, &host, "tour.required-hide");
-        assert!(!app.update(|cx| shell::is_hidden(cx, "required")));
-        assert!(app.update(|cx| shell::is_hidden(cx, "c")));
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::is_hidden(window, cx, "required")
+                })
+                .unwrap()
+        );
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "c"))
+                .unwrap()
+        );
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert!(visual.debug_bounds("CARD-required").is_some());
         assert!(collect_lines(trace).iter().any(|line| line.contains("INFO")

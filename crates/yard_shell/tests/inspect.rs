@@ -212,13 +212,19 @@ fn ids(infos: &[shell::NodeInfo]) -> Vec<String> {
 // Every `observe_layout` call pushes the ids `inspect` then lists.
 type Calls = Rc<RefCell<Vec<Vec<String>>>>;
 
-fn observed(app: &mut TestAppContext, calls: &Calls) -> gpui::Subscription {
+fn observed(
+    window: gpui::WindowHandle<shell::Shell>,
+    app: &mut TestAppContext,
+    calls: &Calls,
+) -> gpui::Subscription {
     let calls = calls.clone();
-    app.update(|cx| {
-        shell::observe_layout(cx, move |cx| {
-            calls.borrow_mut().push(ids(&shell::inspect(cx)));
+    window
+        .update(app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |window, cx| {
+                calls.borrow_mut().push(ids(&shell::inspect(window, cx)));
+            })
         })
-    })
+        .unwrap()
 }
 
 fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -229,7 +235,7 @@ fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
 }
 
 fn selected(visual: &mut gpui::VisualTestContext) -> Option<String> {
-    visual.update(|_, cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+    visual.update(|window, cx| shell::selected_tab(window, cx, "tabs").map(|node| node.to_string()))
 }
 
 // The handle's hitbox is centered on the child's edge, so the edge itself is
@@ -255,11 +261,12 @@ fn inspect_lists_the_tree_depth_first_in_slot_and_child_order(cx: &mut TestAppCo
             host.place(cx, "c", "tour.card", "nest", "children");
             host.place(cx, "d", "tour.card", "nest", "children");
             host.place(cx, "tail", "tour.card", "root", "second");
-            host.set_hidden(cx, "b", true);
+            host.hide_at_start(cx, "b");
         });
-        let _window = open_and_draw(&mut app);
+        let window = open_and_draw(&mut app);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert_eq!(
-            rows(&app.update(|cx| shell::inspect(cx))),
+            rows(&visual.update(|window, cx| shell::inspect(window, cx))),
             [
                 r#"root d0 - tour.frame tour {"note":"top"} shown default"#,
                 r#"a d1 first tour.card tour null shown default"#,
@@ -272,9 +279,9 @@ fn inspect_lists_the_tree_depth_first_in_slot_and_child_order(cx: &mut TestAppCo
         );
         // `hidden` is the node's own flag, and the list follows the tree as it
         // changes: `c` still has its place, hidden now.
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        visual.update(|window, cx| host.set_hidden(window, cx, "c", true));
         assert_eq!(
-            rows(&app.update(|cx| shell::inspect(cx)))[4],
+            rows(&visual.update(|window, cx| shell::inspect(window, cx)))[4],
             r#"c d2 children tour.card tour null hidden default"#
         );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
@@ -303,61 +310,57 @@ fn inspect_marks_what_put_each_node_in_the_tree(cx: &mut TestAppContext) {
         let window = open_and_draw(&mut app);
         // `name` is the item slot's one template: it is listed as the node it
         // is, and each copy of it is listed in the slot, in the items' order.
-        assert_eq!(
-            rows(&app.update(|cx| shell::inspect(cx))),
-            [
-                r#"root d0 - tour.names tour null shown default"#,
-                r#"a d1 children tour.card tour null shown default"#,
-                r#"row d1 children yard.row tour null shown default"#,
-                r#"name d2 children tour.card tour null shown default"#,
-                r#"name@ada d2 children tour.card tour null shown copy ada"#,
-                r#"name@bob d2 children tour.card tour null shown copy bob"#,
-            ]
-        );
-
-        // An operation's add is the shown layout's user layer.
         window_update(window, &mut app, |window, cx| {
-            host.add(window, cx, "added", "tour.card", "root", "children")
-        });
-        assert_eq!(
-            rows(&app.update(|cx| shell::inspect(cx))),
-            [
-                r#"root d0 - tour.names tour null shown default"#,
-                r#"a d1 children tour.card tour null shown default"#,
-                r#"row d1 children yard.row tour null shown default"#,
-                r#"name d2 children tour.card tour null shown default"#,
-                r#"name@ada d2 children tour.card tour null shown copy ada"#,
-                r#"name@bob d2 children tour.card tour null shown copy bob"#,
-                r#"added d1 children tour.card tour null shown user"#,
-            ]
-        );
+            assert_eq!(
+                rows(&shell::inspect(window, cx)),
+                [
+                    r#"root d0 - tour.names tour null shown default"#,
+                    r#"a d1 children tour.card tour null shown default"#,
+                    r#"row d1 children yard.row tour null shown default"#,
+                    r#"name d2 children tour.card tour null shown default"#,
+                    r#"name@ada d2 children tour.card tour null shown copy ada"#,
+                    r#"name@bob d2 children tour.card tour null shown copy bob"#,
+                ]
+            );
 
-        // On `tour.extra`, `extra` is the named layout's own; `added` stays in
-        // the default layout's user layer and is not there.
-        window_update(window, &mut app, |window, cx| {
-            host.show_layout(window, cx, "tour.extra")
-        });
-        assert_eq!(
-            rows(&app.update(|cx| shell::inspect(cx))),
-            [
-                r#"root d0 - tour.names tour null shown default"#,
-                r#"a d1 children tour.card tour null shown default"#,
-                r#"row d1 children yard.row tour null shown default"#,
-                r#"name d2 children tour.card tour null shown default"#,
-                r#"name@ada d2 children tour.card tour null shown copy ada"#,
-                r#"name@bob d2 children tour.card tour null shown copy bob"#,
-                r#"extra d1 children tour.card tour null shown named tour.extra"#,
-            ]
-        );
+            // An operation's add is the shown layout's user layer.
+            host.add(window, cx, "added", "tour.card", "root", "children");
+            assert_eq!(
+                rows(&shell::inspect(window, cx)),
+                [
+                    r#"root d0 - tour.names tour null shown default"#,
+                    r#"a d1 children tour.card tour null shown default"#,
+                    r#"row d1 children yard.row tour null shown default"#,
+                    r#"name d2 children tour.card tour null shown default"#,
+                    r#"name@ada d2 children tour.card tour null shown copy ada"#,
+                    r#"name@bob d2 children tour.card tour null shown copy bob"#,
+                    r#"added d1 children tour.card tour null shown user"#,
+                ]
+            );
 
-        // An operation while `tour.extra` is shown is in its user layer too.
-        window_update(window, &mut app, |window, cx| {
-            host.add(window, cx, "added2", "tour.card", "root", "children")
+            // On `tour.extra`, `extra` is the named layout's own; `added` stays in
+            // the default layout's user layer and is not there.
+            host.show_layout(window, cx, "tour.extra");
+            assert_eq!(
+                rows(&shell::inspect(window, cx)),
+                [
+                    r#"root d0 - tour.names tour null shown default"#,
+                    r#"a d1 children tour.card tour null shown default"#,
+                    r#"row d1 children yard.row tour null shown default"#,
+                    r#"name d2 children tour.card tour null shown default"#,
+                    r#"name@ada d2 children tour.card tour null shown copy ada"#,
+                    r#"name@bob d2 children tour.card tour null shown copy bob"#,
+                    r#"extra d1 children tour.card tour null shown named tour.extra"#,
+                ]
+            );
+
+            // An operation while `tour.extra` is shown is in its user layer too.
+            host.add(window, cx, "added2", "tour.card", "root", "children");
+            assert_eq!(
+                rows(&shell::inspect(window, cx))[7],
+                r#"added2 d1 children tour.card tour null shown user"#
+            );
         });
-        assert_eq!(
-            rows(&app.update(|cx| shell::inspect(cx)))[7],
-            r#"added2 d1 children tour.card tour null shown user"#
-        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -394,23 +397,18 @@ fn observe_layout_is_called_once_after_each_change_and_not_for_view_state(cx: &m
                     layout.add("extra", "tour.card", "root", "children");
                 });
             });
-            let calls = Calls::default();
-            let subscription = observed(&mut app, &calls);
             let window = open_and_draw(&mut app);
+            let calls = Calls::default();
+            let subscription = observed(window, &mut app, &calls);
             let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-            assert_eq!(calls.borrow().len(), 1, "the restore is one call");
-            assert_eq!(
-                calls.borrow()[0],
-                ["root", "a", "b", "tabs", "t1", "t2", "t3"]
-            );
 
             // An applied operation is one call, after it: `added` is listed.
             window_update(window, &mut app, |window, cx| {
                 host.add(window, cx, "added", "tour.card", "root", "children")
             });
-            assert_eq!(calls.borrow().len(), 2);
+            assert_eq!(calls.borrow().len(), 1);
             assert_eq!(
-                calls.borrow()[1],
+                calls.borrow()[0],
                 ["root", "a", "b", "tabs", "t1", "t2", "t3", "added"]
             );
             draw(window, &mut app);
@@ -418,7 +416,7 @@ fn observe_layout_is_called_once_after_each_change_and_not_for_view_state(cx: &m
             // Selecting a tab is view state: the selection changed, and no call.
             click(&mut visual, "TAB-t3");
             assert_eq!(selected(&mut visual).as_deref(), Some("t3"));
-            assert_eq!(calls.borrow().len(), 2);
+            assert_eq!(calls.borrow().len(), 1);
 
             // So are the shares while a split's handle is being dragged: no call
             // while the button is down. The mouse up applies the drag's
@@ -428,21 +426,29 @@ fn observe_layout_is_called_once_after_each_change_and_not_for_view_state(cx: &m
             visual.simulate_mouse_move(at, None, Default::default());
             visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
-            assert_eq!(calls.borrow().len(), 2);
+            assert_eq!(calls.borrow().len(), 1);
             visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
-            assert_eq!(calls.borrow().len(), 3);
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+            assert_eq!(calls.borrow().len(), 2);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                3
+            );
 
             // Zooming is view state: the zoom took, and no call.
-            app.update(|cx| host.set_zoomed(cx, "a"));
-            assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
-            assert_eq!(calls.borrow().len(), 3);
+            visual.update(|window, cx| host.set_zoomed(window, cx, "a"));
+            assert_eq!(
+                visual
+                    .update(|window, cx| shell::zoomed(window, cx))
+                    .as_deref(),
+                Some("a")
+            );
+            assert_eq!(calls.borrow().len(), 2);
 
             // A reset is one call, after it: `added` is gone again.
             window_update(window, &mut app, |window, cx| host.reset_layout(window, cx));
-            assert_eq!(calls.borrow().len(), 4);
+            assert_eq!(calls.borrow().len(), 3);
             assert_eq!(
-                calls.borrow()[3],
+                calls.borrow()[2],
                 ["root", "a", "b", "tabs", "t1", "t2", "t3"]
             );
 
@@ -450,16 +456,16 @@ fn observe_layout_is_called_once_after_each_change_and_not_for_view_state(cx: &m
             window_update(window, &mut app, |window, cx| {
                 host.show_layout(window, cx, "tour.extra")
             });
-            assert_eq!(calls.borrow().len(), 5);
+            assert_eq!(calls.borrow().len(), 4);
             assert_eq!(
-                calls.borrow()[4],
+                calls.borrow()[3],
                 ["root", "a", "b", "tabs", "t1", "t2", "t3", "extra"]
             );
 
             // Dropping the subscription stops it.
             drop(subscription);
-            app.update(|cx| host.set_hidden(cx, "a", true));
-            assert_eq!(calls.borrow().len(), 5);
+            visual.update(|window, cx| host.set_hidden(window, cx, "a", true));
+            assert_eq!(calls.borrow().len(), 4);
         }
 
         // Items that change an item slot's copies are one call, after the
@@ -473,11 +479,15 @@ fn observe_layout_is_called_once_after_each_change_and_not_for_view_state(cx: &m
                 host.item_slot::<Names>(cx, "row", "children");
                 host.place(cx, "name", "tour.card", "row", "children");
             });
-            let calls = Calls::default();
-            let _subscription = observed(&mut app, &calls);
             let window = open_and_draw(&mut app);
+            let calls = Calls::default();
+            let _subscription = observed(window, &mut app, &calls);
             let before = calls.borrow().len();
-            let names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+            let names = window
+                .update(&mut app, |_, window, cx| {
+                    shell::context::<Names>(window, cx, "name").unwrap()
+                })
+                .unwrap();
             app.update(|cx| {
                 names.update(cx, |model, cx| {
                     model.0.push("dee".into());

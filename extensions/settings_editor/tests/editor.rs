@@ -253,7 +253,7 @@ fn settings_editor_edits_validates_resets_and_follows_settings_file(cx: &mut Tes
     draw_frames(window, cx, 2);
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty()),
+            && !yard_shell::open_pages(window, cx).is_empty()),
         "settings_editor::Open opens the page"
     );
     assert!(
@@ -748,7 +748,7 @@ fn describing_wrong_type_for_same_key_does_not_panic_editor(cx: &mut TestAppCont
 
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty()),
+            && !yard_shell::open_pages(window, cx).is_empty()),
         "editor page opens without panicking"
     );
     assert!(visual.debug_bounds("settings-nav:app:sample").is_none());
@@ -833,7 +833,7 @@ fn escape_closes_open_dropdown_menu_and_keeps_settings_modal_open(cx: &mut TestA
     );
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty())
+            && !yard_shell::open_pages(window, cx).is_empty())
     );
 
     visual.simulate_keystrokes("escape");
@@ -845,7 +845,7 @@ fn escape_closes_open_dropdown_menu_and_keeps_settings_modal_open(cx: &mut TestA
     );
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty()),
+            && !yard_shell::open_pages(window, cx).is_empty()),
         "Escape on an open dropdown menu must leave the settings page open"
     );
     assert!(visual.debug_bounds("field:sample.sort").is_some());
@@ -916,7 +916,7 @@ fn up_down_and_enter_choose_dropdown_option_in_settings_editor(cx: &mut TestAppC
     );
     assert!(
         visual.update(|window, cx| !yard_shell::has_modal(window, cx)
-            && !yard_shell::open_pages(cx).is_empty())
+            && !yard_shell::open_pages(window, cx).is_empty())
     );
     assert_eq!(
         read_json(&settings_path)["choice_sample"]["choice"],

@@ -812,8 +812,8 @@ fn batch2_window_tour() {
     drop(visual);
     assert!(
         status_items
-            .cx
-            .read(|cx| yard_shell::node_focus_handle(cx, "root"))
+            .visual()
+            .update(|window, cx| yard_shell::node_focus_handle(window, cx, "root"))
             .is_none(),
         "the page tour must not place an application root"
     );

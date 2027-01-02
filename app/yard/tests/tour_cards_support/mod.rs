@@ -980,9 +980,13 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
         return;
     }
 
-    let resolve = |cx: &TestAppContext, body: Bounds<Pixels>, card: Bounds<Pixels>| {
+    let resolve = |cx: &mut TestAppContext, body: Bounds<Pixels>, card: Bounds<Pixels>| {
         for &node in region_candidates {
-            if let Some(rect) = cx.read(|cx| yard_shell::node_bounds(cx, node))
+            if let Some(rect) = window
+                .update(cx, |_, window, cx| {
+                    yard_shell::node_bounds(window, cx, node)
+                })
+                .unwrap()
                 && card.center().x >= rect.left() - px(1.)
                 && card.center().x <= rect.right() + px(1.)
             {
@@ -1001,7 +1005,7 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
         }
         body
     };
-    let region_tall = resolve(&tour.cx, body_tall, card_tall);
+    let region_tall = resolve(&mut tour.cx, body_tall, card_tall);
     let chrome_height = px(2400.) - region_tall.size.height;
     let groups_tall: Vec<Bounds<Pixels>> = group_selectors
         .iter()
@@ -1071,7 +1075,7 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
         let mut visual = tour.visual();
         let short_body = bounds(&mut visual, BODY);
         let short_card = bounds(&mut visual, card_sel);
-        let short_region = resolve(&tour.cx, short_body, short_card);
+        let short_region = resolve(&mut tour.cx, short_body, short_card);
         let (group_sel, heading_sel, status_sel) = group_selectors[target.group_idx];
         let group_before = bounds(&mut visual, group_sel);
         assert!(
@@ -1155,7 +1159,7 @@ pub fn verify_keyboard_reveal_in_overflowing_card(
     let mut visual = tour.visual();
     let tiny_body = bounds(&mut visual, BODY);
     let tiny_card = bounds(&mut visual, card_sel);
-    let tiny_region = resolve(&tour.cx, tiny_body, tiny_card);
+    let tiny_region = resolve(&mut tour.cx, tiny_body, tiny_card);
     let (group_sel, _, _) = group_selectors[target.group_idx];
     let group_height = groups_tall[target.group_idx].size.height;
     assert!(
@@ -1305,12 +1309,17 @@ pub fn focused_border_quads_in(
 
 fn resolve_card_region(
     spec: TourSpec,
-    cx: &TestAppContext,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
     body: Bounds<Pixels>,
     card: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
     for &node in spec.region_candidates {
-        if let Some(rect) = cx.read(|cx| yard_shell::node_bounds(cx, node))
+        if let Some(rect) = window
+            .update(cx, |_, window, cx| {
+                yard_shell::node_bounds(window, cx, node)
+            })
+            .unwrap()
             && card.center().x >= rect.left() - px(1.)
             && card.center().x <= rect.right() + px(1.)
         {
@@ -1504,7 +1513,7 @@ pub fn verify_tour_card_template_with_env(spec: TourSpec, env_value: &str) {
         spec.name,
         render.cards,
     );
-    let region = resolve_card_region(spec, &tour.cx, body, card);
+    let region = resolve_card_region(spec, tour.app.window().into(), &mut tour.cx, body, card);
     assert!(
         card.left() >= region.left() - px(0.5) && card.left() <= region.left() + px(16.5),
         "{}: {card_sel} must be start-aligned at its region start plus at most 16 px inset; region={region:?}, card={card:?}",
@@ -1995,7 +2004,13 @@ pub fn verify_tour_card_template_with_env(spec: TourSpec, env_value: &str) {
     let mut visual = tour.visual();
     let narrow_body = bounds(&mut visual, BODY);
     let narrow_card = bounds(&mut visual, card_sel);
-    let narrow_region = resolve_card_region(spec, &tour.cx, narrow_body, narrow_card);
+    let narrow_region = resolve_card_region(
+        spec,
+        tour.app.window().into(),
+        &mut tour.cx,
+        narrow_body,
+        narrow_card,
+    );
     let outer_inset = (narrow_card.left() - narrow_region.left()).max(px(0.));
     assert!(
         narrow_card.size.width <= narrow_region.size.width - outer_inset + px(0.5)
@@ -2117,8 +2132,8 @@ pub fn assert_refused_page(tour: &mut BootedTour, baseline: &[String], name: &st
             .find(|e| e.name == name)
             .unwrap();
         assert!(
-            tour.cx
-                .read(yard_shell::open_pages)
+            tour.visual()
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&format!("tour:{name}"))
         );
         tour.visual().simulate_accessibility_activation();

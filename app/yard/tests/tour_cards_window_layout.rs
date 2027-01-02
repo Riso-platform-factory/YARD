@@ -19,7 +19,11 @@ fn closing_window_tour_page_returns_to_layout_root_and_releases_its_bars() {
         1400.,
         900.,
     );
-    assert_eq!(tour.cx.read(yard_shell::open_pages), ["tour:window_tour"]);
+    assert_eq!(
+        tour.visual()
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        ["tour:window_tour"]
+    );
     tour_cards_support::driver::close_page(tour.app.window().into(), &mut tour.cx, "window_tour");
     tour.redraw();
     let mut visual = tour.visual();

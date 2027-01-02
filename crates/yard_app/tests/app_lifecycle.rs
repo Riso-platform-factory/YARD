@@ -441,14 +441,16 @@ fn beta(app: &TestAppContext) -> Extension {
     app.read(|cx| cx.global::<Harness>().beta.clone().unwrap())
 }
 
-fn is_node_hidden(app: &TestAppContext, node: &str) -> bool {
-    app.read(|cx| {
-        yard_shell::inspect(cx)
-            .into_iter()
-            .find(|info| info.id.as_ref() == node)
-            .unwrap_or_else(|| panic!("node {node:?} not in layout"))
-            .hidden
-    })
+fn is_node_hidden(app: &mut TestAppContext, window: gpui::AnyWindowHandle, node: &str) -> bool {
+    window
+        .update(app, |_, window, cx| {
+            yard_shell::inspect(window, cx)
+                .into_iter()
+                .find(|info| info.id.as_ref() == node)
+                .unwrap_or_else(|| panic!("node {node:?} not in layout"))
+                .hidden
+        })
+        .unwrap()
 }
 
 fn set_card_count(app: &mut TestAppContext, node: &str, count: u64) {
@@ -793,16 +795,16 @@ fn reopen_after_last_window_closed_restores_layout_and_node_state(cx: &mut TestA
         window
             .update(&mut app, |_, window, cx| {
                 host.show_layout(window, cx, "tour.alt");
+                host.set_hidden(window, cx, "a", true);
             })
             .unwrap();
         app.run_until_parked();
-        app.update(|cx| host.set_hidden(cx, "a", true));
         draw(window, &mut app);
         set_card_count(&mut app, "b", 77);
 
-        assert!(is_node_hidden(&app, "a"));
-        assert!(!is_node_hidden(&app, "b"));
-        assert!(is_node_hidden(&app, "c"));
+        assert!(is_node_hidden(&mut app, window, "a"));
+        assert!(!is_node_hidden(&mut app, window, "b"));
+        assert!(is_node_hidden(&mut app, window, "c"));
         assert_eq!(card_count(&app, "b"), 77);
 
         request_close(window, &app);
@@ -828,14 +830,14 @@ fn reopen_after_last_window_closed_restores_layout_and_node_state(cx: &mut TestA
             "reopened window must restore the last window's named layout",
         );
         assert!(
-            is_node_hidden(&app, "a"),
+            is_node_hidden(&mut app, reopened, "a"),
             "reopened window must restore the last window's user layer",
         );
         assert!(
-            is_node_hidden(&app, "c"),
+            is_node_hidden(&mut app, reopened, "c"),
             "reopened window must keep the named layout's hidden node `c`",
         );
-        assert!(!is_node_hidden(&app, "b"));
+        assert!(!is_node_hidden(&mut app, reopened, "b"));
         assert_eq!(
             card_count(&app, "b"),
             77,
@@ -880,9 +882,9 @@ fn reopen_with_no_kept_window_opens_a_fresh_window(cx: &mut TestAppContext) {
             })
             .unwrap();
         assert_eq!(shown_layout, "yard.default");
-        assert!(!is_node_hidden(&app, "a"));
-        assert!(!is_node_hidden(&app, "b"));
-        assert!(!is_node_hidden(&app, "c"));
+        assert!(!is_node_hidden(&mut app, opened, "a"));
+        assert!(!is_node_hidden(&mut app, opened, "b"));
+        assert!(!is_node_hidden(&mut app, opened, "c"));
         assert_eq!(card_count(&app, "a"), 0);
     });
 }
@@ -918,7 +920,11 @@ fn reopened_window_is_main_and_saves_layout_and_window_json(cx: &mut TestAppCont
         app.update(|cx| yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive));
 
         // Save initial layout and bounds on the first window, then close it.
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        initial
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         app.simulate_window_resize(initial, size(px(900.), px(550.)));
         settle(&app, Duration::from_millis(500));
 
@@ -941,7 +947,11 @@ fn reopened_window_is_main_and_saves_layout_and_window_json(cx: &mut TestAppCont
             "reopened window must be active so bounds saves run",
         );
 
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        reopened
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true);
+            })
+            .unwrap();
         app.simulate_window_resize(reopened, size(px(1080.), px(720.)));
         settle(&app, Duration::from_millis(500));
 
@@ -1314,7 +1324,11 @@ fn layout_state_and_session_changes_before_last_window_close_are_on_disk_while_w
 
         // Make a layout change and a state change right before closing the last
         // window, before the debounced save timers expire.
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         set_card_count(&mut app, "a", 123);
         request_close(window, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
@@ -1381,7 +1395,7 @@ fn layout_state_and_session_changes_before_last_window_close_are_on_disk_while_w
         });
         draw(reopened, &mut app);
         assert!(
-            is_node_hidden(&app, "a"),
+            is_node_hidden(&mut app, reopened, "a"),
             "reopening after a windowless save must still restore the layout",
         );
         assert_eq!(
@@ -1408,7 +1422,11 @@ fn quitting_while_windowless_flushes_layout_state_and_session(cx: &mut TestAppCo
 
             app.update(|cx| yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive));
 
-            app.update(|cx| host.set_hidden(cx, "b", true));
+            window
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, "b", true);
+                })
+                .unwrap();
             set_card_count(&mut app, "a", 234);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
@@ -1477,7 +1495,11 @@ fn quitting_while_windowless_flushes_layout_state_and_session(cx: &mut TestAppCo
 
             app.update(|cx| yard_shell::set_last_window_policy(cx, LastWindowPolicy::KeepAlive));
 
-            app.update(|cx| host.set_hidden(cx, "c", true));
+            window
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, "c", true);
+                })
+                .unwrap();
             set_card_count(&mut app, "a", 345);
             request_close(window, &app);
             assert!(app.read(|cx| cx.windows().is_empty()));
@@ -1541,7 +1563,11 @@ fn version_99_state_json_stays_byte_for_byte_while_windowless_and_on_quit(cx: &m
         assert!(!corrupt_backup_path(&state_file).exists());
 
         // Mutate layout and state, close the last window, and let windowless saves run.
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         set_card_count(&mut app, "a", 123);
         request_close(window, &app);
         assert!(app.read(|cx| cx.windows().is_empty()));
@@ -1599,7 +1625,11 @@ fn single_instance_request_with_no_window_open_reopens_window(cx: &mut TestAppCo
         });
 
         // Mutate layout and node state, then close the last window.
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         draw(window, &mut app);
         set_card_count(&mut app, "b", 55);
         request_close(window, &app);
@@ -1622,7 +1652,7 @@ fn single_instance_request_with_no_window_open_reopens_window(cx: &mut TestAppCo
         });
         draw(reopened, &mut app);
         assert!(
-            is_node_hidden(&app, "a"),
+            is_node_hidden(&mut app, reopened, "a"),
             "single-instance reopen must restore the kept window's layout",
         );
         assert_eq!(
@@ -1661,7 +1691,11 @@ fn single_instance_relaunch_while_windowless_reopens_before_delivering_payload(
             yard_shell::handle_instance_requests(cx, received, "northstar");
         });
 
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         draw(window, &mut app);
         set_card_count(&mut app, "b", 55);
         request_close(window, &app);
@@ -1736,7 +1770,7 @@ fn single_instance_relaunch_while_windowless_reopens_before_delivering_payload(
         );
 
         assert!(
-            is_node_hidden(&app, "a"),
+            is_node_hidden(&mut app, reopened, "a"),
             "reopened window must restore the kept layout",
         );
         assert_eq!(

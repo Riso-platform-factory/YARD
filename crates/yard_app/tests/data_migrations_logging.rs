@@ -309,15 +309,17 @@ fn layout_json_logs_save_skipped_once_inside_layout_save(cx: &mut TestAppContext
         );
 
         let mut app = cx.new_app();
-        let _window = boot(&mut app, &paths);
+        let window = boot(&mut app, &paths);
         let host = tour(&app);
 
         // Three layout mutations that would each save layout.json.
-        app.update(|cx| {
-            host.set_hidden(cx, "a", true);
-            host.set_hidden(cx, "b", true);
-            host.set_hidden(cx, "a", false);
-        });
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+                host.set_hidden(window, cx, "b", true);
+                host.set_hidden(window, cx, "a", false);
+            })
+            .unwrap();
         settle(&app, Duration::from_millis(500));
         app.quit();
         app.run_until_parked();
@@ -347,11 +349,13 @@ fn named_layout_json_logs_save_skipped_once_inside_layout_save(cx: &mut TestAppC
         app.run_until_parked();
 
         // Three mutations on the named layout.
-        app.update(|cx| {
-            host.set_hidden(cx, "a", true);
-            host.set_hidden(cx, "b", true);
-            host.set_hidden(cx, "a", false);
-        });
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+                host.set_hidden(window, cx, "b", true);
+                host.set_hidden(window, cx, "a", false);
+            })
+            .unwrap();
         settle(&app, Duration::from_millis(500));
         app.quit();
         app.run_until_parked();
@@ -378,19 +382,15 @@ fn two_newer_layout_files_each_log_save_skipped_once(cx: &mut TestAppContext) {
         let window = boot(&mut app, &paths);
         let host = tour(&app);
 
-        app.update(|cx| {
-            host.set_hidden(cx, "a", true);
-            host.set_hidden(cx, "b", true);
-        });
         window
             .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+                host.set_hidden(window, cx, "b", true);
                 host.show_layout(window, cx, "tour.alt");
+                host.set_hidden(window, cx, "a", true);
+                host.set_hidden(window, cx, "b", true);
             })
             .unwrap();
-        app.update(|cx| {
-            host.set_hidden(cx, "a", true);
-            host.set_hidden(cx, "b", true);
-        });
         settle(&app, Duration::from_millis(500));
         app.quit();
         app.run_until_parked();
@@ -433,11 +433,19 @@ fn session_json_logs_save_skipped_once_inside_session_save(cx: &mut TestAppConte
         // Save #1: startup debounced session save.
         settle(&app, Duration::from_millis(250));
         // Save #2: mutation + resize debounced session save.
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true);
+            })
+            .unwrap();
         app.simulate_window_resize(window, size(px(960.), px(640.)));
         settle(&app, Duration::from_millis(250));
         // Save #3: quit flush.
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true);
+            })
+            .unwrap();
         app.quit();
         app.run_until_parked();
 

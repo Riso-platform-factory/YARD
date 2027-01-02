@@ -103,7 +103,7 @@ fn focused(visual: &mut gpui::VisualTestContext) -> Option<String> {
 /// `(is_focused, contains_focused)` for `node`, or `None` when it has no handle.
 fn focus_flags(visual: &mut gpui::VisualTestContext, node: &str) -> Option<(bool, bool)> {
     visual.update(|window, cx| {
-        yard_shell::node_focus_handle(cx, node).map(|handle| {
+        yard_shell::node_focus_handle(window, cx, node).map(|handle| {
             (
                 handle.is_focused(window),
                 handle.contains_focused(window, cx),
@@ -210,7 +210,7 @@ fn moving_the_focused_node_to_an_unselected_tab_focuses_the_container_it_left(
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
     // `a` keeps its view and stays shown, but `right` keeps `c` selected.
-    cx.update(|cx| ext.move_node(cx, "a", "right", "children", usize::MAX));
+    visual.update(|window, cx| ext.move_node(window, cx, "a", "right", "children", usize::MAX));
     draw(window, cx);
     assert_eq!(focused(&mut visual), Some("left".into()));
 }
@@ -223,7 +223,7 @@ fn hiding_the_focused_node_focuses_the_next_card(cx: &mut TestAppContext) {
     click(&mut visual, "CARD-b");
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
-    cx.update(|cx| ext.set_hidden(cx, "b", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", true));
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("c"));
     assert_eq!(focus_flags(&mut visual, "c"), Some((true, true)));
@@ -237,7 +237,7 @@ fn removing_the_focused_node_focuses_the_next_card(cx: &mut TestAppContext) {
     click(&mut visual, "CARD-b");
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
-    cx.update(|cx| ext.remove(cx, "b"));
+    visual.update(|window, cx| ext.remove(window, cx, "b"));
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("c"));
     assert_eq!(focus_flags(&mut visual, "c"), Some((true, true)));
@@ -262,7 +262,7 @@ fn focus_handle_is_none_for_a_hidden_node(cx: &mut TestAppContext) {
     let (ext, window) = open_cards_app(cx, row_of_three);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     assert_eq!(focus_flags(&mut visual, "b"), Some((false, false)));
-    cx.update(|cx| ext.set_hidden(cx, "b", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", true));
     draw(window, cx);
     assert_eq!(focus_flags(&mut visual, "b"), None);
 }
@@ -315,7 +315,11 @@ struct FocusOwnerCard {
 }
 
 impl gpui::Render for FocusOwnerCard {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         let control = gpui::div()
             .id("separate-control")
             .role(gpui::Role::Group)
@@ -327,7 +331,7 @@ impl gpui::Render for FocusOwnerCard {
             .role(gpui::Role::Group)
             .size(gpui::px(32.));
         if self.owner.get() != FocusOwner::Shell {
-            let handle = yard_shell::focus_handle(cx, &self.node).unwrap();
+            let handle = yard_shell::focus_handle(window, cx, &self.node).unwrap();
             if self.owner.get() == FocusOwner::Component {
                 target = target.track_focus(&handle);
             }
@@ -362,7 +366,8 @@ fn taking_focus_releases_the_wrapper_in_the_same_frame(cx: &mut TestAppContext) 
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     click(&mut visual, "OWNERSHIP-CONTROL");
     draw(window, cx);
-    let handle = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "a").unwrap());
+    let handle =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "a").unwrap());
     assert!(visual.update(|window, cx| handle.contains_focused(window, cx)));
 
     // Leave the taken handle untracked for this frame to detect any residual
@@ -378,5 +383,5 @@ fn taking_focus_releases_the_wrapper_in_the_same_frame(cx: &mut TestAppContext) 
     assert!(visual.update(|window, _| handle.is_focused(window)));
     assert!(visual.update(|window, cx| window.is_action_available(&yard_shell::Hide, cx)));
     visual.dispatch_action(yard_shell::Hide);
-    assert!(visual.update(|_, cx| yard_shell::is_hidden(cx, "a")));
+    assert!(visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")));
 }

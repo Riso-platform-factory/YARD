@@ -252,22 +252,22 @@ fn turning_an_extension_off_keeps_its_user_layer_across_runs(cx: &mut TestAppCon
     // Run 1: both `f` and `e` are on.
     let run1_ops = {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         assert_eq!(init_counts(&app), (1, 1));
         let f = f_handle(&app);
-        app.update(|cx| {
-            f.move_node(cx, "note", "card", "body", 0);
-            f.set_hidden(cx, "side", true);
-        });
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert_eq!(
-                parent_and_slot(&nodes, "note"),
-                Some(("card".into(), "body".into()))
-            );
-            assert!(yard_shell::is_hidden(cx, "side"));
-            assert!(!yard_shell::is_hidden(cx, "extra"));
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                f.move_node(window, cx, "note", "card", "body", 0);
+                f.set_hidden(window, cx, "side", true);
+                let nodes = yard_shell::inspect(window, cx);
+                assert_eq!(
+                    parent_and_slot(&nodes, "note"),
+                    Some(("card".into(), "body".into()))
+                );
+                assert!(yard_shell::is_hidden(window, cx, "side"));
+                assert!(!yard_shell::is_hidden(window, cx, "extra"));
+            })
+            .unwrap();
         app.quit();
 
         let layout = read_json(&paths.layout_file());
@@ -283,24 +283,24 @@ fn turning_an_extension_off_keeps_its_user_layer_across_runs(cx: &mut TestAppCon
     write_settings(&paths, &json!({ "extensions": { "e": false } }));
     {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         assert_eq!(
             init_counts(&app),
             (1, 0),
             "`e` must not run when turned off in settings.json"
         );
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert!(
-                !nodes.iter().any(|node| node.extension.as_str() == "e"),
-                "no nodes of `e` while `e` is off: {nodes:?}"
-            );
-        });
         let f = f_handle(&app);
-        app.update(|cx| {
-            f.set_hidden(cx, "extra", true);
-        });
-        assert!(app.read(|cx| yard_shell::is_hidden(cx, "extra")));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                let nodes = yard_shell::inspect(window, cx);
+                assert!(
+                    !nodes.iter().any(|node| node.extension.as_str() == "e"),
+                    "no nodes of `e` while `e` is off: {nodes:?}"
+                );
+                f.set_hidden(window, cx, "extra", true);
+                assert!(yard_shell::is_hidden(window, cx, "extra"));
+            })
+            .unwrap();
         app.quit();
     }
 
@@ -324,25 +324,27 @@ fn turning_an_extension_off_keeps_its_user_layer_across_runs(cx: &mut TestAppCon
     write_settings(&paths, &json!({}));
     {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         assert_eq!(init_counts(&app), (1, 1));
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert_eq!(
-                parent_and_slot(&nodes, "note"),
-                Some(("card".into(), "body".into())),
-                "`note` returns to `card`'s `body` slot: {nodes:?}"
-            );
-            assert!(
-                yard_shell::is_hidden(cx, "side"),
-                "`side` stays hidden when `e` returns"
-            );
-            assert!(
-                yard_shell::is_hidden(cx, "extra"),
-                "`extra` edit from run 2 stays applied"
-            );
-            assert!(!yard_shell::is_hidden(cx, "card"));
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                let nodes = yard_shell::inspect(window, cx);
+                assert_eq!(
+                    parent_and_slot(&nodes, "note"),
+                    Some(("card".into(), "body".into())),
+                    "`note` returns to `card`'s `body` slot: {nodes:?}"
+                );
+                assert!(
+                    yard_shell::is_hidden(window, cx, "side"),
+                    "`side` stays hidden when `e` returns"
+                );
+                assert!(
+                    yard_shell::is_hidden(window, cx, "extra"),
+                    "`extra` edit from run 2 stays applied"
+                );
+                assert!(!yard_shell::is_hidden(window, cx, "card"));
+            })
+            .unwrap();
         app.quit();
     }
 }
@@ -358,9 +360,13 @@ fn skipped_operation_is_dropped_when_every_extension_is_on(cx: &mut TestAppConte
     // Run 1: produce valid session.json and layout.json with one edit.
     {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         let f = f_handle(&app);
-        app.update(|cx| f.set_hidden(cx, "note", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                f.set_hidden(window, cx, "note", true);
+            })
+            .unwrap();
         app.quit();
     }
 
@@ -391,11 +397,15 @@ fn skipped_operation_is_dropped_when_every_extension_is_on(cx: &mut TestAppConte
     // Run 2: every extension is on; save after one more edit.
     {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         assert_eq!(init_counts(&app), (1, 1));
-        assert!(app.read(|cx| yard_shell::is_hidden(cx, "note")));
         let f = f_handle(&app);
-        app.update(|cx| f.set_hidden(cx, "extra", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                assert!(yard_shell::is_hidden(window, cx, "note"));
+                f.set_hidden(window, cx, "extra", true);
+            })
+            .unwrap();
         app.quit();
     }
 
@@ -433,12 +443,11 @@ fn saved_named_layout_of_turned_off_extension_is_kept_in_session(cx: &mut TestAp
             .update(&mut app, |_, window, cx| {
                 f.show_layout(window, cx, "e.focus");
                 assert_eq!(yard_shell::shown_layout(cx, window).as_ref(), "e.focus");
+                let children =
+                    children_in_slot(&yard_shell::inspect(window, cx), "root", "children");
+                assert_eq!(children.first().map(String::as_str), Some("card"));
             })
             .unwrap();
-        app.read(|cx| {
-            let children = children_in_slot(&yard_shell::inspect(cx), "root", "children");
-            assert_eq!(children.first().map(String::as_str), Some("card"));
-        });
         app.quit();
         assert_eq!(
             read_json(&paths.session_file())["windows"][0]["layout"],
@@ -488,12 +497,11 @@ fn saved_named_layout_of_turned_off_extension_is_kept_in_session(cx: &mut TestAp
                     "e.focus",
                     "turning `e` back on restores `e.focus`"
                 );
+                let children =
+                    children_in_slot(&yard_shell::inspect(window, cx), "root", "children");
+                assert_eq!(children.first().map(String::as_str), Some("card"));
             })
             .unwrap();
-        app.read(|cx| {
-            let children = children_in_slot(&yard_shell::inspect(cx), "root", "children");
-            assert_eq!(children.first().map(String::as_str), Some("card"));
-        });
         app.quit();
     }
 }
@@ -509,12 +517,14 @@ fn reset_layout_while_extension_is_off_drops_kept_operations(cx: &mut TestAppCon
     // Run 1: edits that all depend on `e` (so run 2 has only kept operations).
     {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         let f = f_handle(&app);
-        app.update(|cx| {
-            f.move_node(cx, "note", "card", "body", 0);
-            f.set_hidden(cx, "side", true);
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                f.move_node(window, cx, "note", "card", "body", 0);
+                f.set_hidden(window, cx, "side", true);
+            })
+            .unwrap();
         app.quit();
         assert_eq!(
             read_json(&paths.session_file())["windows"][0]["layers"]["yard.default"]
@@ -559,17 +569,19 @@ fn reset_layout_while_extension_is_off_drops_kept_operations(cx: &mut TestAppCon
     write_settings(&paths, &json!({}));
     {
         let mut app = cx.new_app();
-        let _window = start_run(&mut app, &paths);
+        let window = start_run(&mut app, &paths);
         assert_eq!(init_counts(&app), (1, 1));
-        app.read(|cx| {
-            let nodes = yard_shell::inspect(cx);
-            assert_eq!(
-                parent_and_slot(&nodes, "note"),
-                Some(("root".into(), "children".into())),
-                "`note` stays in its default slot after reset_layout"
-            );
-            assert!(!yard_shell::is_hidden(cx, "side"));
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                let nodes = yard_shell::inspect(window, cx);
+                assert_eq!(
+                    parent_and_slot(&nodes, "note"),
+                    Some(("root".into(), "children".into())),
+                    "`note` stays in its default slot after reset_layout"
+                );
+                assert!(!yard_shell::is_hidden(window, cx, "side"));
+            })
+            .unwrap();
         app.quit();
     }
 }

@@ -193,7 +193,11 @@ fn settings_key_closes_an_agreeing_modal_and_moves_typing_to_search(cx: &mut Tes
         &[ModalHideReason::Replaced],
         "the modal is asked once with reason Replaced"
     );
-    assert_eq!(f.visual.read(yard_shell::open_pages), vec![SETTINGS_PAGE]);
+    assert_eq!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        vec![SETTINGS_PAGE]
+    );
     assert!(
         f.visual
             .update(|window, cx| yard_shell::page_is_visible(window, cx, SETTINGS_PAGE))
@@ -244,13 +248,21 @@ fn closing_settings_opened_over_a_modal_restores_focus_from_before_the_modal(
             .update(|window, cx| yard_shell::has_modal(window, cx)),
         "Settings key must close the open modal"
     );
-    assert_eq!(f.visual.read(yard_shell::open_pages), vec![SETTINGS_PAGE]);
+    assert_eq!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        vec![SETTINGS_PAGE]
+    );
     assert_eq!(modal.hidden.get(), 1);
 
     f.visual.simulate_keystrokes(CLOSE_KEY);
     f.draw();
 
-    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
     assert!(
         f.visual.update(|window, _| f.previous.is_focused(window)),
         "closing Settings must return focus to the control focused before the modal opened"
@@ -282,7 +294,9 @@ fn settings_key_keeps_a_refusing_modal_open_and_typing_stays_in_its_field(cx: &m
     );
     assert_eq!(modal.hidden.get(), 0, "a refusing modal must not hide");
     assert!(
-        f.visual.read(yard_shell::open_pages).is_empty(),
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty(),
         "Settings must not open when the modal refuses"
     );
 
@@ -347,7 +361,8 @@ fn settings_key_refused_by_a_modal_keeps_the_selected_page_unchanged(cx: &mut Te
     );
     assert_eq!(modal.hidden.get(), 0, "a refusing modal must not hide");
     assert_eq!(
-        f.visual.read(yard_shell::open_pages),
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
         vec![SETTINGS_PAGE, OTHER_PAGE]
     );
     assert!(

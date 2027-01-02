@@ -69,14 +69,19 @@ fn card_clicks_zoom_and_restore_the_layout(cx: &mut TestAppContext) {
     let tab = visual.debug_bounds("TAB-c").unwrap();
     click(&mut visual, "ZOOM-c");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::zoomed(cx)).as_deref(), Some("c"));
+    assert_eq!(
+        visual
+            .update(|window, cx| shell::zoomed(window, cx))
+            .as_deref(),
+        Some("c")
+    );
     assert!(visual.debug_bounds("COUNT-a").is_none());
     assert!(visual.debug_bounds("TAB-c").is_none());
     assert!(visual.debug_bounds("COUNT-b").is_none());
     assert!(visual.debug_bounds("ZOOM-c").is_none());
     assert!(visual.debug_bounds("ZOOM-OUT-c").is_some());
     let expected_width = visual.update(|window, cx| {
-        let body = shell::node_bounds(cx, "body").unwrap();
+        let body = shell::node_bounds(window, cx, "body").unwrap();
         let margin = yard_ui::Space::S8.px(window, cx);
         body.size.width - (margin + px(1.)) * 2.
     });
@@ -91,7 +96,7 @@ fn card_clicks_zoom_and_restore_the_layout(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("ZOOM-c").is_some());
     assert!(visual.debug_bounds("ZOOM-OUT-c").is_none());
     assert!(visual.debug_bounds("COUNT-a-2").is_some());
-    assert_eq!(cx.update(|cx| shell::zoomed(cx)), None);
+    assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
     assert_eq!(visual.debug_bounds("COUNT-a"), Some(a));
     assert_eq!(visual.debug_bounds("COUNT-c"), Some(c));
     assert_eq!(visual.debug_bounds("TAB-c"), Some(tab));

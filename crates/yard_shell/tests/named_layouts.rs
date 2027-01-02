@@ -317,17 +317,31 @@ fn a_window_starts_with_yard_default_and_switching_back_gives_the_default_with_i
         assert_order(&mut visual, &["a", "b", "c"]);
 
         // One operation in the default's user layer: `b` hidden.
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true);
+            })
+            .unwrap();
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-b").is_none());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
 
         // The swap is the default plus `move c first`; the default's layer is
         // not the swap's, so `b` shows again.
         show_layout(window, &mut app, &host, "tour.swap");
         draw(window, &mut app);
         assert_eq!(shown(window, &mut app), "tour.swap");
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         assert_order(&mut visual, &["c", "a", "b"]);
 
         // Back on `yard.default`: the order is the default's and `b` is hidden
@@ -337,7 +351,12 @@ fn a_window_starts_with_yard_default_and_switching_back_gives_the_default_with_i
         assert_eq!(shown(window, &mut app), "yard.default");
         assert!(visual.debug_bounds("CARD-b").is_none());
         assert_order(&mut visual, &["a", "c"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -454,7 +473,11 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
         // `b` hidden is the default layout's user layer, saved to layout.json.
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true);
+            })
+            .unwrap();
         settle(&app);
         let ops = saved_ops(&layout_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
@@ -463,7 +486,11 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
         show_layout(window, &mut app, &host, "tour.swap");
         draw(window, &mut app);
         // `c` hidden is the swap's user layer, saved to its file only.
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true);
+            })
+            .unwrap();
         settle(&app);
         let ops = saved_ops(&swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
@@ -486,7 +513,12 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
             visual.debug_bounds("CARD-c").is_none(),
             "the swap's saved hide is applied again"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         assert_order(&mut visual, &["a", "b"]);
 
         // A reset drops the shown layout's layer only: `c` is back before `a`,
@@ -496,7 +528,12 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
         settle(&app);
         assert_eq!(shown(window, &mut app), "tour.swap");
         assert_order(&mut visual, &["c", "a", "b"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         let ops = saved_ops(&layout_path);
         assert_eq!(
             ops.len(),
@@ -530,7 +567,12 @@ fn an_operation_while_a_named_layout_is_shown_is_saved_to_its_file_only_and_a_re
             assert_eq!(shown(window, &mut app), "yard.default");
             assert!(visual.debug_bounds("CARD-b").is_none());
             assert!(visual.debug_bounds("CARD-c").is_some());
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                1
+            );
         }
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -578,7 +620,12 @@ fn a_named_layouts_refused_operations_are_skipped_with_an_info_and_the_rest_appl
         assert!(visual.debug_bounds("CARD-b").is_none());
         assert_order(&mut visual, &["a", "c", "d"]);
         assert_eq!(shown(window, &mut app), "tour.mixed");
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -712,15 +759,28 @@ fn a_switch_ends_zoom(cx: &mut TestAppContext) {
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        app.update(|cx| host.set_zoomed(cx, "b"));
-        assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("b"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_zoomed(window, cx, "b");
+            })
+            .unwrap();
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .as_deref(),
+            Some("b")
+        );
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-b").is_some());
         assert!(visual.debug_bounds("CARD-a").is_none());
 
         show_layout(window, &mut app, &host, "tour.swap");
         assert!(
-            app.update(|cx| shell::zoomed(cx)).is_none(),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .is_none(),
             "the switch kept the zoom"
         );
         draw(window, &mut app);
@@ -752,7 +812,11 @@ fn without_named_layout_files_the_layers_live_in_memory_only_with_a_warn_once(
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         show_layout(window, &mut app, &host, "tour.swap");
         draw(window, &mut app);
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true);
+            })
+            .unwrap();
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-c").is_none());
         show_layout(window, &mut app, &host, "yard.default");
@@ -764,7 +828,12 @@ fn without_named_layout_files_the_layers_live_in_memory_only_with_a_warn_once(
             visual.debug_bounds("CARD-c").is_none(),
             "the in-memory layer kept the hide across the switches"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         assert_eq!(warnings(trace).len(), 1, "{:?}", warnings(trace));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -825,11 +894,20 @@ fn a_broken_named_layout_file_warns_and_applies_no_user_layer(cx: &mut TestAppCo
             fs::read_to_string(layouts.join("tour.swap.json.corrupt.bak")).unwrap(),
             "not json"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         assert_order(&mut visual, &["c", "a", "b"]);
 
         // The next operation rewrites the file.
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true);
+            })
+            .unwrap();
         settle(&app);
         let ops = saved_ops(&swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");

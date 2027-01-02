@@ -1620,7 +1620,7 @@ fn zooming_other_node_closes_tabs_item_popup_active_and_inactive(cx: &mut TestAp
                 .debug_bounds("simple-popup-surface")
                 .expect("tabs popup stays open on deactivation");
         }
-        app.update(|cx| ext.set_zoomed(cx, "zoom-other"));
+        visual.update(|window, cx| ext.set_zoomed(window, cx, "zoom-other"));
         settle_frames(&mut visual, 3);
         assert!(
             visual.debug_bounds("simple-popup-surface").is_none(),

@@ -298,7 +298,10 @@ fn layout_tab_keys_still_switch_the_focused_root_container(cx: &mut TestAppConte
     press_key(&mut visual, "ctrl-pagedown");
     draw(window, cx);
     assert_eq!(
-        cx.read(|cx| yard_shell::selected_tab(cx, "document").map(|id| id.to_string()))
+        visual
+            .update(|window, cx| {
+                yard_shell::selected_tab(window, cx, "document").map(|id| id.to_string())
+            })
             .as_deref(),
         Some("second")
     );
@@ -334,7 +337,7 @@ fn first_selection_focuses_the_page_and_clicking_back_restores_its_control(
     let (app, window) = app(cx, focus_pages);
     let mut visual = app.visual(cx);
     let root = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "document"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "document"))
         .expect("root focus");
     visual.update(|window, cx| root.focus(window, cx));
     open(window, cx, "one");

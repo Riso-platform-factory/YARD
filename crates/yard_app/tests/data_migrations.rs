@@ -199,14 +199,16 @@ fn other(app: &TestAppContext) -> Extension {
     app.read(|cx| cx.global::<Harness>().other.clone().unwrap())
 }
 
-fn is_node_hidden(app: &TestAppContext, node: &str) -> bool {
-    app.read(|cx| {
-        yard_shell::inspect(cx)
-            .into_iter()
-            .find(|info| info.id.as_ref() == node)
-            .unwrap_or_else(|| panic!("node {node:?} not in layout"))
-            .hidden
-    })
+fn is_node_hidden(app: &mut TestAppContext, window: gpui::AnyWindowHandle, node: &str) -> bool {
+    window
+        .update(app, |_, window, cx| {
+            yard_shell::inspect(window, cx)
+                .into_iter()
+                .find(|info| info.id.as_ref() == node)
+                .unwrap_or_else(|| panic!("node {node:?} not in layout"))
+                .hidden
+        })
+        .unwrap()
 }
 
 fn set_card_count(app: &mut TestAppContext, node: &str, count: u64) {
@@ -248,15 +250,17 @@ fn layout_json_newer_version_is_never_overwritten(cx: &mut TestAppContext) {
     write_bytes(&file, original);
 
     let mut app = cx.new_app();
-    let _window = boot(&mut app, &paths);
+    let window = boot(&mut app, &paths);
     assert_eq!(fs::read(&file).unwrap(), original);
     assert!(!corrupt_backup_path(&file).exists());
 
     let host = tour(&app);
-    app.update(|cx| {
-        host.set_hidden(cx, "a", true);
-        host.set_hidden(cx, "b", true);
-    });
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     assert_eq!(
         fs::read(&file).unwrap(),
@@ -288,19 +292,37 @@ fn layout_json_newer_version_survives_reset_layout(cx: &mut TestAppContext) {
     let host = tour(&app);
 
     // Build a non-empty user layer so reset_layout takes its save path rather than returning early.
-    app.update(|cx| host.set_hidden(cx, "a", true));
-    assert!(is_node_hidden(&app, "a"));
-    assert_eq!(app.read(yard_shell::user_layer_len), 1);
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
+    assert!(is_node_hidden(&mut app, window, "a"));
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| yard_shell::user_layer_len(
+                window, cx
+            ))
+            .unwrap(),
+        1
+    );
 
     window
         .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
         .unwrap();
     settle(&app, Duration::from_millis(500));
     assert!(
-        !is_node_hidden(&app, "a"),
+        !is_node_hidden(&mut app, window, "a"),
         "reset_layout must still clear the in-memory default user layer",
     );
-    assert_eq!(app.read(yard_shell::user_layer_len), 0);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| yard_shell::user_layer_len(
+                window, cx
+            ))
+            .unwrap(),
+        0
+    );
     assert_eq!(
         fs::read(&file).unwrap(),
         original,
@@ -326,7 +348,7 @@ fn layout_json_corrupt_is_backed_up_and_replaced_with_fresh_state(cx: &mut TestA
     write_bytes(&file, corrupt);
 
     let mut app = cx.new_app();
-    let _window = boot(&mut app, &paths);
+    let window = boot(&mut app, &paths);
     assert_eq!(
         fs::read(corrupt_backup_path(&file)).unwrap(),
         corrupt,
@@ -334,7 +356,11 @@ fn layout_json_corrupt_is_backed_up_and_replaced_with_fresh_state(cx: &mut TestA
     );
 
     let host = tour(&app);
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -360,12 +386,16 @@ fn layout_json_missing_behaves_as_today(cx: &mut TestAppContext) {
     assert!(!file.exists());
 
     let mut app = cx.new_app();
-    let _window = boot(&mut app, &paths);
-    assert!(!is_node_hidden(&app, "a"));
+    let window = boot(&mut app, &paths);
+    assert!(!is_node_hidden(&mut app, window, "a"));
     assert!(!corrupt_backup_path(&file).exists());
 
     let host = tour(&app);
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -377,9 +407,9 @@ fn layout_json_missing_behaves_as_today(cx: &mut TestAppContext) {
     // Remove session.json so the second start restores directly from layout.json.
     let _ = fs::remove_file(paths.session_file());
     let mut restart = cx.new_app();
-    let _window = boot(&mut restart, &paths);
+    let window = boot(&mut restart, &paths);
     assert!(
-        is_node_hidden(&restart, "a"),
+        is_node_hidden(&mut restart, window, "a"),
         "restarting with saved layout.json must restore hidden node `a`",
     );
 }
@@ -411,10 +441,12 @@ fn named_layout_json_newer_version_is_never_overwritten(cx: &mut TestAppContext)
     assert_eq!(fs::read(&named_file).unwrap(), original);
     assert!(!corrupt_backup_path(&named_file).exists());
 
-    app.update(|cx| {
-        host.set_hidden(cx, "a", true);
-        host.set_hidden(cx, "b", true);
-    });
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     assert_eq!(
         fs::read(&named_file).unwrap(),
@@ -426,9 +458,9 @@ fn named_layout_json_newer_version_is_never_overwritten(cx: &mut TestAppContext)
     window
         .update(&mut app, |_, window, cx| {
             host.show_layout(window, cx, "yard.default");
+            host.set_hidden(window, cx, "a", true);
         })
         .unwrap();
-    app.update(|cx| host.set_hidden(cx, "a", true));
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -467,23 +499,41 @@ fn named_layout_json_newer_version_survives_reset_layout(cx: &mut TestAppContext
     app.run_until_parked();
 
     // Build a non-empty user layer on the named layout so reset_layout actually invokes save.
-    app.update(|cx| host.set_hidden(cx, "a", true));
-    assert!(is_node_hidden(&app, "a"));
-    assert_eq!(app.read(yard_shell::user_layer_len), 1);
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
+    assert!(is_node_hidden(&mut app, window, "a"));
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| yard_shell::user_layer_len(
+                window, cx
+            ))
+            .unwrap(),
+        1
+    );
 
     window
         .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
         .unwrap();
     settle(&app, Duration::from_millis(500));
     assert!(
-        !is_node_hidden(&app, "a"),
+        !is_node_hidden(&mut app, window, "a"),
         "reset_layout must clear the named layout's user layer in memory",
     );
     assert!(
-        is_node_hidden(&app, "c"),
+        is_node_hidden(&mut app, window, "c"),
         "reset_layout must keep the named layout's own operations",
     );
-    assert_eq!(app.read(yard_shell::user_layer_len), 0);
+    assert_eq!(
+        window
+            .update(&mut app, |_, window, cx| yard_shell::user_layer_len(
+                window, cx
+            ))
+            .unwrap(),
+        0
+    );
     assert_eq!(
         fs::read(&named_file).unwrap(),
         original,
@@ -524,7 +574,11 @@ fn named_layout_json_corrupt_is_backed_up_and_replaced_with_fresh_state(cx: &mut
         "corrupt layouts/tour.alt.json must be moved to .corrupt.bak with its exact bytes",
     );
 
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -559,11 +613,15 @@ fn named_layout_json_missing_behaves_as_today(cx: &mut TestAppContext) {
         })
         .unwrap();
     app.run_until_parked();
-    assert!(is_node_hidden(&app, "c"));
-    assert!(!is_node_hidden(&app, "a"));
+    assert!(is_node_hidden(&mut app, window, "c"));
+    assert!(!is_node_hidden(&mut app, window, "a"));
     assert!(!corrupt_backup_path(&named_file).exists());
 
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -584,7 +642,7 @@ fn named_layout_json_missing_behaves_as_today(cx: &mut TestAppContext) {
         .unwrap();
     restart.run_until_parked();
     assert!(
-        is_node_hidden(&restart, "a"),
+        is_node_hidden(&mut restart, window, "a"),
         "restarting and switching to tour.alt must restore hidden node `a`",
     );
 }
@@ -609,7 +667,11 @@ fn session_json_newer_version_is_never_overwritten(cx: &mut TestAppContext) {
 
     // Trigger both layout and bounds changes, let the 100 ms debounce fire, then quit.
     let host = tour(&app);
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     app.simulate_window_resize(window, size(px(960.), px(640.)));
     settle(&app, Duration::from_millis(500));
     assert_eq!(
@@ -618,7 +680,11 @@ fn session_json_newer_version_is_never_overwritten(cx: &mut TestAppContext) {
         "session.json with version 99 must stay byte for byte after debounced save",
     );
 
-    app.update(|cx| host.set_hidden(cx, "b", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     app.quit();
     app.run_until_parked();
     assert_eq!(
@@ -638,7 +704,7 @@ fn session_json_corrupt_is_backed_up_and_replaced_with_fresh_state(cx: &mut Test
     write_bytes(&file, corrupt);
 
     let mut app = cx.new_app();
-    let _window = boot(&mut app, &paths);
+    let window = boot(&mut app, &paths);
     assert_eq!(
         fs::read(corrupt_backup_path(&file)).unwrap(),
         corrupt,
@@ -646,7 +712,11 @@ fn session_json_corrupt_is_backed_up_and_replaced_with_fresh_state(cx: &mut Test
     );
 
     let host = tour(&app);
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -665,9 +735,13 @@ fn session_json_missing_behaves_as_today(cx: &mut TestAppContext) {
     assert!(!file.exists());
 
     let mut app = cx.new_app();
-    let _window = boot(&mut app, &paths);
+    let window = boot(&mut app, &paths);
     let host = tour(&app);
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     settle(&app, Duration::from_millis(500));
     app.quit();
     app.run_until_parked();
@@ -680,9 +754,9 @@ fn session_json_missing_behaves_as_today(cx: &mut TestAppContext) {
     // Remove layout.json so the second start restores the hidden node strictly from session.json.
     let _ = fs::remove_file(paths.layout_file());
     let mut restart = cx.new_app();
-    let _window = boot(&mut restart, &paths);
+    let window = boot(&mut restart, &paths);
     assert!(
-        is_node_hidden(&restart, "a"),
+        is_node_hidden(&mut restart, window, "a"),
         "restarting with saved session.json must restore hidden node `a`",
     );
 }
@@ -739,7 +813,11 @@ fn valid_session_restored_with_newer_layout_and_window_leaves_both_untouched(
 
     // Mutate layout and resize the window, then wait past the debounce timers.
     let host = tour(&app);
-    app.update(|cx| host.set_hidden(cx, "a", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", true);
+        })
+        .unwrap();
     app.simulate_window_resize(window, size(px(1024.), px(768.)));
     settle(&app, Duration::from_millis(500));
 
@@ -766,7 +844,11 @@ fn valid_session_restored_with_newer_layout_and_window_leaves_both_untouched(
     );
 
     // Queue another layout change and resize right before quitting so quit flushes run too.
-    app.update(|cx| host.set_hidden(cx, "b", true));
+    window
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+        })
+        .unwrap();
     app.simulate_window_resize(window, size(px(1140.), px(820.)));
     app.quit();
     app.run_until_parked();

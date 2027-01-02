@@ -73,8 +73,8 @@ fn place_refuses_free_nodes_in_all_six_bar_slots(cx: &mut TestAppContext) {
         for (id, _, _) in SLOTS {
             assert_single_info(trace, "node-place", id);
         }
-        visual.update(|_, cx| {
-            let nodes = yard_shell::inspect(cx);
+        visual.update(|window, cx| {
+            let nodes = yard_shell::inspect(window, cx);
             assert!(
                 nodes
                     .iter()
@@ -142,7 +142,7 @@ fn assert_legacy_bars_dropped(cx: &mut TestAppContext, enabled: bool) {
         let window = running.windows()[0];
         let mut visual = VisualTestContext::from_window(window, &running);
         visual.update(|window, cx| {
-            let tree = yard_shell::inspect(cx);
+            let tree = yard_shell::inspect(window, cx);
             assert_eq!(
                 tree.iter()
                     .find(|node| node.id == "document")
@@ -162,7 +162,7 @@ fn assert_legacy_bars_dropped(cx: &mut TestAppContext, enabled: bool) {
                     assert_eq!(node.slot.as_deref(), Some("children"));
                 }
             }
-            assert_eq!(yard_shell::window_user_layer_len(window, cx), 2);
+            assert_eq!(yard_shell::user_layer_len(window, cx), 2);
         });
         for (op, id) in ADDED
             .map(|id| ("add", id))
@@ -185,8 +185,9 @@ fn assert_legacy_bars_dropped(cx: &mut TestAppContext, enabled: bool) {
                 "{op}/{id}, enabled={enabled}: {skipped:?}"
             );
         }
-        visual.update(|_, cx| {
+        visual.update(|window, cx| {
             cx.global::<LayoutExtension>().0.clone().set_props(
+                window,
                 cx,
                 "document",
                 json!({"next-save":true}),
@@ -271,7 +272,7 @@ fn assert_session_bar_cleanup(cx: &mut TestAppContext, layer: &str) {
         let mut visual = VisualTestContext::from_window(running.windows()[0], &running);
         visual.update(|window, cx| {
             assert_eq!(yard_shell::shown_layout(cx, window), "yard.default");
-            let tree = yard_shell::inspect(cx);
+            let tree = yard_shell::inspect(window, cx);
             assert!(tree.iter().any(|node| node.id == "body-stays"));
             assert!(
                 tree.iter()
@@ -288,6 +289,7 @@ fn assert_session_bar_cleanup(cx: &mut TestAppContext, layer: &str) {
                 layer == "yard.default"
             );
             cx.global::<LayoutExtension>().0.clone().set_props(
+                window,
                 cx,
                 "document",
                 json!({"save":true}),

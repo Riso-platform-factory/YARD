@@ -833,7 +833,9 @@ fn ten_frames_without_an_event_cause_no_toast_write_focus_or_page_change(cx: &mu
     assert_eq!(polite_texts(&initial).len(), 1);
     let writes_before = f.visual.read(yard_settings::debug_write_count);
     let bytes_before = f.bytes();
-    let pages_before = f.visual.read(yard_shell::open_pages);
+    let pages_before = f
+        .visual
+        .update(|window, cx| yard_shell::open_pages(window, cx));
     let focus_before = f
         .visual
         .update(|w, cx| settings_editor::debug_control_focus(w, cx, "field:sample.greeting"))
@@ -861,7 +863,11 @@ fn ten_frames_without_an_event_cause_no_toast_write_focus_or_page_change(cx: &mu
         f.visual.update(|w, _| focus_before.is_focused(w)),
         "ten redraws must not move focus"
     );
-    assert_eq!(f.visual.read(yard_shell::open_pages), pages_before);
+    assert_eq!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
+        pages_before
+    );
     let tree = f.tree();
     assert_eq!(
         node_at(
@@ -1105,7 +1111,11 @@ fn late_field_write_completion_after_page_closes_persists_cleanly(cx: &mut TestA
 
     f.visual.dispatch_action(yard_shell::ClosePage);
     draw_n(&mut f.visual, 3);
-    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
 
     f.visual.update(|_, cx| gate.release(cx));
     draw_n(&mut f.visual, 3);
@@ -1143,7 +1153,11 @@ fn late_refused_write_completion_after_page_closes_leaves_disk_and_reopen_clean(
 
     f.visual.dispatch_action(yard_shell::ClosePage);
     draw_n(&mut f.visual, 3);
-    assert!(f.visual.read(yard_shell::open_pages).is_empty());
+    assert!(
+        f.visual
+            .update(|window, cx| yard_shell::open_pages(window, cx))
+            .is_empty()
+    );
 
     f.visual.update(|_, cx| gate.release(cx));
     draw_n(&mut f.visual, 3);

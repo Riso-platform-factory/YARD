@@ -61,15 +61,24 @@ fn context_controls_share_count_refuse_invalid_move_and_reset(cx: &mut TestAppCo
     }
     click(&mut visual, "BUTTON-move left to root");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
     let outside = visual.debug_bounds("CARD-outside").unwrap();
     click(&mut visual, "BUTTON-move outside into counter");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        1
+    );
     assert_ne!(visual.debug_bounds("CARD-outside").unwrap(), outside);
     click(&mut visual, "BUTTON-reset layout");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
     assert_eq!(visual.debug_bounds("CARD-outside").unwrap(), outside);
     for selector in ["CONTEXT-left-2", "CONTEXT-right-2"] {
         assert!(visual.debug_bounds(selector).is_some());

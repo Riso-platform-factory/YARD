@@ -82,7 +82,9 @@ fn focused(visual: &mut gpui::VisualTestContext) -> Option<String> {
 
 /// The node shown by the `tabs` container, if any.
 fn selected(visual: &mut gpui::VisualTestContext, tabs: &str) -> Option<String> {
-    visual.update(|_, cx| yard_shell::selected_tab(cx, tabs).map(|node| node.to_string()))
+    visual.update(|window, cx| {
+        yard_shell::selected_tab(window, cx, tabs).map(|node| node.to_string())
+    })
 }
 
 /// Clicks the center of the element with `selector`.
@@ -103,10 +105,18 @@ fn shift_escape_zooms_the_focused_card_and_zooms_out(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual).as_deref(), Some("b"));
     visual.simulate_keystrokes("shift-escape");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)).as_deref(), Some("b"));
+    assert_eq!(
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
+        Some("b")
+    );
     visual.simulate_keystrokes("shift-escape");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
 }
 
 #[gpui::test]
@@ -143,7 +153,10 @@ fn shift_escape_with_no_node_focused_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut visual), None);
     visual.simulate_keystrokes("shift-escape");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
     assert_eq!(focused(&mut visual), None);
 }
 

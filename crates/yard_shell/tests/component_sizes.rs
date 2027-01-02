@@ -361,13 +361,19 @@ fn a_child_with_a_preferred_width_starts_fixed_at_it(cx: &mut TestAppContext) {
             widths(&mut visual, &["CARD-panel", "CARD-main"]),
             [px(400.), px(800.)]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         // A reset gives the preferred width back.
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
         draw(window, &mut app);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert_eq!(
             widths(&mut visual, &["CARD-panel", "CARD-main"]),
             [px(240.), px(960.)]

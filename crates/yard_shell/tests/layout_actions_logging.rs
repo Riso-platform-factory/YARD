@@ -183,9 +183,9 @@ fn each_action_logs_done_or_refused_inside_its_layout_action_group(cx: &mut Test
         visual.dispatch_action(SelectPreviousTab);
         draw(window, cx);
         // Hiding every tab leaves `empty` with no shown tab; its bar still takes the focus.
-        cx.update(|cx| {
-            ext.set_hidden(cx, "e1", true);
-            ext.set_hidden(cx, "e2", true);
+        visual.update(|window, cx| {
+            ext.set_hidden(window, cx, "e1", true);
+            ext.set_hidden(window, cx, "e2", true);
         });
         draw(window, cx);
         click(&mut visual, "TABBAR-empty");

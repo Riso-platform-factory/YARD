@@ -243,7 +243,7 @@ fn open_language_section(
     draw_frames(window, cx, 2);
     assert!(
         visual
-            .read(yard_shell::open_pages)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
             .contains(&"settings_editor.settings".to_owned()),
         "settings_editor::Open opens the Settings page"
     );
@@ -279,7 +279,7 @@ fn capture_both_pages(
     draw_frames(window, cx, 2);
     assert!(
         !visual
-            .read(yard_shell::open_pages)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
             .contains(&"settings_editor.settings".to_owned())
     );
     lines.extend(capture_lines(recorder, window, cx));
@@ -506,7 +506,7 @@ fn choosing_each_language_and_follow_system_from_keyboard_writes_settings_and_re
         );
         assert!(
             visual
-                .read(yard_shell::open_pages)
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&"settings_editor.settings".to_owned()),
             "choosing {tag:?} must keep the settings editor open"
         );
@@ -810,7 +810,7 @@ fn catalog_registered_after_editor_opens_appears_in_language_list() {
     draw_frames(window, &mut cx, 2);
     assert!(
         visual
-            .read(yard_shell::open_pages)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
             .contains(&"settings_editor.settings".to_owned()),
         "settings editor stays open across late catalog registration"
     );
@@ -1205,7 +1205,7 @@ fn blank_configured_tags_show_empty_language_tag_accessible_names_and_preserve_b
         draw_frames(window, &mut cx, 2);
         assert!(
             !visual
-                .read(yard_shell::open_pages)
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&"settings_editor.settings".to_owned()),
             "The close-page key closes the Settings tab"
         );

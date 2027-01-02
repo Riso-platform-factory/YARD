@@ -338,7 +338,11 @@ fn case_switch_rebuilds_card_and_closing_stops_the_chat_timer(cx: &mut TestAppCo
     capture_trace(|trace| {
         let _env = Environment::new(&[("VIRTUAL_LIST_TOUR", "chat")]);
         let app = boot(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:virtual_list_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:virtual_list_tour"]
+        );
         click(&app, cx, "virtual-list-tour-chat-stream");
         let before = trace.groups().len();
         cx.executor().advance_clock(Duration::from_secs(2));
@@ -695,18 +699,26 @@ fn startup_pages_are_consumed_by_the_first_window(cx: &mut TestAppContext) {
     capture_trace(|_| {
         let _env = Environment::new(&[("CACHE_TOUR", "1")]);
         let app = boot(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
         let pending =
             cx.update(|cx| yard_app::open_window(cx, yard::startup::application(), None, None));
         cx.run_until_parked();
         let later = futures::FutureExt::now_or_never(pending).expect("window open completed");
         later
-            .update(cx, |_, _, cx| {
-                assert!(yard_shell::open_pages(cx).is_empty())
+            .update(cx, |_, window, cx| {
+                assert!(yard_shell::open_pages(window, cx).is_empty())
             })
             .unwrap();
         app.visual(cx).update(|window, _| window.activate_window());
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:cache_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:cache_tour"]
+        );
     });
 }
 

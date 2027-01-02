@@ -60,8 +60,8 @@ mod probe {
         let result = catch_unwind(AssertUnwindSafe(|| {
             window.refresh();
             window.draw(cx).clear(cx);
-            let title = node_bounds(cx, "title_bar");
-            let side = side_bar_state(cx, SideBar::Left);
+            let title = node_bounds(window, cx, "title_bar");
+            let side = side_bar_state(window, cx, SideBar::Left);
             let Some((title, side)) = title
                 .zip(side)
                 .filter(|(_, side)| side.open && side.view.as_deref() == Some("explorer"))

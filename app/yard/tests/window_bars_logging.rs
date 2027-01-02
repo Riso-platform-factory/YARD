@@ -354,9 +354,9 @@ fn retired_anchor_ids_are_refused_in_startup_and_live_creations(cx: &mut TestApp
             );
         }
         visual.update(|window, cx| {
-            assert_eq!(yard_shell::window_user_layer_len(window, cx), 0);
+            assert_eq!(yard_shell::user_layer_len(window, cx), 0);
             assert!(
-                yard_shell::inspect(cx)
+                yard_shell::inspect(window, cx)
                     .iter()
                     .all(|node| !REMOVED.contains(&node.id.as_str()))
             );
@@ -399,8 +399,8 @@ fn retired_anchor_ids_are_refused_as_extension_roots(cx: &mut TestAppContext) {
                 "root-place {id}"
             );
         }
-        visual.update(|_, cx| {
-            let tree = yard_shell::inspect(cx);
+        visual.update(|window, cx| {
+            let tree = yard_shell::inspect(window, cx);
             assert_eq!(tree.len(), 1);
             assert_eq!(tree[0].id, "document");
         });

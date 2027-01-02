@@ -747,14 +747,14 @@ fn open_settings_language_via_tour(tour: &mut BootedTour) {
     assert!(
         !tour
             .visual()
-            .read(yard_shell::open_pages)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
             .contains(&"settings_editor.settings".to_owned()),
         "Settings page must be closed before clicking Open Settings"
     );
     click_and_redraw(tour, BTN_OPEN_SETTINGS, 2);
     assert!(
         tour.visual()
-            .read(yard_shell::open_pages)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
             .contains(&"settings_editor.settings".to_owned()),
         "clicking {BTN_OPEN_SETTINGS} must open the Settings page"
     );
@@ -1276,7 +1276,7 @@ fn capture_settings_and_card(tour: &mut BootedTour) -> Vec<String> {
     assert!(
         !tour
             .visual()
-            .read(yard_shell::open_pages)
+            .update(|window, cx| yard_shell::open_pages(window, cx))
             .contains(&"settings_editor.settings".to_owned())
     );
     lines.extend(tour.shaped_lines());

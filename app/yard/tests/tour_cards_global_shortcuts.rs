@@ -853,8 +853,8 @@ fn unknown_global_shortcuts_tour_case_warns_draws_nothing_and_registers_nothing(
             true,
         );
         assert!(
-            tour.cx
-                .read(yard_shell::open_pages)
+            tour.visual()
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&"tour:global_shortcuts_tour".into())
         );
         tour.visual().simulate_accessibility_activation();

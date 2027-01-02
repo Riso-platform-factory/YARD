@@ -102,7 +102,10 @@ fn after_main_closes_new_windows_keep_their_layers_in_memory(cx: &mut TestAppCon
     let file = directory.join("layout.json");
     app.update(|cx| shell::set_layout_file(cx, file.clone()));
     let main = open(&mut app);
-    app.update(|cx| extension.set_hidden(cx, "other", true));
+    main.update(&mut app, |_, window, cx| {
+        extension.set_hidden(window, cx, "other", true);
+    })
+    .unwrap();
     app.executor()
         .advance_clock(std::time::Duration::from_millis(150));
     let saved = std::fs::read(&file).unwrap();
@@ -115,12 +118,14 @@ fn after_main_closes_new_windows_keep_their_layers_in_memory(cx: &mut TestAppCon
     app.dispatch_action(second.into(), shell::NewWindow);
     let third = opened.borrow()[1];
     draw(third, &mut app);
-    app.update(|cx| {
-        assert!(!shell::is_hidden(cx, "other"));
-        assert_eq!(shell::user_layer_len(cx), 0);
-        extension.set_hidden(cx, "leaf", true);
-        assert_eq!(shell::user_layer_len(cx), 1);
-    });
+    third
+        .update(&mut app, |_, window, cx| {
+            assert!(!shell::is_hidden(window, cx, "other"));
+            assert_eq!(shell::user_layer_len(window, cx), 0);
+            extension.set_hidden(window, cx, "leaf", true);
+            assert_eq!(shell::user_layer_len(window, cx), 1);
+        })
+        .unwrap();
     app.executor()
         .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(std::fs::read(&file).unwrap(), saved);
@@ -134,7 +139,7 @@ fn new_window_bubbles_from_a_node_deep_in_the_tree(cx: &mut TestAppContext) {
     let (_, opened) = setup(&mut app);
     let main = open(&mut app);
     main.update(&mut app, |_, window, cx| {
-        shell::node_focus_handle(cx, "leaf")
+        shell::node_focus_handle(window, cx, "leaf")
             .unwrap()
             .focus(window, cx);
     })

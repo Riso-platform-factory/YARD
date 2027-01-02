@@ -127,7 +127,7 @@ fn each_move_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAp
         draw(window, cx);
         click(&mut visual, "CARD-a");
         draw(window, cx);
-        a_bounds = visual.update(|_, cx| yard_shell::node_bounds(cx, "a"));
+        a_bounds = visual.update(|window, cx| yard_shell::node_bounds(window, cx, "a"));
         // `a` fills the left half of the window: nothing is on its left, above, or below.
         visual.dispatch_action(FocusLeft);
         visual.dispatch_action(FocusUp);
@@ -135,7 +135,7 @@ fn each_move_logs_done_or_refused_inside_its_layout_action_group(cx: &mut TestAp
         draw(window, cx);
         visual.dispatch_action(FocusRight);
         draw(window, cx);
-        b_bounds = visual.update(|_, cx| yard_shell::node_bounds(cx, "b"));
+        b_bounds = visual.update(|window, cx| yard_shell::node_bounds(window, cx, "b"));
         // `b` fills the right half: nothing is on its right.
         visual.dispatch_action(FocusRight);
         draw(window, cx);

@@ -84,52 +84,66 @@ fn requirements_use_ancestors_and_models_follow_view_lifetimes(cx: &mut TestAppC
             .unwrap()
     };
     assert_eq!(creates.get(), 1);
-    let (ancestor, inner, weak) = cx.update(|cx| {
-        assert!(shell::context::<Count>(cx, "refused").is_none());
-        let ancestor = shell::context::<Count>(cx, "both").unwrap();
-        let inner = shell::context::<Count>(cx, "leaf").unwrap();
-        assert!(shell::context::<Other>(cx, "leaf").is_some());
-        assert_ne!(ancestor.entity_id(), inner.entity_id());
-        (
-            ancestor.entity_id(),
-            inner.entity_id(),
-            ancestor.downgrade(),
-        )
-    });
-    cx.update(|cx| {
-        ext.set_hidden(cx, "giver", true);
-        ext.set_hidden(cx, "giver", false);
-        ext.move_node(cx, "giver", "outside", "body", 0);
-        assert_eq!(
-            shell::context::<Count>(cx, "both").unwrap().entity_id(),
-            ancestor
-        );
-        assert_eq!(
-            shell::context::<Count>(cx, "leaf").unwrap().entity_id(),
-            inner
-        );
-        // Moving both out would leave its own requirement unsatisfied.
-        let before = shell::user_layer_len(cx);
-        ext.move_node(cx, "both", "root", "children", 0);
-        assert_eq!(shell::user_layer_len(cx), before);
-    });
+    let (ancestor, inner, weak) = window
+        .update(cx, |_, window, cx| {
+            assert!(shell::context::<Count>(window, cx, "refused").is_none());
+            let ancestor = shell::context::<Count>(window, cx, "both").unwrap();
+            let inner = shell::context::<Count>(window, cx, "leaf").unwrap();
+            assert!(shell::context::<Other>(window, cx, "leaf").is_some());
+            assert_ne!(ancestor.entity_id(), inner.entity_id());
+            (
+                ancestor.entity_id(),
+                inner.entity_id(),
+                ancestor.downgrade(),
+            )
+        })
+        .unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, "giver", true);
+            ext.set_hidden(window, cx, "giver", false);
+            ext.move_node(window, cx, "giver", "outside", "body", 0);
+            assert_eq!(
+                shell::context::<Count>(window, cx, "both")
+                    .unwrap()
+                    .entity_id(),
+                ancestor
+            );
+            assert_eq!(
+                shell::context::<Count>(window, cx, "leaf")
+                    .unwrap()
+                    .entity_id(),
+                inner
+            );
+            // Moving both out would leave its own requirement unsatisfied.
+            let before = shell::user_layer_len(window, cx);
+            ext.move_node(window, cx, "both", "root", "children", 0);
+            assert_eq!(shell::user_layer_len(window, cx), before);
+        })
+        .unwrap();
     window
         .update(cx, |_, window, cx| ext.reset_layout(window, cx))
         .unwrap();
     assert_eq!(creates.get(), 1);
-    cx.update(|cx| ext.remove(cx, "giver"));
+    window
+        .update(cx, |_, window, cx| ext.remove(window, cx, "giver"))
+        .unwrap();
     cx.update(|_| {});
     assert!(weak.upgrade().is_none());
     window
         .update(cx, |_, window, cx| ext.reset_layout(window, cx))
         .unwrap();
     assert_eq!(creates.get(), 2);
-    cx.update(|cx| {
-        assert_ne!(
-            shell::context::<Count>(cx, "both").unwrap().entity_id(),
-            ancestor
-        )
-    });
+    window
+        .update(cx, |_, window, cx| {
+            assert_ne!(
+                shell::context::<Count>(window, cx, "both")
+                    .unwrap()
+                    .entity_id(),
+                ancestor
+            )
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -176,18 +190,20 @@ fn restore_skips_a_move_without_context_and_applies_the_next_operation(cx: &mut 
         (ext, slot)
     });
     cx.run_until_parked();
-    let _ = slot
+    let window = slot
         .borrow_mut()
         .take()
         .expect("window open task completed")
         .unwrap();
-    cx.update(|cx| {
-        assert_eq!(shell::user_layer_len(cx), 1);
-        assert!(shell::is_hidden(cx, "sibling"));
-        let leaf = shell::context::<Count>(cx, "leaf").unwrap();
-        let sibling = shell::context::<Count>(cx, "sibling").unwrap();
-        assert_eq!(leaf.entity_id(), sibling.entity_id());
-    });
+    window
+        .update(cx, |_, window, cx| {
+            assert_eq!(shell::user_layer_len(window, cx), 1);
+            assert!(shell::is_hidden(window, cx, "sibling"));
+            let leaf = shell::context::<Count>(window, cx, "leaf").unwrap();
+            let sibling = shell::context::<Count>(window, cx, "sibling").unwrap();
+            assert_eq!(leaf.entity_id(), sibling.entity_id());
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -248,9 +264,9 @@ fn shell_refusals_precede_context_and_new_nodes_have_no_subtree(cx: &mut TestApp
                 ext.add(window, cx, "new", "edge.leaf", "root", "missing")
             });
             refuses("parent component does not declare slot", || {
-                ext.move_node(cx, "leaf", "root", "missing", 0)
+                ext.move_node(window, cx, "leaf", "root", "missing", 0)
             });
-            assert_eq!(shell::user_layer_len(cx), 0);
+            assert_eq!(shell::user_layer_len(window, cx), 0);
         })
         .unwrap();
 }

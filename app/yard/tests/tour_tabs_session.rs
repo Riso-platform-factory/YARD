@@ -54,8 +54,11 @@ fn session_restores_order_and_selection_but_does_not_start_unselected_tours(
         let mut run = cx.new_app();
         let mark = trace.groups().len();
         restart(&mut run, &home);
+        let window = run.windows()[0];
         assert_eq!(
-            run.read(yard_shell::open_pages),
+            window
+                .update(&mut run, |_, window, cx| yard_shell::open_pages(window, cx))
+                .unwrap(),
             ["tour:cache_tour", "tour:a11y_prefs_tour"]
         );
         let groups = trace.groups();
@@ -108,7 +111,7 @@ fn any_tour_variable_suppresses_remembered_tour_tabs(cx: &mut TestAppContext) {
                 window
                     .update(&mut run, |_, window, cx| {
                         window.activate_window();
-                        yard_shell::open_pages(cx)
+                        yard_shell::open_pages(window, cx)
                     })
                     .unwrap(),
             );
@@ -154,9 +157,19 @@ fn an_own_window_variable_also_suppresses_remembered_tour_tabs(cx: &mut TestAppC
         let _variable = Environment::new(&[("LAYOUT_TOUR", "card")]);
         let mut run = cx.new_app();
         restart(&mut run, &home);
-        assert!(run.read(yard_shell::open_pages).is_empty());
+        let window = run.windows()[0];
         assert!(
-            run.read(|cx| yard_shell::node_focus_handle(cx, "root"))
+            window
+                .update(&mut run, |_, window, cx| yard_shell::open_pages(window, cx))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            window
+                .update(&mut run, |_, window, cx| yard_shell::node_focus_handle(
+                    window, cx, "root"
+                ))
+                .unwrap()
                 .is_some()
         );
     });

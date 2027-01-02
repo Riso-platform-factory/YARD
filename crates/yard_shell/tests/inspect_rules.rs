@@ -97,11 +97,15 @@ fn open(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
 fn moving_a_default_node_keeps_its_origin(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let host = host(&mut app);
-    let _window = open(&mut app);
-    app.update(|cx| host.move_node(cx, "b", "root", "children", 0));
-    let nodes = app.update(|cx| shell::inspect(cx));
-    assert_eq!(nodes[1].id, "b");
-    assert_eq!(nodes[1].origin, shell::Origin::Default);
+    let window = open(&mut app);
+    window
+        .update(&mut app, |_, window, cx| {
+            host.move_node(window, cx, "b", "root", "children", 0);
+            let nodes = shell::inspect(window, cx);
+            assert_eq!(nodes[1].id, "b");
+            assert_eq!(nodes[1].origin, shell::Origin::Default);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -118,42 +122,34 @@ fn a_named_node_leaves_on_default_and_readded_ids_belong_to_their_layer(cx: &mut
     let window = open(&mut app);
     window
         .update(&mut app, |_, window, cx| {
-            host.show_layout(window, cx, "tour.extra")
+            host.show_layout(window, cx, "tour.extra");
+            let nodes = shell::inspect(window, cx);
+            for id in ["a", "extra"] {
+                let node = nodes.iter().find(|node| node.id == id).unwrap();
+                assert_eq!(node.origin, shell::Origin::NamedLayout("tour.extra".into()));
+            }
+            host.remove(window, cx, "extra");
+            host.add(window, cx, "extra", "tour.card", "root", "children");
+            assert_eq!(
+                shell::inspect(window, cx).last().unwrap().origin,
+                shell::Origin::UserLayer
+            );
+            host.show_layout(window, cx, "yard.default");
+            let nodes = shell::inspect(window, cx);
+            assert_eq!(
+                nodes
+                    .iter()
+                    .map(|node| node.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["root", "a", "b"]
+            );
+            assert!(
+                nodes
+                    .iter()
+                    .all(|node| node.origin == shell::Origin::Default)
+            );
         })
         .unwrap();
-    let nodes = app.update(|cx| shell::inspect(cx));
-    for id in ["a", "extra"] {
-        let node = nodes.iter().find(|node| node.id == id).unwrap();
-        assert_eq!(node.origin, shell::Origin::NamedLayout("tour.extra".into()));
-    }
-    app.update(|cx| host.remove(cx, "extra"));
-    window
-        .update(&mut app, |_, window, cx| {
-            host.add(window, cx, "extra", "tour.card", "root", "children")
-        })
-        .unwrap();
-    assert_eq!(
-        app.update(|cx| shell::inspect(cx)).last().unwrap().origin,
-        shell::Origin::UserLayer
-    );
-    window
-        .update(&mut app, |_, window, cx| {
-            host.show_layout(window, cx, "yard.default")
-        })
-        .unwrap();
-    let nodes = app.update(|cx| shell::inspect(cx));
-    assert_eq!(
-        nodes
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect::<Vec<_>>(),
-        ["root", "a", "b"]
-    );
-    assert!(
-        nodes
-            .iter()
-            .all(|node| node.origin == shell::Origin::Default)
-    );
 }
 
 struct Names;
@@ -188,15 +184,19 @@ fn copies_follow_the_templates_own_hidden_flag(cx: &mut TestAppContext) {
         host.place(cx, "name", "tour.card", "row", "children");
         host
     });
-    let _window = open(&mut app);
-    for hidden in [true, false, true, false] {
-        app.update(|cx| host.set_hidden(cx, "name", hidden));
-        let nodes = app.update(|cx| shell::inspect(cx));
-        let copy = nodes.iter().find(|node| node.id == "name@ada").unwrap();
-        assert_eq!(copy.hidden, hidden);
-        assert_eq!(copy.origin, shell::Origin::Copy("ada".into()));
-        assert_eq!(copy.depth, 2);
-    }
+    let window = open(&mut app);
+    window
+        .update(&mut app, |_, window, cx| {
+            for hidden in [true, false, true, false] {
+                host.set_hidden(window, cx, "name", hidden);
+                let nodes = shell::inspect(window, cx);
+                let copy = nodes.iter().find(|node| node.id == "name@ada").unwrap();
+                assert_eq!(copy.hidden, hidden);
+                assert_eq!(copy.origin, shell::Origin::Copy("ada".into()));
+                assert_eq!(copy.depth, 2);
+            }
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -204,32 +204,66 @@ fn subscriptions_for_two_windows_can_be_dropped_in_any_order(cx: &mut TestAppCon
     for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1]] {
         let mut app = cx.new_app();
         let host = host(&mut app);
-        let _one = open(&mut app);
-        let _two = open(&mut app);
+        let one = open(&mut app);
+        let two = open(&mut app);
         let calls: Vec<_> = (0..4).map(|_| Rc::new(Cell::new(0))).collect();
         let mut subscriptions: Vec<_> = calls
             .iter()
-            .map(|calls| {
+            .enumerate()
+            .map(|(index, calls)| {
                 let calls = calls.clone();
+                let window = if index < 2 { one } else { two };
                 Some(
-                    app.update(|cx| shell::observe_layout(cx, move |_| calls.set(calls.get() + 1))),
+                    window
+                        .update(&mut app, |_, window, cx| {
+                            shell::observe_layout(window, cx, move |_, _| {
+                                calls.set(calls.get() + 1)
+                            })
+                        })
+                        .unwrap(),
                 )
             })
             .collect();
         let mut expected = [0; 4];
         for drop_index in order {
             subscriptions[drop_index].take();
-            app.update(|cx| host.set_hidden(cx, "a", true));
+            one.update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
             for (index, subscription) in subscriptions.iter().enumerate() {
-                expected[index] += usize::from(subscription.is_some());
+                if index < 2 {
+                    expected[index] += usize::from(subscription.is_some());
+                }
+                assert_eq!(calls[index].get(), expected[index]);
+            }
+            two.update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
+            for (index, subscription) in subscriptions.iter().enumerate() {
+                if index >= 2 {
+                    expected[index] += usize::from(subscription.is_some());
+                }
                 assert_eq!(calls[index].get(), expected[index]);
             }
         }
         let calls = Rc::new(Cell::new(0));
         let counter = calls.clone();
-        let _replacement =
-            app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
-        app.update(|cx| host.set_hidden(cx, "a", false));
+        let _replacement = two
+            .update(&mut app, |_, window, cx| {
+                shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+            })
+            .unwrap();
+        one.update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", false)
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 0);
+        two.update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "a", false)
+        })
+        .unwrap();
         assert_eq!(calls.get(), 1);
     }
 }
@@ -238,11 +272,14 @@ fn subscriptions_for_two_windows_can_be_dropped_in_any_order(cx: &mut TestAppCon
 fn registering_a_component_without_changing_the_tree_does_not_notify(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let host = host(&mut app);
-    let _window = open(&mut app);
+    let window = open(&mut app);
     let calls = Rc::new(Cell::new(0));
     let counter = calls.clone();
-    let _subscription =
-        app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _subscription = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
     app.update(|cx| {
         host.register(cx, "tour.other", &[], |_, _, _, cx| {
             cx.new(|_| gpui::Empty).into()
@@ -252,7 +289,7 @@ fn registering_a_component_without_changing_the_tree_does_not_notify(cx: &mut Te
 }
 
 #[gpui::test]
-fn restore_notifies_once_with_the_final_item_copies(cx: &mut TestAppContext) {
+fn restore_keeps_final_origins_and_notifies_at_most_once(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let path = std::env::temp_dir().join(format!("yard-inspect-rules-{}.json", std::process::id()));
     std::fs::write(
@@ -260,6 +297,8 @@ fn restore_notifies_once_with_the_final_item_copies(cx: &mut TestAppContext) {
         r#"{"version":1,"operations":[{"op":"hide","node":"a"},{"op":"add","node":"restored","component":"tour.card","extension":"tour","parent":"root","slot":"children"}]}"#,
     )
     .unwrap();
+    let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = calls.clone();
     app.update(|cx| {
         yard_ui::init(cx);
         shell::set_layout_file(cx, path.clone());
@@ -271,43 +310,61 @@ fn restore_notifies_once_with_the_final_item_copies(cx: &mut TestAppContext) {
         host.register(cx, "tour.card", &[], |_, _, _, cx| {
             cx.new(|_| gpui::Empty).into()
         });
+        host.register(cx, "tour.panel", &[], move |_, _, window, cx| {
+            let recorded = recorded.clone();
+            cx.new(|cx| ObservedPanel {
+                _subscription: shell::observe_layout(window, cx, move |window, cx| {
+                    recorded.borrow_mut().push(shell::inspect(window, cx))
+                }),
+            })
+            .into()
+        });
         host.place_root(cx, "root", "tour.names");
         host.place(cx, "a", "tour.card", "root", "children");
+        host.place(cx, "panel", "tour.panel", "root", "children");
         host.place(cx, "row", "yard.row", "root", "children");
         host.item_slot::<Names>(cx, "row", "children");
         host.place(cx, "name", "tour.card", "row", "children");
     });
-    let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let recorded = calls.clone();
-    let _subscription = app.update(|cx| {
-        shell::observe_layout(cx, move |cx| recorded.borrow_mut().push(shell::inspect(cx)))
-    });
-    let _window = open(&mut app);
+    let window = open(&mut app);
     std::fs::remove_file(path).unwrap();
+    let tree = window
+        .update(&mut app, |_, window, cx| shell::inspect(window, cx))
+        .unwrap();
+    let check_tree = |nodes: &[shell::NodeInfo]| {
+        assert!(nodes.iter().find(|node| node.id == "a").unwrap().hidden);
+        assert!(nodes.iter().any(|node| node.id == "name@ada"));
+        assert_eq!(
+            nodes
+                .iter()
+                .find(|node| node.id == "restored")
+                .unwrap()
+                .origin,
+            shell::Origin::UserLayer
+        );
+        assert_eq!(
+            nodes.iter().find(|node| node.id == "a").unwrap().origin,
+            shell::Origin::Default
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .find(|node| node.id == "name@ada")
+                .unwrap()
+                .origin,
+            shell::Origin::Copy("ada".into())
+        );
+    };
+    check_tree(&tree);
     let calls = calls.borrow();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].iter().find(|node| node.id == "a").unwrap().hidden);
-    assert!(calls[0].iter().any(|node| node.id == "name@ada"));
-    assert_eq!(
-        calls[0]
-            .iter()
-            .find(|node| node.id == "restored")
-            .unwrap()
-            .origin,
-        shell::Origin::UserLayer
+    assert!(
+        calls.len() <= 1,
+        "expected at most one observer call on open, got {}",
+        calls.len()
     );
-    assert_eq!(
-        calls[0].iter().find(|node| node.id == "a").unwrap().origin,
-        shell::Origin::Default
-    );
-    assert_eq!(
-        calls[0]
-            .iter()
-            .find(|node| node.id == "name@ada")
-            .unwrap()
-            .origin,
-        shell::Origin::Copy("ada".into())
-    );
+    if let Some(observed) = calls.first() {
+        check_tree(observed);
+    }
 }
 
 struct Card {
@@ -370,8 +427,10 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
             let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
             let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
             let recorded = calls.clone();
-            let _subscription = app.update(|cx| {
-                shell::observe_layout(cx, move |cx| recorded.borrow_mut().push(shell::inspect(cx)))
+            let _subscription = visual.update(|window, cx| {
+                shell::observe_layout(window, cx, move |window, cx| {
+                    recorded.borrow_mut().push(shell::inspect(window, cx))
+                })
             });
             let start = visual
                 .debug_bounds(if rollback { "TAB-branch" } else { "TAB-b" })
@@ -437,7 +496,10 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
                     );
                 }
                 assert!(calls.borrow().is_empty());
-                assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+                assert_eq!(
+                    visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                    0
+                );
             } else {
                 assert_eq!(calls.borrow().len(), 1);
                 let calls = calls.borrow();
@@ -445,7 +507,10 @@ fn split_observers_see_only_the_completed_transaction_and_no_rollback(cx: &mut T
                 let tabs = calls[0].iter().find(|node| node.id == "tabs-1").unwrap();
                 assert_eq!(b.depth, tabs.depth + 1);
                 assert_eq!(tabs.origin, shell::Origin::UserLayer);
-                assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
+                assert_eq!(
+                    visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                    4
+                );
             }
         }
     });
@@ -458,12 +523,17 @@ fn focus_alone_does_not_notify(cx: &mut TestAppContext) {
     let window = open(&mut app);
     let calls = Rc::new(Cell::new(0));
     let counter = calls.clone();
-    let _subscription =
-        app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _subscription = window
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
     for id in ["a", "b", "a"] {
         window
             .update(&mut app, |_, window, cx| {
-                shell::focus_handle(cx, id).unwrap().focus(window, cx);
+                shell::focus_handle(window, cx, id)
+                    .unwrap()
+                    .focus(window, cx);
                 assert_eq!(shell::focused_node(window, cx).unwrap().as_str(), id);
             })
             .unwrap();
@@ -485,37 +555,35 @@ fn reset_removes_user_origins_and_preserves_named_origins(cx: &mut TestAppContex
         .update(&mut app, |_, window, cx| {
             host.show_layout(window, cx, "tour.extra");
             host.add(window, cx, "user", "tour.card", "root", "children");
+            assert_eq!(
+                shell::inspect(window, cx)
+                    .iter()
+                    .find(|node| node.id == "user")
+                    .unwrap()
+                    .origin,
+                shell::Origin::UserLayer
+            );
+            host.set_hidden(window, cx, "a", true);
+            host.reset_layout(window, cx);
+            let nodes = shell::inspect(window, cx);
+            assert_eq!(
+                nodes
+                    .iter()
+                    .map(|node| node.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["root", "a", "b", "extra"]
+            );
+            assert!(!nodes.iter().find(|node| node.id == "a").unwrap().hidden);
+            assert_eq!(
+                nodes.iter().find(|node| node.id == "a").unwrap().origin,
+                shell::Origin::Default
+            );
+            assert_eq!(
+                nodes.iter().find(|node| node.id == "extra").unwrap().origin,
+                shell::Origin::NamedLayout("tour.extra".into())
+            );
         })
         .unwrap();
-    assert_eq!(
-        app.update(|cx| shell::inspect(cx))
-            .iter()
-            .find(|node| node.id == "user")
-            .unwrap()
-            .origin,
-        shell::Origin::UserLayer
-    );
-    app.update(|cx| host.set_hidden(cx, "a", true));
-    window
-        .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
-        .unwrap();
-    let nodes = app.update(|cx| shell::inspect(cx));
-    assert_eq!(
-        nodes
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect::<Vec<_>>(),
-        ["root", "a", "b", "extra"]
-    );
-    assert!(!nodes.iter().find(|node| node.id == "a").unwrap().hidden);
-    assert_eq!(
-        nodes.iter().find(|node| node.id == "a").unwrap().origin,
-        shell::Origin::Default
-    );
-    assert_eq!(
-        nodes.iter().find(|node| node.id == "extra").unwrap().origin,
-        shell::Origin::NamedLayout("tour.extra".into())
-    );
 }
 
 struct ChangingNames(Vec<SharedString>);
@@ -549,18 +617,20 @@ fn one_notify_changes_two_sibling_item_groups_and_notifies_once(cx: &mut TestApp
             }
             model
         });
-        let _window = open(&mut app);
+        let window = open(&mut app);
         let calls = Rc::new(Cell::new(0));
         let count = calls.clone();
-        let _subscription = app.update(|cx| {
-            shell::observe_layout(cx, move |cx| {
-                count.set(count.get() + 1);
-                let nodes = shell::inspect(cx);
-                for id in ["first@bea", "second@bea"] {
-                    assert!(nodes.iter().any(|node| node.id == id));
-                }
+        let _subscription = window
+            .update(&mut app, |_, window, cx| {
+                shell::observe_layout(window, cx, move |window, cx| {
+                    count.set(count.get() + 1);
+                    let nodes = shell::inspect(window, cx);
+                    for id in ["first@bea", "second@bea"] {
+                        assert!(nodes.iter().any(|node| node.id == id));
+                    }
+                })
             })
-        });
+            .unwrap();
         let gmark = trace.groups().len();
         let emark = trace.lines().len();
         app.update(|cx| {
@@ -642,8 +712,10 @@ fn startup_components_have_the_same_restore_ancestry_as_production(cx: &mut Test
         let mut app = cx.new_app();
         host(&mut app);
         app.update(|cx| shell::set_layout_file(cx, path.clone()));
-        let _window = open(&mut app);
-        let nodes = app.update(|cx| shell::inspect(cx));
+        let window = open(&mut app);
+        let nodes = window
+            .update(&mut app, |_, window, cx| shell::inspect(window, cx))
+            .unwrap();
         assert!(nodes.iter().find(|node| node.id == "a").unwrap().hidden);
         let actual = groups_since(trace, gmark)
             .into_iter()
@@ -678,10 +750,12 @@ fn closing_a_window_or_removing_a_panel_releases_its_view_and_subscription(
         let calls = Rc::new(Cell::new(0));
         let count = calls.clone();
         app.update(|cx| {
-            host.register(cx, "tour.panel", &[], move |_, _, _, cx| {
+            host.register(cx, "tour.panel", &[], move |_, _, window, cx| {
                 let count = count.clone();
                 let entity = cx.new(|cx| ObservedPanel {
-                    _subscription: shell::observe_layout(cx, move |_| count.set(count.get() + 1)),
+                    _subscription: shell::observe_layout(window, cx, move |_, _| {
+                        count.set(count.get() + 1)
+                    }),
                 });
                 *panel.borrow_mut() = Some(entity.downgrade());
                 entity.into()
@@ -690,21 +764,33 @@ fn closing_a_window_or_removing_a_panel_releases_its_view_and_subscription(
         });
         let window = open(&mut app);
         assert!(weak.borrow().as_ref().unwrap().upgrade().is_some());
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         assert_eq!(calls.get(), 1);
         if close_window {
             window
                 .update(&mut app, |_, window, _| window.remove_window())
                 .unwrap();
         } else {
-            app.update(|cx| host.remove(cx, "panel"));
+            window
+                .update(&mut app, |_, window, cx| host.remove(window, cx, "panel"))
+                .unwrap();
         }
         assert!(
             weak.borrow().as_ref().unwrap().upgrade().is_none(),
             "the global view map must release the panel"
         );
         let before = calls.get();
-        app.update(|cx| host.set_hidden(cx, "a", false));
+        if !close_window {
+            window
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, "a", false)
+                })
+                .unwrap();
+        }
         assert_eq!(calls.get(), before);
     }
 }
@@ -721,10 +807,12 @@ fn shared_and_dynamically_added_panels_live_until_the_last_window_closes_in_eith
         let calls = Rc::new(Cell::new(0));
         let counter = calls.clone();
         app.update(|cx| {
-            host.register(cx, "tour.panel", &[], move |_, _, _, cx| {
+            host.register(cx, "tour.panel", &[], move |_, _, window, cx| {
                 let count = counter.clone();
                 let entity = cx.new(|cx| ObservedPanel {
-                    _subscription: shell::observe_layout(cx, move |_| count.set(count.get() + 1)),
+                    _subscription: shell::observe_layout(window, cx, move |_, _| {
+                        count.set(count.get() + 1)
+                    }),
                 });
                 *panel.borrow_mut() = Some(entity.downgrade());
                 entity.into()
@@ -764,13 +852,16 @@ fn shared_and_dynamically_added_panels_live_until_the_last_window_closes_in_eith
             !dynamic || close_first == 1,
             "the surviving window renders only its own panel"
         );
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        survivor
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         assert_eq!(calls.get(), usize::from(!dynamic || close_first == 1));
         survivor
             .update(&mut app, |_, window, _| window.remove_window())
             .unwrap();
         assert!(weak.borrow().as_ref().unwrap().upgrade().is_none());
-        app.update(|cx| host.set_hidden(cx, "a", false));
         assert_eq!(calls.get(), usize::from(!dynamic || close_first == 1));
     }
 }

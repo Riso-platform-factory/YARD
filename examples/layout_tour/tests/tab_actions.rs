@@ -71,7 +71,10 @@ fn tab_actions_tour_counts_and_toggles_count_from_options_popup(cx: &mut TestApp
         );
     }
     assert_eq!(
-        cx.update(|cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+        visual
+            .update(
+                |window, cx| shell::selected_tab(window, cx, "tabs").map(|node| node.to_string())
+            )
             .as_deref(),
         Some("a")
     );
@@ -184,8 +187,8 @@ fn bounds(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixe
 }
 
 fn tab_bar_rect(visual: &mut VisualTestContext, node: &str) -> Bounds<Pixels> {
-    visual.update(|_, cx| {
-        let tabs = shell::node_bounds(cx, node)
+    visual.update(|window, cx| {
+        let tabs = shell::node_bounds(window, cx, node)
             .unwrap_or_else(|| panic!("missing node bounds for {node}"));
         let height = yard_ui::tab_bar_height(cx);
         Bounds::new(tabs.origin, gpui::size(tabs.size.width, height))

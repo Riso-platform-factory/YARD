@@ -181,8 +181,8 @@ fn setup(app: &mut TestAppContext) -> (shell::Extension, gpui::Entity<Names>, Vi
     (host, model, views)
 }
 
-fn selected(app: &mut TestAppContext) -> Option<String> {
-    app.update(|cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+fn selected(visual: &mut gpui::VisualTestContext) -> Option<String> {
+    visual.update(|window, cx| shell::selected_tab(window, cx, "tabs").map(|node| node.to_string()))
 }
 
 // A `yard.tabs` with item tabs over three names shows three tabs, each with
@@ -206,7 +206,7 @@ fn three_items_show_three_tabs_each_with_a_close_button_and_a_new_button_at_the_
             assert!(visual.debug_bounds(close).is_some(), "{close} is there");
         }
         assert_eq!(
-            selected(&mut app).as_deref(),
+            selected(&mut visual).as_deref(),
             Some("name@ada"),
             "the first item's tab is selected"
         );
@@ -227,14 +227,17 @@ fn three_items_show_three_tabs_each_with_a_close_button_and_a_new_button_at_the_
             button.origin.x >= drop_target.right(),
             "the new button is outside the scrolling row: {button:?} vs {drop_target:?}"
         );
-        let bar = app
-            .update(|cx| shell::node_bounds(cx, "tabs"))
+        let bar = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "tabs"))
             .expect("the tabs container is drawn");
         assert!(
             button.right() > bar.right() - px(80.) && button.right() <= bar.right(),
             "the new button is at the bar's end: {button:?} in {bar:?}"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -358,12 +361,12 @@ fn the_close_button_and_a_middle_click_ask_the_model_to_close_the_item_once(
             "ada's view stays"
         );
         assert_eq!(
-            selected(&mut app).as_deref(),
+            selected(&mut visual).as_deref(),
             Some("name@ada"),
             "the remaining tab is selected"
         );
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "nothing is recorded"
         );
@@ -409,7 +412,7 @@ fn clicking_the_new_button_asks_the_model_for_an_item_and_selects_its_tab(cx: &m
             draw(window, &mut app);
             assert!(visual.debug_bounds(tab).is_some(), "{node}'s tab draws");
             assert_eq!(
-                selected(&mut app).as_deref(),
+                selected(&mut visual).as_deref(),
                 Some(node),
                 "the new item's tab is selected"
             );
@@ -419,7 +422,7 @@ fn clicking_the_new_button_asks_the_model_for_an_item_and_selects_its_tab(cx: &m
             );
         }
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "nothing is recorded"
         );
@@ -452,7 +455,7 @@ fn when_the_selected_item_leaves_the_first_shown_tab_is_selected(cx: &mut TestAp
             .center();
         visual.simulate_click(cy, gpui::Modifiers::default());
         draw(window, &mut app);
-        assert_eq!(selected(&mut app).as_deref(), Some("name@cy"));
+        assert_eq!(selected(&mut visual).as_deref(), Some("name@cy"));
         visual.simulate_mouse_down(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
         visual.simulate_mouse_up(cy, gpui::MouseButton::Middle, gpui::Modifiers::default());
         draw(window, &mut app);
@@ -461,7 +464,7 @@ fn when_the_selected_item_leaves_the_first_shown_tab_is_selected(cx: &mut TestAp
             "cy's tab is gone"
         );
         assert_eq!(
-            selected(&mut app).as_deref(),
+            selected(&mut visual).as_deref(),
             Some("name@ada"),
             "closing the selected item selects the first shown tab"
         );
@@ -472,7 +475,7 @@ fn when_the_selected_item_leaves_the_first_shown_tab_is_selected(cx: &mut TestAp
             .center();
         visual.simulate_click(bob, gpui::Modifiers::default());
         draw(window, &mut app);
-        assert_eq!(selected(&mut app).as_deref(), Some("name@bob"));
+        assert_eq!(selected(&mut visual).as_deref(), Some("name@bob"));
         app.update(|cx| {
             model.update(cx, |names, cx| {
                 names.names.retain(|name| name.as_str() != "bob");
@@ -485,11 +488,14 @@ fn when_the_selected_item_leaves_the_first_shown_tab_is_selected(cx: &mut TestAp
             "bob's tab is gone"
         );
         assert_eq!(
-            selected(&mut app).as_deref(),
+            selected(&mut visual).as_deref(),
             Some("name@ada"),
             "the selected item leaving selects the first shown tab"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -522,13 +528,18 @@ fn item_tabs_on_a_missing_node_or_a_node_that_is_not_yard_tabs_is_refused(cx: &m
             "the row shows its child once, as before"
         );
         assert!(
-            app.update(|cx| shell::item(cx, "plain@ada")).is_none(),
+            visual
+                .update(|window, cx| shell::item(window, cx, "plain@ada"))
+                .is_none(),
             "no item slot was declared on the row"
         );
         assert!(
             visual.debug_bounds("TAB-name@ada").is_some(),
             "the real item tabs are unaffected"
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
     });
 }

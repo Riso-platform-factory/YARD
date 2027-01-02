@@ -178,13 +178,15 @@ fn hidden_views_still_save_state(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let temp = dir.path().join("state.json");
     let (ext, cards) = setup(cx, &temp);
-    open(cx);
+    let window = open(cx);
     let card = cards.borrow()["card"].upgrade().unwrap();
-    cx.update(|cx| {
-        card.update(cx, |card, _| card.0 = json!(3));
-        ext.set_hidden(cx, "card", true);
-        assert!(shell::is_hidden(cx, "card"));
-    });
+    window
+        .update(cx, |_, window, cx| {
+            card.update(cx, |card, _| card.0 = json!(3));
+            ext.set_hidden(window, cx, "card", true);
+            assert!(shell::is_hidden(window, cx, "card"));
+        })
+        .unwrap();
     cx.quit();
     assert_eq!(read(&temp)["windows"][0]["card"]["state"], 3);
 }
@@ -357,12 +359,12 @@ fn a_node_hidden_at_start_restores(cx: &mut TestAppContext) {
     let file = dir.path().join("state.json");
     write_saved_node(&file, "card", "rules.card", 1);
     let (ext, cards) = setup(cx, &file);
-    cx.update(|cx| ext.set_hidden(cx, "card", true));
+    cx.update(|cx| ext.hide_at_start(cx, "card"));
     let window = open(cx);
     window
-        .update(cx, |_, _, cx| {
-            assert!(shell::is_hidden(cx, "card"));
-            ext.set_hidden(cx, "card", false);
+        .update(cx, |_, window, cx| {
+            assert!(shell::is_hidden(window, cx, "card"));
+            ext.set_hidden(window, cx, "card", false);
         })
         .unwrap();
     assert_eq!(card_state(cx, &cards, "card"), 9);
@@ -493,7 +495,11 @@ fn a_node_removed_and_added_again_logs_its_wrong_state_again(
         })
         .unwrap();
     assert_eq!(wrong_state_errors(trace, "wrong-remove"), 1);
-    cx.update(|cx| ext.remove(cx, "wrong-remove"));
+    window
+        .update(cx, |_, window, cx| {
+            ext.remove(window, cx, "wrong-remove");
+        })
+        .unwrap();
     window
         .update(cx, |_, window, cx| {
             ext.add(

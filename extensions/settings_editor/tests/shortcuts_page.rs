@@ -862,7 +862,10 @@ fn escape_cancels_capture_without_saving_or_closing_settings(cx: &mut TestAppCon
     s.open_shortcuts();
     s.fixture.search(SAVE);
 
-    let pages_before = s.fixture.visual.read(yard_shell::open_pages);
+    let pages_before = s
+        .fixture
+        .visual
+        .update(|window, cx| yard_shell::open_pages(window, cx));
     let bytes_before = s.keymap_bytes();
     let original_key_text = key_display(&s.fixture, SAVE_KEY);
 
@@ -879,7 +882,9 @@ fn escape_cancels_capture_without_saving_or_closing_settings(cx: &mut TestAppCon
         &format!("shortcut-capture:{SAVE}")
     ));
     assert_eq!(
-        s.fixture.visual.read(yard_shell::open_pages),
+        s.fixture
+            .visual
+            .update(|window, cx| yard_shell::open_pages(window, cx)),
         pages_before,
         "Escape during capture must keep Settings open"
     );

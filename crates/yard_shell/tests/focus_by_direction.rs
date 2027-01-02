@@ -101,7 +101,7 @@ fn card_above_tabs(cx: &mut gpui::App, ext: &yard_shell::Extension) {
 /// `nested_split` with `right` zoomed, so `a` is not drawn.
 fn nested_split_zoomed(cx: &mut gpui::App, ext: &yard_shell::Extension) {
     nested_split(cx, ext);
-    ext.set_zoomed(cx, "right");
+    ext.zoom_at_start(cx, "right");
 }
 
 /// The node the dev shell says has the focus, if any.
@@ -111,7 +111,9 @@ fn focused(visual: &mut gpui::VisualTestContext) -> Option<String> {
 
 /// The node shown by the `tabs` container, if any.
 fn selected(visual: &mut gpui::VisualTestContext, tabs: &str) -> Option<String> {
-    visual.update(|_, cx| yard_shell::selected_tab(cx, tabs).map(|node| node.to_string()))
+    visual.update(|window, cx| {
+        yard_shell::selected_tab(window, cx, tabs).map(|node| node.to_string())
+    })
 }
 
 /// A node's bounds in the last draw, if it was drawn.
@@ -119,7 +121,7 @@ fn node_bounds(
     visual: &mut gpui::VisualTestContext,
     node: &str,
 ) -> Option<gpui::Bounds<gpui::Pixels>> {
-    visual.update(|_, cx| yard_shell::node_bounds(cx, node))
+    visual.update(|window, cx| yard_shell::node_bounds(window, cx, node))
 }
 
 /// Clicks the center of the element with `selector`.

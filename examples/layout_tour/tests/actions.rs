@@ -60,21 +60,26 @@ fn action_buttons_keep_the_layout_focus(cx: &mut TestAppContext) {
         draw(window, cx);
         assert_eq!(focused(&mut visual), None);
     }
-    assert_eq!(cx.update(|cx| shell::zoomed(cx)), None);
-    assert!(!cx.update(|cx| shell::is_hidden(cx, "a")));
-    assert_eq!(selected(cx).as_deref(), Some("b"));
+    assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
+    assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
+    assert_eq!(selected(&mut visual).as_deref(), Some("b"));
 
     click(&mut visual, "CARD-a");
     draw(window, cx);
     click(&mut visual, "BUTTON-next tab");
     draw(window, cx);
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
-    assert_eq!(selected(cx).as_deref(), Some("b"));
+    assert_eq!(selected(&mut visual).as_deref(), Some("b"));
     click(&mut visual, "BUTTON-zoom");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
+    assert_eq!(
+        visual
+            .update(|window, cx| shell::zoomed(window, cx))
+            .as_deref(),
+        Some("a")
+    );
     let expected_width = visual.update(|window, cx| {
-        let body = shell::node_bounds(cx, "body").unwrap();
+        let body = shell::node_bounds(window, cx, "body").unwrap();
         let margin = yard_ui::Space::S8.px(window, cx);
         body.size.width - (margin + px(1.)) * 2.
     });
@@ -85,31 +90,32 @@ fn action_buttons_keep_the_layout_focus(cx: &mut TestAppContext) {
     // The controls are outside the zoomed card. Its existing zoom-out control restores them.
     click(&mut visual, "ZOOM-OUT-a");
     draw(window, cx);
-    assert_eq!(cx.update(|cx| shell::zoomed(cx)), None);
+    assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
 
     click(&mut visual, "CARD-b");
     draw(window, cx);
     for expected in ["c", "d", "b"] {
         click(&mut visual, "BUTTON-next tab");
         draw(window, cx);
-        assert_eq!(selected(cx).as_deref(), Some(expected));
+        assert_eq!(selected(&mut visual).as_deref(), Some(expected));
         assert_eq!(focused(&mut visual).as_deref(), Some("right"));
     }
     click(&mut visual, "BUTTON-previous tab");
     draw(window, cx);
-    assert_eq!(selected(cx).as_deref(), Some("d"));
+    assert_eq!(selected(&mut visual).as_deref(), Some("d"));
     assert_eq!(focused(&mut visual).as_deref(), Some("right"));
     click(&mut visual, "CARD-a");
     draw(window, cx);
     click(&mut visual, "BUTTON-hide");
     draw(window, cx);
-    assert!(cx.update(|cx| shell::is_hidden(cx, "a")));
+    assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
     assert!(visual.debug_bounds("CARD-a").is_none());
     assert_eq!(focused(&mut visual).as_deref(), Some("right"));
 }
 
-fn selected(cx: &mut TestAppContext) -> Option<String> {
-    cx.update(|cx| shell::selected_tab(cx, "right").map(|node| node.to_string()))
+fn selected(visual: &mut VisualTestContext) -> Option<String> {
+    visual
+        .update(|window, cx| shell::selected_tab(window, cx, "right").map(|node| node.to_string()))
 }
 
 fn focused(visual: &mut VisualTestContext) -> Option<String> {

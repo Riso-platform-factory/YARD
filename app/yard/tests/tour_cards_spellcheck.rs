@@ -1161,8 +1161,8 @@ fn unknown_spellcheck_tour_case_warns_draws_nothing_and_makes_no_backend_calls()
             true,
         );
         assert!(
-            tour.cx
-                .read(yard_shell::open_pages)
+            tour.visual()
+                .update(|window, cx| yard_shell::open_pages(window, cx))
                 .contains(&"tour:spellcheck_tour".into())
         );
         tour.visual().simulate_accessibility_activation();

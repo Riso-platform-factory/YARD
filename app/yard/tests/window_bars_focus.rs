@@ -9,7 +9,7 @@ yard_test::install_before_main!();
 
 fn node_focus(visual: &mut VisualTestContext, id: &str) -> FocusHandle {
     visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, id))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, id))
         .unwrap()
 }
 

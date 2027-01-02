@@ -70,23 +70,23 @@ fn contexts_capture_declaration_creation_lookup_and_rule_groups(cx: &mut TestApp
         window
             .update(cx, |_, window, cx| {
                 ext.add(window, cx, "added", "edge.leaf", "root", "children");
-                assert_eq!(shell::user_layer_len(cx), 0);
-                assert!(shell::context::<Model>(cx, "added").is_none());
+                assert_eq!(shell::user_layer_len(window, cx), 0);
+                assert!(shell::context::<Model>(window, cx, "added").is_none());
+                assert!(shell::context::<Model>(window, cx, "leaf").is_some());
+                ext.move_node(window, cx, "leaf", "root", "children", 0);
+                assert_eq!(shell::user_layer_len(window, cx), 0);
+                assert!(shell::context::<Model>(window, cx, "stray").is_none());
+                assert!(shell::context::<Model>(window, cx, "root").is_none());
+                let model = cx.new(|_| Model);
+                ext.provide_window(cx, model.clone());
+                assert_eq!(
+                    shell::context::<Model>(window, cx, "root")
+                        .unwrap()
+                        .entity_id(),
+                    model.entity_id()
+                );
             })
             .unwrap();
-        cx.update(|cx| {
-            assert!(shell::context::<Model>(cx, "leaf").is_some());
-            ext.move_node(cx, "leaf", "root", "children", 0);
-            assert_eq!(shell::user_layer_len(cx), 0);
-            assert!(shell::context::<Model>(cx, "stray").is_none());
-            assert!(shell::context::<Model>(cx, "root").is_none());
-            let model = cx.new(|_| Model);
-            ext.provide_window(cx, model.clone());
-            assert_eq!(
-                shell::context::<Model>(cx, "root").unwrap().entity_id(),
-                model.entity_id()
-            );
-        });
         let groups = trace.groups();
         for g in &groups {
             if g.target.starts_with("yard_shell") {

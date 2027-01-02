@@ -89,17 +89,23 @@ fn calling_the_observers_logs_their_count_inside_the_changes_group(cx: &mut Test
             host.place(cx, "b", "tour.card", "root", "children");
             host
         });
+        let window = open_and_draw(&mut app);
         let calls = Rc::new(Cell::new(0usize));
-        let _one = app.update(|cx| {
-            let calls = calls.clone();
-            shell::observe_layout(cx, move |_| calls.set(calls.get() + 1))
-        });
-        let _window = open_and_draw(&mut app);
+        let _one = window
+            .update(&mut app, |_, window, cx| {
+                let calls = calls.clone();
+                shell::observe_layout(window, cx, move |_, _| calls.set(calls.get() + 1))
+            })
+            .unwrap();
 
         // One observer: the hide operation's own group holds `count=1`.
         let before = trace.lines().len();
         let before_calls = calls.get();
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let expected =
             "layout-op extension=tour node=a op=hide: DEBUG message=layout observers count=1";
         let lines = lines_since(trace, before);
@@ -110,10 +116,18 @@ fn calling_the_observers_logs_their_count_inside_the_changes_group(cx: &mut Test
         assert_eq!(calls.get(), before_calls + 1);
 
         // A second registered observer joins the count.
-        let _two = app.update(|cx| shell::observe_layout(cx, |_| {}));
+        let _two = window
+            .update(&mut app, |_, window, cx| {
+                shell::observe_layout(window, cx, |_, _| {})
+            })
+            .unwrap();
         let before = trace.lines().len();
         let before_calls = calls.get();
-        app.update(|cx| host.set_hidden(cx, "a", false));
+        window
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", false)
+            })
+            .unwrap();
         let expected =
             "layout-op extension=tour node=a op=show: DEBUG message=layout observers count=2";
         let lines = lines_since(trace, before);

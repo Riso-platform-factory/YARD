@@ -35,8 +35,16 @@ fn a_window_starts_on_the_root_and_registering_builds_no_page_view(cx: &mut Test
     let mut visual = app.visual(cx);
     assert_eq!(shown(&mut visual), None);
     assert!(open_ids(window, cx).is_empty());
-    assert!(cx.read(open_pages).is_empty());
-    assert!(cx.read(shell_open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
+    assert!(
+        visual
+            .update(|window, cx| shell_open_pages(window, cx))
+            .is_empty()
+    );
     for (id, _) in PAGES {
         assert_eq!(constructions(cx, id), 0, "{id}");
     }
@@ -191,13 +199,16 @@ fn every_window_has_its_own_page_views_and_stack(cx: &mut TestAppContext) {
     assert_eq!(open_ids(first, cx), ["one"]);
     assert_eq!(open_ids(second, cx), ["two", "three"]);
 
-    // `open_pages` is scoped to the active window, like `side_bar_state`.
+    // `open_pages` is scoped to the given window, like `side_bar_state`.
     one.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(cx.read(open_pages), ["one"]);
+    assert_eq!(one.update(|window, cx| open_pages(window, cx)), ["one"]);
     two.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(cx.read(open_pages), ["two", "three"]);
+    assert_eq!(
+        two.update(|window, cx| open_pages(window, cx)),
+        ["two", "three"]
+    );
 
     assert_eq!(shown(&mut one), Some("one"));
     assert_eq!(shown(&mut two), Some("three"));
@@ -246,7 +257,7 @@ fn the_root_and_its_views_stay_alive_under_a_page_and_f6_visits_the_open_page(
     let (created, alive) = roots(cx);
     assert_eq!((created, alive.len()), (2, 2));
     let left_pane: FocusHandle = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
         .unwrap();
 
     open(window, cx, "one");
@@ -290,10 +301,10 @@ fn zoom_and_directional_focus_work_on_the_root_and_are_refused_under_a_page(
     let (app, window) = app(cx, split_pages);
     let mut visual = app.visual(cx);
     let left = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
         .unwrap();
     let right = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "right-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "right-pane"))
         .unwrap();
 
     // While the root shows, directional focus and zoom both work.
@@ -308,14 +319,19 @@ fn zoom_and_directional_focus_work_on_the_root_and_are_refused_under_a_page(
     dispatch(&mut visual, "yard::ToggleZoom");
     draw(window, cx);
     assert_eq!(
-        cx.read(yard_shell::zoomed).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("left-pane"),
         "a pane in the root zooms when the root shows"
     );
     absent(&mut visual, &["right-pane"]);
     dispatch(&mut visual, "yard::ToggleZoom");
     draw(window, cx);
-    assert_eq!(cx.read(yard_shell::zoomed), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
     bounds(&mut visual, "right-pane");
 
     // Under a page, zoom and directional focus moves are refused from both the
@@ -332,7 +348,11 @@ fn zoom_and_directional_focus_work_on_the_root_and_are_refused_under_a_page(
     ] {
         dispatch(&mut visual, action);
         draw(window, cx);
-        assert_eq!(cx.read(yard_shell::zoomed), None, "{action}");
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+            None,
+            "{action}"
+        );
         assert_eq!(shown(&mut visual), Some("one"), "{action}");
         assert!(
             visual.update(|window, _| page.is_focused(window)),
@@ -345,7 +365,11 @@ fn zoom_and_directional_focus_work_on_the_root_and_are_refused_under_a_page(
     for action in ["yard::FocusDown", "yard::ToggleZoom"] {
         dispatch(&mut visual, action);
         draw(window, cx);
-        assert_eq!(cx.read(yard_shell::zoomed), None, "{action}");
+        assert_eq!(
+            visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+            None,
+            "{action}"
+        );
         assert!(
             visual.update(|window, _| title_item.is_focused(window)),
             "{action} moved focus into the root under the page"
@@ -358,7 +382,12 @@ fn zoom_and_directional_focus_work_on_the_root_and_are_refused_under_a_page(
     visual.update(|window, cx| left.focus(window, cx));
     dispatch(&mut visual, "yard::ToggleZoom");
     draw(window, cx);
-    assert_eq!(cx.read(yard_shell::zoomed).as_deref(), Some("left-pane"));
+    assert_eq!(
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
+        Some("left-pane")
+    );
 
     open(window, cx, "one");
     visual.update(|window, cx| page.focus(window, cx));
@@ -368,7 +397,12 @@ fn zoom_and_directional_focus_work_on_the_root_and_are_refused_under_a_page(
 
     close(window, cx, "one");
     assert_eq!(shown(&mut visual), None);
-    assert_eq!(cx.read(yard_shell::zoomed).as_deref(), Some("left-pane"));
+    assert_eq!(
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
+        Some("left-pane")
+    );
     bounds(&mut visual, "left-pane");
     absent(&mut visual, &["right-pane"]);
 }
@@ -443,16 +477,17 @@ fn root_nodes_have_no_shown_bounds_or_focus_handles_under_a_page(cx: &mut TestAp
     let (app, window) = app(cx, split_pages);
     let mut visual = app.visual(cx);
     let query = |visual: &mut VisualTestContext| {
-        visual.update(|_, cx| {
+        visual.update(|window, cx| {
             ["document", "left-pane", "right-pane"].map(|id| {
                 (
-                    yard_shell::node_bounds(cx, id).is_some(),
-                    yard_shell::node_focus_handle(cx, id).is_some(),
+                    yard_shell::node_bounds(window, cx, id).is_some(),
+                    yard_shell::node_focus_handle(window, cx, id).is_some(),
                 )
             })
         })
     };
-    let handle = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "right-pane").unwrap());
+    let handle = visual
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "right-pane").unwrap());
     let before = query(&mut visual);
     assert!(before.into_iter().all(|(bounds, _)| bounds));
     assert_eq!(before[2], (true, true));
@@ -477,7 +512,7 @@ fn opening_a_page_focuses_its_view_and_closing_it_restores_the_focused_root_pane
     let (app, window) = app(cx, split_pages);
     let mut visual = app.visual(cx);
     let right = visual.update(|window, cx| {
-        let focus = yard_shell::node_focus_handle(cx, "right-pane").unwrap();
+        let focus = yard_shell::node_focus_handle(window, cx, "right-pane").unwrap();
         focus.focus(window, cx);
         focus
     });
@@ -522,7 +557,7 @@ fn an_untracked_page_leaves_the_body_focus_and_a_hidden_root_pane_is_never_resto
     let (app, window) = app(cx, fixture);
     let mut visual = app.visual(cx);
     let right = visual.update(|window, cx| {
-        let focus = yard_shell::node_focus_handle(cx, "right-pane").unwrap();
+        let focus = yard_shell::node_focus_handle(window, cx, "right-pane").unwrap();
         focus.focus(window, cx);
         focus
     });
@@ -539,7 +574,7 @@ fn an_untracked_page_leaves_the_body_focus_and_a_hidden_root_pane_is_never_resto
     open(window, cx, "untracked");
     bounds(&mut visual, "untracked-page");
     let opened_focus = visual.update(|window, cx| window.focused(cx));
-    visual.update(|_, cx| ext(cx).set_hidden(cx, "right-pane", true));
+    visual.update(|window, cx| ext(cx).set_hidden(window, cx, "right-pane", true));
     close(window, cx, "untracked");
     absent(&mut visual, &["right-pane"]);
     let closed_focus = visual.update(|window, cx| window.focused(cx));
@@ -549,7 +584,7 @@ fn an_untracked_page_leaves_the_body_focus_and_a_hidden_root_pane_is_never_resto
     );
     assert_ne!(opened_focus.as_ref(), Some(&right));
     let left = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
         .expect("the first remaining root control");
     assert_eq!(
         closed_focus,
@@ -713,7 +748,7 @@ fn root_input_pages(cx: &mut App, ext: &Extension) {
 
     cx.set_global(Probe(ext.clone()));
     ext.register(cx, "probe.input", &[], |id, _, window, cx| {
-        let node = yard_shell::focus_handle(cx, id.as_str())
+        let node = yard_shell::focus_handle(window, cx, id.as_str())
             .unwrap()
             .tab_stop(true);
         let input = cx.new(|cx| yard_ui::TextInput::new(window, cx).label("Root field"));
@@ -738,7 +773,7 @@ fn root_input_pages(cx: &mut App, ext: &Extension) {
 fn root_field_focus(visual: &mut VisualTestContext) -> FocusHandle {
     use gpui::Focusable;
     visual.update(|window, cx| {
-        let node = yard_shell::node_focus_handle(cx, "document").unwrap();
+        let node = yard_shell::node_focus_handle(window, cx, "document").unwrap();
         let field = cx.global::<RootField>().0.focus_handle(cx);
         assert_ne!(field, node);
         assert!(node.contains(&field, window));
@@ -967,7 +1002,7 @@ fn focus_second_page_field(visual: &mut VisualTestContext) -> FocusHandle {
 
 fn focus_root_node(visual: &mut VisualTestContext) {
     visual.update(|window, cx| {
-        yard_shell::node_focus_handle(cx, "document")
+        yard_shell::node_focus_handle(window, cx, "document")
             .unwrap()
             .focus(window, cx);
     });

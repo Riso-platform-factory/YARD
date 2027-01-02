@@ -179,7 +179,7 @@ fn component_operations_log_in_order_and_create_once(cx: &mut TestAppContext) {
                     let _ = window.draw(cx);
                     assert_eq!(
                         bounds.get().unwrap().size,
-                        yard_shell::node_bounds(cx, "body").unwrap().size
+                        yard_shell::node_bounds(window, cx, "body").unwrap().size
                     );
                 })
                 .unwrap();

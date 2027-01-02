@@ -29,13 +29,17 @@ struct Card {
 }
 
 impl gpui::Render for Card {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         let mut card = gpui::div()
             .debug_selector(|| format!("CARD-{}", self.node))
             .size_full();
         // The element handling the card's actions tracks the node's own
         // handle: they are available only while this card has the focus.
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             card = card
                 .track_focus(&handle)
                 .key_context("palette_test")

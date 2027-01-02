@@ -74,13 +74,15 @@ type Views = Rc<RefCell<BTreeMap<String, gpui::WeakEntity<Card>>>>;
 
 struct Card {
     node: String,
+    item: Option<SharedString>,
     count: usize,
     titles: Rc<RefCell<Vec<String>>>,
 }
 impl shell::Titled for Card {
-    fn title(&self, cx: &gpui::App) -> SharedString {
+    fn title(&self, _: &gpui::App) -> SharedString {
         self.titles.borrow_mut().push(self.node.clone());
-        shell::item(cx, &self.node)
+        self.item
+            .as_ref()
             .map(|key| format!("Title {key}").into())
             .unwrap_or_else(|| "Title".into())
     }
@@ -125,9 +127,11 @@ fn setup(app: &mut TestAppContext, tabs: bool, hidden: bool, two: bool) -> Fixtu
         });
         let made = views.clone();
         let read_titles = titles.clone();
-        host.register(cx, "tour.card", &[], move |node, _, _, cx| {
+        host.register(cx, "tour.card", &[], move |node, _, window, cx| {
+            let item = shell::item(window, cx, node.as_str());
             let view = cx.new(|_| Card {
                 node: node.to_string(),
+                item,
                 count: 0,
                 titles: read_titles.clone(),
             });
@@ -145,7 +149,7 @@ fn setup(app: &mut TestAppContext, tabs: bool, hidden: bool, two: bool) -> Fixtu
             host.place(cx, "other", "tour.card", "left", "children");
         }
         if hidden {
-            host.set_hidden(cx, "name", true);
+            host.hide_at_start(cx, "name");
         }
         (host, model)
     });
@@ -203,7 +207,8 @@ fn tabs_show_one_tab_per_item_and_use_component_titles(cx: &mut TestAppContext) 
         assert!(visual.debug_bounds("TAB-name@ada").is_some());
         assert!(visual.debug_bounds("TAB-name@bob").is_some());
         assert_eq!(
-            cx.update(|cx| shell::selected_tab(cx, "left").unwrap().to_string()),
+            visual
+                .update(|window, cx| shell::selected_tab(window, cx, "left").unwrap().to_string()),
             "name@ada"
         );
         assert!(f.titles.borrow().iter().any(|node| node == "name@ada"));
@@ -221,16 +226,24 @@ fn hidden_templates_create_nothing_until_shown_and_keep_copy_state(cx: &mut Test
     captured(cx, |cx, _| {
         let f = setup(cx, false, true, false);
         assert!(f.views.borrow().is_empty());
-        cx.update(|cx| f.host.set_hidden(cx, "name", false));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.set_hidden(window, cx, "name", false)
+            })
+            .unwrap();
         draw(f.window, cx);
         let ada = card(&f, "name@ada");
         let id = ada.entity_id();
         cx.update(|cx| ada.update(cx, |card, _| card.count = 9));
-        cx.update(|cx| f.host.set_hidden(cx, "name", true));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.set_hidden(window, cx, "name", true)
+            })
+            .unwrap();
         draw(f.window, cx);
         let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
         assert!(visual.debug_bounds("CARD-name@ada").is_none());
-        cx.update(|cx| f.host.set_hidden(cx, "name", false));
+        visual.update(|window, cx| f.host.set_hidden(window, cx, "name", false));
         draw(f.window, cx);
         assert_eq!(card(&f, "name@ada").entity_id(), id);
         assert_eq!(cx.update(|cx| ada.read(cx).count), 9);
@@ -242,16 +255,39 @@ fn moving_a_template_changes_its_slot_and_preserves_copy_identity(cx: &mut TestA
     captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let ada = card(&f, "name@ada");
-        cx.update(|cx| f.host.item_slot::<Names>(cx, "right", "children"));
-        let before = cx.update(|cx| shell::node_bounds(cx, "name@ada").unwrap());
-        cx.update(|cx| f.host.move_node(cx, "name", "right", "children", 0));
+        let before = f
+            .window
+            .update(cx, |_, window, cx| {
+                f.host.item_slot::<Names>(cx, "right", "children");
+                shell::node_bounds(window, cx, "name@ada").unwrap()
+            })
+            .unwrap();
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.move_node(window, cx, "name", "right", "children", 0)
+            })
+            .unwrap();
         draw(f.window, cx);
         assert_eq!(card(&f, "name@ada").entity_id(), ada.entity_id());
-        let after = cx.update(|cx| shell::node_bounds(cx, "name@ada").unwrap());
+        let after = f
+            .window
+            .update(cx, |_, window, cx| {
+                shell::node_bounds(window, cx, "name@ada").unwrap()
+            })
+            .unwrap();
         assert!(after.origin.x > before.origin.x);
-        cx.update(|cx| f.host.move_node(cx, "name", "root", "children", 0));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.move_node(window, cx, "name", "root", "children", 0);
+            })
+            .unwrap();
         draw(f.window, cx);
-        assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_none());
+        assert!(
+            f.window
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@ada"))
+                .unwrap()
+                .is_none()
+        );
         assert!(
             f.views
                 .borrow()
@@ -267,7 +303,12 @@ fn two_templates_are_ordered_within_each_item(cx: &mut TestAppContext) {
     captured(cx, |cx, _| {
         let f = setup(cx, false, false, true);
         let nodes = ["name@ada", "other@ada", "name@bob", "other@bob"];
-        let bounds = cx.update(|cx| nodes.map(|node| shell::node_bounds(cx, node).unwrap()));
+        let bounds = f
+            .window
+            .update(cx, |_, window, cx| {
+                nodes.map(|node| shell::node_bounds(window, cx, node).unwrap())
+            })
+            .unwrap();
         assert!(
             bounds
                 .windows(2)
@@ -307,7 +348,12 @@ fn a_key_that_leaves_and_returns_gets_a_new_view_even_without_a_draw_between(
         });
         draw(f.window, cx);
         assert_ne!(card(&f, "name@ada").entity_id(), id);
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            f.window
+                .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
     });
 }
 
@@ -330,8 +376,12 @@ fn invalid_and_repeated_keys_warn_once_per_key_and_are_skipped(cx: &mut TestAppC
             });
             draw(f.window, cx);
         }
-        assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_some());
-        assert!(cx.update(|cx| shell::item(cx, "name@Ada")).is_none());
+        f.window
+            .update(cx, |_, window, cx| {
+                assert!(shell::item(window, cx, "name@ada").is_some());
+                assert!(shell::item(window, cx, "name@Ada").is_none());
+            })
+            .unwrap();
         assert_eq!(
             warn_or_error_messages(trace).len(),
             3,
@@ -355,9 +405,11 @@ fn owner_model_takes_precedence_over_window_model(cx: &mut TestAppContext) {
             host.provide::<Names>(cx, "tour.frame", |_, cx| {
                 cx.new(|_| Names(vec!["owner".into()]))
             });
-            host.register(cx, "tour.card", &[], |node, _, _, cx| {
+            host.register(cx, "tour.card", &[], |node, _, window, cx| {
+                let item = shell::item(window, cx, node.as_str());
                 cx.new(|_| Card {
                     node: node.to_string(),
+                    item,
                     count: 0,
                     titles: Rc::default(),
                 })
@@ -387,11 +439,12 @@ fn owner_model_takes_precedence_over_window_model(cx: &mut TestAppContext) {
                 .unwrap()
         };
         draw(window, cx);
-        assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@owner")),
-            Some("owner".into())
-        );
-        assert!(cx.update(|cx| shell::item(cx, "name@window")).is_none());
+        window
+            .update(cx, |_, window, cx| {
+                assert_eq!(shell::item(window, cx, "name@owner"), Some("owner".into()));
+                assert!(shell::item(window, cx, "name@window").is_none());
+            })
+            .unwrap();
     });
 }
 
@@ -419,10 +472,12 @@ fn copies_named_as_operation_parents_or_position_anchors_are_refused(cx: &mut Te
                 );
                 assert_copy_info(trace, mark, "name@ada");
                 let mark = trace_lines(trace).len();
-                f.host.move_node(cx, "name", "name@ada", "children", 0);
+                f.host
+                    .move_node(window, cx, "name", "name@ada", "children", 0);
                 assert_copy_info(trace, mark, "name@ada");
                 let mark = trace_lines(trace).len();
                 f.host.move_to(
+                    window,
                     cx,
                     "name",
                     "left",
@@ -430,9 +485,9 @@ fn copies_named_as_operation_parents_or_position_anchors_are_refused(cx: &mut Te
                     yard_layout::Position::After(copy),
                 );
                 assert_copy_info(trace, mark, "name@ada");
+                assert_eq!(shell::user_layer_len(window, cx), 0);
             })
             .unwrap();
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
         assert_eq!(f.views.borrow().len(), 2);
     });
 }
@@ -452,11 +507,17 @@ fn moving_an_existing_container_into_an_item_slot_drops_original_descendant_view
             })
             .unwrap();
         let child = card(&f, "child").downgrade();
-        cx.update(|cx| f.host.move_node(cx, "frame", "left", "children", 0));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.move_node(window, cx, "frame", "left", "children", 0)
+            })
+            .unwrap();
         draw(f.window, cx);
         assert!(child.upgrade().is_none());
         assert_eq!(
-            cx.update(|cx| shell::item(cx, "frame@ada")),
+            f.window
+                .update(cx, |_, window, cx| shell::item(window, cx, "frame@ada"))
+                .unwrap(),
             Some("ada".into())
         );
     });
@@ -468,11 +529,15 @@ fn removing_a_template_drops_its_copies_before_another_draw(cx: &mut TestAppCont
         let f = setup(cx, false, false, false);
         let ada = card(&f, "name@ada").downgrade();
         let bob = card(&f, "name@bob").downgrade();
-        cx.update(|cx| f.host.remove(cx, "name"));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.remove(window, cx, "name");
+                assert!(shell::item(window, cx, "name@ada").is_none());
+                assert_eq!(shell::user_layer_len(window, cx), 1);
+            })
+            .unwrap();
         assert!(ada.upgrade().is_none());
         assert!(bob.upgrade().is_none());
-        assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_none());
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
     });
 }
 
@@ -506,12 +571,16 @@ fn focused_copy_actions_refuse_with_info(cx: &mut TestAppContext) {
             assert_copy_info(trace, mark, "name@ada");
         }
         let mark = trace_lines(trace).len();
-        cx.update(|cx| f.host.set_zoomed(cx, "name@ada"));
+        visual.update(|window, cx| f.host.set_zoomed(window, cx, "name@ada"));
         assert_copy_info(trace, mark, "name@ada");
-        assert!(cx.update(|cx| shell::zoomed(cx)).is_none());
-        assert!(!cx.update(|cx| shell::is_hidden(cx, "name@ada")));
-        cx.update(|cx| f.host.set_hidden(cx, "name", true));
-        assert!(cx.update(|cx| shell::is_hidden(cx, "name@ada")));
+        assert!(
+            visual
+                .update(|window, cx| shell::zoomed(window, cx))
+                .is_none()
+        );
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "name@ada")));
+        visual.update(|window, cx| f.host.set_hidden(window, cx, "name", true));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "name@ada")));
         assert!(warn_or_error_messages(trace).is_empty());
     });
 }
@@ -520,7 +589,9 @@ fn focused_copy_actions_refuse_with_info(cx: &mut TestAppContext) {
 fn focused_copy_can_toggle_out_of_its_zoomed_row(cx: &mut TestAppContext) {
     captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
-        cx.update(|cx| f.host.set_zoomed(cx, "left"));
+        f.window
+            .update(cx, |_, window, cx| f.host.set_zoomed(window, cx, "left"))
+            .unwrap();
         draw(f.window, cx);
         let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
         let position = visual.debug_bounds("CARD-name@ada").unwrap().center();
@@ -530,11 +601,15 @@ fn focused_copy_can_toggle_out_of_its_zoomed_row(cx: &mut TestAppContext) {
             "name@ada"
         );
         assert_eq!(
-            cx.update(|cx| shell::zoomed(cx).unwrap().to_string()),
+            visual.update(|window, cx| shell::zoomed(window, cx).unwrap().to_string()),
             "left"
         );
         visual.update(|window, cx| window.dispatch_action(Box::new(shell::ToggleZoom), cx));
-        assert!(cx.update(|cx| shell::zoomed(cx)).is_none());
+        assert!(
+            visual
+                .update(|window, cx| shell::zoomed(window, cx))
+                .is_none()
+        );
     });
 }
 
@@ -543,15 +618,13 @@ fn malformed_at_ids_log_errors_instead_of_copy_refusals(cx: &mut TestAppContext)
     captured(cx, |cx, trace| {
         let f = setup(cx, false, false, false);
         let mark = trace_lines(trace).len();
-        cx.update(|cx| {
-            f.host.set_zoomed(cx, "x@Bad");
-            f.host.set_hidden(cx, "x@Bad", true);
-        });
         gpui::AnyWindowHandle::from(f.window)
             .update(cx, |_, window, cx| {
+                f.host.set_zoomed(window, cx, "x@Bad");
+                f.host.set_hidden(window, cx, "x@Bad", true);
                 f.host
                     .add(window, cx, "new", "tour.card", "x@Bad", "children");
-                f.host.move_node(cx, "name", "x@Bad", "children", 0);
+                f.host.move_node(window, cx, "name", "x@Bad", "children", 0);
             })
             .unwrap();
         // Position anchors are NodeIds: malformed IDs are refused before a
@@ -589,11 +662,12 @@ fn observer_creates_and_drops_copies_without_drawing(cx: &mut TestAppContext) {
             })
         });
         assert!(ada.upgrade().is_none());
-        assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_none());
-        assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@dee")),
-            Some("dee".into())
-        );
+        f.window
+            .update(cx, |_, window, cx| {
+                assert!(shell::item(window, cx, "name@ada").is_none());
+                assert_eq!(shell::item(window, cx, "name@dee"), Some("dee".into()));
+            })
+            .unwrap();
         assert!(card(&f, "name@dee").entity_id() != card(&f, "name@bob").entity_id());
     });
 }
@@ -602,22 +676,50 @@ fn observer_creates_and_drops_copies_without_drawing(cx: &mut TestAppContext) {
 fn reset_reconciles_copies_and_items_before_drawing(cx: &mut TestAppContext) {
     captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
-        cx.update(|cx| f.host.move_node(cx, "name", "right", "children", 0));
-        assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_none());
         gpui::AnyWindowHandle::from(f.window)
-            .update(cx, |_, window, cx| f.host.reset_layout(window, cx))
+            .update(cx, |_, window, cx| {
+                f.host.move_node(window, cx, "name", "right", "children", 0);
+            })
+            .unwrap();
+        assert!(
+            gpui::AnyWindowHandle::from(f.window)
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@ada"))
+                .unwrap()
+                .is_none()
+        );
+        gpui::AnyWindowHandle::from(f.window)
+            .update(cx, |_, window, cx| {
+                f.host.reset_layout(window, cx);
+            })
             .unwrap();
         assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@ada")),
+            gpui::AnyWindowHandle::from(f.window)
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@ada"))
+                .unwrap(),
             Some("ada".into())
         );
         assert!(card(&f, "name@ada").downgrade().upgrade().is_some());
-        cx.update(|cx| f.host.set_hidden(cx, "name", true));
         gpui::AnyWindowHandle::from(f.window)
-            .update(cx, |_, window, cx| f.host.reset_layout(window, cx))
+            .update(cx, |_, window, cx| {
+                f.host.set_hidden(window, cx, "name", true);
+            })
             .unwrap();
-        assert!(!cx.update(|cx| shell::is_hidden(cx, "name@bob")));
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+        gpui::AnyWindowHandle::from(f.window)
+            .update(cx, |_, window, cx| {
+                f.host.reset_layout(window, cx);
+            })
+            .unwrap();
+        assert!(
+            !gpui::AnyWindowHandle::from(f.window)
+                .update(cx, |_, window, cx| shell::is_hidden(window, cx, "name@bob"))
+                .unwrap()
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(f.window)
+                .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
     });
 }
 
@@ -628,16 +730,22 @@ fn removing_an_owner_then_resetting_restores_copies_and_observer_without_drawing
     captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
         let old = card(&f, "name@ada").downgrade();
-        cx.update(|cx| f.host.remove(cx, "left"));
-        assert!(old.upgrade().is_none());
-        assert!(cx.update(|cx| shell::item(cx, "name@ada")).is_none());
-        gpui::AnyWindowHandle::from(f.window)
-            .update(cx, |_, window, cx| f.host.reset_layout(window, cx))
+        f.window
+            .update(cx, |_, window, cx| f.host.remove(window, cx, "left"))
             .unwrap();
-        assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@ada")),
-            Some("ada".into())
+        assert!(old.upgrade().is_none());
+        assert!(
+            f.window
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@ada"))
+                .unwrap()
+                .is_none()
         );
+        gpui::AnyWindowHandle::from(f.window)
+            .update(cx, |_, window, cx| {
+                f.host.reset_layout(window, cx);
+                assert_eq!(shell::item(window, cx, "name@ada"), Some("ada".into()));
+            })
+            .unwrap();
         assert!(card(&f, "name@bob").downgrade().upgrade().is_some());
         cx.update(|cx| {
             f.model.update(cx, |names, cx| {
@@ -646,7 +754,9 @@ fn removing_an_owner_then_resetting_restores_copies_and_observer_without_drawing
             })
         });
         assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@cy")),
+            f.window
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@cy"))
+                .unwrap(),
             Some("cy".into())
         );
         assert!(card(&f, "name@cy").downgrade().upgrade().is_some());
@@ -667,15 +777,19 @@ fn column_item_slot_orders_its_copies_vertically(cx: &mut TestAppContext) {
             })
             .unwrap();
         draw(f.window, cx);
-        let [ada, bob] = cx.update(|cx| {
-            ["column_card@ada", "column_card@bob"].map(|node| shell::node_bounds(cx, node).unwrap())
-        });
+        let ([ada, bob], item) = f
+            .window
+            .update(cx, |_, window, cx| {
+                (
+                    ["column_card@ada", "column_card@bob"]
+                        .map(|node| shell::node_bounds(window, cx, node).unwrap()),
+                    shell::item(window, cx, "column_card@bob"),
+                )
+            })
+            .unwrap();
         assert_eq!(ada.origin.x, bob.origin.x);
         assert!(ada.origin.y < bob.origin.y);
-        assert_eq!(
-            cx.update(|cx| shell::item(cx, "column_card@bob")),
-            Some("bob".into())
-        );
+        assert_eq!(item, Some("bob".into()));
     });
 }
 
@@ -730,7 +844,11 @@ fn template_props_reach_kept_copies_without_drawing(cx: &mut TestAppContext) {
         let ada = props.borrow()["prop@ada"].upgrade().unwrap();
         let bob = props.borrow()["prop@bob"].upgrade().unwrap();
         assert_eq!(cx.update(|cx| ada.read(cx).props.value), 3);
-        cx.update(|cx| f.host.set_props(cx, "prop", CardProps { value: 8 }));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.set_props(window, cx, "prop", CardProps { value: 8 })
+            })
+            .unwrap();
         assert_eq!(
             props.borrow()["prop@ada"].upgrade().unwrap().entity_id(),
             ada.entity_id()
@@ -759,7 +877,12 @@ fn items_leave_the_layout_file_unchanged(cx: &mut TestAppContext) {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(150));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-            assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+            assert_eq!(
+                f.window
+                    .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                0
+            );
         }
         std::fs::remove_file(path).unwrap();
     });
@@ -769,17 +892,25 @@ fn items_leave_the_layout_file_unchanged(cx: &mut TestAppContext) {
 fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContext) {
     captured(cx, |cx, _| {
         let f = setup(cx, false, false, false);
-        cx.update(|cx| f.host.move_node(cx, "left", "right", "children", 0));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.move_node(window, cx, "left", "right", "children", 0)
+            })
+            .unwrap();
         let path =
             std::env::temp_dir().join(format!("yard-items-restore-{}.json", std::process::id()));
         cx.update(|cx| shell::set_layout_file(cx, path.clone()));
         // Save a real operation after choosing the file.
-        cx.update(|cx| f.host.set_hidden(cx, "right", true));
+        f.window
+            .update(cx, |_, window, cx| {
+                f.host.set_hidden(window, cx, "right", true)
+            })
+            .unwrap();
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(!saved.contains('@'));
-        let fresh = cx.new_app();
+        let mut fresh = cx.new_app();
         let made = Views::default();
         fresh.update(|cx| {
             yard_ui::init(cx);
@@ -791,9 +922,11 @@ fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContex
                 cx.new(|_| Frame(slots)).into()
             });
             let made = made.clone();
-            host.register(cx, "tour.card", &[], move |node, _, _, cx| {
+            host.register(cx, "tour.card", &[], move |node, _, window, cx| {
+                let item = shell::item(window, cx, node.as_str());
                 let card = cx.new(|_| Card {
                     node: node.to_string(),
+                    item,
                     count: 0,
                     titles: Rc::default(),
                 });
@@ -806,7 +939,7 @@ fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContex
             host.item_slot::<Names>(cx, "left", "children");
             host.place(cx, "name", "tour.card", "left", "children");
         });
-        let _window = {
+        let window = {
             let __yard_open =
                 fresh.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
             let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -825,13 +958,14 @@ fn restore_has_copies_and_item_keys_before_the_first_draw(cx: &mut TestAppContex
                 .expect("window open task completed")
                 .unwrap()
         };
-        assert_eq!(fresh.update(|cx| shell::user_layer_len(cx)), 2);
-        assert_eq!(
-            fresh.update(|cx| shell::item(cx, "name@ada")),
-            Some("ada".into())
-        );
+        window
+            .update(&mut fresh, |_, window, cx| {
+                assert_eq!(shell::user_layer_len(window, cx), 2);
+                assert_eq!(shell::item(window, cx, "name@ada"), Some("ada".into()));
+                assert!(shell::is_hidden(window, cx, "right"));
+            })
+            .unwrap();
         assert!(made.borrow()["name@bob"].upgrade().is_some());
-        assert!(fresh.update(|cx| shell::is_hidden(cx, "right")));
         std::fs::remove_file(path).unwrap();
     });
 }
@@ -880,9 +1014,11 @@ fn failed_view_creation_logs_once_across_frames_and_notifications(cx: &mut TestA
             cx.update(|cx| model.update(cx, |_, cx| cx.notify()));
         }
         assert_eq!(errors(), 2);
-        cx.update(|cx| host.set_hidden(cx, "broken", true));
         gpui::AnyWindowHandle::from(window)
-            .update(cx, |_, window, cx| host.reset_layout(window, cx))
+            .update(cx, |_, window, cx| {
+                host.set_hidden(window, cx, "broken", true);
+                host.reset_layout(window, cx);
+            })
             .unwrap();
         assert_eq!(
             errors(),
@@ -951,7 +1087,11 @@ fn moving_a_container_retries_failed_descendant_views(cx: &mut TestAppContext) {
                 .count()
         };
         assert_eq!(errors(), 1);
-        cx.update(|cx| host.move_node(cx, "frame", "right", "children", 0));
+        window
+            .update(cx, |_, window, cx| {
+                host.move_node(window, cx, "frame", "right", "children", 0)
+            })
+            .unwrap();
         draw(window, cx);
         assert_eq!(
             errors(),
@@ -982,10 +1122,13 @@ fn dragging_a_copy_refuses_the_move_with_info(cx: &mut TestAppContext) {
         draw(f.window, cx);
         visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
         assert_copy_info(trace, mark, "name@ada");
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert_eq!(card(&f, "name@ada").entity_id(), ada.entity_id());
         assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@ada")),
+            visual.update(|window, cx| shell::item(window, cx, "name@ada")),
             Some("ada".into())
         );
     });
@@ -1067,7 +1210,10 @@ fn observers_belong_to_each_window_and_drop_with_the_window_or_slot(cx: &mut Tes
             reads.set(0);
             app.update(|cx| model.update(cx, |_, cx| cx.notify()));
             assert_eq!(reads.get(), 1, "the surviving window keeps its observer");
-            app.update(|cx| host.remove(cx, "row"));
+            let survivor = if close_first { second } else { first };
+            survivor
+                .update(&mut app, |_, window, cx| host.remove(window, cx, "row"))
+                .unwrap();
             reads.set(0);
             app.update(|cx| model.update(cx, |_, cx| cx.notify()));
             assert_eq!(
@@ -1112,9 +1258,11 @@ fn drawn_walk_uses_tree_slot_order_instead_of_sorting_slot_names(cx: &mut TestAp
                 &["source", "z", "a"],
                 |_, slots, _, cx| cx.new(|_| OrderedFrame(slots)).into(),
             );
-            host.register(cx, "tour.card", &[], |node, _, _, cx| {
+            host.register(cx, "tour.card", &[], |node, _, window, cx| {
+                let item = shell::item(window, cx, node.as_str());
                 cx.new(|_| Card {
                     node: node.to_string(),
+                    item,
                     count: 0,
                     titles: Rc::default(),
                 })
@@ -1149,7 +1297,7 @@ fn drawn_walk_uses_tree_slot_order_instead_of_sorting_slot_names(cx: &mut TestAp
         draw(window, cx);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
         visual.update(|window, cx| {
-            shell::node_focus_handle(cx, "source")
+            shell::node_focus_handle(window, cx, "source")
                 .unwrap()
                 .focus(window, cx)
         });
@@ -1177,6 +1325,7 @@ fn late_owner_registration_resolves_its_newly_created_model_without_a_draw(
             host.register(cx, "tour.card", &[], move |node, _, _, cx| {
                 let view = cx.new(|_| Card {
                     node: node.to_string(),
+                    item: None,
                     count: 0,
                     titles: Rc::default(),
                 });
@@ -1190,7 +1339,7 @@ fn late_owner_registration_resolves_its_newly_created_model_without_a_draw(
             host.place(cx, "name", "tour.card", "root", "children");
             host
         });
-        let _window = {
+        let window = {
             let __yard_open =
                 cx.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
             let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -1209,14 +1358,21 @@ fn late_owner_registration_resolves_its_newly_created_model_without_a_draw(
                 .expect("window open task completed")
                 .unwrap()
         };
-        assert!(cx.update(|cx| shell::item(cx, "name@own")).is_none());
+        assert!(
+            window
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@own"))
+                .unwrap()
+                .is_none()
+        );
         cx.update(|cx| {
             host.register(cx, "tour.late", &["children"], |_, slots, _, cx| {
                 cx.new(|_| Frame(slots)).into()
             })
         });
         assert_eq!(
-            cx.update(|cx| shell::item(cx, "name@own")),
+            window
+                .update(cx, |_, window, cx| shell::item(window, cx, "name@own"))
+                .unwrap(),
             Some("own".into())
         );
         assert!(views.borrow()["name@own"].upgrade().is_some());

@@ -274,8 +274,8 @@ fn add_name(app: &mut TestAppContext, model: &gpui::Entity<Names>, name: &'stati
     });
 }
 
-fn selected(app: &mut TestAppContext, tabs: &str) -> Option<String> {
-    app.update(|cx| shell::selected_tab(cx, tabs).map(|node| node.to_string()))
+fn selected(visual: &mut gpui::VisualTestContext, tabs: &str) -> Option<String> {
+    visual.update(|window, cx| shell::selected_tab(window, cx, tabs).map(|node| node.to_string()))
 }
 
 // `debug_bounds` takes a selector that lives for the whole test.
@@ -363,7 +363,7 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
             "tabs=tabs",
             &["items unchanged"]
         ));
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@ada"));
 
         let later = mark(trace);
         app.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
@@ -374,7 +374,7 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
         );
         assert!(visual.debug_bounds("TAB-name@new-1").is_some());
         assert_eq!(
-            selected(&mut app, "tabs").as_deref(),
+            selected(&mut visual, "tabs").as_deref(),
             Some("name@new-1"),
             "the key the later change adds is selected"
         );
@@ -410,8 +410,11 @@ fn a_model_that_notifies_later_changes_the_tabs_outside_the_click_group(cx: &mut
         });
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@new-1"));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
     });
 }
 
@@ -433,7 +436,7 @@ fn a_refused_close_of_the_selected_tab_keeps_it_selected(cx: &mut TestAppContext
             .center();
         visual.simulate_click(bob, gpui::Modifiers::default());
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@bob"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@bob"));
 
         let click = mark(trace);
         click_close(&mut visual, window, &mut app, "name@bob");
@@ -444,7 +447,7 @@ fn a_refused_close_of_the_selected_tab_keeps_it_selected(cx: &mut TestAppContext
         );
         assert!(visual.debug_bounds("TAB-name@bob").is_some());
         assert_eq!(
-            selected(&mut app, "tabs").as_deref(),
+            selected(&mut visual, "tabs").as_deref(),
             Some("name@bob"),
             "the refused close keeps the selection"
         );
@@ -455,7 +458,10 @@ fn a_refused_close_of_the_selected_tab_keeps_it_selected(cx: &mut TestAppContext
             "key=bob",
             &["items unchanged"]
         ));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
     });
 }
 
@@ -503,11 +509,11 @@ fn two_item_tabs_over_models_of_the_same_type_ask_their_own_model(cx: &mut TestA
         assert!(visual.debug_bounds("TAB-left_name@new-1").is_some());
         assert!(visual.debug_bounds("TAB-right_name@new-1").is_none());
         assert_eq!(
-            selected(&mut app, "left").as_deref(),
+            selected(&mut visual, "left").as_deref(),
             Some("left_name@new-1")
         );
         assert_eq!(
-            selected(&mut app, "right").as_deref(),
+            selected(&mut visual, "right").as_deref(),
             Some("right_name@ada")
         );
         assert!(nested(
@@ -538,7 +544,10 @@ fn two_item_tabs_over_models_of_the_same_type_ask_their_own_model(cx: &mut TestA
             "tabs=right",
             "items-changed"
         ));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
     });
 }
 
@@ -569,11 +578,13 @@ fn the_new_items_tab_is_scrolled_into_view(cx: &mut TestAppContext) {
         let click = mark(trace);
         click_new(&mut visual, window, &mut app, "tabs");
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@new-1"));
         let tab = visual
             .debug_bounds("TAB-name@new-1")
             .expect("the new tab draws");
-        let bar = app.update(|cx| shell::node_bounds(cx, "tabs")).unwrap();
+        let bar = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "tabs"))
+            .unwrap();
         assert!(
             tab.origin.x >= bar.left() && tab.right() <= button.origin.x + px(1.),
             "the new tab is in view: {tab:?}, the button at {button:?}"
@@ -600,15 +611,18 @@ fn closing_the_last_item_leaves_the_new_button(cx: &mut TestAppContext) {
         click_close(&mut visual, window, &mut app, "name@bob");
         assert!(app.update(|cx| model.read(cx).names.is_empty()));
         assert!(visual.debug_bounds("TAB-name@bob").is_none());
-        assert_eq!(selected(&mut app, "tabs"), None);
+        assert_eq!(selected(&mut visual, "tabs"), None);
         assert!(
             visual.debug_bounds("NEW-tabs").is_some(),
             "the new button stays"
         );
         click_new(&mut visual, window, &mut app, "tabs");
         assert!(visual.debug_bounds("TAB-name@new-1").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@new-1"));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
     });
 }
 
@@ -633,7 +647,7 @@ fn new_clicks_before_the_change_select_the_first_added_key_once(cx: &mut TestApp
         app.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@new-2").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@new-1"));
         assert_eq!(
             count(trace, change, &["tab selected"]),
             1,
@@ -642,7 +656,7 @@ fn new_clicks_before_the_change_select_the_first_added_key_once(cx: &mut TestApp
         add_name(&mut app, &model, "dee");
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@new-1"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@new-1"));
     });
 }
 
@@ -683,7 +697,7 @@ fn a_removal_only_change_consumes_the_pending_selection(cx: &mut TestAppContext)
         add_name(&mut app, &model, "dee");
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@ada"));
         assert_eq!(count(trace, addition, &["tab selected"]), 0);
     });
 }
@@ -709,7 +723,7 @@ fn a_reset_clears_the_pending_selection(cx: &mut TestAppContext) {
         add_name(&mut app, &model, "dee");
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@ada"));
         assert_eq!(count(trace, addition, &["tab selected"]), 0);
     });
 }
@@ -728,7 +742,7 @@ fn a_removed_container_loses_the_pending_selection(cx: &mut TestAppContext) {
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         click_new(&mut visual, window, &mut app, "tabs");
-        app.update(|cx| host.remove(cx, "tabs"));
+        visual.update(|window, cx| host.remove(window, cx, "tabs"));
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@ada").is_none());
         let back = mark(trace);
@@ -746,7 +760,7 @@ fn a_removed_container_loses_the_pending_selection(cx: &mut TestAppContext) {
         add_name(&mut app, &model, "dee");
         draw(window, &mut app);
         assert!(visual.debug_bounds("TAB-name@dee").is_some());
-        assert_eq!(selected(&mut app, "tabs").as_deref(), Some("name@ada"));
+        assert_eq!(selected(&mut visual, "tabs").as_deref(), Some("name@ada"));
         assert_eq!(count(trace, back, &["tab selected"]), 0);
     });
 }

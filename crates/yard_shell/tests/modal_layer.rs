@@ -252,7 +252,7 @@ fn node_bounds(
     visual: &mut gpui::VisualTestContext,
     node: &str,
 ) -> Option<gpui::Bounds<gpui::Pixels>> {
-    visual.update(|_, cx| yard_shell::node_bounds(cx, node))
+    visual.update(|window, cx| yard_shell::node_bounds(window, cx, node))
 }
 
 /// The node the dev shell says has the focus, if any.

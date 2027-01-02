@@ -168,7 +168,11 @@ fn tour_cases_tab_precedes_card_controls_in_tab_and_shift_tab_order(cx: &mut Tes
     capture_trace(|_| {
         let _env = Environment::new(&[("KEYBOARD_NAV_TOUR", "controls")]);
         let app = boot(cx);
-        assert_eq!(cx.read(yard_shell::open_pages), ["tour:keyboard_nav_tour"]);
+        assert_eq!(
+            app.visual(cx)
+                .update(|window, cx| yard_shell::open_pages(window, cx)),
+            ["tour:keyboard_nav_tour"]
+        );
         selected(&app, cx, PAGE_TAB);
         selected(&app, cx, CASES_TAB);
 

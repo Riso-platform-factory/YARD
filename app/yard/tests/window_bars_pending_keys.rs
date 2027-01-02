@@ -79,9 +79,9 @@ fn status_bars_fixture(cx: &mut App, ext: &Extension) {
 
 fn split_status_bars_fixture(cx: &mut App, ext: &Extension) {
     cx.set_global(Probe(ext.clone()));
-    ext.register(cx, "probe.pane", &[], |node, _, _, cx| {
+    ext.register(cx, "probe.pane", &[], |node, _, window, cx| {
         let selector = node.to_string();
-        let focus = yard_shell::focus_handle(cx, &selector)
+        let focus = yard_shell::focus_handle(window, cx, &selector)
             .expect("shell node focus handle")
             .tab_index(0)
             .tab_stop(true);
@@ -133,7 +133,7 @@ fn displayed(visual: &mut VisualTestContext, key: &str) -> String {
 
 fn focus_node(visual: &mut VisualTestContext, node: &str) {
     visual.update(|window, cx| {
-        yard_shell::node_focus_handle(cx, node)
+        yard_shell::node_focus_handle(window, cx, node)
             .unwrap_or_else(|| panic!("missing focus handle for {node}"))
             .focus(window, cx);
     });

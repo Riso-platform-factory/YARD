@@ -343,7 +343,7 @@ fn tab_callbacks_read_the_clicked_windows_page_stack_while_another_window_is_act
         cx,
         Tabs::new([closable("scope", "Scope")])
             .on_select(|_, window, cx| {
-                let stack = open_pages(cx);
+                let stack = open_pages(window, cx);
                 cx.default_global::<TabWindowCalls>().0.push((
                     "select",
                     window.window_handle().window_id(),
@@ -351,7 +351,7 @@ fn tab_callbacks_read_the_clicked_windows_page_stack_while_another_window_is_act
                 ));
             })
             .on_close(|_, window, cx| {
-                let stack = open_pages(cx);
+                let stack = open_pages(window, cx);
                 cx.default_global::<TabWindowCalls>().0.push((
                     "close",
                     window.window_handle().window_id(),
@@ -364,7 +364,7 @@ fn tab_callbacks_read_the_clicked_windows_page_stack_while_another_window_is_act
     cx.run_until_parked();
     assert!(two.update(|window, _| window.is_window_active()));
     assert!(!one.update(|window, _| window.is_window_active()));
-    assert_eq!(cx.read(open_pages), ["two"]);
+    assert_eq!(two.update(|window, cx| open_pages(window, cx)), ["two"]);
 
     click(&mut one, "yard-tab-scope");
     hover(first, &mut one, cx, "yard-tab-scope");

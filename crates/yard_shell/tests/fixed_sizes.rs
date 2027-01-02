@@ -213,7 +213,10 @@ fn a_drag_of_a_fixed_childs_handle_records_one_set_props_with_its_size(cx: &mut 
         visual.simulate_mouse_move(at, None, Default::default());
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         // Two steps of one drag still join into one operation, at the mouse up.
         let target = gpui::point(px(340.), at.y);
         visual.simulate_mouse_move(at, None, Default::default());
@@ -224,13 +227,16 @@ fn a_drag_of_a_fixed_childs_handle_records_one_set_props_with_its_size(cx: &mut 
             Default::default(),
         );
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "nothing is recorded while the mouse is down"
         );
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-side", "CARD-main"]),
@@ -288,7 +294,10 @@ fn sizes_are_saved_and_restored_and_a_reset_gives_the_default_sizes(cx: &mut Tes
                 widths(&mut visual, &["CARD-side", "CARD-main"]),
                 [px(340.), px(560.)]
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                1
+            );
             app.executor()
                 .advance_clock(std::time::Duration::from_millis(150));
         }
@@ -308,7 +317,10 @@ fn sizes_are_saved_and_restored_and_a_reset_gives_the_default_sizes(cx: &mut Tes
                 widths(&mut visual, &["CARD-side", "CARD-main"]),
                 [px(340.), px(560.)]
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                1
+            );
             // A reset gives the default layout's sizes again.
             gpui::AnyWindowHandle::from(window)
                 .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
@@ -318,7 +330,10 @@ fn sizes_are_saved_and_restored_and_a_reset_gives_the_default_sizes(cx: &mut Tes
                 widths(&mut visual, &["CARD-side", "CARD-main"]),
                 [px(240.), px(660.)]
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                0
+            );
         }
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -363,7 +378,10 @@ fn a_double_click_leaves_sizes_alone(cx: &mut TestAppContext) {
             widths(&mut visual, &["CARD-side", "CARD-main"]),
             [px(240.), px(960.)]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         app.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();

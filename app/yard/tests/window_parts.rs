@@ -1107,7 +1107,8 @@ fn show_background_jobs_before_first_draw_opens_popup_in_first_frame(cx: &mut Te
             .find(|window| *window != first)
             .unwrap();
         let mut two = VisualTestContext::from_window(second, cx);
-        let document = two.update(|_, cx| yard_shell::node_focus_handle(cx, "document").unwrap());
+        let document =
+            two.update(|window, cx| yard_shell::node_focus_handle(window, cx, "document").unwrap());
 
         dispatch(&mut two, "yard::ShowBackgroundJobs");
         cx.run_until_parked();
@@ -1160,7 +1161,7 @@ fn first_drawn_view_stays_shown_and_saved_when_an_earlier_ordered_view_registers
         resize(window, &mut run, 1200., 900.);
         assert!(
             visual
-                .update(|_, cx| side_bar_state(cx, SideBar::Left))
+                .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
                 .is_none()
         );
 
@@ -1207,7 +1208,7 @@ fn toggle_opens_first_view_after_an_earlier_ordered_view_registers_later(cx: &mu
         resize(window, &mut run, 1200., 900.);
         assert!(
             visual
-                .update(|_, cx| side_bar_state(cx, SideBar::Left))
+                .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
                 .is_none()
         );
 
@@ -1305,10 +1306,10 @@ fn view_registered_by_root_factory_before_first_draw_shows_and_is_saved(cx: &mut
     capture_logs(|_| {
         fn fixture(cx: &mut App, ext: &Extension) {
             cx.set_global(Probe(ext.clone()));
-            ext.register(cx, "probe.root-with-view", &[], |node, _, _, cx| {
+            ext.register(cx, "probe.root-with-view", &[], |node, _, window, cx| {
                 let ext = cx.global::<Probe>().0.clone();
                 register_counted_side_bar_view(cx, &ext, "beta", SideBar::Left, "Beta", 0);
-                let focus = yard_shell::focus_handle(cx, &node.to_string())
+                let focus = yard_shell::focus_handle(window, cx, &node.to_string())
                     .expect("shell node focus handle")
                     .tab_index(0)
                     .tab_stop(true);

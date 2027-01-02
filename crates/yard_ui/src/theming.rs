@@ -16,13 +16,14 @@ pub use raised_frame::raised_frame;
 pub use spacing::Space;
 
 use crate::theme_setting::AppliedTheme;
-use gpui::{App, Font, Global, Hsla, Pixels, font, px};
+use gpui::{App, Font, Global, Hsla, Pixels, px};
 use std::borrow::Cow;
 use theme::ActiveTheme;
 
 /// The family used when the configured one is missing.
 pub const DEFAULT_UI_FONT_FAMILY: &str = "IBM Plex Sans";
-const CODE_FONT_FAMILY: &str = "Lilex";
+/// The family used when the configured code font is missing.
+pub const DEFAULT_CODE_FONT_FAMILY: &str = "Lilex";
 pub(crate) const DEFAULT_UI_FONT_SIZE: f32 = 16.;
 
 struct Provider;
@@ -33,15 +34,15 @@ impl theme::ThemeSettingsProvider for Provider {
     }
 
     fn buffer_font<'a>(&'a self, cx: &'a App) -> &'a Font {
-        &cx.global::<AppliedTheme>().code
+        &cx.global::<AppliedTheme>().code.face
     }
 
     fn ui_font_size(&self, cx: &App) -> Pixels {
         ui_font_size(cx)
     }
 
-    fn buffer_font_size(&self, _: &App) -> Pixels {
-        px(15.)
+    fn buffer_font_size(&self, cx: &App) -> Pixels {
+        ui_font_size(cx) * (15. / 16.)
     }
 
     fn ui_density(&self, cx: &App) -> theme::UiDensity {
@@ -86,7 +87,7 @@ pub fn init(cx: &mut App) {
     themes::load_bundled(cx);
     let base =
         crate::theme_catalog::Catalog::get(cx, "One Dark").expect("One Dark in theme catalog");
-    cx.set_global(AppliedTheme::new(base, font(CODE_FONT_FAMILY)));
+    cx.set_global(AppliedTheme::new(base));
     crate::colors::init(cx);
     crate::register_text_menu_provider(cx);
     tracing::debug!(theme = %cx.theme().name, "theme active");
@@ -186,9 +187,9 @@ pub(crate) fn ui_density(cx: &App) -> theme::UiDensity {
     cx.global::<AppliedTheme>().density
 }
 
-/// The bundled buffer font for code.
+/// The font for code.
 pub fn code_font(cx: &App) -> Font {
-    cx.global::<AppliedTheme>().code.clone()
+    cx.global::<AppliedTheme>().code.face.clone()
 }
 
 /// The font for UI text.

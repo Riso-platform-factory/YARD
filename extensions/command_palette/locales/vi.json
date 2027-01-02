@@ -3,6 +3,7 @@
   "placeholder": "Chạy lệnh…",
   "empty": "Không có kết quả",
   "title": "Bảng lệnh",
+  "description": "Tìm lệnh theo tên rồi chạy.",
   "select_next": "Bảng lệnh: chọn mục tiếp theo",
   "select_previous": "Bảng lệnh: chọn mục trước",
   "action.toggle_full_screen": "yard: bật/tắt chế độ toàn màn hình",

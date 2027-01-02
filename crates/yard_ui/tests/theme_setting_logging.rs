@@ -131,6 +131,18 @@ fn assert_apply_group(group: &TraceGroup, app_init_id: u64, mode: &str, theme: &
     assert_eq!(group.fields["theme"], theme);
 }
 
+fn only<'a>(rest: &'a [TraceGroup], name: &str) -> &'a TraceGroup {
+    let mut found = rest.iter().filter(|group| group.name == name);
+    let Some(group) = found.next() else {
+        panic!("no {name} group in {rest:#?}");
+    };
+    assert!(
+        found.next().is_none(),
+        "more than one {name} group in {rest:#?}"
+    );
+    group
+}
+
 fn scenario_groups<'a>(
     groups: &'a [TraceGroup],
     cursor: usize,
@@ -145,13 +157,16 @@ fn scenario_groups<'a>(
         ui_init_g,
         bundled_g,
         register_g,
-        apply_g,
-        font_g,
-        density_g,
+        applies @ ..,
     ] = &groups[cursor..]
     else {
-        panic!("expected 8 groups, got {:#?}", &groups[cursor..]);
+        panic!("expected 9 groups, got {:#?}", &groups[cursor..]);
     };
+    assert_eq!(
+        applies.len(),
+        4,
+        "expected theme-apply, ui-font-apply, code-font-apply and density-apply, got {applies:#?}"
+    );
     assert_group(init_g, "settings-init");
     assert!(
         init_g.fields.is_empty(),
@@ -174,9 +189,22 @@ fn scenario_groups<'a>(
         register_g.fields,
         BTreeMap::from([("section".to_owned(), "theme".to_owned())])
     );
+    let apply_g = only(applies, "theme-apply");
+    let font_g = only(applies, "ui-font-apply");
+    let code_g = only(applies, "code-font-apply");
+    let density_g = only(applies, "density-apply");
     assert_apply_group(apply_g, app_init_id, mode, theme);
     assert_group(font_g, "ui-font-apply");
     assert_eq!(font_g.parent, Some(app_init_id));
+    assert_group(code_g, "code-font-apply");
+    assert_eq!(code_g.parent, Some(app_init_id));
+    assert_eq!(
+        code_g.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["family"],
+        "unexpected code-font-apply fields: {:#?}",
+        code_g.fields
+    );
+    assert_eq!(code_g.fields["family"].trim_matches('"'), "Lilex");
     assert_group(density_g, "density-apply");
     assert_eq!(density_g.parent, Some(app_init_id));
     (register_g, apply_g)

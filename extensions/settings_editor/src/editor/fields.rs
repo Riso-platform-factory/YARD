@@ -30,7 +30,13 @@ pub(super) struct FieldControl {
 pub(super) enum TextControl {
     Language,
     Theme(yard_ui::ThemeAppearance),
-    UiFont,
+    Font(FontRole),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FontRole {
+    Ui,
+    Code,
 }
 
 pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {
@@ -43,7 +49,8 @@ pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {
         Some("language") => Some(TextControl::Language),
         Some("theme-light") => Some(TextControl::Theme(yard_ui::ThemeAppearance::Light)),
         Some("theme-dark") => Some(TextControl::Theme(yard_ui::ThemeAppearance::Dark)),
-        Some("ui-font") => Some(TextControl::UiFont),
+        Some("ui-font") => Some(TextControl::Font(FontRole::Ui)),
+        Some("code-font") => Some(TextControl::Font(FontRole::Code)),
         _ => None,
     };
     FieldControl {

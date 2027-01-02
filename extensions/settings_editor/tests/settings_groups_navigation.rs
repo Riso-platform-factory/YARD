@@ -608,6 +608,8 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
         advanced,
         "field:theme.ui_density",
         "field:theme.ui_font_size",
+        "add:theme.font_fallbacks",
+        "field:theme.code_font_family",
         "field:theme.ui_font_family",
         "field:theme.product_icon_theme",
         "field:theme.dark",
@@ -616,8 +618,24 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
     ];
     let mut scrolled_up_non_first = 0usize;
     for target in reverse_stops {
+        let row_selector = target
+            .strip_prefix("field:")
+            .or_else(|| target.strip_prefix("add:"))
+            .map(|path| format!("settings-row:{path}"));
+        let measured = row_selector.as_deref().unwrap_or(target);
+        let measure = |f: &mut Fixture| match &row_selector {
+            Some(row) => {
+                // `settings-row` wraps the anchored field content with `row_pad` padding.
+                let b = bounds(f, row);
+                gpui::Bounds::from_corners(
+                    gpui::point(b.left() + row_pad, b.top() + row_pad),
+                    gpui::point(b.right() - row_pad, b.bottom() - row_pad),
+                )
+            }
+            None => bounds(f, target),
+        };
         let scroll_before = scroll_offset(&mut f, initial_breadcrumb_top);
-        let before = bounds(&mut f, target);
+        let before = measure(&mut f);
         f.visual.simulate_keystrokes("shift-tab");
         f.draw();
         assert!(
@@ -625,7 +643,9 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
             "Shift-Tab must move focus up to {target}"
         );
         let scroll_after = scroll_offset(&mut f, initial_breadcrumb_top);
-        let after = bounds(&mut f, target);
+        let control_after = bounds(&mut f, target);
+        let after = measure(&mut f);
+        contains(viewport, control_after);
         contains(viewport, after);
         if target == "field:theme.mode" {
             assert!(
@@ -638,7 +658,7 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
             );
         } else if before.top() < viewport.top() - px(1.) {
             assert_scrolled_up_just_enough(
-                target,
+                measured,
                 viewport,
                 row_pad,
                 before,
@@ -650,14 +670,14 @@ fn tab_into_appearance_advanced_and_its_field_scrolls_just_enough(cx: &mut TestA
         } else {
             assert!(
                 (scroll_after - scroll_before).abs() <= px(1.),
-                "Shift-Tab onto already-visible {target} must not scroll: \
+                "Shift-Tab onto already-visible {measured} must not scroll: \
                  scroll={scroll_before:?}->{scroll_after:?}"
             );
         }
         f.draw();
         assert_eq!(
             bounds(&mut f, target),
-            after,
+            control_after,
             "redraw keeps {target} in view after Shift-Tab"
         );
     }

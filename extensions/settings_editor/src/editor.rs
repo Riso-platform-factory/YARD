@@ -102,7 +102,7 @@ mod fields;
 mod labels;
 mod shortcuts;
 mod structured;
-use fields::{FieldControl, TextControl, field_control};
+use fields::{FieldControl, FontRole, TextControl, field_control};
 pub use fields::{FieldKind, NumberError, field_kind, field_title, parse_number};
 use labels::{field_help, localized_field_title, option_label, section_title, value_label};
 
@@ -240,7 +240,7 @@ struct FieldInput {
     published: PublishedInput,
     _confirm: Subscription,
     _blur: Subscription,
-    _missing_ui_font: Option<Subscription>,
+    _missing_font: Option<Subscription>,
 }
 
 #[derive(PartialEq)]
@@ -894,9 +894,9 @@ impl SettingsEditor {
             let path = path.clone();
             move |this, window, cx| this.commit(&path, window, cx)
         });
-        let missing_ui_font = (control.text_control == Some(TextControl::UiFont)).then(|| {
+        let missing_font = matches!(control.text_control, Some(TextControl::Font(_))).then(|| {
             let path = path.clone();
-            cx.observe_global::<yard_ui::MissingUiFontChanged>(move |this, cx| {
+            cx.observe_global::<yard_ui::MissingFontChanged>(move |this, cx| {
                 this.sync_error_a11y(&path, cx);
             })
         });
@@ -906,7 +906,7 @@ impl SettingsEditor {
             published,
             _confirm: confirm,
             _blur: blur,
-            _missing_ui_font: missing_ui_font,
+            _missing_font: missing_font,
         });
         input
     }
@@ -2435,17 +2435,23 @@ fn field_error(
     {
         return Some(error.message(state.input.as_ref(), cx));
     }
-    if control != Some(TextControl::UiFont) {
+    let TextControl::Font(role) = control? else {
         return None;
-    }
-    let family = yard_ui::missing_ui_font(cx)?;
+    };
+    let (family, fallback) = match role {
+        FontRole::Ui => (
+            yard_ui::missing_ui_font(cx)?,
+            yard_ui::DEFAULT_UI_FONT_FAMILY,
+        ),
+        FontRole::Code => (
+            yard_ui::missing_code_font(cx)?,
+            yard_ui::DEFAULT_CODE_FONT_FAMILY,
+        ),
+    };
     Some(t_with(
         cx,
-        "settings_editor.error.missing_ui_font",
-        &[
-            ("family", &family),
-            ("fallback", yard_ui::DEFAULT_UI_FONT_FAMILY),
-        ],
+        "settings_editor.error.missing_font",
+        &[("family", &family), ("fallback", fallback)],
     ))
 }
 

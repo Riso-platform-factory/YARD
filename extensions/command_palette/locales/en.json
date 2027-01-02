@@ -3,6 +3,7 @@
   "placeholder": "Execute a command...",
   "empty": "No matches",
   "title": "Command palette",
+  "description": "Find a command by its name and run it.",
   "select_next": "command palette: select next",
   "select_previous": "command palette: select previous",
   "action.toggle_full_screen": "yard: toggle full screen",

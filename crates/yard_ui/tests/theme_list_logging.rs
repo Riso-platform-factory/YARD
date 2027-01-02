@@ -219,6 +219,7 @@ fn assert_only_choice_groups(groups: &[TraceGroup], cursor: usize) {
                     | "settings-reload"
                     | "theme-apply"
                     | "ui-font-apply"
+                    | "code-font-apply"
                     | "density-apply"
             ),
             "unexpected group: {group:#?}"

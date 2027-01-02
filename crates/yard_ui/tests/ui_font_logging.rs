@@ -163,7 +163,7 @@ fn assert_apply_group(group: &TraceGroup, app_init_id: u64, mode: &str, theme: &
 fn assert_font_keys(group: &TraceGroup) {
     assert_eq!(
         group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["family", "size"],
+        ["fallbacks", "family", "size"],
         "unexpected ui-font-apply fields: {:#?}",
         group.fields
     );
@@ -231,6 +231,21 @@ fn only_check_group(groups: &[TraceGroup], cursor: usize) -> &TraceGroup {
     found[0]
 }
 
+fn assert_code_font_group(group: &TraceGroup, parent: Option<u64>, family: &str) {
+    assert_group(group, "code-font-apply");
+    assert_eq!(
+        group.parent, parent,
+        "code-font-apply must sit beside theme-apply"
+    );
+    assert_eq!(
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["family"],
+        "unexpected code-font-apply fields: {:#?}",
+        group.fields
+    );
+    assert_eq!(text(&group.fields["family"]), family);
+}
+
 fn scenario_groups<'a>(
     groups: &'a [TraceGroup],
     cursor: usize,
@@ -238,8 +253,8 @@ fn scenario_groups<'a>(
     app_init_id: u64,
     mode: &str,
     theme: &str,
-) -> (&'a TraceGroup, &'a TraceGroup) {
-    let end = groups.len().min(cursor + 9);
+) -> (&'a TraceGroup, &'a TraceGroup, &'a TraceGroup) {
+    let end = groups.len().min(cursor + 10);
     let slice = &groups[cursor..end];
     let [
         init_g,
@@ -251,12 +266,12 @@ fn scenario_groups<'a>(
         applies @ ..,
     ] = slice
     else {
-        panic!("expected 9 startup groups, got {slice:#?}");
+        panic!("expected 10 startup groups, got {slice:#?}");
     };
     assert_eq!(
         applies.len(),
-        3,
-        "expected theme-apply, ui-font-apply and density-apply, got {applies:#?}"
+        4,
+        "expected theme-apply, ui-font-apply, code-font-apply and density-apply, got {applies:#?}"
     );
     assert_group(init_g, "settings-init");
     assert!(
@@ -294,30 +309,32 @@ fn scenario_groups<'a>(
         font_g.parent, apply_g.parent,
         "ui-font-apply must sit beside theme-apply"
     );
+    let code_g = only(applies, "code-font-apply");
+    assert_code_font_group(code_g, apply_g.parent, "Lilex");
     let density_g = only(applies, "density-apply");
     assert_group(density_g, "density-apply");
     assert_eq!(
         density_g.parent, apply_g.parent,
         "density-apply must sit beside theme-apply"
     );
-    (apply_g, font_g)
+    (apply_g, font_g, code_g)
 }
 
 fn change_groups<'a>(
     groups: &'a [TraceGroup],
     cursor: usize,
     path: &Path,
-) -> (&'a TraceGroup, &'a TraceGroup) {
+) -> (&'a TraceGroup, &'a TraceGroup, &'a TraceGroup) {
     let [reload_g, applies @ ..] = &groups[cursor..] else {
         panic!(
-            "expected settings-reload, theme-apply, ui-font-apply and density-apply, got {:#?}",
+            "expected settings-reload, theme-apply, ui-font-apply, code-font-apply and density-apply, got {:#?}",
             &groups[cursor..]
         );
     };
     assert_eq!(
         applies.len(),
-        3,
-        "expected theme-apply, ui-font-apply and density-apply, got {applies:#?}"
+        4,
+        "expected theme-apply, ui-font-apply, code-font-apply and density-apply, got {applies:#?}"
     );
     assert_path_group(reload_g, "settings-reload", path);
     let apply_g = only(applies, "theme-apply");
@@ -329,13 +346,15 @@ fn change_groups<'a>(
         "ui-font-apply must sit beside theme-apply"
     );
     assert_font_keys(font_g);
+    let code_g = only(applies, "code-font-apply");
+    assert_code_font_group(code_g, apply_g.parent, "Lilex");
     let density_g = only(applies, "density-apply");
     assert_group(density_g, "density-apply");
     assert_eq!(
         density_g.parent, apply_g.parent,
         "density-apply must sit beside theme-apply"
     );
-    (apply_g, font_g)
+    (apply_g, font_g, code_g)
 }
 
 fn events_in_group(events: &[TraceLine], cursor: usize, group: u64) -> Vec<&TraceLine> {
@@ -398,7 +417,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &missing,
@@ -409,6 +428,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "IBM Plex Sans", 16.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             no_check_group(&groups, groups_cursor);
@@ -428,7 +451,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &sized,
@@ -439,6 +462,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "IBM Plex Sans", 20.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             no_check_group(&groups, groups_cursor);
@@ -458,7 +485,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &large,
@@ -469,6 +496,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_keys(font_g);
             let applied = assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
@@ -495,7 +526,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &small,
@@ -506,6 +537,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_keys(font_g);
             let applied = assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
@@ -539,7 +574,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &menlo,
@@ -550,6 +585,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "Menlo", 16.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             let check_g = only_check_group(&groups, groups_cursor);
@@ -587,7 +626,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &nope,
@@ -598,6 +637,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "Nope Sans", 20.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             let check_g = only_check_group(&groups, groups_cursor);
@@ -624,7 +667,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &edited,
@@ -635,6 +678,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "IBM Plex Sans", 20.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             no_check_group(&groups, groups_cursor);
@@ -651,11 +698,15 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = change_groups(&groups, groups_cursor, &edited);
+            let (_, font_g, code_g) = change_groups(&groups, groups_cursor, &edited);
             assert_font_fields(font_g, "IBM Plex Sans", 24.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
+                "unchanged",
             );
             no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
@@ -673,7 +724,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &same,
@@ -684,6 +735,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "IBM Plex Sans", 20.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             no_check_group(&groups, groups_cursor);
@@ -704,10 +759,14 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = change_groups(&groups, groups_cursor, &same);
+            let (_, font_g, code_g) = change_groups(&groups, groups_cursor, &same);
             assert_font_fields(font_g, "IBM Plex Sans", 20.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "unchanged",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "unchanged",
             );
             no_check_group(&groups, groups_cursor);
@@ -726,7 +785,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &clamped,
@@ -737,6 +796,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_keys(font_g);
             let applied = assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
@@ -766,10 +829,14 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = change_groups(&groups, groups_cursor, &clamped);
+            let (_, font_g, code_g) = change_groups(&groups, groups_cursor, &clamped);
             assert_font_fields(font_g, "IBM Plex Sans", 200.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "unchanged",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "unchanged",
             );
             no_check_group(&groups, groups_cursor);
@@ -795,7 +862,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = scenario_groups(
+            let (_, font_g, code_g) = scenario_groups(
                 &groups,
                 groups_cursor,
                 &uninstalled,
@@ -806,6 +873,10 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             assert_font_fields(font_g, "Nope Sans", 16.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "applied",
             );
             let check_g = only_check_group(&groups, groups_cursor);
@@ -837,10 +908,14 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (_, font_g) = change_groups(&groups, groups_cursor, &uninstalled);
+            let (_, font_g, code_g) = change_groups(&groups, groups_cursor, &uninstalled);
             assert_font_fields(font_g, "Nope Sans", 16.);
             assert_only_event(
                 &events_in_group(&events, events_cursor, font_g.id),
+                "unchanged",
+            );
+            assert_only_event(
+                &events_in_group(&events, events_cursor, code_g.id),
                 "unchanged",
             );
             no_check_group(&groups, groups_cursor);

@@ -29,7 +29,7 @@ const SELECT_ALL: &str = "cmd-a";
 #[cfg(not(target_os = "macos"))]
 const SELECT_ALL: &str = "ctrl-a";
 
-const EN_TITLE: &str = "Ui font family";
+const EN_TITLE: &str = "UI font family";
 const EN_HELP: &str = "The font family used for the interface.";
 const EN_MISSING: &str = "Nope Sans is not installed. IBM Plex Sans is used instead.";
 #[cfg(unix)]

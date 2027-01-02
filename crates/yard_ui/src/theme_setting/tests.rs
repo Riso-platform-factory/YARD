@@ -1167,3 +1167,554 @@ fn all_font_names_is_not_called_again_for_size_theme_or_density_changes(
         });
     }
 }
+
+// ----- code font and font fallbacks -----
+
+fn assert_code_font_state(cx: &gpui::App, family: &str) {
+    let font = crate::code_font(cx);
+    assert_eq!(font.family, family);
+    let provider = theme::theme_settings(cx);
+    assert_eq!(provider.buffer_font(cx).family, font.family);
+    assert_eq!(provider.buffer_font(cx), &font);
+}
+
+fn assert_fallbacks(font: &gpui::Font, expected: Option<&[&str]>) {
+    let actual: Option<Vec<&str>> = font
+        .fallbacks
+        .as_ref()
+        .map(|list| list.fallback_list().iter().map(String::as_str).collect());
+    let expected = expected.map(|list| list.to_vec());
+    assert_eq!(actual, expected, "unexpected fallbacks on {font:?}");
+}
+
+fn assert_both_fallbacks(cx: &gpui::App, expected: Option<&[&str]>) {
+    let provider = theme::theme_settings(cx);
+    assert_fallbacks(&crate::ui_font(cx), expected);
+    assert_fallbacks(provider.ui_font(cx), expected);
+    assert_fallbacks(&crate::code_font(cx), expected);
+    assert_fallbacks(provider.buffer_font(cx), expected);
+}
+
+fn missing_font_notifications(
+    cx: &mut gpui::App,
+) -> (std::rc::Rc<std::cell::Cell<usize>>, gpui::Subscription) {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let counted = count.clone();
+    let subscription = cx.observe_global::<MissingFontChanged>(move |_| {
+        counted.set(counted.get() + 1);
+    });
+    (count, subscription)
+}
+
+#[test]
+fn default_code_font_family_constant_is_lilex() {
+    assert_eq!(crate::DEFAULT_CODE_FONT_FAMILY, "Lilex");
+}
+
+#[gpui::test]
+fn code_font_schema_declares_control_and_font_group_order(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = temp.path().join("settings.json");
+    cx.update(|cx| {
+        startup(cx, path);
+        crate::theme_description::describe_theme_settings(cx);
+    });
+    cx.read(|cx| {
+        let sections = yard_settings::described_sections(cx);
+        let theme = sections
+            .iter()
+            .find(|s| s.key == "theme")
+            .expect("theme section described");
+        assert_eq!(
+            theme.schema["properties"]["ui_font_family"]["x-yard-control"],
+            "ui-font"
+        );
+        assert_eq!(
+            theme.schema["properties"]["code_font_family"]["x-yard-control"],
+            "code-font"
+        );
+        let groups = theme.schema["x-yard-groups"]
+            .as_array()
+            .expect("theme x-yard-groups array");
+        let font_group = groups
+            .iter()
+            .find(|g| g["key"] == "font")
+            .expect("font group in theme schema");
+        let fields: Vec<&str> = font_group["fields"]
+            .as_array()
+            .expect("font group fields array")
+            .iter()
+            .map(|v| v.as_str().expect("field name string"))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "ui_font_family",
+                "code_font_family",
+                "font_fallbacks",
+                "ui_font_size",
+                "ui_density",
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn unset_default_and_system_code_font_never_check_or_report_missing(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    for (name, content, expected) in [
+        ("unset.json", "{}", crate::DEFAULT_CODE_FONT_FAMILY),
+        (
+            "explicit.json",
+            r#"{"theme": {"code_font_family": "Lilex"}}"#,
+            crate::DEFAULT_CODE_FONT_FAMILY,
+        ),
+        (
+            "system.json",
+            r#"{"theme": {"code_font_family": ".SystemUIFont"}}"#,
+            ".SystemUIFont",
+        ),
+    ] {
+        let path = temp.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        let (app, fake) = fake_fonts_app(cx, &[]);
+        app.update(|cx| startup(cx, path));
+        app.read(|cx| {
+            assert_code_font_state(cx, expected);
+            assert_eq!(missing_code_font(cx), None);
+        });
+        app.run_until_parked();
+        app.read(|cx| {
+            assert_code_font_state(cx, expected);
+            assert_eq!(missing_code_font(cx), None);
+        });
+        assert_eq!(fake.calls(), 0, "{name} must not call all_font_names");
+    }
+}
+
+#[gpui::test]
+fn installed_code_font_applies_and_checks_off_the_ui_thread(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, r#"{"theme": {"code_font_family": "Menlo"}}"#);
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+    app.update(|cx| startup(cx, path));
+    assert_eq!(fake.calls(), 0);
+    app.read(|cx| {
+        assert_code_font_state(cx, "Menlo");
+        assert_eq!(missing_code_font(cx), None);
+    });
+
+    app.run_until_parked();
+
+    app.read(|cx| {
+        assert_code_font_state(cx, "Menlo");
+        assert_eq!(missing_code_font(cx), None);
+    });
+    assert_eq!(fake.calls(), 1);
+    assert_eq!(fake.on_main_thread(), vec![false]);
+}
+
+#[gpui::test]
+fn requested_code_font_applies_before_check_and_missing_falls_back_to_lilex(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, r#"{"theme": {"code_font_family": "Nope Mono"}}"#);
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+    let (notified, _sub) = app.update(missing_font_notifications);
+
+    app.read(|cx| {
+        assert_code_font_state(cx, "Nope Mono");
+        assert_eq!(missing_code_font(cx), None);
+        assert_eq!(missing_ui_font(cx), None);
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+    });
+
+    app.run_until_parked();
+
+    app.read(|cx| {
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_eq!(missing_code_font(cx), Some("Nope Mono".into()));
+        assert_eq!(missing_ui_font(cx), None);
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+    });
+    assert_eq!(notified.get(), 1);
+    assert_eq!(fake.calls(), 1);
+    assert_eq!(fake.on_main_thread(), vec![false]);
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["theme"]["code_font_family"], "Nope Mono");
+}
+
+#[gpui::test]
+fn missing_code_font_tracks_each_state_and_clears_when_valid_again(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, "{}");
+    let (app, _fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+    app.run_until_parked();
+    app.read(|cx| {
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_eq!(missing_code_font(cx), None);
+    });
+
+    let steps = [
+        (
+            r#"{"theme": {"code_font_family": "Nope Mono"}}"#,
+            crate::DEFAULT_CODE_FONT_FAMILY,
+            Some("Nope Mono"),
+        ),
+        (r#"{"theme": {"code_font_family": "Menlo"}}"#, "Menlo", None),
+        (
+            r#"{"theme": {"code_font_family": "Still Nope"}}"#,
+            crate::DEFAULT_CODE_FONT_FAMILY,
+            Some("Still Nope"),
+        ),
+        (
+            r#"{"theme": {"code_font_family": ".SystemUIFont"}}"#,
+            ".SystemUIFont",
+            None,
+        ),
+        (
+            r#"{"theme": {"code_font_family": "Still Nope"}}"#,
+            crate::DEFAULT_CODE_FONT_FAMILY,
+            Some("Still Nope"),
+        ),
+        (
+            r#"{"theme": {"code_font_family": "Lilex"}}"#,
+            crate::DEFAULT_CODE_FONT_FAMILY,
+            None,
+        ),
+        (
+            r#"{"theme": {"code_font_family": "Still Nope"}}"#,
+            crate::DEFAULT_CODE_FONT_FAMILY,
+            Some("Still Nope"),
+        ),
+        (r#"{"theme": {}}"#, crate::DEFAULT_CODE_FONT_FAMILY, None),
+    ];
+
+    for (content, expected_family, expected_missing) in steps {
+        std::fs::write(&path, content).unwrap();
+        tick(&app);
+        app.read(|cx| {
+            assert_code_font_state(cx, expected_family);
+            assert_eq!(
+                missing_code_font(cx),
+                expected_missing.map(SharedString::from)
+            );
+            assert_eq!(missing_ui_font(cx), None);
+        });
+    }
+}
+
+#[gpui::test]
+fn missing_ui_and_code_fonts_at_the_same_time_each_keep_their_own_answer(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = TempDir::new();
+    let path = settings_file(
+        &temp,
+        r#"{"theme": {"ui_font_family": "Nope Sans", "code_font_family": "Nope Mono"}}"#,
+    );
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+    let (notified, _sub) = app.update(missing_font_notifications);
+
+    app.read(|cx| {
+        assert_font_state(cx, "Nope Sans", 16.);
+        assert_code_font_state(cx, "Nope Mono");
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(missing_code_font(cx), None);
+    });
+
+    app.run_until_parked();
+
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_eq!(missing_ui_font(cx), Some("Nope Sans".into()));
+        assert_eq!(missing_code_font(cx), Some("Nope Mono".into()));
+    });
+    assert_eq!(fake.calls(), 2);
+    assert_eq!(fake.on_main_thread(), vec![false, false]);
+    assert!(notified.get() >= 2);
+
+    // Fixing only code_font_family leaves missing_ui_font intact and checks only code once.
+    std::fs::write(
+        &path,
+        r#"{"theme": {"ui_font_family": "Nope Sans", "code_font_family": "Menlo"}}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 3);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_code_font_state(cx, "Menlo");
+        assert_eq!(missing_ui_font(cx), Some("Nope Sans".into()));
+        assert_eq!(missing_code_font(cx), None);
+    });
+
+    // Fixing ui_font_family clears it without touching code_font_family.
+    std::fs::write(
+        &path,
+        r#"{"theme": {"ui_font_family": "Menlo", "code_font_family": "Menlo"}}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 4);
+    app.read(|cx| {
+        assert_font_state(cx, "Menlo", 16.);
+        assert_code_font_state(cx, "Menlo");
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(missing_code_font(cx), None);
+    });
+}
+
+#[gpui::test]
+fn replacing_one_pending_font_check_does_not_touch_the_other(cx: &mut gpui::TestAppContext) {
+    // 1. Replace UI font check with installed Menlo while code font check is pending.
+    let temp = TempDir::new();
+    let path = settings_file(
+        &temp,
+        r#"{"theme": {"ui_font_family": "Old UI", "code_font_family": "Code Missing"}}"#,
+    );
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+    app.update(|cx| startup(cx, path));
+    app.read(|cx| {
+        assert_font_state(cx, "Old UI", 16.);
+        assert_code_font_state(cx, "Code Missing");
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(missing_code_font(cx), None);
+        assert_eq!(fake.calls(), 0);
+    });
+    let write_task = app.update(|cx| {
+        yard_settings::write::<ThemeSettings>(cx, "ui_font_family", serde_json::json!("Menlo"))
+    });
+    assert_eq!(
+        settle(&app, write_task),
+        yard_settings::WriteOutcome::Written
+    );
+    app.read(|cx| {
+        assert_font_state(cx, "Menlo", 16.);
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(missing_code_font(cx), Some("Code Missing".into()));
+    });
+
+    // 2. Replace code font check with another missing name while UI font check is pending.
+    let path = settings_file(
+        &temp,
+        r#"{"theme": {"ui_font_family": "UI Missing", "code_font_family": "Old Code"}}"#,
+    );
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex"]);
+    app.update(|cx| startup(cx, path));
+    app.read(|cx| {
+        assert_font_state(cx, "UI Missing", 16.);
+        assert_code_font_state(cx, "Old Code");
+        assert_eq!(fake.calls(), 0);
+    });
+    let write_task = app.update(|cx| {
+        yard_settings::write::<ThemeSettings>(cx, "code_font_family", serde_json::json!("New Code"))
+    });
+    assert_eq!(
+        settle(&app, write_task),
+        yard_settings::WriteOutcome::Written
+    );
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_eq!(missing_ui_font(cx), Some("UI Missing".into()));
+        assert_eq!(missing_code_font(cx), Some("New Code".into()));
+    });
+}
+
+#[gpui::test]
+fn font_fallbacks_apply_to_both_faces_in_order_and_never_start_a_check(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, "{}");
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+    app.run_until_parked();
+    assert_eq!(fake.calls(), 0);
+    app.read(|cx| assert_both_fallbacks(cx, None));
+
+    // Explicit empty list stays None.
+    std::fs::write(&path, r#"{"theme": {"font_fallbacks": []}}"#).unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 0);
+    app.read(|cx| assert_both_fallbacks(cx, None));
+
+    // Ordered list applies to both faces even with unknown names, without calling all_font_names.
+    std::fs::write(
+        &path,
+        r#"{"theme": {"font_fallbacks": ["Noto Sans CJK SC", "No Such Font", "Apple Color Emoji"]}}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 0);
+    let expected = ["Noto Sans CJK SC", "No Such Font", "Apple Color Emoji"];
+    app.read(|cx| {
+        assert_both_fallbacks(cx, Some(&expected));
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(missing_code_font(cx), None);
+    });
+
+    // Reordering applies at once without checking.
+    std::fs::write(
+        &path,
+        r#"{"theme": {"font_fallbacks": ["Apple Color Emoji", "Noto Sans CJK SC"]}}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 0);
+    let reordered = ["Apple Color Emoji", "Noto Sans CJK SC"];
+    app.read(|cx| assert_both_fallbacks(cx, Some(&reordered)));
+
+    // Missing UI and code fonts both keep the fallbacks after falling back to defaults.
+    std::fs::write(
+        &path,
+        r#"{"theme": {
+            "ui_font_family": "Nope Sans",
+            "code_font_family": "Nope Mono",
+            "font_fallbacks": ["Apple Color Emoji", "Noto Sans CJK SC"]
+        }}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 2);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_eq!(missing_ui_font(cx), Some("Nope Sans".into()));
+        assert_eq!(missing_code_font(cx), Some("Nope Mono".into()));
+        assert_both_fallbacks(cx, Some(&reordered));
+    });
+
+    // Updating fallbacks on fallen-back faces applies without re-checking.
+    std::fs::write(
+        &path,
+        r#"{"theme": {
+            "ui_font_family": "Nope Sans",
+            "code_font_family": "Nope Mono",
+            "font_fallbacks": ["Fallback Three"]
+        }}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 2);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_both_fallbacks(cx, Some(&["Fallback Three"]));
+    });
+
+    // Clearing fallbacks back to empty returns None on both faces without re-checking.
+    std::fs::write(
+        &path,
+        r#"{"theme": {
+            "ui_font_family": "Nope Sans",
+            "code_font_family": "Nope Mono",
+            "font_fallbacks": []
+        }}"#,
+    )
+    .unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 2);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_code_font_state(cx, crate::DEFAULT_CODE_FONT_FAMILY);
+        assert_both_fallbacks(cx, None);
+    });
+}
+
+#[gpui::test]
+fn buffer_font_size_follows_ui_font_size_at_16_20_and_6(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, "{}");
+    let (app, _fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex"]);
+    app.update(|cx| startup(cx, path.clone()));
+
+    app.read(|cx| {
+        assert_eq!(crate::ui_font_size(cx), gpui::px(16.));
+        assert_eq!(
+            theme::theme_settings(cx).buffer_font_size(cx),
+            gpui::px(15.)
+        );
+    });
+
+    for (configured, expected_ui, expected_code) in [
+        (20., 20., 20. * 15. / 16.),
+        (6., 6., 6. * 15. / 16.),
+        (2., 6., 6. * 15. / 16.),
+        (16., 16., 15.),
+    ] {
+        std::fs::write(
+            &path,
+            format!(r#"{{"theme": {{"ui_font_size": {configured}}}}}"#),
+        )
+        .unwrap();
+        tick(&app);
+        app.read(|cx| {
+            assert_eq!(crate::ui_font_size(cx), gpui::px(expected_ui));
+            assert_eq!(
+                theme::theme_settings(cx).buffer_font_size(cx),
+                gpui::px(expected_code),
+                "buffer_font_size at ui_font_size={configured}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn unrelated_changes_do_not_recheck_code_font(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    for (family, expected_family, expected_missing) in [
+        ("Menlo", "Menlo", None),
+        (
+            "Nope Mono",
+            crate::DEFAULT_CODE_FONT_FAMILY,
+            Some("Nope Mono".into()),
+        ),
+    ] {
+        let path = settings_file(
+            &temp,
+            &format!(
+                r#"{{"theme": {{"code_font_family": "{family}", "ui_font_size": 16, "mode": "light", "ui_density": "default"}}}}"#
+            ),
+        );
+        let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Lilex", "Menlo"]);
+        app.update(|cx| startup(cx, path.clone()));
+        app.run_until_parked();
+        assert_eq!(fake.calls(), 1);
+        app.read(|cx| {
+            assert_code_font_state(cx, expected_family);
+            assert_eq!(missing_code_font(cx), expected_missing);
+        });
+
+        for update in [
+            format!(
+                r#"{{"theme": {{"code_font_family": "{family}", "ui_font_size": 22, "mode": "light", "ui_density": "default"}}}}"#
+            ),
+            format!(
+                r#"{{"theme": {{"code_font_family": "{family}", "ui_font_size": 22, "mode": "dark", "ui_density": "default"}}}}"#
+            ),
+            format!(
+                r#"{{"theme": {{"code_font_family": "{family}", "ui_font_size": 22, "mode": "dark", "ui_density": "compact"}}}}"#
+            ),
+            format!(
+                r#"{{"theme": {{"code_font_family": "{family}", "ui_font_size": 22, "mode": "dark", "ui_density": "compact", "font_fallbacks": ["Apple Color Emoji"]}}}}"#
+            ),
+        ] {
+            std::fs::write(&path, update).unwrap();
+            tick(&app);
+            assert_eq!(fake.calls(), 1);
+            app.read(|cx| {
+                assert_code_font_state(cx, expected_family);
+                assert_eq!(missing_code_font(cx), expected_missing);
+            });
+        }
+    }
+}

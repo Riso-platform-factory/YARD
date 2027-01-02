@@ -49,7 +49,7 @@ Start `THEME_TOUR=card cargo run dev` with a fresh home and no file, then edit `
 
 | Edit | What to look for |
 |---|---|
-| Write `{"theme": {"ui_font_size": 24}}` | The text and the tab bar grow, and the last line says `IBM Plex Sans 24`. `ui-font-apply{family=IBM Plex Sans, size=24}` with `applied`. |
+| Write `{"theme": {"ui_font_size": 24}}` | The text and the tab bar grow, and the last line says `IBM Plex Sans 24`. `ui-font-apply{family=IBM Plex Sans, size=24, fallbacks=0}` with `applied`. |
 | Write `{"theme": {"ui_font_size": 200}}` | The text at 100. The `WARN` `ui_font_size 200 is clamped to 100`. |
 | Write `{"theme": {"ui_font_family": "Menlo"}}` | The card in Menlo at 16: `Menlo 16`. |
 | Write `{"theme": {"ui_font_family": "Nope Sans"}}` | IBM Plex Sans, and the `WARN` `font Nope Sans is not installed`. |

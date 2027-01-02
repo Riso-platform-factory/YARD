@@ -197,12 +197,12 @@ fn scenario_groups<'a>(
         applies @ ..,
     ] = &groups[cursor..]
     else {
-        panic!("expected 9 groups, got {:#?}", &groups[cursor..]);
+        panic!("expected 10 groups, got {:#?}", &groups[cursor..]);
     };
     assert_eq!(
         applies.len(),
-        3,
-        "expected theme-apply, ui-font-apply and density-apply, got {applies:#?}"
+        4,
+        "expected theme-apply, ui-font-apply, code-font-apply and density-apply, got {applies:#?}"
     );
     assert_group(init_g, "settings-init");
     assert!(
@@ -240,6 +240,19 @@ fn scenario_groups<'a>(
         font_g.parent, apply_g.parent,
         "ui-font-apply must sit beside theme-apply"
     );
+    let code_g = only(applies, "code-font-apply");
+    assert_group(code_g, "code-font-apply");
+    assert_eq!(
+        code_g.parent, apply_g.parent,
+        "code-font-apply must sit beside theme-apply"
+    );
+    assert_eq!(
+        code_g.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["family"],
+        "unexpected code-font-apply fields: {:#?}",
+        code_g.fields
+    );
+    assert_eq!(code_g.fields["family"].trim_matches('"'), "Lilex");
     let density_g = only(applies, "density-apply");
     assert_density_group(density_g, app_init_id);
     assert_eq!(
@@ -257,14 +270,14 @@ fn change_groups<'a>(
 ) -> &'a TraceGroup {
     let [reload_g, applies @ ..] = &groups[cursor..] else {
         panic!(
-            "expected settings-reload, theme-apply, ui-font-apply and density-apply, got {:#?}",
+            "expected settings-reload, theme-apply, ui-font-apply, code-font-apply and density-apply, got {:#?}",
             &groups[cursor..]
         );
     };
     assert_eq!(
         applies.len(),
-        3,
-        "expected theme-apply, ui-font-apply and density-apply, got {applies:#?}"
+        4,
+        "expected theme-apply, ui-font-apply, code-font-apply and density-apply, got {applies:#?}"
     );
     assert_path_group(reload_g, "settings-reload", path);
     assert_eq!(
@@ -276,10 +289,19 @@ fn change_groups<'a>(
     assert_group(apply_g, "theme-apply");
     let font_g = only(applies, "ui-font-apply");
     assert_group(font_g, "ui-font-apply");
+    let code_g = only(applies, "code-font-apply");
+    assert_group(code_g, "code-font-apply");
+    assert_eq!(
+        code_g.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["family"],
+        "unexpected code-font-apply fields: {:#?}",
+        code_g.fields
+    );
+    assert_eq!(code_g.fields["family"].trim_matches('"'), "Lilex");
     let density_g = only(applies, "density-apply");
     assert_group(density_g, "density-apply");
     assert_density_keys(density_g);
-    for group in [apply_g, font_g, density_g] {
+    for group in [apply_g, font_g, code_g, density_g] {
         assert_eq!(
             group.parent,
             Some(watch_id),

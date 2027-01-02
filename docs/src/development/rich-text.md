@@ -15,7 +15,7 @@ GPUI has no selection in read-only text, and its `InteractiveText` exposes one f
 
 ## The code font
 
-YARD bundles Zed's code font, Lilex (SIL Open Font License 1.1), regular, italic, bold, and bold italic, with its licence file, and exposes it as the theme's buffer font. Code spans use it. This closes `TODO(code-font)`.
+YARD bundles Zed's code font, Lilex (SIL Open Font License 1.1), regular, italic, bold, and bold italic, with its licence file, and exposes it as the theme's buffer font. Code spans use it. This closes `TODO(code-font)`. Since `c6-code-font` (#166) the user may choose another family, and fallback fonts for it ([Code Font and Fallback Fonts](../themes.md#code-font-and-fallback-fonts)).
 
 ## Rich text
 

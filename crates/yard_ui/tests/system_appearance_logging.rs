@@ -288,6 +288,43 @@ fn diagnostics_since(
     slice
 }
 
+fn only<'a>(rest: &'a [TraceGroup], name: &str) -> &'a TraceGroup {
+    let mut found = rest.iter().filter(|group| group.name == name);
+    let Some(group) = found.next() else {
+        panic!("no {name} group in {rest:#?}");
+    };
+    assert!(
+        found.next().is_none(),
+        "more than one {name} group in {rest:#?}"
+    );
+    group
+}
+
+fn only_event<'a>(events: &[&'a TraceLine], group: u64) -> &'a TraceLine {
+    let mut found = events.iter().copied().filter(|e| e.group == Some(group));
+    let Some(event) = found.next() else {
+        panic!("no event for group {group} in {events:#?}");
+    };
+    assert!(
+        found.next().is_none(),
+        "more than one event for group {group} in {events:#?}"
+    );
+    event
+}
+
+fn assert_code_font_group(group: &TraceGroup, parent: Option<u64>, family: &str) {
+    assert_group(group, "code-font-apply");
+    assert_eq!(group.parent, parent);
+    assert_eq!(
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["family"],
+        "unexpected code-font-apply fields: {:#?}",
+        group.fields
+    );
+    assert_eq!(group.fields["family"].trim_matches('"'), family);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn reload_then_apply<'a>(
     groups: &'a [TraceGroup],
     cursor: usize,
@@ -300,20 +337,31 @@ fn reload_then_apply<'a>(
     &'a TraceGroup,
     &'a TraceGroup,
     &'a TraceGroup,
+    &'a TraceGroup,
 ) {
-    let [reload, apply, font, density] = &groups[cursor..] else {
+    let [reload, applies @ ..] = &groups[cursor..] else {
         panic!(
-            "expected settings-reload, theme-apply, ui-font-apply, and density-apply, got {:#?}",
+            "expected settings-reload, theme-apply, ui-font-apply, code-font-apply, and density-apply, got {:#?}",
             &groups[cursor..]
         );
     };
+    assert_eq!(
+        applies.len(),
+        4,
+        "expected theme-apply, ui-font-apply, code-font-apply, and density-apply, got {applies:#?}"
+    );
     assert_reload_group(reload, path, watch_id);
+    let apply = only(applies, "theme-apply");
+    let font = only(applies, "ui-font-apply");
+    let code = only(applies, "code-font-apply");
+    let density = only(applies, "density-apply");
     assert_apply_group(apply, watch_id, mode, theme);
     assert_group(font, "ui-font-apply");
     assert_eq!(font.parent, Some(watch_id));
+    assert_code_font_group(code, Some(watch_id), "Lilex");
     assert_group(density, "density-apply");
     assert_eq!(density.parent, Some(watch_id));
-    (reload, apply, font, density)
+    (reload, apply, font, code, density)
 }
 
 #[gpui::test]
@@ -338,13 +386,16 @@ fn system_appearance_opens_groups_and_logs_every_contract_line(cx: &mut TestAppC
                 ui_init_g,
                 bundled_g,
                 register_g,
-                apply_g,
-                font_g,
-                density_g,
+                applies @ ..,
             ] = &groups[..]
             else {
-                panic!("expected 9 startup groups, got {groups:#?}");
+                panic!("expected 10 startup groups, got {groups:#?}");
             };
+            assert_eq!(
+                applies.len(),
+                4,
+                "expected theme-apply, ui-font-apply, code-font-apply, and density-apply, got {applies:#?}"
+            );
             assert_group(init_g, "settings-init");
             assert!(
                 init_g.fields.is_empty(),
@@ -364,9 +415,14 @@ fn system_appearance_opens_groups_and_logs_every_contract_line(cx: &mut TestAppC
                 ui_init_g.fields
             );
             assert_register_group(register_g, "theme");
+            let apply_g = only(applies, "theme-apply");
+            let font_g = only(applies, "ui-font-apply");
+            let code_g = only(applies, "code-font-apply");
+            let density_g = only(applies, "density-apply");
             assert_apply_group(apply_g, app_init, "system", "One Dark");
             assert_group(font_g, "ui-font-apply");
             assert_eq!(font_g.parent, Some(app_init));
+            assert_code_font_group(code_g, Some(app_init), "Lilex");
             assert_group(density_g, "density-apply");
             assert_eq!(density_g.parent, Some(app_init));
             let started = events_in_group(&events, 0, watch_g.id);
@@ -429,14 +485,20 @@ fn system_appearance_opens_groups_and_logs_every_contract_line(cx: &mut TestAppC
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (reload, apply_g, font_g, density_g) =
+            let (reload, apply_g, font_g, code_g, density_g) =
                 reload_then_apply(&groups, groups_cursor, &path, watch_id, "dark", "One Dark");
-            let matched = events_since(&events, events_cursor, 5);
+            let matched = events_since(&events, events_cursor, 6);
             assert_debug_event(matched[0], reload.id, "changed", &[("section", "theme")]);
             assert_debug_event(matched[1], reload.id, "reloaded", &[("changed", "1")]);
             let applied = assert_apply_line(&matched[2..3], apply_g.id, "applied");
-            assert_debug_event(matched[3], font_g.id, "unchanged", &[]);
-            assert_debug_event(matched[4], density_g.id, "unchanged", &[]);
+            assert_debug_event(only_event(&matched, font_g.id), font_g.id, "unchanged", &[]);
+            assert_debug_event(only_event(&matched, code_g.id), code_g.id, "unchanged", &[]);
+            assert_debug_event(
+                only_event(&matched, density_g.id),
+                density_g.id,
+                "unchanged",
+                &[],
+            );
             assert!(
                 matched[1].order < applied.order,
                 "the apply must run after the read that changed the section"
@@ -474,7 +536,7 @@ fn system_appearance_opens_groups_and_logs_every_contract_line(cx: &mut TestAppC
             let groups = watched_groups(trace);
             let events = watched_events(trace);
             let diagnostics = watched_diagnostics(trace);
-            let (reload, apply_g, font_g, density_g) = reload_then_apply(
+            let (reload, apply_g, font_g, code_g, density_g) = reload_then_apply(
                 &groups,
                 groups_cursor,
                 &path,
@@ -482,12 +544,18 @@ fn system_appearance_opens_groups_and_logs_every_contract_line(cx: &mut TestAppC
                 "system",
                 "One Light",
             );
-            let matched = events_since(&events, events_cursor, 5);
+            let matched = events_since(&events, events_cursor, 6);
             assert_debug_event(matched[0], reload.id, "changed", &[("section", "theme")]);
             assert_debug_event(matched[1], reload.id, "reloaded", &[("changed", "1")]);
             let applied = assert_apply_line(&matched[2..3], apply_g.id, "applied");
-            assert_debug_event(matched[3], font_g.id, "unchanged", &[]);
-            assert_debug_event(matched[4], density_g.id, "unchanged", &[]);
+            assert_debug_event(only_event(&matched, font_g.id), font_g.id, "unchanged", &[]);
+            assert_debug_event(only_event(&matched, code_g.id), code_g.id, "unchanged", &[]);
+            assert_debug_event(
+                only_event(&matched, density_g.id),
+                density_g.id,
+                "unchanged",
+                &[],
+            );
             assert!(
                 matched[1].order < applied.order,
                 "the apply must run after the read that changed the section"

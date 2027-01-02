@@ -39,6 +39,8 @@ pub const PAGES: &[PageSpec] = &[
                 "font",
                 &[
                     "theme.ui_font_family",
+                    "theme.code_font_family",
+                    "theme.font_fallbacks",
                     "theme.ui_font_size",
                     "theme.ui_density",
                 ],

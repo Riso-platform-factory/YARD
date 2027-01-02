@@ -174,7 +174,7 @@ impl Fixture {
                 .expect("window open task completed")
                 .unwrap()
         };
-        cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1100.), gpui::px(900.)));
+        cx.simulate_window_resize(window.into(), gpui::size(gpui::px(1100.), gpui::px(1200.)));
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.simulate_accessibility_activation();
         visual.update(|window, cx| {

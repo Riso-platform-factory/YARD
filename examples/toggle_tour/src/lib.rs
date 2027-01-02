@@ -148,10 +148,15 @@ impl Render for Card {
                             .drag_over::<DraggedNote>(move |style, _, _, _| {
                                 style.border_color(drop_target)
                             })
-                            .on_drop::<DraggedNote>(|dragged, _, cx| {
-                                dragged
-                                    .0
-                                    .move_node(cx, "toggle-note", "toggle-card", "body", 0);
+                            .on_drop::<DraggedNote>(|dragged, window, cx| {
+                                dragged.0.move_node(
+                                    window,
+                                    cx,
+                                    "toggle-note",
+                                    "toggle-card",
+                                    "body",
+                                    0,
+                                );
                             })
                             .children(views.is_empty().then(|| Label::new("Drop note here")))
                             .children(views),
@@ -194,8 +199,8 @@ impl Render for Aside {
             .size_full()
             .p_2()
             .child(
-                Button::new("hide-toggle-aside", "Hide aside").on_click(move |_, cx| {
-                    host.set_hidden(cx, "toggle-aside", true);
+                Button::new("hide-toggle-aside", "Hide aside").on_click(move |window, cx| {
+                    host.set_hidden(window, cx, "toggle-aside", true);
                 }),
             )
     }

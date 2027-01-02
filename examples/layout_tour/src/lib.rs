@@ -97,7 +97,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             ext.place(cx, "controls", "layout_tour.controls", "main", "children");
             ext.place(cx, "toggles", "yard.row", "main", "children");
             ext.place(cx, "right", "layout_tour.card", "root", "children");
-            ext.set_hidden(cx, "extra", true);
+            ext.hide_at_start(cx, "extra");
             for (toggle, props) in [
                 (
                     "toggle_left",
@@ -194,11 +194,11 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                 .into()
             });
             let buttons = vec![
-                Button::action("move left to root", |ext, _, cx| {
-                    ext.move_node(cx, "left", "root", "children", usize::MAX);
+                Button::action("move left to root", |ext, window, cx| {
+                    ext.move_node(window, cx, "left", "root", "children", usize::MAX);
                 }),
-                Button::action("move outside into counter", |ext, _, cx| {
-                    ext.move_node(cx, "outside", "counter", "body", usize::MAX);
+                Button::action("move outside into counter", |ext, window, cx| {
+                    ext.move_node(window, cx, "outside", "counter", "body", usize::MAX);
                 }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx)
@@ -225,14 +225,22 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             register_card(cx, ext);
             let named = |node: &str| NodeId::parse(node).unwrap();
             let buttons = vec![
-                Button::action("c first", |ext, _, cx| {
-                    ext.move_to(cx, "c", "root", "children", Position::First);
+                Button::action("c first", |ext, window, cx| {
+                    ext.move_to(window, cx, "c", "root", "children", Position::First);
                 }),
-                Button::action("a after b", move |ext, _, cx| {
-                    ext.move_to(cx, "a", "root", "children", Position::After(named("b")));
-                }),
-                Button::action("b before ghost", move |ext, _, cx| {
+                Button::action("a after b", move |ext, window, cx| {
                     ext.move_to(
+                        window,
+                        cx,
+                        "a",
+                        "root",
+                        "children",
+                        Position::After(named("b")),
+                    );
+                }),
+                Button::action("b before ghost", move |ext, window, cx| {
+                    ext.move_to(
+                        window,
                         cx,
                         "b",
                         "root",
@@ -240,8 +248,15 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                         Position::Before(named("ghost")),
                     );
                 }),
-                Button::action("a after a", move |ext, _, cx| {
-                    ext.move_to(cx, "a", "root", "children", Position::After(named("a")));
+                Button::action("a after a", move |ext, window, cx| {
+                    ext.move_to(
+                        window,
+                        cx,
+                        "a",
+                        "root",
+                        "children",
+                        Position::After(named("a")),
+                    );
                 }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx);
@@ -281,11 +296,11 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                 Button::action("add second to frame", |ext, window, cx| {
                     ext.add(window, cx, "second", "layout_tour.card", "frame", "content");
                 }),
-                Button::action("move loose into frame", |ext, _, cx| {
-                    ext.move_node(cx, "loose", "frame", "content", usize::MAX);
+                Button::action("move loose into frame", |ext, window, cx| {
+                    ext.move_node(window, cx, "loose", "frame", "content", usize::MAX);
                 }),
-                Button::action("move first to root", |ext, _, cx| {
-                    ext.move_node(cx, "first", "root", "children", usize::MAX);
+                Button::action("move first to root", |ext, window, cx| {
+                    ext.move_node(window, cx, "first", "root", "children", usize::MAX);
                 }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx);
@@ -313,14 +328,20 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             register_card_as(cx, ext, "layout_tour.editor");
             ext.require(cx, "layout_tour.editor");
             let buttons = vec![
-                Button::action("hide editor", |ext, _, cx| {
-                    ext.set_hidden(cx, "editor", true)
+                Button::action("hide editor", |ext, window, cx| {
+                    ext.set_hidden(window, cx, "editor", true)
                 }),
-                Button::action("remove main", |ext, _, cx| ext.remove(cx, "main")),
-                Button::action("hide notes", |ext, _, cx| ext.set_hidden(cx, "notes", true)),
-                Button::action("hide side", |ext, _, cx| ext.set_hidden(cx, "side", true)),
-                Button::action("move editor to root", |ext, _, cx| {
-                    ext.move_node(cx, "editor", "root", "children", usize::MAX);
+                Button::action("remove main", |ext, window, cx| {
+                    ext.remove(window, cx, "main")
+                }),
+                Button::action("hide notes", |ext, window, cx| {
+                    ext.set_hidden(window, cx, "notes", true)
+                }),
+                Button::action("hide side", |ext, window, cx| {
+                    ext.set_hidden(window, cx, "side", true)
+                }),
+                Button::action("move editor to root", |ext, window, cx| {
+                    ext.move_node(window, cx, "editor", "root", "children", usize::MAX);
                 }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx);
@@ -356,8 +377,8 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             );
             ext.register_title::<TintedCard>(cx, "layout_tour.tinted");
             let buttons = vec![
-                Button::action("rename beta", |ext, _, cx| {
-                    ext.set_props(cx, "beta", serde_json::json!({"title": "Bravo"}));
+                Button::action("rename beta", |ext, window, cx| {
+                    ext.set_props(window, cx, "beta", serde_json::json!({"title": "Bravo"}));
                 }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx);
@@ -405,17 +426,17 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                 },
             );
             let buttons = vec![
-                Button::action("rename beta", |ext, _, cx| {
-                    ext.set_props(cx, "beta", serde_json::json!({"title": "Beta"}));
+                Button::action("rename beta", |ext, window, cx| {
+                    ext.set_props(window, cx, "beta", serde_json::json!({"title": "Beta"}));
                 }),
-                Button::action("tint beta warning", |ext, _, cx| {
-                    ext.set_props(cx, "beta", serde_json::json!({"tint": "warning"}));
+                Button::action("tint beta warning", |ext, window, cx| {
+                    ext.set_props(window, cx, "beta", serde_json::json!({"tint": "warning"}));
                 }),
-                Button::action("clear alpha's tint", |ext, _, cx| {
-                    ext.set_props(cx, "alpha", serde_json::json!({"tint": null}));
+                Button::action("clear alpha's tint", |ext, window, cx| {
+                    ext.set_props(window, cx, "alpha", serde_json::json!({"tint": null}));
                 }),
-                Button::action("props of ghost", |ext, _, cx| {
-                    ext.set_props(cx, "ghost", serde_json::json!({"title": "Ghost"}));
+                Button::action("props of ghost", |ext, window, cx| {
+                    ext.set_props(window, cx, "ghost", serde_json::json!({"title": "Ghost"}));
                 }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx);
@@ -612,7 +633,9 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
                 Some(count)
             };
             let buttons = vec![
-                Button::action("hide d", |ext, _, cx| ext.set_hidden(cx, "d", true)),
+                Button::action("hide d", |ext, window, cx| {
+                    ext.set_hidden(window, cx, "d", true)
+                }),
                 Button::action("reset layout", |ext, window, cx| {
                     ext.reset_layout(window, cx)
                 }),
@@ -637,7 +660,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
         "zoom-root" => {
             register_card(cx, ext);
             place_root(ext, cx, "root", "layout_tour.card");
-            ext.set_zoomed(cx, "root");
+            ext.zoom_at_start(cx, "root");
         }
         "two-tabs" => {
             register_card(cx, ext);
@@ -672,7 +695,7 @@ pub fn init(cx: &mut App, ext: &shell::Extension) {
             register_card(cx, ext);
             if case == "hide-root" {
                 place_root(ext, cx, "root", "layout_tour.card");
-                ext.set_hidden(cx, "root", true);
+                ext.hide_at_start(cx, "root");
                 return;
             }
             let buttons = vec![Button::visibility("b")];
@@ -910,20 +933,20 @@ fn operations_buttons() -> Vec<Button> {
         Button::action("add d", |ext, window, cx| {
             ext.add(window, cx, "d", "layout_tour.card", "root", "children");
         }),
-        Button::action("move b to root", |ext, _, cx| {
-            ext.move_node(cx, "b", "root", "children", usize::MAX);
+        Button::action("move b to root", |ext, window, cx| {
+            ext.move_node(window, cx, "b", "root", "children", usize::MAX);
         }),
-        Button::action("remove a", |ext, _, cx| {
-            ext.remove(cx, "a");
+        Button::action("remove a", |ext, window, cx| {
+            ext.remove(window, cx, "a");
         }),
-        Button::action("move right into c", |ext, _, cx| {
-            ext.move_node(cx, "right", "c", "body", 0);
+        Button::action("move right into c", |ext, window, cx| {
+            ext.move_node(window, cx, "right", "c", "body", 0);
         }),
-        Button::action("move c to b.side", |ext, _, cx| {
-            ext.move_node(cx, "c", "b", "side", 0);
+        Button::action("move c to b.side", |ext, window, cx| {
+            ext.move_node(window, cx, "c", "b", "side", 0);
         }),
-        Button::action("remove root", |ext, _, cx| {
-            ext.remove(cx, "root");
+        Button::action("remove root", |ext, window, cx| {
+            ext.remove(window, cx, "root");
         }),
     ]
 }
@@ -1178,9 +1201,9 @@ impl Render for Card {
                     .child(if zoomed { "zoom out" } else { "zoom" })
                     .on_click(cx.listener(|card, _, window, cx| {
                         if shell::zoomed(window, cx).as_deref() == Some(card.node.as_str()) {
-                            card.ext.zoom_out(cx);
+                            card.ext.zoom_out(window, cx);
                         } else {
-                            card.ext.set_zoomed(cx, &card.node);
+                            card.ext.set_zoomed(window, cx, &card.node);
                         }
                     })),
             )
@@ -1238,7 +1261,7 @@ impl Button {
             }),
             action: Rc::new(move |ext, window, cx| {
                 let hidden = shell::is_hidden(window, cx, node);
-                ext.set_hidden(cx, node, !hidden);
+                ext.set_hidden(window, cx, node, !hidden);
             }),
             preserve_focus: false,
         }

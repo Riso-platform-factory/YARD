@@ -2561,14 +2561,6 @@ fn no_window(cx: &App) -> bool {
     cx.try_global::<Registry>()
         .is_some_and(|registry| registry.ever_opened && selected_window(cx).is_none())
 }
-fn selected_scope(cx: &App) -> Option<WindowScope> {
-    selected_window(cx).map(|id| owner_scope(id, cx))
-}
-/// The state a public function without a window acts on: the selected window's,
-/// or the default layout before the first window opens.
-fn selected_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
-    (!no_window(cx)).then(|| window_state(cx))
-}
 
 // Zed chooses the nearest side, with ties ordered top, right, bottom, left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3102,7 +3094,7 @@ fn record_resize(
     if !props.is_empty() {
         run_op(
             "yard",
-            Some(state_handle),
+            state_handle,
             None,
             cx,
             "props",
@@ -4719,9 +4711,9 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
         LayoutAction::ToggleZoom => {
             let previous = state.borrow().zoomed.clone();
             if previous.is_some() {
-                zoom_out("yard", Some(&state), cx);
+                zoom_out("yard", &state, Some(window), cx);
             } else {
-                zoom("yard", Some(&state), cx, node.as_str());
+                zoom("yard", &state, Some(window), cx, node.as_str());
             }
             state.borrow().zoomed != previous
         }
@@ -4968,7 +4960,7 @@ fn select_adjacent_tab(
         };
         if zoom_inside {
             // A zoomed descendant is drawn outside its tabs container.
-            zoom_out("yard", Some(state_handle), cx);
+            zoom_out("yard", state_handle, Some(window), cx);
             tabs.focus.focus(window, cx);
         }
         tabs.select(nodes[adjacent].clone(), window, cx);
@@ -5398,7 +5390,7 @@ fn set_hidden(
     hidden: bool,
 ) {
     let op = if hidden { "hide" } else { "show" };
-    run_op(extension, Some(state), window, cx, op, node, |_, node| {
+    run_op(extension, state, window, cx, op, node, |_, node| {
         Ok(Operation::SetHidden { node, hidden })
     });
 }
@@ -5571,22 +5563,9 @@ impl FocusAfterHide {
     }
 }
 
-/// Runs an operation of a public function without a window in the selected one.
-fn run_selected_op(
-    extension: &str,
-    cx: &mut App,
-    op: &'static str,
-    node: &str,
-    build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
-) {
-    let _window_scope = selected_scope(cx);
-    let state = selected_state(cx);
-    run_op(extension, state.as_ref(), None, cx, op, node, build);
-}
-
 fn run_op(
     extension: &str,
-    state: Option<&Rc<RefCell<WindowState>>>,
+    state: &Rc<RefCell<WindowState>>,
     window: Option<&mut Window>,
     cx: &mut App,
     op: &'static str,
@@ -5595,10 +5574,43 @@ fn run_op(
 ) {
     let props_span = tracing::info_span!("layout-op", op, node, extension);
     let _group = props_span.enter();
-    let Some(state) = state else {
-        tracing::info!("no window");
+    run_op_in(extension, state, window, cx, node, &props_span, build);
+}
+
+fn run_window_op(
+    extension: &str,
+    window: &mut Window,
+    cx: &mut App,
+    op: &'static str,
+    node: &str,
+    build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
+) {
+    let _window_scope = window_scope(window, cx);
+    let props_span = tracing::info_span!("layout-op", op, node, extension);
+    let _group = props_span.enter();
+    let Some(state) = query_state(window, cx) else {
         return;
     };
+    run_op_in(
+        extension,
+        &state,
+        Some(window),
+        cx,
+        node,
+        &props_span,
+        build,
+    );
+}
+
+fn run_op_in(
+    extension: &str,
+    state: &Rc<RefCell<WindowState>>,
+    window: Option<&mut Window>,
+    cx: &mut App,
+    node: &str,
+    props_span: &tracing::Span,
+    build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
+) {
     let node_id = match operation_id(node) {
         Ok(id) => id,
         Err(error) => {
@@ -5653,16 +5665,27 @@ fn run_op(
         },
         window,
         cx,
-        &props_span,
+        props_span,
     );
 }
 
-fn zoom(extension: &str, state: Option<&Rc<RefCell<WindowState>>>, cx: &mut App, node: &str) {
+fn zoom(
+    extension: &str,
+    state: &Rc<RefCell<WindowState>>,
+    window: Option<&mut Window>,
+    cx: &mut App,
+    node: &str,
+) {
     let _group = tracing::info_span!("zoom", node, extension).entered();
-    let Some(state) = state else {
-        tracing::info!("no window");
-        return;
-    };
+    zoom_in(state, window, cx, node);
+}
+
+fn zoom_in(
+    state: &Rc<RefCell<WindowState>>,
+    window: Option<&mut Window>,
+    cx: &mut App,
+    node: &str,
+) {
     if is_copy_id(node) || live_copy(&state.borrow(), node) {
         tracing::info!("{node} is a copy of an item slot");
         return;
@@ -5686,24 +5709,29 @@ fn zoom(extension: &str, state: Option<&Rc<RefCell<WindowState>>>, cx: &mut App,
         tracing::debug!(previous = %previous, "replaced");
     }
     tracing::debug!(node, "zoomed");
-    refresh_window(None, state, cx);
+    refresh_window(window, state, cx);
     if previous.as_ref() != Some(&id) {
         view_state_changed(state, cx);
     }
 }
 
-fn zoom_out(extension: &str, state: Option<&Rc<RefCell<WindowState>>>, cx: &mut App) {
+fn zoom_out(
+    extension: &str,
+    state: &Rc<RefCell<WindowState>>,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
     let _group = tracing::info_span!("zoom-out", extension).entered();
-    let Some(state) = state else {
-        tracing::info!("no window");
-        return;
-    };
+    zoom_out_in(state, window, cx);
+}
+
+fn zoom_out_in(state: &Rc<RefCell<WindowState>>, window: Option<&mut Window>, cx: &mut App) {
     let Some(node) = state.borrow_mut().zoomed.take() else {
         tracing::debug!("nothing zoomed");
         return;
     };
     tracing::debug!(node = %node, "zoomed out");
-    refresh_window(None, state, cx);
+    refresh_window(window, state, cx);
     view_state_changed(state, cx);
 }
 
@@ -7852,42 +7880,38 @@ impl Extension {
         props: Result<Props, String>,
         at: Position,
     ) {
-        let _window_scope = window_scope(window, cx);
-        let state = state_of(window.window_handle().window_id(), cx);
-        run_op(
-            &self.name,
-            state.as_ref(),
-            Some(window),
-            cx,
-            "add",
-            node,
-            |extension, id| {
-                let props = props?;
-                let component = ComponentId::parse(component)
-                    .map_err(|error| format!("invalid component ID {component:?}: {error}"))?;
-                let parent = operation_id(parent)
-                    .map_err(|error| format!("invalid parent ID {parent:?}: {error}"))?;
-                let slot = SlotName::parse(slot)
-                    .map_err(|error| format!("invalid slot name {slot:?}: {error}"))?;
-                Ok(Operation::Add {
-                    node: Node {
-                        id,
-                        component,
-                        extension,
-                        props,
-                    },
-                    parent,
-                    slot,
-                    at,
-                })
-            },
-        );
+        run_window_op(&self.name, window, cx, "add", node, |extension, id| {
+            let props = props?;
+            let component = ComponentId::parse(component)
+                .map_err(|error| format!("invalid component ID {component:?}: {error}"))?;
+            let parent = operation_id(parent)
+                .map_err(|error| format!("invalid parent ID {parent:?}: {error}"))?;
+            let slot = SlotName::parse(slot)
+                .map_err(|error| format!("invalid slot name {slot:?}: {error}"))?;
+            Ok(Operation::Add {
+                node: Node {
+                    id,
+                    component,
+                    extension,
+                    props,
+                },
+                parent,
+                slot,
+                at,
+            })
+        });
     }
 
-    /// Sets or clears keys on any node's props and tells its view.
-    pub fn set_props(&self, cx: &mut App, node: &str, props: impl serde::Serialize) {
+    /// Sets or clears keys on a node's props in `window` and tells its view.
+    pub fn set_props(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        node: &str,
+        props: impl serde::Serialize,
+    ) {
         let props = encode_props(props);
-        run_selected_op(&self.name, cx, "props", node, |_, node| {
+        run_window_op(&self.name, window, cx, "props", node, |_, node| {
             Ok(Operation::SetProps {
                 node,
                 props: props?,
@@ -7895,21 +7919,37 @@ impl Extension {
         });
     }
 
-    /// Removes a non-root node and its subtree, dropping their views.
-    pub fn remove(&self, cx: &mut App, node: &str) {
-        run_selected_op(&self.name, cx, "remove", node, |_, node| {
+    /// Removes a non-root node and its subtree in `window`, dropping their views.
+    pub fn remove(&self, window: &mut Window, cx: &mut App, node: &str) {
+        run_window_op(&self.name, window, cx, "remove", node, |_, node| {
             Ok(Operation::Remove { node })
         });
     }
 
-    /// Moves a non-root node with its subtree into a declared slot at `index`.
-    pub fn move_node(&self, cx: &mut App, node: &str, parent: &str, slot: &str, index: usize) {
-        self.move_to(cx, node, parent, slot, Position::Index(index));
+    /// Moves a non-root node with its subtree into a declared slot at `index` in `window`.
+    pub fn move_node(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        node: &str,
+        parent: &str,
+        slot: &str,
+        index: usize,
+    ) {
+        self.move_to(window, cx, node, parent, slot, Position::Index(index));
     }
 
-    /// Moves a non-root node with its subtree to a position in a declared slot.
-    pub fn move_to(&self, cx: &mut App, node: &str, parent: &str, slot: &str, at: Position) {
-        run_selected_op(&self.name, cx, "move", node, |_, node| {
+    /// Moves a non-root node with its subtree to a position in a declared slot in `window`.
+    pub fn move_to(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        node: &str,
+        parent: &str,
+        slot: &str,
+        at: Position,
+    ) {
+        run_window_op(&self.name, window, cx, "move", node, |_, node| {
             let parent = operation_id(parent)
                 .map_err(|error| format!("invalid parent ID {parent:?}: {error}"))?;
             let slot = SlotName::parse(slot)
@@ -7923,26 +7963,70 @@ impl Extension {
         });
     }
 
-    /// Hides or shows any non-root node while retaining its view.
-    pub fn set_hidden(&self, cx: &mut App, node: &str, hidden: bool) {
+    /// Hides or shows a non-root node in `window` while retaining its view.
+    pub fn set_hidden(&self, window: &mut Window, cx: &mut App, node: &str, hidden: bool) {
         let op = if hidden { "hide" } else { "show" };
-        run_selected_op(&self.name, cx, op, node, |_, node| {
+        run_window_op(&self.name, window, cx, op, node, |_, node| {
             Ok(Operation::SetHidden { node, hidden })
         });
     }
 
-    /// Zooms any shown non-root node without changing the layout tree.
-    pub fn set_zoomed(&self, cx: &mut App, node: &str) {
-        let _window_scope = selected_scope(cx);
-        let state = selected_state(cx);
-        zoom(&self.name, state.as_ref(), cx, node);
+    /// Zooms a shown non-root node in `window` without changing the layout tree.
+    pub fn set_zoomed(&self, window: &mut Window, cx: &mut App, node: &str) {
+        let _window_scope = window_scope(window, cx);
+        let _group = tracing::info_span!("zoom", node, extension = self.name.as_str()).entered();
+        let Some(state) = query_state(window, cx) else {
+            return;
+        };
+        zoom_in(&state, Some(window), cx, node);
     }
 
-    /// Restores the tree with its existing views, shares, and tab selection.
-    pub fn zoom_out(&self, cx: &mut App) {
-        let _window_scope = selected_scope(cx);
-        let state = selected_state(cx);
-        zoom_out(&self.name, state.as_ref(), cx);
+    /// Restores the tree of `window` with its existing views, shares, and tab selection.
+    pub fn zoom_out(&self, window: &mut Window, cx: &mut App) {
+        let _window_scope = window_scope(window, cx);
+        let _group = tracing::info_span!("zoom-out", extension = self.name.as_str()).entered();
+        let Some(state) = query_state(window, cx) else {
+            return;
+        };
+        zoom_out_in(&state, Some(window), cx);
+    }
+
+    /// Declares a placed node hidden in the default layout.
+    pub fn hide_at_start(&self, cx: &mut App, node: &str) {
+        let props_span = tracing::info_span!(
+            "layout-op",
+            op = "hide",
+            node,
+            extension = self.name.as_str()
+        );
+        let _group = props_span.enter();
+        let registry = cx.default_global::<Registry>();
+        if registry.ever_opened {
+            tracing::info!("the window is open; hide the node with set_hidden");
+            return;
+        }
+        let state = registry.default.clone();
+        run_op_in(
+            &self.name,
+            &state,
+            None,
+            cx,
+            node,
+            &props_span,
+            |_, node| Ok(Operation::SetHidden { node, hidden: true }),
+        );
+    }
+
+    /// Declares a placed node zoomed in the default layout.
+    pub fn zoom_at_start(&self, cx: &mut App, node: &str) {
+        let _group = tracing::info_span!("zoom", node, extension = self.name.as_str()).entered();
+        let registry = cx.default_global::<Registry>();
+        if registry.ever_opened {
+            tracing::info!("the window is open; zoom the node with set_zoomed");
+            return;
+        }
+        let state = registry.default.clone();
+        zoom_in(&state, None, cx, node);
     }
 
     /// Drops runtime operations and reconciles the default tree and view state.
@@ -9265,9 +9349,7 @@ pub fn create_shell(
         let mut state = WindowState::new(default.tree.borrow().current().clone());
         state.placement.seed(opening_bounds);
         state.extension_root = default.extension_root.clone();
-        if !registry.ever_opened {
-            state.zoomed = default.zoomed.clone();
-        }
+        state.zoomed = default.zoomed.clone();
         state.startup_tree = state.tree.borrow().current().clone();
         state.tree.borrow_mut().set_default();
         state.default_fixed = true;
@@ -10112,7 +10194,7 @@ impl Render for Shell {
                 let _window_scope = window_scope(window, cx);
                 if shell.state.borrow().zoomed.as_ref() == Some(&node) {
                     tracing::debug!(node = %node, "zoomed node is empty");
-                    zoom_out("yard", Some(&shell.state), cx);
+                    zoom_out("yard", &shell.state, Some(window), cx);
                 }
             });
         }

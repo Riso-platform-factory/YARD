@@ -63,7 +63,7 @@ impl Render for NamedControls {
             )
             .child(
                 yard_ui::Button::new("hide-c", "hide c")
-                    .on_click(move |_, cx| ext.set_hidden(cx, "c", true)),
+                    .on_click(move |window, cx| ext.set_hidden(window, cx, "c", true)),
             )
             .child(
                 yard_ui::Button::new("reset-layout", "reset layout")

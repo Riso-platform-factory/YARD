@@ -27,7 +27,7 @@ fn check_no_window_queries(
     trace: &Trace,
     label: &str,
 ) {
-    let check = |name: &str, call: &mut dyn FnMut(&Window, &App)| {
+    let mut check = |name: &str, call: &mut dyn FnMut(&Window, &App)| {
         let start = trace.lines().len();
         window.update(cx, |_, window, cx| call(window, cx)).unwrap();
         assert!(

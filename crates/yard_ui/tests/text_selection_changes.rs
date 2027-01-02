@@ -13,6 +13,10 @@
 //! visible.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
+#[allow(dead_code)]
 #[path = "support/text_input_state_platform.rs"]
 mod platform_support;
 
@@ -344,12 +348,11 @@ impl Harness {
         match &self.target {
             Target::TextInput(input) => {
                 let input = input.clone();
-                let tree = input
-                    .read_with(&self.cx, |input, _| input.accessible_nodes())
-                    .expect("TextInput accessible tree");
-                let run_id: NodeId = *tree
-                    .nodes
-                    .iter()
+                self.probe.activate_a11y();
+                self.draw().await;
+                let tree = self.probe.a11y_tree();
+                let run_id: NodeId = a11y::descendants(&tree, tree.focus)
+                    .into_iter()
                     .find(|(_, node)| node.role() == gpui::Role::TextRun)
                     .map(|(id, _)| id)
                     .expect("TextInput TextRun node");

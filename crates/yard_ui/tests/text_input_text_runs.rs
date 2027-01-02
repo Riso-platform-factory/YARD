@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AppContext, Entity, EntityInputHandler, Focusable, IntoElement, ParentElement, Styled,
     TestAppContext, VisualTestContext,
@@ -50,20 +54,20 @@ impl Fixture {
             changed,
             _subscription: subscription,
         };
+        f.visual.simulate_accessibility_activation();
         f.draw();
         f
     }
     fn draw(&mut self) {
         self.visual.update(|w, cx| {
             w.refresh();
-            let _ = w.draw(cx);
+            w.draw(cx).clear(cx);
         });
         self.visual.run_until_parked();
     }
-    fn tree(&self) -> TreeUpdate {
-        self.input
-            .read_with(&self.visual, |input, _| input.accessible_nodes())
-            .expect("rendered input tree")
+    fn tree(&mut self) -> TreeUpdate {
+        let full = self.visual.update(|w, _| a11y::last_tree(w));
+        a11y::subtree(&full, full.focus)
     }
     fn keys(&mut self, keys: &str) {
         self.visual.simulate_keystrokes(keys);
@@ -120,7 +124,7 @@ fn long_grapheme() -> String {
 
 fn long_caret(cx: &mut TestAppContext, masked: bool) {
     let text = long_grapheme();
-    let f = Fixture::new(cx, &text, masked);
+    let mut f = Fixture::new(cx, &text, masked);
     let tree = f.tree();
     let (_, run) = run(&tree);
     let end = run.character_lengths().len();

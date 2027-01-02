@@ -35,7 +35,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString,
     Style, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakFocusHandle,
     Window, WrappedLine,
-    accesskit::{ActionData, Invalid, Node},
+    accesskit::{ActionData, Invalid, Node, NodeId},
     div, fill, point,
     prelude::*,
     px, relative, size,
@@ -404,7 +404,7 @@ pub struct TextInput {
     completion: completion::State,
     accessible_listbox: crate::ListBoxState,
     accessible_status: Option<SharedString>,
-    accessible_snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
+    accessible_run: Option<NodeId>,
     pub(crate) spelling: EditorSpellcheck,
     focus: FocusHandle,
     pub(crate) menu: crate::text_input::context_menu::Options,
@@ -449,11 +449,6 @@ impl TextInput {
         self.accessible_status = status;
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn accessible_nodes(&self) -> Option<gpui::accesskit::TreeUpdate> {
-        self.accessible_snapshot.borrow().clone()
-    }
-
     /// Dispatches the production accessibility editing handler.
     #[doc(hidden)]
     pub fn perform_a11y_action(
@@ -480,18 +475,10 @@ impl TextInput {
                 }
             }
             (AccessibleAction::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => {
-                let snapshot = self.accessible_snapshot.borrow();
-                let Some(tree) = snapshot.as_ref() else {
+                let Some(id) = self.accessible_run else {
                     return false;
                 };
-                let Some((id, _)) = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| node.role() == Role::TextRun)
-                else {
-                    return false;
-                };
-                if selection.anchor.node != *id || selection.focus.node != *id {
+                if selection.anchor.node != id || selection.focus.node != id {
                     return false;
                 }
                 let (_, boundaries) = crate::text_area::runs::single_line_boundaries(
@@ -504,7 +491,6 @@ impl TextInput {
                 ) else {
                     return false;
                 };
-                drop(snapshot);
                 let select = |editing: &mut Editing| {
                     editing.move_to(anchor);
                     editing.select_to(focus);
@@ -559,7 +545,7 @@ impl TextInput {
             completion: completion::State::new(window.window_handle().window_id()),
             accessible_listbox: crate::ListBoxState::default(),
             accessible_status: None,
-            accessible_snapshot: Rc::default(),
+            accessible_run: None,
             focus,
             menu: Default::default(),
             editing: Editing::new(),
@@ -790,23 +776,19 @@ impl TextInput {
         }
     }
 
-    fn a11y_flags(&self) -> impl FnOnce(&mut Node) + use<> {
-        let (invalid, disabled, read_only) = (self.invalid, self.disabled, self.read_only);
-        let numeric = self.numeric_accessibility.clone();
-        move |node| {
-            if let Some(numeric) = numeric {
-                numeric.write(node);
-            }
-            if invalid {
-                node.set_invalid(Invalid::True);
-            }
-            if disabled {
-                node.set_disabled();
-                node.remove_action(AccessibleAction::Focus);
-            }
-            if read_only {
-                node.set_read_only();
-            }
+    fn write_a11y_flags(&self, node: &mut Node) {
+        if let Some(numeric) = &self.numeric_accessibility {
+            numeric.write(node);
+        }
+        if self.invalid {
+            node.set_invalid(Invalid::True);
+        }
+        if self.disabled {
+            node.set_disabled();
+            node.remove_action(AccessibleAction::Focus);
+        }
+        if self.read_only {
+            node.set_read_only();
         }
     }
 
@@ -834,7 +816,7 @@ impl TextInput {
                 node.add_action(AccessibleAction::Decrement);
             }
         }
-        self.a11y_flags()(&mut node);
+        self.write_a11y_flags(&mut node);
         node
     }
 
@@ -1853,8 +1835,10 @@ impl Element for TextElement {
                 );
             });
         }
-        self.input
-            .update(cx, |input, _| input.layout = Some(layout.clone()));
+        self.input.update(cx, |input, _| {
+            input.layout = Some(layout.clone());
+            input.accessible_run = None;
+        });
         Prepaint {
             layout,
             painted: placeholder,
@@ -1965,8 +1949,6 @@ impl Render for TextInput {
                 })))+
             };
         }
-        let view = cx.weak_entity();
-        let listbox = self.accessible_listbox.clone();
         let completion_popup = completion::popup(self, window, cx);
         let name = self.accessible_name();
         let input = div()
@@ -1984,67 +1966,11 @@ impl Render for TextInput {
             .relative()
             .role(self.a11y_role())
             .when(!name.is_empty(), |input| input.aria_label(name))
-            .when(!self.placeholder.is_empty(), |input| {
-                input.aria_placeholder(self.placeholder.clone())
+            .when(window.is_a11y_active(), |input| {
+                self.accessible_input(input, cx)
             })
-            .aria_value(self.accessible_value())
-            .when_some(self.description.clone(), |input, description| {
-                input.aria_description(description)
-            })
-            .when(
-                self.disabled
-                    || self.read_only
-                    || self.invalid
-                    || self.numeric_accessibility.is_some(),
-                |input| {
-                    let flags = self.a11y_flags();
-                    input.a11y_synthetic_children(move |builder| flags(builder.parent_node()))
-                },
-            )
-            .when(
-                self.editable() && self.numeric_accessibility.is_none(),
-                |input| {
-                    [
-                        AccessibleAction::SetValue,
-                        AccessibleAction::SetTextSelection,
-                        AccessibleAction::ReplaceSelectedText,
-                    ]
-                    .into_iter()
-                    .fold(input, |input, action| {
-                        let view = view.clone();
-                        input.on_a11y_action(action, move |data, window, cx| {
-                            // Fails only when the view or window has gone.
-                            view.update(cx, |input, cx| {
-                                input.perform_a11y_action(action, data.cloned(), window, cx);
-                            })
-                            .ok();
-                        })
-                    })
-                },
-            )
-            .when_some(
-                self.numeric_accessibility
-                    .as_ref()
-                    .filter(|_| self.editable()),
-                |input, numeric| {
-                    [
-                        AccessibleAction::Increment,
-                        AccessibleAction::Decrement,
-                        AccessibleAction::SetValue,
-                    ]
-                    .into_iter()
-                    .fold(input, |input, action| {
-                        let handler = numeric.action.clone();
-                        input.on_a11y_action(action, move |data, window, cx| {
-                            handler(action, data, window, cx)
-                        })
-                    })
-                },
-            )
             .when(self.disabled, |input| {
-                input
-                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
-                    .on_a11y_action(AccessibleAction::Focus, |_, _, _| {})
+                input.capture_any_mouse_down(|_, window, _| window.prevent_default())
             })
             .when(!self.disabled, |input| input.cursor(CursorStyle::IBeam))
             .w_full()
@@ -2127,78 +2053,86 @@ impl Render for TextInput {
                 cx,
             )
         };
-        let input = InputAccessibility {
-            element: editor,
-            input: cx.entity(),
-            listbox,
-            status: self.accessible_status.clone(),
-            snapshot: self.accessible_snapshot.clone(),
-            node_id: gpui::accesskit::NodeId(0),
-        };
+        let entity = cx.entity();
+        let input = crate::a11y_producer::produce(editor, move |id, node, _, cx| {
+            entity.update(cx, |input, _| input.prepare_accessibility(id, node))
+        })
+        .with_explicit_child_order();
         completion::field_context(input, KEY_CONTEXT, self.completion.provider.is_some())
     }
 }
 
-struct InputAccessibility<E> {
-    element: E,
-    input: Entity<TextInput>,
-    listbox: crate::ListBoxState,
-    status: Option<SharedString>,
-    snapshot: Rc<RefCell<Option<gpui::accesskit::TreeUpdate>>>,
-    node_id: gpui::accesskit::NodeId,
-}
-impl<E: Element> Element for InputAccessibility<E> {
-    type RequestLayoutState = E::RequestLayoutState;
-    type PrepaintState = E::PrepaintState;
-    fn id(&self) -> Option<ElementId> {
-        self.element.id()
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        self.element.source_location()
-    }
-    fn request_layout(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        self.node_id = crate::a11y_producer::node_id(id);
-        self.element.request_layout(id, inspector_id, window, cx)
+impl TextInput {
+    fn accessible_input(
+        &self,
+        input: gpui::Stateful<gpui::Div>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let view = cx.weak_entity();
+        input
+            .when(!self.placeholder.is_empty(), |input| {
+                input.aria_placeholder(self.placeholder.clone())
+            })
+            .aria_value(self.accessible_value())
+            .when_some(self.description.clone(), |input, description| {
+                input.aria_description(description)
+            })
+            .when(
+                self.editable() && self.numeric_accessibility.is_none(),
+                |input| {
+                    [
+                        AccessibleAction::SetValue,
+                        AccessibleAction::SetTextSelection,
+                        AccessibleAction::ReplaceSelectedText,
+                    ]
+                    .into_iter()
+                    .fold(input, |input, action| {
+                        let view = view.clone();
+                        input.on_a11y_action(action, move |data, window, cx| {
+                            // Fails only when the view or window has gone.
+                            view.update(cx, |input, cx| {
+                                input.perform_a11y_action(action, data.cloned(), window, cx);
+                            })
+                            .ok();
+                        })
+                    })
+                },
+            )
+            .when_some(
+                self.numeric_accessibility
+                    .as_ref()
+                    .filter(|_| self.editable()),
+                |input, numeric| {
+                    [
+                        AccessibleAction::Increment,
+                        AccessibleAction::Decrement,
+                        AccessibleAction::SetValue,
+                    ]
+                    .into_iter()
+                    .fold(input, |input, action| {
+                        let handler = numeric.action.clone();
+                        input.on_a11y_action(action, move |data, window, cx| {
+                            handler(action, data, window, cx)
+                        })
+                    })
+                },
+            )
+            .when(self.disabled, |input| {
+                input.on_a11y_action(AccessibleAction::Focus, |_, _, _| {})
+            })
     }
 
-    fn prepaint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let prepaint = self
-            .element
-            .prepaint(id, inspector_id, bounds, layout, window, cx);
-        let mut parent = Node::new(self.element.a11y_role().unwrap_or(Role::TextInput));
-        self.element.write_a11y_info(&mut parent);
-        let scale = window.scale_factor();
-        parent.set_bounds(gpui::accesskit::Rect {
-            x0: (f32::from(bounds.origin.x) * scale) as f64,
-            y0: (f32::from(bounds.origin.y) * scale) as f64,
-            x1: (f32::from(bounds.origin.x + bounds.size.width) * scale) as f64,
-            y1: (f32::from(bounds.origin.y + bounds.size.height) * scale) as f64,
-        });
+    fn prepare_accessibility(&mut self, node_id: NodeId, parent: &mut Node) -> Vec<(NodeId, Node)> {
         let mut nodes = Vec::new();
         let mut children = Vec::new();
-        let input = self.input.read(cx);
-        let value = input.accessible_value();
-        parent.set_value(value.to_string());
+        let value = parent.value().expect("text input has an accessible value");
         // TODO(atspi-editable-text): accesskit_unix 0.24.2 registers EditableText
         // with only set_text_contents implemented (src/atspi/interfaces/editable_text.rs).
         // Update when insert, copy, cut, delete and paste stop returning NotSupported.
         // https://github.com/Riso-platform-factory/YARD/issues/83
-        let run_id = self.synthetic_node_id("text-run");
-        let source = input.editing.committed_text();
+        let run_id = crate::a11y_producer::synthetic(node_id, "text-run");
+        self.accessible_run = Some(run_id);
+        let source = self.editing.committed_text();
         let offsets: Vec<_> = source
             .grapheme_indices(true)
             .map(|(i, _)| i)
@@ -2206,7 +2140,7 @@ impl<E: Element> Element for InputAccessibility<E> {
             .collect();
         // Index shaped glyphs once, preserving GPUI's first matching glyph in
         // paint order even when bidi runs have a different logical order.
-        let mut glyphs: Vec<_> = input
+        let mut glyphs: Vec<_> = self
             .layout
             .as_ref()
             .and_then(|layout| layout.lines.first())
@@ -2229,20 +2163,19 @@ impl<E: Element> Element for InputAccessibility<E> {
             glyph.2 = first.1;
         }
         let origin = glyphs.first().map_or(0., |glyph| glyph.2);
-        let run = crate::text_area::runs::single_line_node(&value, |offset| {
-            let source_offset = if input.masked {
+        let run = crate::text_area::runs::single_line_node(value, |offset| {
+            let source_offset = if self.masked {
                 offsets[(offset / BULLET.len()).min(offsets.len() - 1)]
             } else {
                 offset
             };
-            let display_offset = input.layout.as_ref().map_or(source_offset, |layout| {
+            let display_offset = self.layout.as_ref().map_or(source_offset, |layout| {
                 layout.display_offset(source_offset).min(layout.display_len)
             });
             let index = glyphs.partition_point(|glyph| glyph.0 < display_offset);
             glyphs.get(index).map_or_else(
                 || {
-                    input
-                        .layout
+                    self.layout
                         .as_ref()
                         .and_then(|layout| layout.lines.first())
                         .map_or(0., |line| f32::from(line.unwrapped_layout.width))
@@ -2250,16 +2183,16 @@ impl<E: Element> Element for InputAccessibility<E> {
                 |glyph| glyph.2,
             ) - origin
         });
-        let caret = input
+        let caret = self
             .editing
             .marked()
-            .map_or(input.editing.cursor(), |range| range.start);
-        let anchor = if input.editing.marked().is_some() {
+            .map_or(self.editing.cursor(), |range| range.start);
+        let anchor = if self.editing.marked().is_some() {
             caret
         } else {
-            input.editing.anchor()
+            self.editing.anchor()
         };
-        let (run_starts, _) = crate::text_area::runs::single_line_boundaries(source, input.masked);
+        let (run_starts, _) = crate::text_area::runs::single_line_boundaries(source, self.masked);
         let position = |offset| gpui::accesskit::TextPosition {
             node: run_id,
             character_index: run_starts.partition_point(|i| *i < offset),
@@ -2270,8 +2203,8 @@ impl<E: Element> Element for InputAccessibility<E> {
         });
         children.push(run_id);
         nodes.push((run_id, run));
-        if let Some(status) = &self.status {
-            let id = self.synthetic_node_id("search-status");
+        if let Some(status) = &self.accessible_status {
+            let id = crate::a11y_producer::synthetic(node_id, "search-status");
             let mut node = Node::new(Role::Status);
             node.set_label(status.as_str());
             node.set_live(gpui::accesskit::Live::Polite);
@@ -2280,66 +2213,12 @@ impl<E: Element> Element for InputAccessibility<E> {
             nodes.push((id, node));
         }
         parent.set_children(children);
-        input.a11y_flags()(&mut parent);
-        if let Some(id) = self.listbox.active_descendant() {
+        self.write_a11y_flags(parent);
+        if let Some(id) = self.accessible_listbox.active_descendant() {
             parent.set_active_descendant(id);
         }
-        nodes.extend(input.completion.accessibility(self.node_id, &mut parent));
-        nodes.push((self.node_id, parent));
-        *self.snapshot.borrow_mut() = Some(gpui::accesskit::TreeUpdate {
-            nodes,
-            tree: None,
-            tree_id: gpui::accesskit::TreeId::ROOT,
-            focus: self.node_id,
-        });
-        prepaint
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element
-            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
-    }
-
-    fn a11y_role(&self) -> Option<Role> {
-        self.element.a11y_role()
-    }
-    fn write_a11y_info(&self, node: &mut Node) {
-        self.element.write_a11y_info(node);
-    }
-    fn a11y_synthetic_children(
-        &mut self,
-        prepaint: &mut Self::PrepaintState,
-        builder: &mut gpui::A11ySubtreeBuilder,
-    ) {
-        self.element.a11y_synthetic_children(prepaint, builder);
-        if let Some(tree) = self.snapshot.borrow().as_ref() {
-            for (id, node) in &tree.nodes {
-                if *id == self.node_id {
-                    *builder.parent_node() = node.clone();
-                } else {
-                    builder.push_child(*id, node.clone());
-                }
-            }
-            if let Some((_, node)) = tree.nodes.iter().find(|(id, _)| *id == self.node_id) {
-                builder.parent_node().set_children(node.children().to_vec());
-            }
-        }
-    }
-}
-
-impl<E> InputAccessibility<E> {
-    // Mirrors GPUI's documented synthetic-child identity derivation.
-    fn synthetic_node_id(&self, key: impl std::hash::Hash) -> gpui::accesskit::NodeId {
-        crate::a11y_producer::synthetic(self.node_id, key)
+        nodes.extend(self.completion.accessibility(node_id, parent));
+        nodes
     }
 }
 

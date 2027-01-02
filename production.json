@@ -952,7 +952,7 @@
   },
   "yard_ui/text_input": {
     "files": {
-      "crates/yard_ui/src/text_input.rs": "4dd5f5dfb695bba3",
+      "crates/yard_ui/src/text_input.rs": "9ba29e8dfd09db49",
       "crates/yard_ui/src/text_input/blink.rs": "9181ab2c05261dc5",
       "crates/yard_ui/src/text_input/completion.rs": "f7b836732ff68f82",
       "crates/yard_ui/src/text_input/completion/list.rs": "ca606915c6ea3380",

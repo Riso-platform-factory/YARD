@@ -8,7 +8,7 @@ use gpui::{
     Action, AnyElement, App, AppContext, AvailableSpace, Context, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role,
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, Window, div, size,
+    UniformListScrollHandle, Window, div, relative, size,
 };
 use matching::{Items, Match, query_words};
 use std::{ops::Range, rc::Rc, sync::Arc};
@@ -38,6 +38,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// One item shown and searched by a [`Picker`].
 pub struct PickerItem {
     label: SharedString,
+    detail: Option<SharedString>,
     alias: Option<SharedString>,
 }
 
@@ -46,14 +47,31 @@ impl PickerItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            detail: None,
             alias: None,
         }
     }
 
+    /// A second text, small and muted, at the end of the row, that tells equal
+    /// labels apart. It is read with the label and is not searched; what should
+    /// be found goes in [`Self::alias`].
+    pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
+        self.detail = Some(text.into());
+        self
+    }
+
     /// A second name the item is found by. It is not drawn.
+    /// It is found by runs, not by scattered letters.
     pub fn alias(mut self, alias: impl Into<SharedString>) -> Self {
         self.alias = Some(alias.into());
         self
+    }
+
+    fn accessible_name(&self) -> SharedString {
+        match &self.detail {
+            Some(detail) => format!("{}, {detail}", self.label).into(),
+            None => self.label.clone(),
+        }
     }
 }
 
@@ -183,7 +201,8 @@ impl Picker {
     }
 
     fn update_status(&self, cx: &mut Context<Self>) {
-        let status = self.matches.is_empty().then(|| self.empty_message.clone());
+        let status = (self.matches.is_empty() && !self.empty_message.is_empty())
+            .then(|| self.empty_message.clone());
         self.input.update(cx, |input, cx| {
             input.set_accessible_status(status);
             cx.notify();
@@ -277,7 +296,7 @@ impl Picker {
                         .child(
                             row_item(index)
                                 .listbox_option(&listbox, position)
-                                .aria_label(item.label.clone())
+                                .aria_label(item.accessible_name())
                                 .aria_selected(position == selected)
                                 .on_click(move |_, cx| {
                                     // An old row can outlive its host or refer to replaced items.
@@ -321,18 +340,35 @@ fn row_item(index: usize) -> ListItem {
 }
 
 fn row_content(item: &PickerItem, row: &Match, trailing: Option<AnyElement>) -> gpui::Div {
+    let label = Label::new(item.label.clone())
+        .highlight_ranges(row.marks.clone())
+        .truncate();
+    let main = match &item.detail {
+        Some(detail) => h_flex()
+            .flex_1()
+            .min_w_0()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(relative(0.7))
+                    .flex_shrink_0()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .child(Label::caption(detail.clone()).truncate_start()),
+            ),
+        None => div().min_w_0().child(label),
+    };
     h_flex()
         .w_full()
         .py_px()
         .justify_between()
         .gap_2()
-        .child(
-            div().min_w_0().child(
-                Label::new(item.label.clone())
-                    .highlight_ranges(row.marks.clone())
-                    .truncate(),
-            ),
-        )
+        .child(main)
         .children(trailing.map(|tail| h_flex().flex_shrink_0().gap_2().child(tail)))
 }
 
@@ -351,16 +387,18 @@ impl Render for Picker {
         self.listbox.set_options(
             self.matches
                 .iter()
-                .map(|row| (row.index, self.shown.entries[row.index].label.clone()))
+                .map(|row| (row.index, self.shown.entries[row.index].accessible_name()))
                 .collect(),
             self.matches.get(self.selected).map(|row| row.index),
         );
         let body = div().id("picker-results").role(Role::ListBox).w_full();
-        let (body, page) = if count == 0 {
+        let (body, page) = if count == 0 && !self.empty_message.is_empty() {
             (
                 body.child(List::new().empty_message(self.empty_message.clone())),
                 1,
             )
+        } else if count == 0 {
+            (body, 1)
         } else {
             let (rows, page) = self.render_rows(window, cx);
             (body.py_1().child(rows), page)

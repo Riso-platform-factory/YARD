@@ -301,7 +301,7 @@ fn better_rank_of_label_and_alias_counts_once_and_ties_order_by_label(cx: &mut T
         ("gamma: quest", "x: banquet"),
     ]);
     let mut open = open_default_picker(cx, items);
-    type_settled(&mut open.visual, "qe");
+    type_settled(&mut open.visual, "que");
     assert_eq!(
         option_labels(&draw_settled(&mut open.visual)),
         ["beta: banquet", "gamma: quest", "alpha: quiet"]
@@ -779,4 +779,158 @@ fn two_pickers_in_one_window_do_not_share_state_or_accessibility(cx: &mut TestAp
     assert!(visual.debug_bounds(row_selector(0)).is_some());
     // And clicking outside keeps the host clean.
     visual.simulate_click(gpui::point(px(10.), px(10.)), Modifiers::default());
+}
+
+#[gpui::test]
+fn detail_is_not_searched_and_rows_without_detail_stay_searchable(cx: &mut TestAppContext) {
+    let items = vec![
+        PickerItem::new("report.note").detail("personal-only-detail"),
+        PickerItem::new("notes.note")
+            .detail("work-only-detail")
+            .alias("archive/quarterly"),
+        PickerItem::new("plain.note"),
+    ];
+    let mut open = open_default_picker(cx, items);
+
+    let initial = draw_settled(&mut open.visual);
+    assert_eq!(
+        option_labels(&initial),
+        [
+            "report.note, personal-only-detail",
+            "notes.note, work-only-detail",
+            "plain.note",
+        ]
+    );
+
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    for query in ["personal-only-detail", "work-only-detail", "detail"] {
+        open.visual.simulate_keystrokes(select_all);
+        open.visual.simulate_keystrokes("backspace");
+        type_settled(&mut open.visual, query);
+        assert!(
+            option_labels(&draw_settled(&mut open.visual)).is_empty(),
+            "query {query:?} that appears only in detail must find nothing"
+        );
+    }
+
+    // Alias matching still works when detail holds unrelated text.
+    open.visual.simulate_keystrokes(select_all);
+    open.visual.simulate_keystrokes("backspace");
+    type_settled(&mut open.visual, "quarterly");
+    assert_eq!(
+        option_labels(&draw_settled(&mut open.visual)),
+        ["notes.note, work-only-detail"]
+    );
+
+    // Label matching still works on rows with and without detail.
+    open.visual.simulate_keystrokes(select_all);
+    open.visual.simulate_keystrokes("backspace");
+    type_settled(&mut open.visual, "plain");
+    assert_eq!(
+        option_labels(&draw_settled(&mut open.visual)),
+        ["plain.note"]
+    );
+
+    // Replacing items keeps the query and updates/removes detail cleanly.
+    open.picker.update(&mut open.visual, |picker, cx| {
+        picker.set_items(
+            vec![
+                PickerItem::new("plain-two.note").detail("folder-b"),
+                PickerItem::new("plain-three.note"),
+            ],
+            cx,
+        );
+    });
+    assert_eq!(
+        option_labels(&draw_settled(&mut open.visual)),
+        ["plain-three.note", "plain-two.note, folder-b"]
+    );
+
+    open.visual.simulate_keystrokes(select_all);
+    open.visual.simulate_keystrokes("backspace");
+    type_settled(&mut open.visual, "folder-b");
+    assert!(
+        option_labels(&draw_settled(&mut open.visual)).is_empty(),
+        "replaced item detail must not be searched"
+    );
+}
+
+#[gpui::test]
+fn alias_matches_only_contiguous_runs_while_label_keeps_subsequences(cx: &mut TestAppContext) {
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let set_query = |visual: &mut VisualTestContext, query: &str| {
+        visual.simulate_keystrokes(select_all);
+        visual.simulate_keystrokes("backspace");
+        type_settled(visual, query);
+    };
+
+    // Scattered letters ("morn" in "/projects/my/other/run/afternoon/notes.note")
+    // do not match an alias, while the same scattered letters still match a label.
+    let items = vec![
+        PickerItem::new("notes.note")
+            .detail("morning")
+            .alias("/projects/morning/notes.note"),
+        PickerItem::new("notes.note")
+            .detail("afternoon")
+            .alias("/projects/my/other/run/afternoon/notes.note"),
+        PickerItem::new("my other run.note"),
+    ];
+    let mut open = open_default_picker(cx, items);
+    for query in ["morn", "MORN"] {
+        set_query(&mut open.visual, query);
+        assert_eq!(
+            option_labels(&draw_settled(&mut open.visual)),
+            ["notes.note, morning", "my other run.note"],
+            "query {query:?} must match the morning alias run and the label subsequence, not the afternoon alias"
+        );
+    }
+
+    // A contiguous run inside a word matches the alias, ranking after a word-start run.
+    open.picker.update(&mut open.visual, |picker, cx| {
+        picker.set_items(
+            vec![
+                PickerItem::new("draft.md").alias("/docs/keynotes/draft.md"),
+                PickerItem::new("plan.md").alias("/docs/notes/plan.md"),
+                PickerItem::new("report.md").alias("/work/Kế hoạch/quarterly/report.md"),
+            ],
+            cx,
+        );
+    });
+    set_query(&mut open.visual, "note");
+    assert_eq!(
+        option_labels(&draw_settled(&mut open.visual)),
+        ["plan.md", "draft.md"],
+        "word-start alias run ranks before inside-word alias run"
+    );
+
+    // Case and accents are ignored in alias runs, and multiple words match in any order.
+    for query in [
+        "ke hoach",
+        "HOẠCH",
+        "quarterly hoach",
+        "hoach quarterly",
+        "QUARTERLY kế hoạch",
+    ] {
+        set_query(&mut open.visual, query);
+        assert_eq!(
+            option_labels(&draw_settled(&mut open.visual)),
+            ["report.md"],
+            "query {query:?} must match the alias ignoring case, accents, and word order"
+        );
+    }
+
+    // Scattered letters inside a single word of an alias do not match.
+    set_query(&mut open.visual, "qtrly");
+    assert!(
+        option_labels(&draw_settled(&mut open.visual)).is_empty(),
+        "scattered letters must not match an alias"
+    );
 }

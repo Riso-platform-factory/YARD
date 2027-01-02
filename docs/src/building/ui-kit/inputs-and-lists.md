@@ -36,8 +36,9 @@ cx.subscribe(&picker, |this, _, event, cx| match event {
 .detach();
 ```
 
-- **Order:** an empty query shows every item in the order you gave. A query shows the items whose label or alias has every one of its words, the best match first, whatever the case and the accents.
+- **Order:** an empty query shows every item in the order you gave. A query shows the items whose label or alias has every one of its words, the best match first, whatever the case and the accents. In the label, the letters of a word may stand apart (`ttl` finds `Tab title`). In the alias they stand together, with only separators between them, because a long alias, such as a path, would match nearly every query.
 - **Search:** it runs off the UI thread, and the list keeps what it shows until the result is there. `Enter` pressed meanwhile waits for it. The letters that matched are marked in the label.
+- **Equal labels:** `PickerItem::detail` puts a second text, small and muted, at the end of the row, such as a file's folder. It is read with the label and is not searched; what should be found goes in the alias.
 - **Rows:** `.trailing(|index, window, cx| ..)` draws the end of a row, such as a key hint. `index` is always the item's place in the list you gave.
 - **Changes:** `set_items` keeps the query and searches again. `set_label`, `set_placeholder`, and `set_empty_message` are for a new language.
 - **Keys:** `up`, `down`, `ctrl-p`, `ctrl-n`, `pageup`, and `pagedown` move the selection, as actions of `yard_picker` in the key context `YardPicker`.

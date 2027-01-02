@@ -126,3 +126,91 @@ fn virtualized_rows_publish_full_count_and_offscreen_active_descendant(cx: &mut 
     assert_eq!(option_labels(&filtered), ["Option 29"]);
     assert!(open.visual.debug_bounds(row_selector(0)).is_some());
 }
+
+#[gpui::test]
+fn detail_sets_accessible_name_on_rendered_and_virtualized_options(cx: &mut TestAppContext) {
+    let items = vec![
+        PickerItem::new("report.note").detail("personal"),
+        PickerItem::new("report.note").detail("work"),
+        PickerItem::new("unique.note"),
+    ];
+    let mut open = open_default_picker(cx, items);
+    let initial = draw_settled(&mut open.visual);
+    assert_eq!(
+        option_labels(&initial),
+        ["report.note, personal", "report.note, work", "unique.note"]
+    );
+    assert_eq!(
+        selected_option(&initial),
+        Some((0, "report.note, personal".into()))
+    );
+
+    open.visual.simulate_keystrokes("down");
+    let second = draw_settled(&mut open.visual);
+    assert_eq!(
+        selected_option(&second),
+        Some((1, "report.note, work".into()))
+    );
+
+    open.visual.simulate_keystrokes("down");
+    let third = draw_settled(&mut open.visual);
+    assert_eq!(selected_option(&third), Some((2, "unique.note".into())));
+
+    // Virtualized options that are not currently drawn must publish the same
+    // "label, detail" accessible name in the listbox referenced by the input.
+    let count = 30usize;
+    let virtual_items: Vec<PickerItem> = (0..count)
+        .map(|i| {
+            let item = PickerItem::new(format!("Doc {i:02}"));
+            if i == 2 {
+                item
+            } else {
+                item.detail(format!("folder-{i:02}"))
+            }
+        })
+        .collect();
+    let expected: Vec<String> = (0..count)
+        .map(|i| {
+            if i == 2 {
+                format!("Doc {i:02}")
+            } else {
+                format!("Doc {i:02}, folder-{i:02}")
+            }
+        })
+        .collect();
+
+    let mut vopen = open_picker(cx, virtual_items, size(px(520.), px(280.)), |p| {
+        p.label("Documents").empty_message("None")
+    });
+    let vinitial = draw_settled(&mut vopen.visual);
+    assert_eq!(option_labels(&vinitial), expected);
+    assert_eq!(
+        selected_option(&vinitial),
+        Some((0, "Doc 00, folder-00".into()))
+    );
+    assert!(
+        vopen.visual.debug_bounds(row_selector(count - 1)).is_none(),
+        "results must exceed the visible viewport"
+    );
+
+    let first_row = vopen
+        .visual
+        .debug_bounds(row_selector(0))
+        .expect("first row initially drawn");
+    vopen.visual.simulate_event(ScrollEvent {
+        position: first_row.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), -first_row.size.height * 10.)),
+        touch_phase: TouchPhase::Moved,
+        ..Default::default()
+    });
+    let scrolled = draw_settled(&mut vopen.visual);
+    assert!(
+        vopen.visual.debug_bounds(row_selector(0)).is_none(),
+        "selected row 0 should be scrolled off screen"
+    );
+    assert_eq!(option_labels(&scrolled), expected);
+    assert_eq!(
+        selected_option(&scrolled),
+        Some((0, "Doc 00, folder-00".into()))
+    );
+}

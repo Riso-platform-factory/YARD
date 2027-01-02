@@ -192,3 +192,82 @@ fn marks_cover_composed_and_decomposed_accents_emoji_offsets_middle_words_and_sk
     let tree = a11y::draw_active_tree(&mut visual);
     assert_eq!(selected_option(&tree), Some((0, middle.to_owned())));
 }
+
+#[test]
+fn marks_highlight_matching_label_and_never_mark_detail() {
+    let items = vec![
+        PickerItem::new("alpha report.note").detail("alpha report/sub"),
+        PickerItem::new("other.note").detail("alpha detail"),
+        PickerItem::new("plain.note"),
+        PickerItem::new("l\u{1ec7}nh m\u{1ed9}t")
+            .detail("toggle zoom")
+            .alias("yard: toggle zoom"),
+    ];
+    let (_cx, mut visual, recorder) = open_with_recorder(items);
+
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
+    let cases: [(&str, &str, &[&str], Option<&str>); 4] = [
+        (
+            "rep",
+            "alpha report.note",
+            &["alpha ", "rep", "ort.note"],
+            Some("alpha report/sub"),
+        ),
+        (
+            "alpha",
+            "alpha report.note",
+            &["alpha", " report.note"],
+            Some("alpha report/sub"),
+        ),
+        (
+            "toggle",
+            "l\u{1ec7}nh m\u{1ed9}t",
+            &["l\u{1ec7}nh m\u{1ed9}t"],
+            Some("toggle zoom"),
+        ),
+        ("plain", "plain.note", &["plain", ".note"], None),
+    ];
+
+    for (query, label, expected_label_runs, detail) in cases {
+        visual.simulate_keystrokes(select_all);
+        visual.simulate_keystrokes("backspace");
+        type_settled(&mut visual, query);
+        recorder.clear(&visual);
+        let tree = draw_settled(&mut visual);
+        let expected_name = match detail {
+            Some(detail) => format!("{label}, {detail}"),
+            None => label.to_owned(),
+        };
+        assert_eq!(
+            option_labels(&tree),
+            [expected_name],
+            "query {query:?} must match only {label:?}"
+        );
+        let actual_label_runs = recorder
+            .runs_for(label)
+            .unwrap_or_else(|| panic!("label {label:?} was not drawn for query {query:?}"));
+        let expected_runs: Vec<String> = expected_label_runs
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            actual_label_runs, expected_runs,
+            "query {query:?} on {label:?} drew unexpected label runs"
+        );
+        if let Some(detail) = detail {
+            let actual_detail_runs = recorder
+                .runs_for(detail)
+                .unwrap_or_else(|| panic!("detail {detail:?} was not drawn for query {query:?}"));
+            assert_eq!(
+                actual_detail_runs,
+                vec![detail.to_owned()],
+                "query {query:?} must never mark detail {detail:?}"
+            );
+        }
+    }
+}

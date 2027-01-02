@@ -8,51 +8,74 @@ mod focus_frame;
 use gpui::{Role, TestAppContext, px};
 use yard_test::TestApp;
 
-gpui::actions!(tour_list, [OpenGlobalShortcutsTour]);
+gpui::actions!(tour_list, [OpenGlobalShortcutsTour, ScatteredLabelTour]);
 
 #[cfg(target_os = "macos")]
 const OPEN: &str = "cmd-shift-p";
 #[cfg(not(target_os = "macos"))]
 const OPEN: &str = "ctrl-shift-p";
+#[cfg(target_os = "macos")]
+const SELECT_ALL: &str = "cmd-a";
+#[cfg(not(target_os = "macos"))]
+const SELECT_ALL: &str = "ctrl-a";
 
 #[gpui::test]
-fn contiguous_word_start_ranks_before_scattered_action_name_letters(cx: &mut TestAppContext) {
+fn label_matches_scattered_letters_after_words_and_alias_matches_runs(cx: &mut TestAppContext) {
     let app = TestApp::builder()
         .extension("command_palette", command_palette::init)
         .extension("tour_list", |cx, ext| {
             ext.register_strings(
                 cx,
                 "en",
-                r#"{"action.open_global_shortcuts_tour":"Tours: Open Global shortcuts"}"#,
+                r#"{
+                    "action.open_global_shortcuts_tour":"Tours: Open Global shortcuts",
+                    "action.scattered_label_tour":"Load Image From Photo Tour"
+                }"#,
             )
             .unwrap();
             ext.on_action::<OpenGlobalShortcutsTour>(cx, |_, _, _| {});
+            ext.on_action::<ScatteredLabelTour>(cx, |_, _, _| {});
         })
         .boot(cx);
     let mut visual = app.visual(cx);
     visual.simulate_keystrokes(OPEN);
     app.draw(cx);
-    visual.simulate_input("light");
-    app.draw(cx);
-    let tree = a11y::draw_tree(&mut visual);
-    let (list, _) = a11y::find_by_role(&tree, Role::ListBox);
-    let labels: Vec<_> = a11y::descendants(&tree, list)
-        .into_iter()
-        .filter(|(_, node)| node.role() == Role::ListBoxOption)
-        .map(|(_, node)| node.label().unwrap())
-        .collect();
+
+    let labels_for =
+        |visual: &mut gpui::VisualTestContext, cx: &mut TestAppContext, query: &str| {
+            visual.simulate_keystrokes(SELECT_ALL);
+            visual.simulate_input(query);
+            app.draw(cx);
+            let tree = a11y::draw_tree(visual);
+            let (list, _) = a11y::find_by_role(&tree, Role::ListBox);
+            a11y::descendants(&tree, list)
+                .into_iter()
+                .filter(|(_, node)| node.role() == Role::ListBoxOption)
+                .map(|(_, node)| node.label().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+    let labels = labels_for(&mut visual, cx, "light");
     assert!(
-        labels.contains(&"Tours: Open Global shortcuts"),
-        "{labels:?}"
+        labels.iter().any(|l| l == "Load Image From Photo Tour"),
+        "scattered letters in a label should still match: {labels:?}"
     );
     assert!(
-        labels.contains(&"Switch Between Light and Dark Theme"),
-        "{labels:?}"
+        !labels.iter().any(|l| l == "Tours: Open Global shortcuts"),
+        "scattered letters in an alias should not match: {labels:?}"
     );
     assert_eq!(
-        labels.first().copied(),
+        labels.first().map(String::as_str),
         Some("Switch Between Light and Dark Theme"),
-        "light should select the contiguous word before scattered letters: {labels:?}"
+        "light should select the whole word before scattered label letters: {labels:?}"
+    );
+
+    let alias_labels = labels_for(&mut visual, cx, "list");
+    assert!(
+        alias_labels
+            .iter()
+            .any(|l| l == "Tours: Open Global shortcuts"),
+        "a run in an alias not present in the label should still match: {alias_labels:?}"
     );
 }
 

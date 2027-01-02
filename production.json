@@ -782,8 +782,8 @@
   },
   "yard_ui/picker": {
     "files": {
-      "crates/yard_ui/src/picker.rs": "7ac222b192e52ca1",
-      "crates/yard_ui/src/picker/matching.rs": "b83ffe60c7392c14"
+      "crates/yard_ui/src/picker.rs": "4983f2154d977385",
+      "crates/yard_ui/src/picker/matching.rs": "4bc65f39ecd0caa8"
     },
     "promoted": "2027-01-02"
   },

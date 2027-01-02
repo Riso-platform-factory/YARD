@@ -22,6 +22,12 @@ struct Candidate {
     word_starts: Vec<bool>,
 }
 
+#[derive(Clone, Copy)]
+enum WordMatch {
+    Subsequence,
+    Run,
+}
+
 impl Candidate {
     fn new(chars: Vec<char>) -> Self {
         let word_starts = chars
@@ -89,10 +95,15 @@ impl SearchKeys {
 }
 
 impl Candidate {
-    fn match_words(&self, words: &[Vec<char>], positions: &mut Vec<usize>) -> Option<MatchRank> {
+    fn match_words(
+        &self,
+        words: &[Vec<char>],
+        positions: &mut Vec<usize>,
+        mode: WordMatch,
+    ) -> Option<MatchRank> {
         let mut rank = MatchRank::default();
         for (index, word) in words.iter().enumerate() {
-            let part = self.match_word(word, positions)?;
+            let part = self.match_word(word, positions, mode)?;
             if index == 0 {
                 rank.first_inside_word = part.first_inside_word;
             }
@@ -103,8 +114,13 @@ impl Candidate {
         Some(rank)
     }
 
-    /// Best subsequence rank for a single nonempty, folded word.
-    fn match_word(&self, query_chars: &[char], positions: &mut Vec<usize>) -> Option<MatchRank> {
+    /// Best rank for a single nonempty, folded word.
+    fn match_word(
+        &self,
+        query_chars: &[char],
+        positions: &mut Vec<usize>,
+        mode: WordMatch,
+    ) -> Option<MatchRank> {
         let m = query_chars.len();
         let n = self.chars.len();
         if m > n {
@@ -154,7 +170,10 @@ impl Candidate {
                     *slot = Some((rank, links.len()));
                     links.push((j, Some(parent)));
                 }
-                if let Some((rank, _)) = &mut best {
+                // Alias runs may skip separators, but never letters or numbers.
+                if matches!(mode, WordMatch::Run) && self.chars[j].is_alphanumeric() {
+                    best = None;
+                } else if let Some((rank, _)) = &mut best {
                     rank.gaps += 1;
                 }
                 if let Some(candidate) = earlier
@@ -213,11 +232,13 @@ impl Items {
             .enumerate()
             .filter_map(|(index, key)| {
                 positions.clear();
-                let label = key.label.match_words(words, &mut positions);
+                let label = key
+                    .label
+                    .match_words(words, &mut positions, WordMatch::Subsequence);
                 let marks = label.map(|_| key.marks(&mut positions)).unwrap_or_default();
                 let alias = key.alias.as_ref().and_then(|alias| {
                     positions.clear();
-                    alias.match_words(words, &mut positions)
+                    alias.match_words(words, &mut positions, WordMatch::Run)
                 });
                 let rank = label.into_iter().chain(alias).min()?;
                 Some((rank, Match { index, marks }))

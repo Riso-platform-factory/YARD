@@ -178,7 +178,7 @@ fn hide_modal_from_own_update_calls_on_hide_once_before_draw(cx: &mut TestAppCon
         let hidden = Rc::new(Cell::new(0));
         let modal = show::<0>(&layer, &hidden, cx);
 
-        // Like CommandPalette::run_match and RecentPicker::key_down -> choose:
+        // Like CommandPalette::run_match and RecentPicker::confirm -> choose:
         // the modal entity is still being updated when the layer is hidden.
         cx.update(|window, cx| {
             modal.update(cx, |_, cx| {

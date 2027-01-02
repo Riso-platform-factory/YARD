@@ -135,13 +135,33 @@ fn shortcuts_row_label(
         .unwrap_or_else(|| panic!("missing ListItem label for {selector}"))
 }
 
+fn is_tour_action(action: &str) -> bool {
+    // Linked tours are not registered by this sample application.
+    action
+        .rsplit_once("::")
+        .is_some_and(|(namespace, _)| namespace.ends_with("_tour") || namespace == "tour_list")
+}
+
 #[gpui::test]
 fn every_shortcut_row_has_distinct_en_and_vi_labels_and_excludes_gpui_markers(
     cx: &mut TestAppContext,
 ) {
     let app = boot_sample_app(cx);
-    let rows = cx.read(yard_keymap::shortcuts);
+    let rows: Vec<_> = cx
+        .read(yard_keymap::shortcuts)
+        .into_iter()
+        .filter(|row| !is_tour_action(&row.action))
+        .collect();
     assert!(!rows.is_empty(), "sample app must expose shortcut rows");
+    for namespace in ["yard", "text_input", "settings_editor"] {
+        assert!(
+            rows.iter().any(|row| row
+                .action
+                .rsplit_once("::")
+                .is_some_and(|(row_namespace, _)| row_namespace == namespace)),
+            "sample app must retain {namespace} shortcut rows"
+        );
+    }
 
     let names: BTreeSet<&str> = rows.iter().map(|row| row.action.as_str()).collect();
     for excluded in ["zed::NoAction", "zed::Unbind", "NoAction", "Unbind"] {
@@ -248,7 +268,7 @@ fn palette_and_shortcuts_page_show_matching_labels_and_preserve_existing_texts(
     let sample_actions = [
         "yard::ToggleZoom",
         "yard::CopySystemInfo",
-        "yard::ToggleLeftSideBar",
+        "yard::ToggleThemeMode",
         "yard::CloseWindow",
         "yard::NewWindow",
         "settings_editor::Open",

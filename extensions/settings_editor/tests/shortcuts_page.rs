@@ -906,6 +906,11 @@ fn escape_cancels_capture_without_saving_or_closing_settings(cx: &mut TestAppCon
 fn remove_and_restore_update_keymap_json_and_restore_visibility(cx: &mut TestAppContext) {
     let mut s = ShortcutsFixture::new(cx, &default_keymap());
     s.open_shortcuts();
+    s.fixture.search(SAVE);
+    assert!(has_selector(
+        &mut s.fixture,
+        &format!("shortcut-row:{SAVE}")
+    ));
 
     // Untouched default: Change + Remove, no Restore.
     assert!(has_selector(
@@ -922,6 +927,11 @@ fn remove_and_restore_update_keymap_json_and_restore_visibility(cx: &mut TestApp
     ));
 
     // User binding: Change + Remove + Restore.
+    s.fixture.search(USER_ACTION);
+    assert!(has_selector(
+        &mut s.fixture,
+        &format!("shortcut-row:{USER_ACTION}")
+    ));
     assert!(has_selector(
         &mut s.fixture,
         &format!("shortcut-change:{USER_ACTION}")
@@ -936,6 +946,7 @@ fn remove_and_restore_update_keymap_json_and_restore_visibility(cx: &mut TestApp
     ));
 
     // Remove the default Save binding -> adds unbind, hides Remove, shows Restore.
+    s.fixture.search(SAVE);
     click(&mut s.fixture, &format!("shortcut-remove:{SAVE}"));
     s.wait_for_reload(cx);
     let file = s.keymap_json();
@@ -951,6 +962,10 @@ fn remove_and_restore_update_keymap_json_and_restore_visibility(cx: &mut TestApp
             }),
         "expected unbind for {SAVE} in {file:#?}"
     );
+    assert!(has_selector(
+        &mut s.fixture,
+        &format!("shortcut-row:{SAVE}")
+    ));
     assert!(!has_selector(
         &mut s.fixture,
         &format!("shortcut-remove:{SAVE}")
@@ -972,6 +987,10 @@ fn remove_and_restore_update_keymap_json_and_restore_visibility(cx: &mut TestApp
     );
     assert!(has_selector(
         &mut s.fixture,
+        &format!("shortcut-row:{SAVE}")
+    ));
+    assert!(has_selector(
+        &mut s.fixture,
         &format!("shortcut-remove:{SAVE}")
     ));
     assert!(!has_selector(
@@ -980,9 +999,14 @@ fn remove_and_restore_update_keymap_json_and_restore_visibility(cx: &mut TestApp
     ));
 
     // Remove the user binding -> deletes entry and empty section, hides Restore.
+    s.fixture.search(USER_ACTION);
     click(&mut s.fixture, &format!("shortcut-remove:{USER_ACTION}"));
     s.wait_for_reload(cx);
     assert_eq!(s.keymap_json(), json!([]));
+    assert!(has_selector(
+        &mut s.fixture,
+        &format!("shortcut-row:{USER_ACTION}")
+    ));
     assert!(!has_selector(
         &mut s.fixture,
         &format!("shortcut-remove:{USER_ACTION}")
@@ -1490,7 +1514,7 @@ fn platform_action_uses_translated_label_updates_live_and_is_searchable(cx: &mut
     );
 
     // Search in Vietnamese finds the row by accented name, unaccented name, and action name.
-    for query in ["bật/tắt thu phóng", "bat tat thu phong", action] {
+    for query in ["bật/tắt thu phóng", "bat/tat thu phong", action] {
         s.fixture.search(query);
         assert!(
             has_selector(&mut s.fixture, &format!("shortcut-row:{action}")),

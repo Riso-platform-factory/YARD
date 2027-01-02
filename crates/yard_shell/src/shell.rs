@@ -4462,7 +4462,6 @@ pub fn init(cx: &mut App) {
 
 /// Binds the shell's default keys, including the application-wide quit key.
 pub fn bind_default_keys(cx: &mut App) {
-    yard_ui::hide_action::<items::CloseItemPopup>(cx);
     let tab_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
         ("ctrl-tab", Box::new(SelectNextPage), Some("Shell")),
         (

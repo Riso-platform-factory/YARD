@@ -116,6 +116,7 @@ fn open_cards_app(
 ) -> gpui::WindowHandle<yard_shell::Shell> {
     cx.update(yard_ui::init);
     cx.update(|cx| {
+        yard_shell::init(cx);
         yard_shell::bind_default_keys(cx);
         yard_ui::bind_text_input_keys(cx);
         let palette = Extension::new(cx, "command_palette").unwrap();
@@ -375,6 +376,11 @@ fn focused_text_input_lists_copy_cut_paste_select_all_and_hides_movement_and_del
     // Hidden keys still move the caret and delete text in the focused TextInput.
     let input = visual.read(|cx| cx.global::<TestInputSlot>().0.clone());
     visual.simulate_click(bounds.center(), Modifiers::default());
+    #[cfg(target_os = "macos")]
+    visual.simulate_keystrokes("cmd-a");
+    #[cfg(not(target_os = "macos"))]
+    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_keystrokes("backspace");
     visual.simulate_input("abc");
     visual.simulate_keystrokes("left");
     visual.simulate_keystrokes("backspace");

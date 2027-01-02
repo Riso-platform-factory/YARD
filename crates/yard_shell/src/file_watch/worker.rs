@@ -3,6 +3,8 @@ use super::{
     RawWatchEvent,
     backend::{self, Backend, Check, Folder, FolderKey, Target},
 };
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -39,9 +41,6 @@ pub(super) struct Service {
 #[derive(Default)]
 struct State {
     watches: HashMap<u64, Arc<Watch>>,
-    extensions: HashMap<String, usize>,
-    #[cfg(any(test, feature = "test-support"))]
-    ready: HashSet<u64>,
     next_id: u64,
     dirty: bool,
     stopped: bool,
@@ -56,6 +55,8 @@ struct Watch {
     span: Span,
     dispatch: tracing::Dispatch,
     delivery: Arc<Mutex<Delivery>>,
+    #[cfg(any(test, feature = "test-support"))]
+    ready: AtomicBool,
 }
 
 impl Watch {
@@ -67,14 +68,6 @@ impl Watch {
 impl State {
     fn remove(&mut self, id: u64) -> Option<Arc<Watch>> {
         let watch = self.watches.remove(&id)?;
-        #[cfg(any(test, feature = "test-support"))]
-        self.ready.remove(&id);
-        match self.extensions.get_mut(&watch.extension).unwrap() {
-            count @ 2.. => *count -= 1,
-            _ => {
-                self.extensions.remove(&watch.extension);
-            }
-        }
         self.changed();
         Some(watch)
     }
@@ -112,7 +105,13 @@ impl Service {
         if state.stopped {
             return Err(FileWatchRefusal::Unavailable);
         }
-        if state.extensions.get(extension).copied().unwrap_or(0) >= EXTENSION_LIMIT {
+        if state
+            .watches
+            .values()
+            .filter(|watch| watch.extension == extension)
+            .count()
+            >= EXTENSION_LIMIT
+        {
             return Err(FileWatchRefusal::ExtensionLimitReached);
         }
 
@@ -126,7 +125,6 @@ impl Service {
         }
         let id = state.next_id;
         state.next_id += 1;
-        *state.extensions.entry(extension.into()).or_default() += 1;
         state.watches.insert(
             id,
             Arc::new(Watch {
@@ -137,6 +135,8 @@ impl Service {
                 span,
                 dispatch: tracing::dispatcher::get_default(Clone::clone),
                 delivery,
+                #[cfg(any(test, feature = "test-support"))]
+                ready: AtomicBool::new(false),
             }),
         );
         state.changed();
@@ -155,9 +155,6 @@ impl Service {
         for watch in state.watches.drain().map(|(_, watch)| watch) {
             watch.delivery.lock().unwrap().close();
         }
-        state.extensions.clear();
-        #[cfg(any(test, feature = "test-support"))]
-        state.ready.clear();
         state.changed();
     }
 
@@ -173,7 +170,12 @@ impl Service {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn ready_for_tests(&self, id: u64) -> bool {
-        self.state.lock().unwrap().ready.contains(&id)
+        self.state
+            .lock()
+            .unwrap()
+            .watches
+            .get(&id)
+            .is_some_and(|watch| watch.ready.load(Ordering::Acquire))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -186,10 +188,10 @@ impl Service {
         if !self.testing {
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap();
         for watch in watches {
-            if state.watches.contains_key(&watch.id) {
-                state.ready.insert(watch.id);
+            if let Some(current) = state.watches.get(&watch.id) {
+                current.ready.store(true, Ordering::Release);
             }
         }
     }

@@ -2559,3 +2559,104 @@ async fn polling_continues_after_initial_check_completes_past_first_interval(
     app.quit();
     app.run_until_parked();
 }
+
+#[gpui::test]
+async fn a_watch_refused_in_background_frees_its_extension_slot_while_another_extension_runs(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, _clock, ext_a, ext_b) = app.update(|cx| {
+        let (backend, clock, ext_a) = setup_fake_watch(cx);
+        let ext_b = Extension::new(cx, "other-ext").unwrap();
+        (backend, clock, ext_a, ext_b)
+    });
+
+    let refused_dir = abs_path(&["refusal-frees-slot"]);
+    let refused_file = refused_dir.join("refused.note");
+    backend.set_probe(&refused_file, present(8, 1));
+    backend.fail_watch_with_notify_error(
+        &refused_dir,
+        FileWatchRefusal::FolderLimitReached,
+        "folder limit",
+    );
+
+    let (refused_sub, refused_batches) =
+        app.update(|cx| watch_recording(&ext_a, cx, refused_file, false));
+    wait_until(&mut app, WAIT, || refused_batches.borrow().len() == 1);
+    assert_eq!(
+        refused_batches.borrow()[0].1,
+        vec![FileWatchEvent::Refused(
+            FileWatchRefusal::FolderLimitReached
+        )]
+    );
+
+    // Keep `refused_sub` alive so the slot must have been freed by the refusal itself.
+    let mut held: Vec<FileWatchSubscription> = Vec::with_capacity(64);
+    app.update(|cx| {
+        for slot in 0..64 {
+            let path = abs_path(&[&format!("after-refusal-{slot}"), "doc.note"]);
+            held.push(
+                ext_a
+                    .watch_file(cx, path, |_, _| {})
+                    .expect("a refused watch must free its extension slot for 64 new watches"),
+            );
+        }
+    });
+    wait_until_all_ready(&mut app, &held, WAIT);
+
+    app.update(|cx| {
+        let extra = abs_path(&["after-refusal-0", "extra.note"]);
+        assert_eq!(
+            ext_a.watch_file(cx, extra, |_, _| {}).unwrap_err(),
+            FileWatchRefusal::ExtensionLimitReached
+        );
+    });
+
+    let (other_sub, other_batches) = app.update(|cx| {
+        watch_recording(
+            &ext_b,
+            cx,
+            abs_path(&["after-refusal-other", "doc.note"]),
+            false,
+        )
+    });
+    wait_until_ready(&mut app, &other_sub, WAIT);
+    assert!(other_batches.borrow().is_empty());
+
+    drop(other_sub);
+    drop(held);
+    drop(refused_sub);
+    app.quit();
+    app.run_until_parked();
+}
+
+#[gpui::test]
+async fn after_shutdown_nothing_is_registered_and_nothing_is_delivered(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut app = cx.new_app();
+    let (backend, clock, ext) = app.update(setup_fake_watch);
+
+    let first_dir = abs_path(&["shutdown-existing"]);
+    let first_file = first_dir.join("doc.note");
+    backend.set_probe(&first_file, present(10, 1));
+    let (sub, batches) = app.update(|cx| watch_recording(&ext, cx, first_file.clone(), false));
+    wait_until_ready(&mut app, &sub, WAIT);
+
+    app.quit();
+    app.run_until_parked();
+    backend.wait_for_worker_exit(WAIT);
+
+    backend.emit(RawWatchEvent::Changed(first_file));
+    clock.advance(Duration::from_millis(200));
+    assert_stays(&mut app, QUIET_WAIT, || batches.borrow().is_empty());
+
+    let second_dir = abs_path(&["shutdown-new"]);
+    let second_file = second_dir.join("doc.note");
+    backend.set_probe(&second_file, present(10, 1));
+    let err = app.update(|cx| ext.watch_file(cx, second_file, |_, _| {}).unwrap_err());
+    assert_eq!(err, FileWatchRefusal::Unavailable);
+    assert_eq!(backend.watch_count(&second_dir), 0);
+
+    drop(sub);
+}

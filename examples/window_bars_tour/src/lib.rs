@@ -375,7 +375,7 @@ fn claim_bars(ext: &Extension, window: &mut Window, cx: &mut App) {
     let workspace = cx.global::<Workspace>();
     let selected = workspace.selected;
     let tabs = workspace.tabs.iter().map(|&(id, closable)| {
-        let tab = Tab::new(id, id);
+        let tab = Tab::new(id, id).edited(id == "b.rs");
         if closable { tab.closable() } else { tab }
     });
     let select_ext = ext.clone();

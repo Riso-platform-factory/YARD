@@ -23,7 +23,7 @@ Components in extensions and applications should draw using `yard_ui` components
 
 `yard_ui` also provides the low-level widgets used by `yard_shell`:
 
-- **Tabs:** `Tab`, `TabBar`, `tab_bar_height(cx)` — supports icons, hover close buttons (`on_close`), middle-click close, drag-and-drop, horizontal scrolling (`track_scroll`), and trailing end children (`end_child`).
+- **Tabs:** `Tab`, `TabBar`, `tab_bar_height(cx)` — supports icons, hover close buttons (`on_close`), middle-click close, a dot for unsaved work (`edited`), drag-and-drop, horizontal scrolling (`track_scroll`), and trailing end children (`end_child`).
 - **Splits:** `axis`, `Axis`, `AxisChild`, `AxisSize` (`Flex`, `Fixed`), `Resized` (`Dragged`, `Reset`) — handles flexible/fixed sizing, per-child minimums, double-click reset, and snap-hide/snap-open.
 - **Window chrome:** `TitleBar`, `titlebar_options`, `StatusBar`, `WindowButtons`, `WindowsWindowButtons`, `WindowControlAction`, `default_button_layout`, `parse_button_layout`, `client_decorations`, `window_background`.
 

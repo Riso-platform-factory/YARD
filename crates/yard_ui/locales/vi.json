@@ -103,5 +103,6 @@
   "table_descending": "giảm dần",
   "table_not_sorted": "chưa sắp xếp",
   "table_selected_cell": "Hàng {row}, cột {column}, đã chọn",
-  "table_cell": "Hàng {row}, cột {column}, chưa chọn"
+  "table_cell": "Hàng {row}, cột {column}, chưa chọn",
+  "tab_edited": "Chưa lưu"
 }

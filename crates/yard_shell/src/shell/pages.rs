@@ -82,6 +82,7 @@ pub struct Tab {
     id: SharedString,
     label: SharedString,
     closable: bool,
+    edited: bool,
 }
 
 impl Tab {
@@ -90,12 +91,19 @@ impl Tab {
             id: id.into(),
             label: label.into(),
             closable: false,
+            edited: false,
         }
     }
 
     /// Gives the tab a close button that calls the `Tabs`' `on_close`.
     pub fn closable(mut self) -> Self {
         self.closable = true;
+        self
+    }
+
+    /// Marks the tab as holding work that is not saved.
+    pub fn edited(mut self, edited: bool) -> Self {
+        self.edited = edited;
         self
     }
 }
@@ -786,6 +794,7 @@ pub(super) fn zone_element(
                     );
                     let mut element = yard_ui::Tab::new(format!("yard-tab-{id}"), tab.label)
                         .selected(selected.as_ref() == Some(&id))
+                        .edited(tab.edited)
                         .debug_selectors(
                             if title {
                                 format!("page-tab:{selector_id}")

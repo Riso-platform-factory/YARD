@@ -96,6 +96,7 @@ pub struct Tab {
     label: SharedString,
     field: crate::button::FieldAccessibility,
     selected: bool,
+    edited: bool,
     icon: Option<IconId>,
     on_click: Option<OnClick>,
     on_close: Option<OnClose>,
@@ -117,6 +118,7 @@ impl Tab {
             label: label.into(),
             field: Default::default(),
             selected: false,
+            edited: false,
             icon: None,
             on_click: None,
             on_close: None,
@@ -157,6 +159,12 @@ impl Tab {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Marks the tab as holding work that is not saved.
+    pub fn edited(mut self, edited: bool) -> Self {
+        self.edited = edited;
         self
     }
 
@@ -354,6 +362,7 @@ impl Tab {
         } else {
             tab
         };
+        let edited_id = self.id.clone();
         let mut tab = match self.on_click {
             Some(on_click) => {
                 let click = move |window: &mut Window, cx: &mut App| {
@@ -409,7 +418,33 @@ impl Tab {
                     }
                 });
         }
-        let tab = tab.render(window, cx);
+        let tab = tab.render(window, cx).when(self.edited, |tab| {
+            let color = palette.map_or_else(
+                || crate::color("icon_accent", cx).expect("the theme defines icon_accent"),
+                |p| {
+                    gpui::Hsla::from(if self.selected {
+                        p.highlight_text
+                    } else {
+                        p.window_text
+                    })
+                },
+            );
+            tab.relative().child(
+                div()
+                    .absolute()
+                    .left(crate::Space::S4.rems(cx))
+                    .top(
+                        (ui::Tab::content_height(cx)
+                            - gpui::rems(0.375).to_pixels(window.rem_size()))
+                            / 2.,
+                    )
+                    // ui-rules: Zed's edited indicator is a fixed 0.375rem dot, independent of density.
+                    .size(gpui::rems(0.375))
+                    .rounded_full()
+                    .bg(color)
+                    .debug_selector(move || format!("tab-edited:{edited_id}")),
+            )
+        });
         let mut tab = match self.tooltip {
             Some(apply) => apply(tab),
             None if title_overflows(&self.label, window, cx) => {
@@ -423,7 +458,15 @@ impl Tab {
         for modify in self.modifiers {
             tab = modify(tab);
         }
-        (tab, self.field)
+        let mut field = self.field;
+        if self.edited {
+            let edited = yard_i18n::t(cx, "yard_ui.tab_edited");
+            field.description = Some(match field.description {
+                Some(description) => format!("{description}, {edited}").into(),
+                None => edited,
+            });
+        }
+        (tab, field)
     }
 }
 

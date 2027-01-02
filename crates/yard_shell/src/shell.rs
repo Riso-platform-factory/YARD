@@ -619,6 +619,10 @@ pub trait Titled: Render {
     fn icon(&self, _cx: &App) -> Option<yard_ui::IconName> {
         None
     }
+    /// Whether the view holds work that is not saved.
+    fn edited(&self, _cx: &App) -> bool {
+        false
+    }
 }
 
 impl Titled for yard_ui::CardScroll {
@@ -645,7 +649,8 @@ pub(super) struct StateRegistration {
     pub(super) restore: fn(&AnyView, serde_json::Value, &mut Window, &mut App),
 }
 
-type TitleReader = Rc<dyn Fn(&AnyView, &App) -> Option<(SharedString, Option<yard_ui::IconName>)>>;
+type TitleReader =
+    Rc<dyn Fn(&AnyView, &App) -> Option<(SharedString, Option<yard_ui::IconName>, bool)>>;
 
 /// A component view that can say it has nothing to show now.
 pub trait Emptiable: Render {
@@ -909,7 +914,7 @@ impl Render for WindowFrame {
                 (Some(title), _) => body.aria_label(title),
                 // A single main landmark needs no name when its content has no title.
                 (None, Some(root))
-                    if node_title(&root, cx).is_none_or(|(title, _)| title.is_empty()) =>
+                    if node_title(&root, cx).is_none_or(|(title, _, _)| title.is_empty()) =>
                 {
                     body.aria_label(effective_window_title(window, cx).unwrap_or_default())
                 }
@@ -3663,13 +3668,14 @@ impl Render for TabsView {
                 let click_node = node.clone();
                 let target_node = node.clone();
                 let target_parent = parent.clone();
-                let (label, icon) = tab_title(node, cx);
+                let (label, icon, edited) = tab_title(node, cx);
                 let dragged = DraggedNode {
                     node: node.clone(),
                     label: label.clone(),
                     icon,
                 };
-                let tab = yard_ui::Tab::new(SharedString::from(node.to_string()), label);
+                let tab =
+                    yard_ui::Tab::new(SharedString::from(node.to_string()), label).edited(edited);
                 let tab = if let Some(icon) = icon {
                     tab.icon(icon)
                 } else {
@@ -3827,11 +3833,11 @@ impl Render for TabsView {
     }
 }
 
-fn tab_title(node: &NodeId, cx: &App) -> (SharedString, Option<yard_ui::IconName>) {
-    node_title(node, cx).unwrap_or_else(|| (SharedString::from(node.to_string()), None))
+fn tab_title(node: &NodeId, cx: &App) -> (SharedString, Option<yard_ui::IconName>, bool) {
+    node_title(node, cx).unwrap_or_else(|| (SharedString::from(node.to_string()), None, false))
 }
 
-fn node_title(node: &NodeId, cx: &App) -> Option<(SharedString, Option<yard_ui::IconName>)> {
+fn node_title(node: &NodeId, cx: &App) -> Option<(SharedString, Option<yard_ui::IconName>, bool)> {
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.global::<Registry>();
@@ -3845,9 +3851,9 @@ fn node_title(node: &NodeId, cx: &App) -> Option<(SharedString, Option<yard_ui::
         .downcast::<NodeView>()
         .expect("the registry stores node views");
     match reader(&wrapped.read(cx).view, cx) {
-        Some((title, icon)) => {
+        Some((title, icon, edited)) => {
             tracing::trace!(node = %node, found = true, "tab title");
-            Some((title, icon))
+            Some((title, icon, edited))
         }
         None => {
             if !std::mem::replace(&mut layout_state.nodes.entry(node).title_error, true) {
@@ -8329,7 +8335,7 @@ impl Extension {
                 entry.insert(Rc::new(|view, cx| {
                     let entity = view.clone().downcast::<V>().ok()?;
                     let view = entity.read(cx);
-                    Some((view.title(cx), view.icon(cx)))
+                    Some((view.title(cx), view.icon(cx), view.edited(cx)))
                 }));
                 tracing::debug!("gives titles");
             }

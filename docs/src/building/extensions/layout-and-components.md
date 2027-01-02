@@ -76,7 +76,7 @@ These declarations can be called before or after `register` and must target a co
 
 - **Single-child slots (`slot_for_one`):** `ext.slot_for_one(cx, component, slot)` restricts a slot to at most one node (hidden nodes still occupy the slot). A second placement, add, or move is refused with `INFO`.
 - **Required components (`require`):** `ext.require(cx, component)` prevents nodes of that component (and any ancestor containing one) from being hidden, snapped shut, closed, or removed.
-- **Tab titles and icons (`register_title`):** Implement `yard_shell::Titled` (`fn title(&self, cx: &App) -> SharedString`, optional `fn icon(&self, cx: &App) -> Option<IconName>`) on the view and register it with `ext.register_title::<V>(cx, component)`. Tabs read the title and icon on render so changes appear automatically when the view notifies.
+- **Tab titles and icons (`register_title`):** Implement `yard_shell::Titled` (`fn title(&self, cx: &App) -> SharedString`, optional `fn icon(&self, cx: &App) -> Option<IconName>` and `fn edited(&self, cx: &App) -> bool`) on the view and register it with `ext.register_title::<V>(cx, component)`. Tabs read all three on render, so changes appear when the view notifies. A view that answers `true` to `edited` holds unsaved work, and its tab shows a dot. It is a mark only: to ask before the tab or the window closes, use `on_tab_close` and a close guard.
 - **Size hints (`size_hints`):** Declare minimum and optional preferred sizes in `rem` units:
   ```rust
   ext.size_hints(

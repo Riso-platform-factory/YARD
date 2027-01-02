@@ -110,10 +110,10 @@
   "yard_keymap/keymap_reload": {
     "files": {
       "crates/yard_keymap/src/keymap_reload.rs": "d886c16dcd7db328",
-      "crates/yard_keymap/src/keymap_reload/bindings.rs": "9af83c61997fe21c",
+      "crates/yard_keymap/src/keymap_reload/bindings.rs": "62c22cfa1606b90a",
       "crates/yard_keymap/src/keymap_reload/layout.rs": "ab86473c75a3f305"
     },
-    "promoted": "2026-12-30"
+    "promoted": "2027-01-02"
   },
   "yard_keymap/shortcuts": {
     "files": {

@@ -1,13 +1,16 @@
 use gpui::TestAppContext;
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use yard_keymap::{
-    BindingSource, BindingSpec, load_user_keymap, register_bindings, watch_user_keymap,
+    BindingSource, BindingSpec, load_user_keymap, menus_installed, on_bindings_rebuilt,
+    rebuild_bindings, register_bindings, watch_user_keymap,
 };
 use yard_log_capture::{DiagnosticRecord, Trace, TraceGroup, TraceLine, group_and_descendants};
 
@@ -507,5 +510,62 @@ fn watching_and_reloading_log_every_contract_line(cx: &mut TestAppContext) {
                 .any(|diagnostic| diagnostic.level == log::Level::Error),
             "unexpected error in {diagnostics:#?}"
         );
+    });
+}
+
+#[gpui::test]
+fn rebuild_calls_hook_and_counts_copy_in_foreign_bindings(cx: &mut TestAppContext) {
+    let calls = Rc::new(Cell::new(0usize));
+    let hook_calls = calls.clone();
+
+    cx.update(|cx| {
+        on_bindings_rebuilt(cx, move |cx| {
+            hook_calls.set(hook_calls.get() + 1);
+            menus_installed(cx);
+        });
+        register_bindings(cx, vec![default_key("ctrl-a", Ping, Some("Shell"))]);
+        assert_eq!(calls.get(), 1);
+
+        // Two direct bindings: an exact copy of the shell default and a distinct one.
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-a", Ping, Some("Shell")),
+            gpui::KeyBinding::new("ctrl-b", Pong, Some("Shell")),
+        ]);
+    });
+
+    yard_log_capture::capture_logs(|trace| {
+        cx.update(rebuild_bindings);
+        assert_eq!(calls.get(), 2);
+
+        let events = keymap_events(trace);
+        let first = events_since(&events, 0, 1);
+        assert_eq!(first[0].group, None);
+        assert_eq!(first[0].level, tracing::Level::DEBUG);
+        assert_eq!(first[0].message, "bindings rebuilt");
+        let expected_first: BTreeMap<String, String> = [
+            ("count".to_owned(), "3".to_owned()),
+            ("foreign".to_owned(), "2".to_owned()),
+            ("changed".to_owned(), "true".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(first[0].fields, expected_first);
+
+        cx.update(rebuild_bindings);
+        assert_eq!(calls.get(), 2);
+
+        let events = keymap_events(trace);
+        let second = events_since(&events, 1, 1);
+        assert_eq!(second[0].group, None);
+        assert_eq!(second[0].level, tracing::Level::DEBUG);
+        assert_eq!(second[0].message, "bindings rebuilt");
+        let expected_second: BTreeMap<String, String> = [
+            ("count".to_owned(), "3".to_owned()),
+            ("foreign".to_owned(), "2".to_owned()),
+            ("changed".to_owned(), "false".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(second[0].fields, expected_second);
     });
 }

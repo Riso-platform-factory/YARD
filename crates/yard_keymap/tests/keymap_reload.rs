@@ -16,8 +16,8 @@ use std::{
 };
 use yard_keymap::{
     BindingSource, BindingSpec, ChangeOutcome, ShortcutChange, change_shortcut, keymap_problems,
-    layout_changed_with, load_user_keymap, register_bindings, watch_keyboard_layout,
-    watch_user_keymap,
+    layout_changed_with, load_user_keymap, rebuild_bindings, rebuild_bindings_with_mapper,
+    register_bindings, watch_keyboard_layout, watch_user_keymap,
 };
 
 /// A default binding of the shell, kept by the keymap so that a reload builds
@@ -789,5 +789,434 @@ fn the_keymap_is_read_once_per_changed_tick(cx: &mut TestAppContext) {
         assert_eq!(counts.pongs.get(), 1);
         visual.simulate_keystrokes("ctrl-a");
         assert_eq!(counts.pings.get(), 2);
+    });
+}
+
+type BindingSummary = (Vec<String>, Option<String>, &'static str, Option<String>);
+
+fn live_binding_summaries(cx: &gpui::App) -> Vec<BindingSummary> {
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .map(|binding| {
+            let keys = binding
+                .keystrokes()
+                .iter()
+                .map(|key| key.key().to_owned())
+                .collect();
+            let context = binding.predicate().map(|predicate| predicate.to_string());
+            let action = binding.action().name();
+            let payload = binding
+                .action()
+                .as_any()
+                .downcast_ref::<WithPayload>()
+                .map(|with_payload| with_payload.value.clone());
+            (keys, context, action, payload)
+        })
+        .collect()
+}
+
+fn map_bracket(keystroke: gpui::Keystroke, use_key_equivalents: bool) -> gpui::KeybindingKeystroke {
+    let mut binding = gpui::KeybindingKeystroke::from_keystroke(keystroke);
+    if use_key_equivalents && binding.key() == "[" {
+        binding.set_key("ö".into());
+    }
+    binding
+}
+
+#[gpui::test]
+fn direct_binding_survives_registration_reload_and_mapper_rebuild(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-u":["keymap_test::WithPayload",{"value":"user"}]}}]"#,
+    )
+    .unwrap();
+
+    let direct_entry = (
+        vec!["[".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::WithPayload",
+        Some("direct".to_owned()),
+    );
+    let shell_entry = |key: &str| {
+        (
+            vec![key.to_owned()],
+            Some("Shell".to_owned()),
+            "keymap_test::Ping",
+            None,
+        )
+    };
+    let ui_entry = (
+        vec!["i".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Pong",
+        None,
+    );
+    let ext_entry = (
+        vec!["e".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Ping",
+        None,
+    );
+    let user_entry = |key: &str, value: &str| {
+        (
+            vec![key.to_owned()],
+            Some("Shell".to_owned()),
+            "keymap_test::WithPayload",
+            Some(value.to_owned()),
+        )
+    };
+
+    cx.update(|cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "ctrl-[",
+            WithPayload {
+                value: "direct".into(),
+            },
+            Some("Shell"),
+        )]);
+        assert_eq!(load_user_keymap(cx, &path), 1);
+        watch_user_keymap(cx, path.clone());
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![direct_entry.clone(), user_entry("u", "user")]
+        );
+
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-[",
+                Box::new(Ping),
+                Some("Shell"),
+                BindingSource::Shell,
+            )],
+        );
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![
+                shell_entry("["),
+                direct_entry.clone(),
+                user_entry("u", "user"),
+            ]
+        );
+
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-i",
+                Box::new(Pong),
+                Some("Shell"),
+                BindingSource::Ui,
+            )],
+        );
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![
+                shell_entry("["),
+                ui_entry.clone(),
+                direct_entry.clone(),
+                user_entry("u", "user"),
+            ]
+        );
+
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-e",
+                Box::new(Ping),
+                Some("Shell"),
+                BindingSource::Extension("ext".into()),
+            )],
+        );
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![
+                shell_entry("["),
+                ui_entry.clone(),
+                ext_entry.clone(),
+                direct_entry.clone(),
+                user_entry("u", "user"),
+            ]
+        );
+    });
+    cx.run_until_parked();
+
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-v":["keymap_test::WithPayload",{"value":"user-reloaded"}]}}]"#,
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![
+                shell_entry("["),
+                ui_entry.clone(),
+                ext_entry.clone(),
+                direct_entry.clone(),
+                user_entry("v", "user-reloaded"),
+            ]
+        );
+
+        rebuild_bindings_with_mapper(cx, &map_bracket);
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![
+                shell_entry("ö"),
+                ui_entry,
+                ext_entry,
+                direct_entry,
+                user_entry("v", "user-reloaded"),
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn direct_copy_of_extension_registered_after_survives_in_place(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-u":"keymap_test::Pong"}}]"#,
+    )
+    .unwrap();
+
+    let copy = (
+        vec!["k".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::WithPayload",
+        Some("same".to_owned()),
+    );
+    let other_direct = (
+        vec!["d".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Ping",
+        None,
+    );
+    let user_marker = (
+        vec!["u".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Pong",
+        None,
+    );
+
+    cx.update(|cx| {
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-k",
+                Box::new(WithPayload {
+                    value: "same".into(),
+                }),
+                Some("Shell"),
+                BindingSource::Extension("ext".into()),
+            )],
+        );
+        assert_eq!(load_user_keymap(cx, &path), 1);
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                "ctrl-k",
+                WithPayload {
+                    value: "same".into(),
+                },
+                Some("Shell"),
+            ),
+            gpui::KeyBinding::new("ctrl-d", Ping, Some("Shell")),
+        ]);
+
+        rebuild_bindings(cx);
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![copy.clone(), copy, other_direct, user_marker]
+        );
+    });
+}
+
+#[gpui::test]
+fn direct_copy_of_extension_registered_before_survives_in_place(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-u":"keymap_test::Pong"}}]"#,
+    )
+    .unwrap();
+
+    let copy = (
+        vec!["k".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::WithPayload",
+        Some("same".to_owned()),
+    );
+    let other_direct = (
+        vec!["d".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Ping",
+        None,
+    );
+    let user_marker = (
+        vec!["u".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Pong",
+        None,
+    );
+
+    cx.update(|cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                "ctrl-k",
+                WithPayload {
+                    value: "same".into(),
+                },
+                Some("Shell"),
+            ),
+            gpui::KeyBinding::new("ctrl-d", Ping, Some("Shell")),
+        ]);
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-k",
+                Box::new(WithPayload {
+                    value: "same".into(),
+                }),
+                Some("Shell"),
+                BindingSource::Extension("ext".into()),
+            )],
+        );
+        assert_eq!(load_user_keymap(cx, &path), 1);
+
+        rebuild_bindings(cx);
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![copy.clone(), copy, other_direct, user_marker]
+        );
+    });
+}
+
+#[gpui::test]
+fn direct_copy_of_user_registered_after_survives_in_place(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-k":["keymap_test::WithPayload",{"value":"same"}]}}]"#,
+    )
+    .unwrap();
+
+    let ext_marker = (
+        vec!["e".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Pong",
+        None,
+    );
+    let copy = (
+        vec!["k".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::WithPayload",
+        Some("same".to_owned()),
+    );
+    let other_direct = (
+        vec!["d".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Ping",
+        None,
+    );
+
+    cx.update(|cx| {
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-e",
+                Box::new(Pong),
+                Some("Shell"),
+                BindingSource::Extension("ext".into()),
+            )],
+        );
+        assert_eq!(load_user_keymap(cx, &path), 1);
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                "ctrl-k",
+                WithPayload {
+                    value: "same".into(),
+                },
+                Some("Shell"),
+            ),
+            gpui::KeyBinding::new("ctrl-d", Ping, Some("Shell")),
+        ]);
+
+        rebuild_bindings(cx);
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![ext_marker, copy.clone(), other_direct, copy]
+        );
+    });
+}
+
+#[gpui::test]
+fn direct_copy_of_user_registered_before_survives_in_place(cx: &mut TestAppContext) {
+    let _guard = trace_lock();
+    let temp = TempDir::new();
+    let path = temp.path().join("keymap.json");
+    fs::write(
+        &path,
+        r#"[{"context":"Shell","bindings":{"ctrl-k":["keymap_test::WithPayload",{"value":"same"}]}}]"#,
+    )
+    .unwrap();
+
+    let ext_marker = (
+        vec!["e".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Pong",
+        None,
+    );
+    let copy = (
+        vec!["k".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::WithPayload",
+        Some("same".to_owned()),
+    );
+    let other_direct = (
+        vec!["d".to_owned()],
+        Some("Shell".to_owned()),
+        "keymap_test::Ping",
+        None,
+    );
+
+    cx.update(|cx| {
+        register_bindings(
+            cx,
+            vec![BindingSpec::new(
+                "ctrl-e",
+                Box::new(Pong),
+                Some("Shell"),
+                BindingSource::Extension("ext".into()),
+            )],
+        );
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                "ctrl-k",
+                WithPayload {
+                    value: "same".into(),
+                },
+                Some("Shell"),
+            ),
+            gpui::KeyBinding::new("ctrl-d", Ping, Some("Shell")),
+        ]);
+        assert_eq!(load_user_keymap(cx, &path), 1);
+
+        rebuild_bindings(cx);
+        assert_eq!(
+            live_binding_summaries(cx),
+            vec![ext_marker, copy.clone(), other_direct, copy]
+        );
     });
 }

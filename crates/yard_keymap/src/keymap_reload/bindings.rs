@@ -2,9 +2,16 @@
 //! keyboard layout.
 
 use gpui::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeybindingKeystroke, Keystroke,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex,
+    KeybindingKeystroke, Keystroke,
 };
 use std::{collections::HashSet, rc::Rc};
+
+/// Marks the live bindings built here, whatever their source; one without it
+/// was installed directly through GPUI. It is 0, the number GPUI gives a
+/// binding without a mark, because a `null` binding hides only the bindings
+/// whose number is equal to or greater than its own.
+const BUILT_HERE: KeyBindingMetaIndex = KeyBindingMetaIndex(0);
 
 /// Who registered a binding. Bindings are built in this order, so a later
 /// source wins over an earlier one on the same keys at the same context depth.
@@ -76,11 +83,12 @@ impl BindingSpec {
             && self.use_key_equivalents == other.use_key_equivalents
     }
 
-    /// Builds the binding with the current keyboard mapper, or with `mapper`
+    /// Builds the live binding with the current keyboard mapper, or with `mapper`
     /// when one is given. A binding that cannot be built is skipped with an
     /// `INFO` naming it.
     fn build(&self, cx: &App, mapper: Option<KeystrokeMapper>) -> Option<KeyBinding> {
         self.try_build(cx, mapper)
+            .map(|binding| binding.with_meta(BUILT_HERE))
             .inspect_err(|reason| {
                 tracing::info!(
                     keys = self.keystrokes.as_str(),
@@ -172,8 +180,8 @@ impl std::fmt::Debug for BindingSpec {
     }
 }
 
-/// What tells a live binding apart: its keystrokes, its context, and its
-/// action, compared with its input.
+/// What the menus and a rebuild compare of a live binding: its keystrokes,
+/// its context, and its action with its input.
 pub(crate) struct BindingId {
     keystrokes: Vec<KeybindingKeystroke>,
     context: Option<String>,
@@ -200,13 +208,11 @@ fn live_ids(cx: &App) -> Vec<BindingId> {
     cx.key_bindings().borrow().bindings().map(id_of).collect()
 }
 
-/// The kept bindings, in the order they are built, and the live bindings
-/// built from them, so that a rebuild can tell which live bindings were
-/// installed directly through GPUI.
+/// The kept bindings, in the order they are built, and the deprecated action
+/// names already warned about.
 #[derive(Default)]
 struct Specs {
     kept: Vec<BindingSpec>,
-    built: Vec<BindingId>,
     warned_aliases: HashSet<&'static str>,
 }
 
@@ -256,11 +262,7 @@ fn bind_specs(
         .map(|spec| filter(spec).then(|| spec.build(cx, mapper)).flatten())
         .collect();
     let bound = built.iter().map(Option::is_some).collect();
-    let built: Vec<_> = built.into_iter().flatten().collect();
-    cx.default_global::<Specs>()
-        .built
-        .extend(built.iter().map(id_of));
-    cx.bind_keys(built);
+    cx.bind_keys(built.into_iter().flatten());
     bound
 }
 
@@ -353,23 +355,10 @@ pub(crate) fn keep_user_bindings(cx: &mut App, user: Vec<BindingSpec>) {
 /// The live bindings that were installed directly through GPUI rather than
 /// built from the kept bindings, in their order.
 fn foreign_bindings(cx: &App) -> Vec<KeyBinding> {
-    let Some(specs) = cx.try_global::<Specs>() else {
-        return cx.key_bindings().borrow().bindings().cloned().collect();
-    };
-    let mut built: Vec<&BindingId> = specs.built.iter().collect();
     cx.key_bindings()
         .borrow()
         .bindings()
-        .filter(|binding| {
-            let id = id_of(binding);
-            match built.iter().position(|built| **built == id) {
-                Some(index) => {
-                    built.swap_remove(index);
-                    false
-                }
-                None => true,
-            }
-        })
+        .filter(|binding| binding.meta() != Some(BUILT_HERE))
         .cloned()
         .collect()
 }
@@ -389,7 +378,6 @@ pub(crate) fn clear_keeping_foreign(cx: &mut App) -> Cleared {
         foreign: foreign_bindings(cx),
         before: live_ids(cx),
     };
-    cx.default_global::<Specs>().built.clear();
     cx.clear_key_bindings();
     cleared
 }

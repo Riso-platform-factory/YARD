@@ -49,7 +49,7 @@ Zed marks its default keymaps `"use_key_equivalents": true` on macOS. It rebuild
 **Bindings are kept as written.**
 - **What is kept:** to rebuild, YARD keeps every binding as its keystrokes text, action, context, and whether it uses key equivalents. It does not keep the built `KeyBinding`.
 - **Repeated registrations:** registering the same binding again keeps one copy.
-- **Bindings installed directly through GPUI** (`cx.bind_keys`, for example by a third-party view) are kept across rebuilds, in their place. YARD's own code registers through `yard_keymap`. One limit: a direct binding that is an exact copy of a registered one (same keys, context, and action value) cannot be told apart from it, and may move among the direct bindings on a rebuild.
+- **Bindings installed directly through GPUI** (`cx.bind_keys`, for example by a third-party view) are kept across rebuilds, in their place. YARD's own code registers through `yard_keymap`. It marks each binding it builds with `KeyBindingMetaIndex(0)`, which is how a rebuild tells the two apart: a direct binding that carries that mark is taken for one of YARD's and goes at the next rebuild.
 - **Every path builds the same way.** Startup, a `keymap.json` reload, and a layout change apply the same rules. A binding that cannot be built is refused with an `INFO` everywhere. A `keymap.json` that cannot be read is still a `WARN`, as before.
 
 ## Logging

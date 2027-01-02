@@ -78,11 +78,11 @@ struct Card {
 }
 
 impl Render for Card {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut card = div()
             .debug_selector(|| format!("CARD-{}", self.node))
             .size_full();
-        if let Some(handle) = yard_shell::focus_handle(cx, &self.node) {
+        if let Some(handle) = yard_shell::focus_handle(window, cx, &self.node) {
             let runs = self.hidden_runs.clone();
             card = card
                 .track_focus(&handle)
@@ -260,7 +260,9 @@ fn extension_hides_own_and_platform_actions_while_keys_still_run(cx: &mut TestAp
     visual.simulate_keystrokes("shift-escape");
     draw(window, cx);
     assert_eq!(
-        cx.read(yard_shell::zoomed).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("a"),
         "hidden yard::ToggleZoom must still run from its key"
     );

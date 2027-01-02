@@ -70,7 +70,7 @@ fn find_combobox<'a>(tree: &'a TreeUpdate, label: &str) -> (gpui::accesskit::Nod
         .unwrap_or_else(|| panic!("missing ComboBox {label:?} in {tree:?}"))
 }
 
-fn find_input<'a>(tree: &'a TreeUpdate) -> (gpui::accesskit::NodeId, &'a Node) {
+fn find_input(tree: &TreeUpdate) -> (gpui::accesskit::NodeId, &Node) {
     let inputs: Vec<_> = tree
         .nodes
         .iter()

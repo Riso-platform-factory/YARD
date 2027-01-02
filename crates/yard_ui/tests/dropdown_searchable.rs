@@ -20,7 +20,7 @@ use std::{
 use yard_settings::WriteOutcome;
 use yard_ui::{Button, Dropdown, Toolbar, v_flex};
 
-gpui::actions!(dropdown_searchable_test, [DismissHost]);
+gpui::actions!(dropdown_searchable_test, [DismissHost, NextStop, PrevStop]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
@@ -86,9 +86,9 @@ impl SearchableHost {
             events: Rc::new(RefCell::new(Vec::new())),
             host_dismissals: Rc::new(Cell::new(0)),
             root: cx.focus_handle(),
-            before: cx.focus_handle(),
+            before: cx.focus_handle().tab_stop(true),
             trigger: cx.focus_handle(),
-            after: cx.focus_handle(),
+            after: cx.focus_handle().tab_stop(true),
             top: px(16.),
             left: px(16.),
             trigger_width: None,
@@ -252,8 +252,11 @@ fn open_by_click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual.debug_bounds(selector).expect("trigger bounds");
     visual.simulate_click(bounds.center(), Modifiers::default());
     pump_frames(visual, 3);
+    let tree = a11y::draw_active_tree(visual);
     assert!(
-        visual.debug_bounds("PICKER-ROW-0").is_some(),
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.role() == gpui::Role::TextInput),
         "searchable popup must open after clicking {selector}"
     );
 }
@@ -273,9 +276,7 @@ fn set_locale(cx: &mut TestAppContext, tag: &str) {
 }
 
 #[gpui::test]
-fn opens_by_click_enter_space_expand_action_and_initially_open_focusing_query(
-    cx: &mut TestAppContext,
-) {
+fn opens_by_click_enter_space_and_expand_action(cx: &mut TestAppContext) {
     let options: Vec<SharedString> = vec!["Alpha".into(), "Beta".into(), "Gamma".into()];
     let (mut visual, host, _dir) = setup_with(cx, size(px(640.), px(480.)), move |cx| {
         SearchableHost::new(cx, options, Some(1))
@@ -318,20 +319,22 @@ fn opens_by_click_enter_space_expand_action_and_initially_open_focusing_query(
     let (_, combo) = a11y::find_in(&tree, a11y::root_id(&tree), gpui::Role::ComboBox, "Choice");
     assert!(combo.supports_action(Action::Expand));
     assert!(combo.supports_action(Action::Collapse));
+}
 
-    // initially_open opens automatically on mount.
-    let options2: Vec<SharedString> = vec!["Red".into(), "Blue".into()];
-    let (mut visual2, host2, _dir2) = setup_with(cx, size(px(640.), px(480.)), move |cx| {
-        let mut h = SearchableHost::new(cx, options2, Some(0));
+#[gpui::test]
+fn initially_open_opens_and_focuses_query(cx: &mut TestAppContext) {
+    let options: Vec<SharedString> = vec!["Red".into(), "Blue".into()];
+    let (mut visual, host, _dir) = setup_with(cx, size(px(640.), px(480.)), move |cx| {
+        let mut h = SearchableHost::new(cx, options, Some(0));
         h.initially_open = true;
         h
     });
-    let trigger2 = host2.read_with(&visual2, |h, _| h.trigger.clone());
+    let trigger = host.read_with(&visual, |h, _| h.trigger.clone());
     assert!(
-        visual2.debug_bounds("PICKER-ROW-0").is_some(),
+        visual.debug_bounds("PICKER-ROW-0").is_some(),
         "initially_open must open the searchable dropdown"
     );
-    assert_ne!(visual2.update(|w, cx| w.focused(cx)), Some(trigger2));
+    assert_ne!(visual.update(|w, cx| w.focused(cx)), Some(trigger));
 }
 
 #[gpui::test]
@@ -582,6 +585,8 @@ fn locale_change_trigger_unmount_and_window_deactivation_close_popup(cx: &mut Te
     assert_eq!(*events.borrow(), vec![Event::Highlight(None)]);
 
     // Window deactivation closes popup and sends Highlight(None).
+    visual.update(|w, _| w.activate_window());
+    pump_frames(&mut visual, 1);
     open_by_click(&mut visual, "choice");
     events.borrow_mut().clear();
     visual.deactivate_window();
@@ -710,6 +715,107 @@ fn one_popup_at_a_time_in_shared_overlay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn opens_below_when_full_height_fits_despite_more_room_above(cx: &mut TestAppContext) {
+    let options: Vec<SharedString> = (0..40).map(|i| format!("Row {i:02}").into()).collect();
+    let window_size = size(px(640.), px(960.));
+    let (mut visual, _host, _dir) = setup_with(cx, window_size, move |cx| {
+        let mut h = SearchableHost::new(cx, options, Some(0));
+        h.top = px(500.);
+        h
+    });
+
+    open_by_click(&mut visual, "choice");
+    let trigger = visual.debug_bounds("choice").expect("trigger bounds");
+    let room_above = trigger.top();
+    let room_below = window_size.height - trigger.bottom();
+    assert!(
+        room_above > room_below,
+        "test setup requires more room above ({room_above:?}) than below ({room_below:?})"
+    );
+    let visible_rows: Vec<_> = (0..40)
+        .filter_map(|i| visual.debug_bounds(Box::leak(format!("PICKER-ROW-{i}").into_boxed_str())))
+        .collect();
+    let first = visible_rows.first().expect("first visible row");
+    let last = visible_rows.last().expect("last visible row");
+    assert!(
+        first.top() >= trigger.bottom(),
+        "popup must open below when its full height fits there: first={first:?}, trigger={trigger:?}"
+    );
+    assert!(
+        last.bottom() <= window_size.height,
+        "popup must stay inside the viewport: last={last:?}, window={window_size:?}"
+    );
+}
+
+#[gpui::test]
+fn filtering_to_one_row_while_above_keeps_popup_above_next_to_trigger(cx: &mut TestAppContext) {
+    let options: Vec<SharedString> = (0..40).map(|i| format!("Row {i:02}").into()).collect();
+    let window_size = size(px(640.), px(480.));
+    let (mut visual, _host, _dir) = setup_with(cx, window_size, move |cx| {
+        let mut h = SearchableHost::new(cx, options, Some(0));
+        h.top = px(430.);
+        h
+    });
+
+    open_by_click(&mut visual, "choice");
+    let trigger = visual.debug_bounds("choice").expect("trigger bounds");
+    let initial_rows: Vec<_> = (0..40)
+        .filter_map(|i| visual.debug_bounds(Box::leak(format!("PICKER-ROW-{i}").into_boxed_str())))
+        .collect();
+    let initial_last = initial_rows.last().expect("last visible row above");
+    assert!(
+        initial_last.bottom() <= trigger.top(),
+        "popup must start above trigger: last={initial_last:?}, trigger={trigger:?}"
+    );
+
+    type_text(&mut visual, "27");
+    let row0 = visual.debug_bounds("PICKER-ROW-0").expect("filtered row 0");
+    assert!(
+        visual.debug_bounds("PICKER-ROW-1").is_none(),
+        "query must leave exactly one row"
+    );
+    assert!(
+        row0.bottom() <= trigger.top(),
+        "filtered popup must stay above trigger: row0={row0:?}, trigger={trigger:?}"
+    );
+    let rem = visual.update(|w, _| w.rem_size());
+    let gap = trigger.top() - row0.bottom();
+    assert!(
+        gap <= rem * 1.5,
+        "filtered popup must stay next to trigger (gap={gap:?}, rem={rem:?})"
+    );
+}
+
+#[gpui::test]
+fn closing_window_while_open_reports_highlight_none_once(cx: &mut TestAppContext) {
+    let options: Vec<SharedString> = vec!["Alpha".into(), "Beta".into(), "Gamma".into()];
+    let (mut visual, host, _dir) = setup_with(cx, size(px(640.), px(480.)), move |cx| {
+        SearchableHost::new(cx, options, Some(0))
+    });
+    let events = host.read_with(&visual, |h, _| h.events.clone());
+
+    open_by_click(&mut visual, "choice");
+    events.borrow_mut().clear();
+    visual.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+
+    let recorded = events.borrow();
+    assert_eq!(
+        recorded.last(),
+        Some(&Event::Highlight(None)),
+        "closing window while open must end with Highlight(None): {recorded:?}"
+    );
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|e| **e == Event::Highlight(None))
+            .count(),
+        1,
+        "closing window while open must report Highlight(None) once: {recorded:?}"
+    );
+}
+
+#[gpui::test]
 fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut TestAppContext) {
     let options: Vec<SharedString> = vec!["Alpha".into(), "Beta".into()];
     let (mut dis_visual, _dis_host, _dis_dir) =
@@ -727,6 +833,7 @@ fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut Test
     );
 
     struct ToolbarHost {
+        root: FocusHandle,
         before: FocusHandle,
         after: FocusHandle,
     }
@@ -734,6 +841,10 @@ fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut Test
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             v_flex()
                 .size_full()
+                .key_context("ToolbarHost")
+                .track_focus(&self.root)
+                .on_action(|_: &NextStop, window, cx| window.focus_next(cx))
+                .on_action(|_: &PrevStop, window, cx| window.focus_prev(cx))
                 .child(Button::new("tb-before", "Before").with_focus_handle(self.before.clone()))
                 .child(
                     Toolbar::new("tb")
@@ -764,16 +875,25 @@ fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut Test
     }
 
     cx.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("tab", NextStop, Some("ToolbarHost")),
+            KeyBinding::new("shift-tab", PrevStop, Some("ToolbarHost")),
+        ]);
         yard_ui::init(cx);
         yard_ui::bind_text_input_keys(cx);
     });
     let handles = Rc::new(RefCell::new(None));
     let slot = handles.clone();
     let window = cx.open_window(size(px(640.), px(480.)), move |_, cx| {
-        let before = cx.focus_handle();
-        let after = cx.focus_handle();
+        let root = cx.focus_handle();
+        let before = cx.focus_handle().tab_stop(true);
+        let after = cx.focus_handle().tab_stop(true);
         *slot.borrow_mut() = Some((before.clone(), after.clone()));
-        ToolbarHost { before, after }
+        ToolbarHost {
+            root,
+            before,
+            after,
+        }
     });
     let (before, after) = handles.borrow_mut().take().unwrap();
     let mut visual = VisualTestContext::from_window(window.into(), cx);

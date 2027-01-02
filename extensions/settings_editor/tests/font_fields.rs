@@ -339,7 +339,16 @@ fn combobox<'a>(tree: &'a TreeUpdate, label: &str) -> (gpui::accesskit::NodeId, 
 }
 
 fn option_labels(tree: &TreeUpdate) -> Vec<String> {
-    let (_, listbox) = a11y::find_by_role(tree, Role::ListBox);
+    let (_, listbox) = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == Role::ListBox
+                && n.children()
+                    .iter()
+                    .any(|id| a11y::node(tree, *id).position_in_set().is_some())
+        })
+        .expect("popup ListBox");
     let mut items: Vec<(usize, String)> = listbox
         .children()
         .iter()

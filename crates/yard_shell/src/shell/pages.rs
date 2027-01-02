@@ -595,7 +595,7 @@ fn begin_transition(window: &Window, cx: &mut App, window_id: WindowId) {
 /// the same page shows as before, if the focus was elsewhere, while a modal is
 /// open, or when the focus was changed on purpose since.
 pub(super) fn run_transition(window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let window_id = window.window_handle().window_id();
     let Some(pages) = window_pages(cx, window_id) else {
         return;
@@ -842,14 +842,14 @@ pub(super) fn zone_element(
                     if let Some(on_select) = on_select.clone() {
                         let id = id.clone();
                         element = element.on_click(move |window, cx| {
-                            let _scope = window_span(window, cx);
+                            let _window = window_span(window, cx);
                             on_select(&id, window, cx)
                         });
                     }
                     if tab.closable {
                         let on_close = on_close.clone();
                         element = element.on_close(move |window, cx| {
-                            let _scope = window_span(window, cx);
+                            let _window = window_span(window, cx);
                             if let Some(on_close) = &on_close {
                                 on_close(&id, window, cx);
                             }
@@ -1038,7 +1038,7 @@ impl Extension {
 
     /// Opens a tab after the selected one, or selects its existing tab.
     pub fn open_page(&self, window: &mut Window, cx: &mut App, id: &str) {
-        let _scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group = tracing::info_span!("page-open", page = id).entered();
         if !self.own_page(cx, id) {
             return;
@@ -1085,7 +1085,7 @@ impl Extension {
     /// Restores its remembered control, or finds its first focusable control.
     pub fn focus_page(&self, window: &mut Window, cx: &mut App, id: &str) {
         let _group = tracing::debug_span!("page-focus-request", page = id).entered();
-        let _scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let window_id = window.window_handle().window_id();
         if !self.own_page(cx, id)
             || top(cx, window_id).as_deref() != Some(id)
@@ -1121,7 +1121,7 @@ impl Extension {
     /// Sets the selected page's status bar claim in this window.
     /// `PageBars::new()` releases the claim.
     pub fn set_page_bars(&self, window: &mut Window, cx: &mut App, id: &str, bars: PageBars) {
-        let _scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group = tracing::info_span!(
             "page-bars",
             page = id,
@@ -1272,7 +1272,7 @@ fn close(
     via: &str,
     owner: Option<&Extension>,
 ) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let window_id = window.window_handle().window_id();
     let page = match &identity {
         PageIdentity::Root => root_id(cx, window_id),
@@ -1347,7 +1347,7 @@ pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
 }
 
 fn close_window_with_reason(window: &mut Window, cx: &mut App, reason: PageClose) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let id = window.window_handle().window_id();
     let open = stack(cx, id);
     let Some(pages) = window_pages(cx, id) else {
@@ -1374,7 +1374,7 @@ fn close_window_with_reason(window: &mut Window, cx: &mut App, reason: PageClose
 }
 
 pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     if has_modal(window, cx) {
         tracing::info!("modal keeps page keys");
         return;
@@ -1386,7 +1386,7 @@ pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn adjacent(window: &mut Window, cx: &mut App, forward: bool) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     if has_modal(window, cx) {
         tracing::info!("modal keeps page keys");
         return;

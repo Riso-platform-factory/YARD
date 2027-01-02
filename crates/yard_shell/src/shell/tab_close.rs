@@ -42,7 +42,7 @@ impl Extension {
 }
 
 pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     if has_modal(window, cx) {
         tracing::info!("modal keeps tab keys");
         return;
@@ -407,7 +407,7 @@ impl ClosedTab {
 }
 
 pub(super) fn reopen(window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let span = tracing::info_span!("tab-reopen");
     let _group = span.enter();
     let window_id = window.window_handle().window_id();

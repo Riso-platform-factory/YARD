@@ -1101,7 +1101,7 @@ fn item_content(
 }
 
 fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let window_id = window.window_handle().window_id();
     let Some((owner, item)) = shown_item(cx, window_id, id) else {
         return;
@@ -1249,7 +1249,7 @@ fn show_popup(
 
 /// Closes the window's open popup, if any.
 pub(super) fn close_popup(window: &mut Window, cx: &mut App, reason: PopupCloseReason) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let window_id = window.window_handle().window_id();
     let Some(popup) = item_window(cx, window_id)
         .and_then(|items| items.update(cx, |items, _| items.popup.take()))
@@ -1339,7 +1339,7 @@ fn shell_item(cx: &App, id: &str) -> Option<(String, Item)> {
 }
 
 pub(crate) fn show_shell_popup(name: &str, window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let id = ItemKey::Registered(name.into());
     if has_modal(window, cx) || shell_popup_open(name, window, cx) {
         return;
@@ -1367,7 +1367,7 @@ fn item_bounds(cx: &App, window: WindowId, id: &ItemKey) -> Option<Bounds<Pixels
 }
 
 fn direction(action: LayoutAction, id: &ItemKey, window: &mut Window, cx: &mut App) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let _group = tracing::info_span!(
         "layout-action",
         action = action.name(),

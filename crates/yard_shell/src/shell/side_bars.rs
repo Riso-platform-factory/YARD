@@ -380,7 +380,7 @@ impl Extension {
 
     /// Opens the view's side bar on `id`. Does nothing if `id` is already shown.
     pub fn show_view(&self, window: &mut Window, cx: &mut App, id: &str) {
-        let _scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group =
             tracing::info_span!("view-show", extension = self.name, id, by = "show").entered();
         let Some(side) = self.own_view_side(cx, id) else {
@@ -394,7 +394,7 @@ impl Extension {
 
     /// Closes the side bar when `id` is shown in it; otherwise shows `id`.
     pub fn toggle_view(&self, window: &mut Window, cx: &mut App, id: &str) {
-        let _scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group =
             tracing::info_span!("view-show", extension = self.name, id, by = "toggle").entered();
         let Some(side) = self.own_view_side(cx, id) else {
@@ -412,7 +412,7 @@ impl Extension {
 
     /// Shows `id`, then moves focus to the first control in its side bar once drawn.
     pub fn focus_view(&self, window: &mut Window, cx: &mut App, id: &str) {
-        let _scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group =
             tracing::info_span!("view-show", extension = self.name, id, by = "focus").entered();
         let Some(side) = self.own_view_side(cx, id) else {
@@ -610,7 +610,7 @@ fn change(
     side: SideBar,
     update: impl FnOnce(&mut SideBarState),
 ) {
-    let _scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let window_id = window.window_handle().window_id();
     let Some(mut state) = side_bar_state_in(cx, window_id, side) else {
         return;

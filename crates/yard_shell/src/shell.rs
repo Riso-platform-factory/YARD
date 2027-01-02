@@ -2501,6 +2501,19 @@ pub(super) fn query_state(window: &Window, cx: &App) -> Option<Rc<RefCell<Window
     }
     state
 }
+fn open_default_layout(cx: &mut App) -> Option<Rc<RefCell<WindowState>>> {
+    let registry = cx.default_global::<Registry>();
+    if registry.ever_opened && registry.windows.is_empty() {
+        tracing::info!("no window");
+        return None;
+    }
+    let state = registry.default.clone();
+    if state.borrow().default_fixed {
+        tracing::info!("the window is open; add the node with add");
+        return None;
+    }
+    Some(state)
+}
 /// Looks up `id` in the default layout, then in the tree of each open window.
 fn node_in_app(
     default: &RefCell<WindowState>,
@@ -2694,7 +2707,7 @@ fn drop_target_name(layout_state: &WindowState, shown: &NodeId) -> NodeId {
 }
 
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let Some(state_handle) = state_of(window.window_handle().window_id(), cx) else {
         return;
     };
@@ -3357,7 +3370,7 @@ impl Render for Split {
             let split = self.node.clone();
             let owner = window.window_handle().window_id();
             move |index, cx| {
-                let _window_scope = window_id_span(owner, cx);
+                let _window = window_id_span(owner, cx);
                 let Some(node) = nodes.get(index) else {
                     return false;
                 };
@@ -3386,7 +3399,7 @@ impl Render for Split {
             }
         })
         .on_resized(move |resized, window, cx| {
-            let _window_scope = window_span(window, cx);
+            let _window = window_span(window, cx);
             if let Some(state) = state_of(window.window_handle().window_id(), cx) {
                 record_resize(&state, &split, &shown, &preferred, resized, cx);
             }
@@ -4111,7 +4124,7 @@ fn drop_on_tab(
     parent: &NodeId,
     target_tab: &NodeId,
 ) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     refresh_after_drop(window);
     let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         return;
@@ -4137,7 +4150,7 @@ fn drop_on_tab(
 }
 
 fn drop_on_tab_bar(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     refresh_after_drop(window);
     let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         return;
@@ -4637,7 +4650,7 @@ pub fn selected_tab(window: &Window, cx: &App, tabs: &str) -> Option<NodeId> {
 
 fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Window, cx: &mut App) {
     use pane_keys::PaneAction;
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let _group = tracing::info_span!(
         "layout-action",
         action = action.name(),
@@ -5540,7 +5553,7 @@ fn run_window_op(
     node: &str,
     build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
 ) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let props_span = tracing::info_span!("layout-op", op, node, extension);
     let _group = props_span.enter();
     let Some(state) = query_state(window, cx) else {
@@ -6015,7 +6028,7 @@ fn schedule_registration_items(cx: &mut App) {
             // Fails only when the window has gone.
             window
                 .update(cx, |_, window, cx| {
-                    let _window_scope = window_span(window, cx);
+                    let _window = window_span(window, cx);
                     let _registration = registration.enter();
                     let Some(state) = state_of(window.window_handle().window_id(), cx) else {
                         return;
@@ -6069,7 +6082,7 @@ fn schedule_items(state: &Rc<RefCell<WindowState>>, cx: &mut App) -> bool {
     let window = *window;
     let operation = tracing::Span::current();
     cx.defer(move |cx| {
-        let _owner = window_id_span(window.window_id(), cx);
+        let _window = window_id_span(window.window_id(), cx);
         let Some(state) = state_of(window.window_id(), cx) else {
             return;
         };
@@ -6131,7 +6144,7 @@ fn sync_items(
     cx: &mut App,
     notify: bool,
 ) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let before = state_handle.borrow().item_children.borrow().clone();
     let (root, slots) = {
         let layout_state = state_handle.borrow();
@@ -6456,7 +6469,7 @@ fn ask_item_model(
     ask(&hooks, &model, window, cx);
     // Runs after the effects of the click, a notify during the call included.
     cx.defer(move |cx| {
-        let _owner = window_id_span(owner, cx);
+        let _window = window_id_span(owner, cx);
         let Some(state_handle) = state_of(owner, cx) else {
             return;
         };
@@ -6488,7 +6501,7 @@ fn close_item_clicked(tabs: &NodeId, node: &NodeId, window: &mut Window, cx: &mu
         return;
     };
     let key = SharedString::from(key.to_owned());
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let span = tracing::info_span!("item-close", tabs = %tabs, key = key.as_str());
     ask_item_model(tabs, span, false, window, cx, |hooks, model, window, cx| {
         (hooks.close)(model, &key, window, cx)
@@ -6496,7 +6509,7 @@ fn close_item_clicked(tabs: &NodeId, node: &NodeId, window: &mut Window, cx: &mu
 }
 
 fn new_item_clicked(tabs: &NodeId, window: &mut Window, cx: &mut App) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let span = tracing::info_span!("item-new", tabs = %tabs);
     ask_item_model(tabs, span, true, window, cx, |hooks, model, window, cx| {
         (hooks.new)(model, window, cx)
@@ -6506,7 +6519,7 @@ fn new_item_clicked(tabs: &NodeId, window: &mut Window, cx: &mut App) {
 /// Follows an item model's notify, inside the group of the click being
 /// handled when that click asked this model.
 fn item_model_notified(model: gpui::EntityId, window: &mut Window, cx: &mut App) {
-    let _window_scope = window_span(window, cx);
+    let _window = window_span(window, cx);
     let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         return;
     };
@@ -7630,7 +7643,7 @@ impl Extension {
 
     /// Shows a registered layout with its own saved user layer.
     pub fn show_layout(&self, window: &mut Window, cx: &mut App, name: &str) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let state_handle = state_of(window.window_handle().window_id(), cx);
         let from = state_handle
             .as_ref()
@@ -7932,7 +7945,7 @@ impl Extension {
 
     /// Zooms a shown non-root node in `window` without changing the layout tree.
     pub fn set_zoomed(&self, window: &mut Window, cx: &mut App, node: &str) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group = tracing::info_span!("zoom", node, extension = self.name.as_str()).entered();
         let Some(state) = query_state(window, cx) else {
             return;
@@ -7942,7 +7955,7 @@ impl Extension {
 
     /// Restores the tree of `window` with its existing views, shares, and tab selection.
     pub fn zoom_out(&self, window: &mut Window, cx: &mut App) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let _group = tracing::info_span!("zoom-out", extension = self.name.as_str()).entered();
         let Some(state) = query_state(window, cx) else {
             return;
@@ -7990,7 +8003,7 @@ impl Extension {
 
     /// Drops runtime operations and reconciles the default tree and view state.
     pub fn reset_layout(&self, window: &mut Window, cx: &mut App) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let props_span = tracing::info_span!("layout-reset", extension = self.name.as_str());
         let _group = props_span.enter();
         let Some(state_handle) = state_of(window.window_handle().window_id(), cx) else {
@@ -8597,11 +8610,10 @@ impl Extension {
 
         let registry = cx.default_global::<Registry>();
         if !registry.components.contains_key(&component) {
-            let default = &registry.default;
-            let windows = &registry.windows;
+            let default = registry.default.borrow();
+            let tree = default.tree.borrow();
             registry.item_slots.retain(|(node, slot), declaration| {
-                if node_in_app(default, windows, node)
-                    .is_some_and(|placed| placed.component == component)
+                if component_of(tree.current(), node) == Some(&component)
                     && !names.iter().any(|name| name.as_str() == slot)
                 {
                     let _group = tracing::info_span!(
@@ -8617,6 +8629,8 @@ impl Extension {
                     true
                 }
             });
+            drop(tree);
+            drop(default);
             registry.slots_for_one.retain(|(declared_component, slot)| {
                 if declared_component == &component && !names.contains(slot) {
                     log::error!("component {component} does not declare slot {slot}");
@@ -8669,18 +8683,9 @@ impl Extension {
         if refuse_retired_id(node) {
             return;
         }
-        let state_handle = {
-            let registry = cx.default_global::<Registry>();
-            if registry.ever_opened && registry.windows.is_empty() {
-                tracing::info!("no window");
-                return;
-            }
-            registry.default.clone()
-        };
-        if state_handle.borrow().default_fixed {
-            tracing::info!("the window is open; add the node with add");
+        let Some(state_handle) = open_default_layout(cx) else {
             return;
-        }
+        };
         let props = match props {
             Ok(props) => props,
             Err(message) => {
@@ -8849,18 +8854,9 @@ impl Extension {
         if refuse_retired_id(node) {
             return;
         }
-        let state_handle = {
-            let registry = cx.default_global::<Registry>();
-            if registry.ever_opened && registry.windows.is_empty() {
-                tracing::info!("no window");
-                return;
-            }
-            registry.default.clone()
-        };
-        if state_handle.borrow().default_fixed {
-            tracing::info!("the window is open; add the node with add");
+        let Some(state_handle) = open_default_layout(cx) else {
             return;
-        }
+        };
         let props = match props {
             Ok(props) => props,
             Err(message) => {
@@ -9022,7 +9018,7 @@ impl Extension {
                 let handler = handler.clone();
                 let extension = extension.clone();
                 div.on_action::<A>(move |value, window, cx| {
-                    let _window_scope = window_span(window, cx);
+                    let _window = window_span(window, cx);
                     let _group = tracing::info_span!(
                         "extension-action",
                         extension = extension.as_str(),
@@ -9037,7 +9033,7 @@ impl Extension {
 
     /// Shows a toast in this window.
     pub fn show_toast(&self, toast: yard_ui::Toast, window: &mut Window, cx: &mut App) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         if let Some(layer) = toast_layer(window, cx) {
             layer.update(cx, |layer, cx| {
                 layer.show_toast(toast.owner(self.name.clone()), cx)
@@ -9056,7 +9052,7 @@ impl Extension {
     }
 
     fn hide_owned_toast(&self, key: Option<&str>, window: &mut Window, cx: &mut App) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         if let Some(layer) = toast_layer(window, cx) {
             layer.update(cx, |layer, cx| layer.hide_owned(&self.name, key, cx));
         }
@@ -9070,7 +9066,7 @@ impl Extension {
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let Some(layer) = modal_layer(window, cx) else {
             return;
         };
@@ -9084,7 +9080,7 @@ impl Extension {
     /// Closes immediately without asking for consent and returns whether a modal closed.
     /// A deferred `toggle_modal` still runs at the end of this update.
     pub fn hide_modal(&self, window: &mut Window, cx: &mut App) -> bool {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let Some(layer) = modal_layer(window, cx) else {
             return false;
         };
@@ -9095,7 +9091,7 @@ impl Extension {
 
     /// Unlike `hide_modal`, asks the modal for consent and returns whether no modal remains open.
     pub fn request_modal_close(&self, window: &mut Window, cx: &mut App) -> bool {
-        let _window_scope = window_span(window, cx);
+        let _window = window_span(window, cx);
         let Some(layer) = modal_layer(window, cx) else {
             return true;
         };
@@ -9522,7 +9518,7 @@ pub fn create_shell(
             }),
             _focus_lost: cx.on_focus_lost(window, |shell: &mut Shell, window, cx| {
                 crate::menu_bar::disarm_alt_tap(window, cx);
-                let _window_scope = window_span(window, cx);
+                let _window = window_span(window, cx);
                 let focus = shell.focus_target_on_loss(window, cx);
                 focus.as_ref().unwrap_or(&shell.handle).focus(window, cx);
                 shell.sync_focus(window, cx);
@@ -10140,7 +10136,7 @@ impl Render for Shell {
             && empty_in(cx, &self.state.borrow(), &node, Emptiness::Layout)
         {
             cx.defer_in(window, move |shell, window, cx| {
-                let _window_scope = window_span(window, cx);
+                let _window = window_span(window, cx);
                 if shell.state.borrow().zoomed.as_ref() == Some(&node) {
                     tracing::debug!(node = %node, "zoomed node is empty");
                     zoom_out("yard", &shell.state, Some(window), cx);
@@ -10288,7 +10284,7 @@ impl Render for Shell {
             .font(yard_ui::ui_font(cx))
             .text_color(yard_ui::palette(cx).text)
             .on_drop::<DraggedNode>(|dragged, window, cx| {
-                let _window_scope = window_span(window, cx);
+                let _window = window_span(window, cx);
                 refresh_after_drop(window);
                 tracing::debug!(node = %dragged.node, "drop ignored");
             })
@@ -10300,7 +10296,7 @@ impl Render for Shell {
                     .inset_0()
                     .size_full()
                     .on_action(move |_: &Dismiss, window, cx| {
-                        let _window_scope = window_span(window, cx);
+                        let _window = window_span(window, cx);
                         modal_layer.update(cx, |layer, cx| {
                             layer.hide_modal(yard_ui::ModalHideReason::Escape, window, cx);
                         });

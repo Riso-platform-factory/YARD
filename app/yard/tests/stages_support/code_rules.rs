@@ -18,6 +18,14 @@ pub enum Rule {
     UngatedTestOrTour,
     DeadCodeWithoutReason,
     StaleDevReason,
+    UngatedDocHidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Checks {
+    pub names: bool,
+    pub allowances: bool,
+    pub doc_hidden: bool,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -174,22 +182,37 @@ fn is_dead_code(p: &syn::Path) -> bool {
             && p.segments[1].ident == "dead_code")
 }
 
+fn fmt_use_tree(tree: &syn::UseTree) -> String {
+    match tree {
+        syn::UseTree::Path(p) => format!("{}::{}", p.ident, fmt_use_tree(&p.tree)),
+        syn::UseTree::Name(n) => n.ident.to_string(),
+        syn::UseTree::Rename(r) => format!("{} as {}", r.ident, r.rename),
+        syn::UseTree::Glob(_) => "*".to_owned(),
+        syn::UseTree::Group(g) => format!(
+            "{{{}}}",
+            g.items
+                .iter()
+                .map(fmt_use_tree)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 struct Checker<'a> {
     file: &'a str,
     gate: FileGate,
-    check_names: bool,
-    check_allowances: bool,
+    checks: Checks,
     findings: Vec<Finding>,
     child_mods: Vec<ChildMod>,
 }
 
 impl<'a> Checker<'a> {
-    fn new(file: &'a str, gate: FileGate, check_names: bool, check_allowances: bool) -> Self {
+    fn new(file: &'a str, gate: FileGate, checks: Checks) -> Self {
         Self {
             file,
             gate,
-            check_names,
-            check_allowances,
+            checks,
             findings: Vec::new(),
             child_mods: Vec::new(),
         }
@@ -206,7 +229,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_lint(&mut self, meta: &Meta, line: usize, label: &str, cond: bool, gate: FileGate) {
-        let (false, Meta::List(list)) = (!self.check_allowances, meta) else {
+        let (false, Meta::List(list)) = (!self.checks.allowances, meta) else {
             return;
         };
         if list.path.is_ident("cfg_attr") {
@@ -245,12 +268,55 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_doc_hidden(&mut self, meta: &Meta, label: &str, gate: FileGate) {
+        if !self.checks.doc_hidden || gate.test_only {
+            return;
+        }
+        let Meta::List(list) = meta else {
+            return;
+        };
+        if list.path.is_ident("cfg_attr") {
+            let mut args = parse_metas(list).into_iter();
+            let Some(cond) = args.next() else {
+                return;
+            };
+            let (can_be_true, _, _) = eval_cfg(&cond);
+            if !can_be_true {
+                return;
+            }
+            for arg in args {
+                self.check_doc_hidden(&arg, label, gate);
+            }
+            return;
+        }
+        if !list.path.is_ident("doc") {
+            return;
+        }
+        for arg in parse_metas(list) {
+            if let Meta::Path(p) = arg
+                && let Some(id) = p.get_ident()
+                && id == "hidden"
+            {
+                self.push(
+                    id.span().start().line,
+                    Rule::UngatedDocHidden,
+                    label.to_owned(),
+                    "doc(hidden) is not behind #[cfg(any(test, feature = \"test-support\"))]"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+
     fn check_inner(&mut self, attrs: &[Attribute], label: &str) {
-        for attr in attrs
+        let inner: Vec<_> = attrs
             .iter()
             .filter(|a| matches!(a.style, AttrStyle::Inner(_)))
-        {
+            .collect();
+        for attr in &inner {
             apply_cfg(attr, &mut self.gate);
+        }
+        for attr in inner {
             self.check_lint(
                 &attr.meta,
                 attr.pound_token.span.start().line,
@@ -258,6 +324,7 @@ impl<'a> Checker<'a> {
                 false,
                 self.gate,
             );
+            self.check_doc_hidden(&attr.meta, label, self.gate);
         }
     }
 
@@ -268,14 +335,25 @@ impl<'a> Checker<'a> {
         ident: Option<&Ident>,
         f: impl FnOnce(&mut Self),
     ) {
+        let label = ident.map_or_else(|| kind.to_owned(), |id| format!("{kind} {id}"));
+        self.enter_with_label(attrs, kind, ident, label, f);
+    }
+
+    fn enter_with_label(
+        &mut self,
+        attrs: &[Attribute],
+        kind: &str,
+        ident: Option<&Ident>,
+        label: String,
+        f: impl FnOnce(&mut Self),
+    ) {
         let prev = self.gate;
         let mut next = prev;
         for attr in attrs.iter().filter(|a| matches!(a.style, AttrStyle::Outer)) {
             apply_cfg(attr, &mut next);
         }
-        let label = ident.map_or_else(|| kind.to_owned(), |id| format!("{kind} {id}"));
         if let Some(id) = ident
-            && self.check_names
+            && self.checks.names
             && !next.test_only
             && is_test_or_tour_name(&id.to_string())
         {
@@ -293,7 +371,7 @@ impl<'a> Checker<'a> {
         let attr_label = if kind == "method" {
             ident.map_or_else(|| "fn".to_owned(), |id| format!("fn {id}"))
         } else {
-            label
+            label.clone()
         };
         for attr in attrs.iter().filter(|a| matches!(a.style, AttrStyle::Outer)) {
             self.check_lint(
@@ -303,6 +381,7 @@ impl<'a> Checker<'a> {
                 false,
                 next,
             );
+            self.check_doc_hidden(&attr.meta, &label, next);
         }
         self.gate = next;
         f(self);
@@ -322,13 +401,23 @@ macro_rules! visit_named {
     (@id $i:ident) => { None };
 }
 
+macro_rules! visit_doc_labeled {
+    ($($method:ident($ty:ty, $kind:literal, $($field:ident).+)),+ $(,)?) => {
+        $(fn $method(&mut self, i: &'ast $ty) {
+            let label = format!("{} {}", $kind, i.$($field).+);
+            self.enter_with_label(&i.attrs, $kind, None, label, |s| visit::$method(s, i));
+        })+
+    };
+}
+
 impl<'ast> Visit<'ast> for Checker<'_> {
     fn visit_file(&mut self, i: &'ast syn::File) {
         self.check_inner(&i.attrs, "module");
         visit::visit_file(self, i);
     }
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
-        self.enter(&i.attrs, "mod", None, |s| {
+        let label = format!("mod {}", i.ident);
+        self.enter_with_label(&i.attrs, "mod", None, label.clone(), |s| {
             if i.content.is_none() {
                 let path = i.attrs.iter().find_map(|a| match &a.meta {
                     Meta::NameValue(nv) if nv.path.is_ident("path") => {
@@ -338,7 +427,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
                 });
                 s.child_mods.push((i.ident.to_string(), path, s.gate));
             } else {
-                s.check_inner(&i.attrs, "module");
+                s.check_inner(&i.attrs, &label);
                 visit::visit_item_mod(s, i);
             }
         });
@@ -354,6 +443,21 @@ impl<'ast> Visit<'ast> for Checker<'_> {
             visit::visit_field(s, i)
         });
     }
+    fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
+        let label = format!("use {}", fmt_use_tree(&i.tree));
+        self.enter_with_label(&i.attrs, "use", None, label, |s| {
+            visit::visit_item_use(s, i)
+        });
+    }
+    fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
+        let label = i
+            .ident
+            .as_ref()
+            .map_or_else(|| "macro".to_owned(), |id| format!("macro {id}"));
+        self.enter_with_label(&i.attrs, "macro", None, label, |s| {
+            visit::visit_item_macro(s, i)
+        });
+    }
 
     visit_named!(
         visit_item_fn(syn::ItemFn, "fn", sig.ident),
@@ -366,11 +470,20 @@ impl<'ast> Visit<'ast> for Checker<'_> {
         visit_item_type(syn::ItemType, "type", ident),
         visit_impl_item_type(syn::ImplItemType, "type", ident),
         visit_trait_item_type(syn::TraitItemType, "type", ident),
-        visit_variant(syn::Variant, "variant"),
-        visit_item_const(syn::ItemConst, "const"),
-        visit_item_static(syn::ItemStatic, "static"),
-        visit_item_use(syn::ItemUse, "use"),
         visit_item_foreign_mod(syn::ItemForeignMod, "extern"),
+    );
+
+    visit_doc_labeled!(
+        visit_variant(syn::Variant, "variant", ident),
+        visit_item_const(syn::ItemConst, "const", ident),
+        visit_item_static(syn::ItemStatic, "static", ident),
+        visit_impl_item_const(syn::ImplItemConst, "const", ident),
+        visit_trait_item_const(syn::TraitItemConst, "const", ident),
+        visit_item_trait_alias(syn::ItemTraitAlias, "trait", ident),
+        visit_item_extern_crate(syn::ItemExternCrate, "extern crate", ident),
+        visit_foreign_item_fn(syn::ForeignItemFn, "fn", sig.ident),
+        visit_foreign_item_static(syn::ForeignItemStatic, "static", ident),
+        visit_foreign_item_type(syn::ForeignItemType, "type", ident),
     );
 }
 
@@ -404,13 +517,12 @@ fn resolve_and_check(
     roots: &BTreeSet<PathBuf>,
     targets: &[PathBuf],
     parsed: &BTreeMap<PathBuf, (String, syn::File)>,
-    check_names: bool,
-    check_allowances: bool,
+    checks: Checks,
 ) -> Vec<Finding> {
     let edges: BTreeMap<_, _> = parsed
         .iter()
         .map(|(p, (rel, ast))| {
-            let mut c = Checker::new(rel, FileGate::default(), false, false);
+            let mut c = Checker::new(rel, FileGate::default(), Checks::default());
             c.visit_file(ast);
             (p.clone(), c.child_mods)
         })
@@ -458,12 +570,7 @@ fn resolve_and_check(
         .iter()
         .flat_map(|p| {
             let (rel, ast) = &parsed[p];
-            let mut c = Checker::new(
-                rel,
-                gates.get(p).copied().unwrap_or_default(),
-                check_names,
-                check_allowances,
-            );
+            let mut c = Checker::new(rel, gates.get(p).copied().unwrap_or_default(), checks);
             c.visit_file(ast);
             c.findings
         })
@@ -473,8 +580,7 @@ fn resolve_and_check(
 pub fn check_crate_sources(
     roots: &[PathBuf],
     source_files: &[PathBuf],
-    check_names: bool,
-    check_allowances: bool,
+    checks: Checks,
     rel_name: impl Fn(&Path) -> String,
 ) -> Vec<Finding> {
     let root_set: BTreeSet<PathBuf> = roots.iter().cloned().collect();
@@ -488,48 +594,35 @@ pub fn check_crate_sources(
             (p.clone(), (rel.clone(), parse_source(&rel, &text)))
         })
         .collect();
-    resolve_and_check(
-        &root_set,
-        source_files,
-        &parsed,
-        check_names,
-        check_allowances,
-    )
+    resolve_and_check(&root_set, source_files, &parsed, checks)
 }
 
-pub fn check_source_text(
-    file: &str,
-    source: &str,
-    gate: FileGate,
-    check_names: bool,
-    check_allowances: bool,
-) -> Vec<Finding> {
-    let mut c = Checker::new(file, gate, check_names, check_allowances);
+pub fn check_source_text(file: &str, source: &str, gate: FileGate, checks: Checks) -> Vec<Finding> {
+    let mut c = Checker::new(file, gate, checks);
     c.visit_file(&parse_source(file, source));
     c.findings
 }
 
-pub fn check_virtual_tree(
-    roots: &[&str],
-    files: &[(&str, &str)],
-    check_names: bool,
-    check_allowances: bool,
-) -> Vec<Finding> {
+pub fn check_virtual_tree(roots: &[&str], files: &[(&str, &str)], checks: Checks) -> Vec<Finding> {
     let root_set: BTreeSet<PathBuf> = roots.iter().map(PathBuf::from).collect();
     let parsed: BTreeMap<_, _> = files
         .iter()
         .map(|(p, s)| (PathBuf::from(p), (p.replace('\\', "/"), parse_source(p, s))))
         .collect();
     let targets: Vec<_> = parsed.keys().cloned().collect();
-    resolve_and_check(&root_set, &targets, &parsed, check_names, check_allowances)
+    resolve_and_check(&root_set, &targets, &parsed, checks)
 }
 
 /// Refuses when any `.rs` file in the part breaks rule (b) or rule (c).
 pub fn promote_rejection(_part: &str, files: &[(&str, &str)]) -> Result<(), Vec<Finding>> {
+    let checks = Checks {
+        allowances: true,
+        ..Checks::default()
+    };
     let findings: Vec<_> = files
         .iter()
         .filter(|(p, _)| p.ends_with(".rs"))
-        .flat_map(|(p, s)| check_source_text(p, s, FileGate::default(), false, true))
+        .flat_map(|(p, s)| check_source_text(p, s, FileGate::default(), checks))
         .collect();
     if findings.is_empty() {
         Ok(())

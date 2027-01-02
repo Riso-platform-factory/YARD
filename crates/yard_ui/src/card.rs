@@ -682,11 +682,11 @@ impl StatusLine {
 impl RenderOnce for StatusLine {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!("rendering status line");
-        crate::text::TextAccessibility {
-            element: self.label.render(window, cx).into_element(),
-            text: self.text,
-            id: self.id,
-            role: gpui::accesskit::Role::Status,
-        }
+        crate::text::text_accessibility(
+            self.label.render(window, cx).into_element(),
+            self.id,
+            self.text,
+            gpui::accesskit::Role::Status,
+        )
     }
 }

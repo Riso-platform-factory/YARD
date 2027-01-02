@@ -16,7 +16,7 @@ mod support;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyUpEvent,
     Keystroke, Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window,
-    accesskit::{Node, Role, TreeUpdate},
+    accesskit::{Action, Invalid, Node, Role, TreeUpdate},
     div, px, size,
 };
 use std::{
@@ -25,7 +25,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use support::CodeAwareTextSystem;
-use yard_ui::{Button, IconName, KeyHint, KeyHintStyle, v_flex};
+use yard_ui::{Button, IconButton, IconName, KeyHint, KeyHintStyle, v_flex};
 
 type Counter = Rc<Cell<u32>>;
 type ShapedLines = Arc<Mutex<Vec<String>>>;
@@ -569,4 +569,192 @@ fn the_key_hint_is_the_buttons_keyboard_shortcut(cx: &mut TestAppContext) {
         None,
         "button without a key hint must not publish a keyboard_shortcut"
     );
+}
+
+#[gpui::test]
+fn disabled_button_keeps_name_description_invalid_and_shortcut(cx: &mut TestAppContext) {
+    let mut visual = open_host(cx, 480., 240., |_, _| {
+        v_flex()
+            .items_start()
+            .gap_2()
+            .child(
+                Button::new("save-enabled", "Save enabled")
+                    .field_accessibility(Some("Required".into()), true)
+                    .key_hint(&SaveAction)
+                    .on_click(|_, _| {}),
+            )
+            .child(
+                Button::new("save-disabled", "Save disabled")
+                    .field_accessibility(Some("Required".into()), true)
+                    .key_hint(&SaveAction)
+                    .disabled(true)
+                    .on_click(|_, _| {}),
+            )
+            .child(
+                IconButton::new("copy-enabled", IconName::Copy)
+                    .aria_label("Copy enabled")
+                    .field_accessibility(Some("Required".into()), true)
+                    .on_click(|_, _| {}),
+            )
+            .child(
+                IconButton::new("copy-disabled", IconName::Copy)
+                    .aria_label("Copy disabled")
+                    .field_accessibility(Some("Required".into()), true)
+                    .disabled(true)
+                    .on_click(|_, _| {}),
+            )
+            .into_any_element()
+    });
+    visual.update(|_, cx| cx.bind_keys([KeyBinding::new(HINT_KEY, SaveAction, None)]));
+    settle_frames(&mut visual);
+
+    let os = visual.read(|cx| cx.platform_info().os);
+    let expected_shortcut = Keystroke::parse_with_os(HINT_KEY, os)
+        .unwrap()
+        .display(os)
+        .to_string();
+    let snap = snapshot(&mut visual);
+
+    let enabled_btn = find_button(&snap, "Save enabled");
+    assert!(!enabled_btn.is_disabled());
+    assert!(enabled_btn.supports_action(Action::Click));
+    assert_eq!(enabled_btn.description(), Some("Required"));
+    assert_eq!(enabled_btn.invalid(), Some(Invalid::True));
+    assert_eq!(
+        enabled_btn.keyboard_shortcut(),
+        Some(expected_shortcut.as_str())
+    );
+
+    let disabled_btn = find_button(&snap, "Save disabled");
+    assert!(disabled_btn.is_disabled());
+    assert!(!disabled_btn.supports_action(Action::Click));
+    assert_eq!(disabled_btn.label(), Some("Save disabled"));
+    assert_eq!(disabled_btn.description(), Some("Required"));
+    assert_eq!(disabled_btn.invalid(), Some(Invalid::True));
+    assert_eq!(
+        disabled_btn.keyboard_shortcut(),
+        Some(expected_shortcut.as_str())
+    );
+
+    let enabled_icon = find_button(&snap, "Copy enabled");
+    assert!(!enabled_icon.is_disabled());
+    assert!(enabled_icon.supports_action(Action::Click));
+    assert_eq!(enabled_icon.description(), Some("Required"));
+    assert_eq!(enabled_icon.invalid(), Some(Invalid::True));
+
+    let disabled_icon = find_button(&snap, "Copy disabled");
+    assert!(disabled_icon.is_disabled());
+    assert!(!disabled_icon.supports_action(Action::Click));
+    assert_eq!(disabled_icon.label(), Some("Copy disabled"));
+    assert_eq!(disabled_icon.description(), Some("Required"));
+    assert_eq!(disabled_icon.invalid(), Some(Invalid::True));
+}
+
+#[gpui::test]
+fn button_node_is_right_on_first_frame_after_activation_and_after_disabling(
+    cx: &mut TestAppContext,
+) {
+    struct ToggleDisabledHost {
+        disabled: bool,
+    }
+
+    impl Render for ToggleDisabledHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .items_start()
+                .gap_2()
+                .child(
+                    Button::new("live-btn", "Apply")
+                        .field_accessibility(Some("Applies pending edits".into()), true)
+                        .key_hint(&SaveAction)
+                        .disabled(self.disabled)
+                        .on_click(|_, _| {}),
+                )
+                .child(
+                    IconButton::new("live-icon", IconName::Check)
+                        .aria_label("Confirm")
+                        .field_accessibility(Some("Confirms selection".into()), true)
+                        .disabled(self.disabled)
+                        .on_click(|_, _| {}),
+                )
+                .child(
+                    Button::new("static-disabled", "Locked")
+                        .field_accessibility(Some("Unavailable".into()), true)
+                        .key_hint(&SaveAction)
+                        .disabled(true)
+                        .on_click(|_, _| {}),
+                )
+        }
+    }
+
+    cx.update(|cx| {
+        yard_ui::init(cx);
+        cx.bind_keys([KeyBinding::new(HINT_KEY, SaveAction, None)]);
+    });
+    let window = cx.open_window(size(px(480.), px(240.)), |_, _| ToggleDisabledHost {
+        disabled: false,
+    });
+    let view = window.root(cx).expect("host view");
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(!window.is_a11y_active());
+        assert!(window.last_a11y_tree_update().is_none());
+    });
+
+    let os = visual.read(|cx| cx.platform_info().os);
+    let expected_shortcut = Keystroke::parse_with_os(HINT_KEY, os)
+        .unwrap()
+        .display(os)
+        .to_string();
+
+    // Turn accessibility on and assert on the very first frame drawn afterwards.
+    let first = a11y::draw_tree(&mut visual);
+    let live_btn = find_button(&first, "Apply");
+    assert!(!live_btn.is_disabled());
+    assert!(live_btn.supports_action(Action::Click));
+    assert_eq!(live_btn.description(), Some("Applies pending edits"));
+    assert_eq!(live_btn.invalid(), Some(Invalid::True));
+    assert_eq!(
+        live_btn.keyboard_shortcut(),
+        Some(expected_shortcut.as_str())
+    );
+
+    let live_icon = find_button(&first, "Confirm");
+    assert!(!live_icon.is_disabled());
+    assert!(live_icon.supports_action(Action::Click));
+    assert_eq!(live_icon.description(), Some("Confirms selection"));
+    assert_eq!(live_icon.invalid(), Some(Invalid::True));
+
+    let locked = find_button(&first, "Locked");
+    assert!(locked.is_disabled());
+    assert!(!locked.supports_action(Action::Click));
+    assert_eq!(locked.description(), Some("Unavailable"));
+    assert_eq!(locked.invalid(), Some(Invalid::True));
+    assert_eq!(locked.keyboard_shortcut(), Some(expected_shortcut.as_str()));
+
+    // Transition the enabled controls to disabled and assert on the very next frame.
+    view.update(&mut visual, |host, cx| {
+        host.disabled = true;
+        cx.notify();
+    });
+    let after = a11y::draw_active_tree(&mut visual);
+    let disabled_btn = find_button(&after, "Apply");
+    assert!(disabled_btn.is_disabled());
+    assert!(!disabled_btn.supports_action(Action::Click));
+    assert_eq!(disabled_btn.description(), Some("Applies pending edits"));
+    assert_eq!(disabled_btn.invalid(), Some(Invalid::True));
+    assert_eq!(
+        disabled_btn.keyboard_shortcut(),
+        Some(expected_shortcut.as_str())
+    );
+
+    let disabled_icon = find_button(&after, "Confirm");
+    assert!(disabled_icon.is_disabled());
+    assert!(!disabled_icon.supports_action(Action::Click));
+    assert_eq!(disabled_icon.description(), Some("Confirms selection"));
+    assert_eq!(disabled_icon.invalid(), Some(Invalid::True));
 }

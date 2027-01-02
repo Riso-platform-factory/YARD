@@ -379,6 +379,130 @@ fn button_pointer_press_without_handler_and_in_toolbar_keeps_focus(cx: &mut Test
 }
 
 #[gpui::test]
+fn pointer_press_on_disabled_or_handlerless_button_prevents_default_and_keeps_focus(
+    cx: &mut TestAppContext,
+) {
+    struct LayeredButtons {
+        before: FocusHandle,
+        kind: ControlKind,
+        disabled: bool,
+        with_handler: bool,
+        button_clicks: Rc<Cell<usize>>,
+        default_prevented_presses: Rc<Cell<usize>>,
+        unprevented_parent_presses: Rc<Cell<usize>>,
+    }
+
+    impl Render for LayeredButtons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button_clicks = self.button_clicks.clone();
+            let default_prevented_presses = self.default_prevented_presses.clone();
+            let unprevented_parent_presses = self.unprevented_parent_presses.clone();
+            let control = match self.kind {
+                ControlKind::Button => {
+                    let button = Button::new("layered-button", "Blocked").disabled(self.disabled);
+                    if self.with_handler {
+                        button
+                            .on_click(move |_, _| button_clicks.set(button_clicks.get() + 1))
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    }
+                }
+                ControlKind::IconButton => {
+                    let button = IconButton::new("layered-icon", IconName::Check)
+                        .aria_label("Blocked")
+                        .disabled(self.disabled);
+                    if self.with_handler {
+                        button
+                            .on_click(move |_, _| button_clicks.set(button_clicks.get() + 1))
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    }
+                }
+                _ => unreachable!("only Button and IconButton are tested here"),
+            };
+            v_flex()
+                .size_full()
+                .items_start()
+                .gap_2()
+                .child(div().id("before").track_focus(&self.before).h(px(12.)))
+                .child(
+                    div()
+                        .id("under-parent")
+                        .relative()
+                        .p_2()
+                        .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                            if window.default_prevented() {
+                                default_prevented_presses.set(default_prevented_presses.get() + 1);
+                            } else {
+                                unprevented_parent_presses
+                                    .set(unprevented_parent_presses.get() + 1);
+                            }
+                        })
+                        .child(div().debug_selector(|| "LAYERED-BTN".into()).child(control)),
+                )
+        }
+    }
+
+    init_host(cx);
+    for kind in [ControlKind::Button, ControlKind::IconButton] {
+        for (disabled, with_handler) in [(true, true), (true, false), (false, false)] {
+            let button_clicks = Rc::new(Cell::new(0usize));
+            let default_prevented_presses = Rc::new(Cell::new(0usize));
+            let unprevented_parent_presses = Rc::new(Cell::new(0usize));
+            let bc = button_clicks.clone();
+            let dp = default_prevented_presses.clone();
+            let up = unprevented_parent_presses.clone();
+            let window = cx.open_window(size(px(320.), px(200.)), move |_, cx| LayeredButtons {
+                before: cx.focus_handle().tab_stop(true),
+                kind,
+                disabled,
+                with_handler,
+                button_clicks: bc,
+                default_prevented_presses: dp,
+                unprevented_parent_presses: up,
+            });
+            let before = window
+                .root(cx)
+                .expect("layered buttons root")
+                .read_with(cx, |this, _| this.before.clone());
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            visual.update(|window, cx| {
+                window.activate_window();
+                window.focus(&before, cx);
+            });
+            draw(&mut visual);
+            click_selector(&mut visual, "LAYERED-BTN");
+            assert_eq!(
+                button_clicks.get(),
+                0,
+                "{} (disabled={disabled}, with_handler={with_handler}) must not activate",
+                kind.name()
+            );
+            assert_eq!(
+                default_prevented_presses.get(),
+                1,
+                "pressing {} (disabled={disabled}, with_handler={with_handler}) must mark the mouse-down default-prevented",
+                kind.name()
+            );
+            assert_eq!(
+                unprevented_parent_presses.get(),
+                0,
+                "pressing {} (disabled={disabled}, with_handler={with_handler}) must not reach a parent handler that honors default_prevented",
+                kind.name()
+            );
+            assert_eq!(
+                visual.update(|window, cx| window.focused(cx)),
+                Some(before),
+                "pressing {} (disabled={disabled}, with_handler={with_handler}) must not move focus",
+                kind.name()
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn loading_button_pointer_press_does_not_activate(cx: &mut TestAppContext) {
     let mut harness = RingHarness::open(cx, ControlKind::Button, true, ActionEffect::Load);
     press_key(&mut harness.visual, "tab");

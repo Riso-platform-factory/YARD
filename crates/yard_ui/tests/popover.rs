@@ -1,19 +1,24 @@
 yard_log_capture::install_before_main!();
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/menu.rs"]
 mod support;
 
 use gpui::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestAppContext, Window, px,
+    TestAppContext, Window,
+    accesskit::{Action, HasPopup, Invalid, Role},
+    px,
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 use support::{Card, Fixture, button, popover};
-use yard_ui::{Dropdown, Menu, MenuButton, Popover, PopoverTrigger};
+use yard_ui::{Button, Dropdown, Menu, MenuButton, Popover, PopoverTrigger};
 
 struct OpenTrace(Vec<yard_log_capture::TraceGroup>);
 
@@ -997,4 +1002,47 @@ fn menu_button_initially_open_skips_trigger_without_menu_and_opens_with_menu(
         inactive_trace.opens("menu-open")
     );
     close_fixture(cx, inactive);
+}
+
+#[gpui::test]
+fn popover_trigger_button_publishes_click_action_and_field_data_enabled_and_disabled(
+    cx: &mut TestAppContext,
+) {
+    use gpui::AppContext as _;
+    let mut fixture = Fixture::open(cx, |_, _, _| {
+        gpui::div()
+            .size_full()
+            .child(Popover::new(
+                "enabled-popover",
+                Button::new("enabled-popover-trigger", "Open dialog")
+                    .field_accessibility(Some("Dialog help".into()), true),
+                |_, cx| cx.new(|cx| Card(cx.focus_handle())),
+            ))
+            .child(Popover::new(
+                "disabled-popover",
+                Button::new("disabled-popover-trigger", "Locked dialog")
+                    .field_accessibility(Some("Dialog locked".into()), true)
+                    .disabled(true),
+                |_, cx| cx.new(|cx| Card(cx.focus_handle())),
+            ))
+            .into_any_element()
+    });
+
+    let tree = a11y::draw_tree(&mut fixture.visual);
+    let root = a11y::root_id(&tree);
+    let (_, enabled) = a11y::find_in(&tree, root, Role::Button, "Open dialog");
+    assert_eq!(enabled.has_popup(), Some(HasPopup::Dialog));
+    assert!(!enabled.is_disabled());
+    assert!(enabled.supports_action(Action::Click));
+    assert_eq!(enabled.description(), Some("Dialog help"));
+    assert_eq!(enabled.invalid(), Some(Invalid::True));
+
+    let (_, disabled) = a11y::find_in(&tree, root, Role::Button, "Locked dialog");
+    assert_eq!(disabled.has_popup(), Some(HasPopup::Dialog));
+    assert!(disabled.is_disabled());
+    assert!(!disabled.supports_action(Action::Click));
+    assert_eq!(disabled.description(), Some("Dialog locked"));
+    assert_eq!(disabled.invalid(), Some(Invalid::True));
+
+    close_fixture(cx, fixture);
 }

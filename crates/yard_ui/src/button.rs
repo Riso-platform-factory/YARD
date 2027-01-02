@@ -8,10 +8,9 @@ use crate::{
     Icon, IconId, IconName, IconSize, KeyHint, KeyHintStyle, TextColor, icon::resolved_svg,
 };
 use gpui::{
-    A11ySubtreeBuilder, AnyView, App, Bounds, ClickEvent, Div, Element, ElementId, FocusHandle,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
-    Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
-    accesskit::{Action, ActionData, Node, Role},
+    AnyView, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    accesskit::{Action, ActionData, Node},
     div,
     prelude::FluentBuilder,
     rems,
@@ -531,118 +530,40 @@ impl RenderOnce for ButtonControl {
             })
             .render(window, cx)
             .into_element();
-        // Preserve the concrete element so callers and GPUI can read its accessibility metadata.
-        crate::a11y_producer::produce(
-            ButtonAccessibility {
-                field: self.field,
-                element,
-                disabled: self.disabled,
-                block_pointer: self.disabled || !self.clickable,
-                forced_style,
-            },
-            |_, _, _, _| Vec::new(),
-        )
-    }
-}
-
-// The pinned ButtonLike handles interaction but does not publish its disabled state.
-struct ButtonAccessibility<E, F> {
-    field: FieldAccessibility,
-    element: E,
-    disabled: bool,
-    block_pointer: bool,
-    forced_style: Option<F>,
-}
-
-impl<E: Element, F: FnOnce(&mut gpui::Stateful<Div>) + 'static> Element
-    for ButtonAccessibility<E, F>
-{
-    type RequestLayoutState = E::RequestLayoutState;
-    type PrepaintState = E::PrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        self.element.id()
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        self.element.source_location()
-    }
-
-    fn request_layout(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        // Zed's opaque render result borrows the App. Check with layout's fresh
-        // borrow so the producer can still expose the concrete button's metadata.
-        if (self.forced_style.is_some() || self.block_pointer)
-            && let Some(root) = stateful_div_mut(&mut self.element, "button", cx)
-        {
-            if let Some(apply_style) = self.forced_style.take() {
-                apply_style(root);
+        // The pinned ButtonLike handles interaction but does not publish its disabled state.
+        let field = self.field;
+        let disabled = self.disabled;
+        let block_pointer = self.disabled || !self.clickable;
+        let produced = crate::a11y_producer::produce(element, move |_, node, _, _| {
+            field.write(node);
+            if disabled {
+                node.set_disabled();
+                node.remove_action(Action::Click);
             }
-            if std::mem::take(&mut self.block_pointer) {
-                let disabled = self.disabled;
-                root.interactivity()
-                    .capture_any_mouse_down(move |_, window, _| {
-                        window.prevent_default();
-                        if disabled {
-                            tracing::trace!(reason = "disabled", "button pointer refused");
-                        }
-                    });
-            }
+            Vec::new()
+        });
+        if forced_style.is_some() || block_pointer {
+            // Zed's opaque render result borrows the App. Check with layout's fresh
+            // borrow so the producer can still expose the concrete button's metadata.
+            produced.before_layout(move |element, _, cx| {
+                if let Some(root) = stateful_div_mut(element, "button", cx) {
+                    if let Some(apply_style) = forced_style {
+                        apply_style(root);
+                    }
+                    if block_pointer {
+                        root.interactivity()
+                            .capture_any_mouse_down(move |_, window, _| {
+                                window.prevent_default();
+                                if disabled {
+                                    tracing::trace!(reason = "disabled", "button pointer refused");
+                                }
+                            });
+                    }
+                }
+            })
+        } else {
+            produced
         }
-        self.element.request_layout(id, inspector_id, window, cx)
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        self.element
-            .prepaint(id, inspector_id, bounds, layout, window, cx)
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element
-            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
-    }
-
-    fn a11y_role(&self) -> Option<Role> {
-        self.element.a11y_role()
-    }
-
-    fn write_a11y_info(&self, node: &mut Node) {
-        self.element.write_a11y_info(node);
-        self.field.write(node);
-        if self.disabled {
-            node.set_disabled();
-            node.remove_action(Action::Click);
-        }
-    }
-
-    fn a11y_synthetic_children(
-        &mut self,
-        prepaint: &mut Self::PrepaintState,
-        builder: &mut A11ySubtreeBuilder,
-    ) {
-        self.element.a11y_synthetic_children(prepaint, builder);
     }
 }
 

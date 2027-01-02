@@ -6,6 +6,7 @@ use std::hash::{Hash, Hasher};
 
 type Nodes = Vec<(NodeId, Node)>;
 type Prepare = Box<dyn FnMut(NodeId, &mut Node, &mut Window, &mut App) -> Nodes>;
+type BeforeLayout<E> = Box<dyn FnOnce(&mut E, &mut Window, &mut App)>;
 
 /// The identity GPUI derives from its cached element path hash.
 pub(crate) fn node_id(id: Option<&GlobalElementId>) -> NodeId {
@@ -37,6 +38,8 @@ pub(crate) fn synthetic(parent: NodeId, key: impl Hash) -> NodeId {
 pub struct Produced<E> {
     element: E,
     prepare: Prepare,
+    before_layout: Option<BeforeLayout<E>>,
+    identity: Option<(ElementId, Role)>,
     id: NodeId,
     node: Option<Node>,
     children: Nodes,
@@ -57,6 +60,8 @@ pub fn produce<E: Element>(
     Produced {
         element,
         prepare: Box::new(prepare),
+        before_layout: None,
+        identity: None,
         id: NodeId(0),
         node: None,
         children: Vec::new(),
@@ -70,12 +75,28 @@ impl<E> Produced<E> {
         self.explicit_child_order = true;
         self
     }
+
+    pub(crate) fn identity(mut self, id: ElementId, role: Role) -> Self {
+        self.identity = Some((id, role));
+        self
+    }
+
+    pub(crate) fn before_layout(
+        mut self,
+        hook: impl FnOnce(&mut E, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.before_layout = Some(Box::new(hook));
+        self
+    }
 }
 impl<E: Element> Element for Produced<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;
     fn id(&self) -> Option<ElementId> {
-        self.element.id()
+        self.identity
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .or_else(|| self.element.id())
     }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
         self.element.source_location()
@@ -88,6 +109,9 @@ impl<E: Element> Element for Produced<E> {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         self.id = node_id(id);
+        if let Some(hook) = self.before_layout.take() {
+            hook(&mut self.element, w, cx);
+        }
         self.element.request_layout(id, inspector, w, cx)
     }
     fn prepaint(
@@ -101,7 +125,7 @@ impl<E: Element> Element for Produced<E> {
     ) -> Self::PrepaintState {
         let state = self.element.prepaint(id, inspector, bounds, layout, w, cx);
         if w.is_a11y_active() {
-            let mut node = Node::new(self.element.a11y_role().unwrap_or(Role::GenericContainer));
+            let mut node = Node::new(self.a11y_role().unwrap_or(Role::GenericContainer));
             self.element.write_a11y_info(&mut node);
             let scale = w.scale_factor();
             node.set_bounds(gpui::accesskit::Rect {
@@ -133,7 +157,10 @@ impl<E: Element> Element for Produced<E> {
             .paint(id, inspector, bounds, layout, state, w, cx);
     }
     fn a11y_role(&self) -> Option<Role> {
-        self.element.a11y_role()
+        self.identity
+            .as_ref()
+            .map(|(_, role)| *role)
+            .or_else(|| self.element.a11y_role())
     }
     fn write_a11y_info(&self, node: &mut Node) {
         if let Some(prepared) = &self.node {

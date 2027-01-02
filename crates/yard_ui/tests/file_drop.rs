@@ -403,3 +403,49 @@ fn file_drop_feedback_has_exactly_one_live_region_and_readable_text(cx: &mut Tes
         "the status node owns the announcement; child text must not add a live region"
     );
 }
+
+#[gpui::test]
+fn file_drop_status_contains_a_label_node_with_the_status_text(cx: &mut TestAppContext) {
+    init(cx);
+    let target = Target::new(cx, artwork());
+    let mut visual = target.show(cx);
+
+    let assert_status_label = |visual: &mut VisualTestContext, expected: &str| {
+        let drawn = a11y::draw_tree(visual);
+        let (status_id, status) = drawn
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Status)
+            .expect("file drop status node");
+        assert_eq!(status.label(), Some(expected));
+        assert_eq!(status.value(), Some(expected));
+        assert_eq!(status.live(), Some(Live::Polite));
+        assert!(status.is_live_atomic());
+        let labels: Vec<_> = status
+            .children()
+            .iter()
+            .map(|id| a11y::node(&drawn, *id))
+            .filter(|child| child.role() == Role::Label)
+            .collect();
+        assert_eq!(
+            labels.len(),
+            1,
+            "expected one Label child under status {status_id:?}: {drawn:?}"
+        );
+        let label = labels[0];
+        assert_eq!(label.label(), Some(expected));
+        assert_eq!(label.value(), Some(expected));
+        assert_eq!(label.live(), None);
+        assert_eq!(label.level(), None);
+    };
+
+    assert_status_label(&mut visual, "Drop files here");
+
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("picture.png");
+    fs::write(&path, []).unwrap();
+    enter(&mut visual, &[path]);
+    submit(&mut visual);
+
+    assert_status_label(&mut visual, "Files accepted");
+}

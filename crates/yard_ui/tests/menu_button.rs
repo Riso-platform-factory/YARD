@@ -1,11 +1,14 @@
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/menu.rs"]
 mod support;
 
 use gpui::{
     Background, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Styled,
     TestAppContext,
-    accesskit::{HasPopup, Role},
+    accesskit::{Action, HasPopup, Role},
     div, point, px,
 };
 use support::Fixture;
@@ -223,4 +226,14 @@ fn menu_button_draws_focus_ring_for_keyboard_only(cx: &mut TestAppContext) {
         fixture.ring("menu-btn"),
         "keyboard focus must paint a focus ring on MenuButton"
     );
+}
+
+#[gpui::test]
+fn menu_button_publishes_click_action_in_accessibility_tree(cx: &mut TestAppContext) {
+    let mut fixture = open_menu_button_fixture(cx, false);
+    let tree = a11y::draw_tree(&mut fixture.visual);
+    let (_, node) = a11y::find_in(&tree, a11y::root_id(&tree), Role::Button, "Actions");
+    assert_eq!(node.has_popup(), Some(HasPopup::Menu));
+    assert!(!node.is_disabled());
+    assert!(node.supports_action(Action::Click));
 }

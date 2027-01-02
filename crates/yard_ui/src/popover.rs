@@ -8,10 +8,10 @@ use crate::{
     set_window_overlay, theming::MenuEscape,
 };
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Div, Element, ElementId, Entity, FocusHandle,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ManagedView,
-    ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString, Size, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId,
+    A11ySubtreeBuilder, AnyElement, AnyView, App, Bounds, Div, Element, ElementId, Entity,
+    FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    ManagedView, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString, Size,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId,
     accesskit::{HasPopup, Node, Role},
     deferred, div, point,
     prelude::FluentBuilder,
@@ -214,6 +214,16 @@ impl<E: Element> Element for PopupTrigger<E> {
     fn write_a11y_info(&self, node: &mut Node) {
         self.element.write_a11y_info(node);
         node.set_has_popup(self.popup);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.element.a11y_synthetic_children(prepaint, builder);
+        // The inner producer replaces the parent node after prepaint, so restore has_popup here.
+        builder.parent_node().set_has_popup(self.popup);
     }
 }
 

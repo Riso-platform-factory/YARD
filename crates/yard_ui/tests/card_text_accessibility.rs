@@ -232,3 +232,77 @@ fn repeated_localized_headlines_with_explicit_ids_have_distinct_global_ids(
     init_equal_headline_translations(cx);
     assert_two_distinct_headlines(Repeated, cx);
 }
+
+#[gpui::test]
+fn headline_keeps_its_node_id_when_its_text_changes(cx: &mut TestAppContext) {
+    use gpui::{Context, ParentElement, Render, VisualTestContext, Window};
+
+    struct Headings {
+        call_site_text: &'static str,
+        explicit_text: &'static str,
+    }
+    impl Render for Headings {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(Headline::new(self.call_site_text))
+                .child(Headline::new(self.explicit_text).id("explicit-heading"))
+        }
+    }
+
+    let window = cx.open_window(size(px(500.), px(300.)), |_, cx| {
+        yard_ui::init(cx);
+        Headings {
+            call_site_text: "First default",
+            explicit_text: "First explicit",
+        }
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let before = a11y::draw_tree(&mut visual);
+    let (default_before_id, default_before) = a11y::find_in(
+        &before,
+        a11y::root_id(&before),
+        Role::Heading,
+        "First default",
+    );
+    let (explicit_before_id, explicit_before) = a11y::find_in(
+        &before,
+        a11y::root_id(&before),
+        Role::Heading,
+        "First explicit",
+    );
+    assert_eq!(default_before.level(), Some(1));
+    assert_eq!(explicit_before.level(), Some(1));
+    assert_ne!(default_before_id, explicit_before_id);
+
+    window
+        .update(cx, |headings, window, cx| {
+            headings.call_site_text = "Second default";
+            headings.explicit_text = "Second explicit";
+            cx.notify();
+            window.refresh();
+        })
+        .unwrap();
+    let after = a11y::draw_active_tree(&mut visual);
+    let (default_after_id, default_after) = a11y::find_in(
+        &after,
+        a11y::root_id(&after),
+        Role::Heading,
+        "Second default",
+    );
+    let (explicit_after_id, explicit_after) = a11y::find_in(
+        &after,
+        a11y::root_id(&after),
+        Role::Heading,
+        "Second explicit",
+    );
+    assert_eq!(default_after.level(), Some(1));
+    assert_eq!(explicit_after.level(), Some(1));
+    assert_eq!(
+        default_after_id, default_before_id,
+        "headline without explicit id must keep its call-site node id when its text changes"
+    );
+    assert_eq!(
+        explicit_after_id, explicit_before_id,
+        "headline with explicit id must keep its node id when its text changes"
+    );
+}

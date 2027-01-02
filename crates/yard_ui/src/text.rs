@@ -288,16 +288,7 @@ impl RenderOnce for Label {
                 .into_any_element()
         };
         if let Some(id) = self.id {
-            crate::a11y_producer::produce(
-                TextAccessibility {
-                    element,
-                    id,
-                    text,
-                    role: gpui::accesskit::Role::Label,
-                },
-                |_, _, _, _| Vec::new(),
-            )
-            .into_any_element()
+            text_accessibility(element, id, text, gpui::accesskit::Role::Label).into_any_element()
         } else {
             element
         }
@@ -342,100 +333,36 @@ impl Headline {
 impl RenderOnce for Headline {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         tracing::trace!(size = ?self.size, "rendering headline");
-        crate::a11y_producer::produce(
-            TextAccessibility {
-                element: self.inner.render(window, cx).into_element(),
-                id: self.id,
-                text: self.text,
-                role: gpui::accesskit::Role::Heading,
-            },
-            |_, _, _, _| Vec::new(),
+        text_accessibility(
+            self.inner.render(window, cx).into_element(),
+            self.id,
+            self.text,
+            gpui::accesskit::Role::Heading,
         )
     }
 }
 
 // Keep the visual element unchanged while publishing native live-region properties.
-pub(crate) struct TextAccessibility<E> {
-    pub(crate) element: E,
-    pub(crate) text: SharedString,
-    pub(crate) id: gpui::ElementId,
-    pub(crate) role: gpui::accesskit::Role,
-}
-
-impl<E: Element> Element for TextAccessibility<E> {
-    type RequestLayoutState = E::RequestLayoutState;
-    type PrepaintState = E::PrepaintState;
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        Some(self.id.clone())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        self.element.source_location()
-    }
-
-    fn request_layout(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        self.element.request_layout(id, inspector_id, window, cx)
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        self.element
-            .prepaint(id, inspector_id, bounds, layout, window, cx)
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element
-            .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
-    }
-
-    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
-        Some(self.role)
-    }
-
-    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
-        self.element.write_a11y_info(node);
-        node.set_label(self.text.as_str());
-        if self.role == gpui::accesskit::Role::Heading {
+pub(crate) fn text_accessibility<E: Element>(
+    element: E,
+    id: gpui::ElementId,
+    text: SharedString,
+    role: gpui::accesskit::Role,
+) -> crate::a11y_producer::Produced<E> {
+    crate::a11y_producer::produce(element, move |_, node, _, _| {
+        node.set_label(text.as_str());
+        if role == gpui::accesskit::Role::Heading {
             node.set_level(1);
-        } else if self.role == gpui::accesskit::Role::Status {
-            node.set_value(self.text.as_str());
+        } else if role == gpui::accesskit::Role::Status {
+            node.set_value(text.as_str());
             node.set_live(gpui::accesskit::Live::Polite);
             node.set_live_atomic();
-        } else if self.role == gpui::accesskit::Role::Label {
-            node.set_value(self.text.as_str());
+        } else if role == gpui::accesskit::Role::Label {
+            node.set_value(text.as_str());
         }
-    }
-
-    fn a11y_synthetic_children(
-        &mut self,
-        prepaint: &mut Self::PrepaintState,
-        builder: &mut gpui::A11ySubtreeBuilder,
-    ) {
-        self.element.a11y_synthetic_children(prepaint, builder);
-    }
+        Vec::new()
+    })
+    .identity(id, role)
 }
 
 #[cfg(test)]

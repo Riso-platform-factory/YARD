@@ -555,14 +555,14 @@ fn polite_status(
         .id(("status", revision))
         .role(Role::Status)
         .a11y_synthetic_children(move |builder| write_status(builder.parent_node(), &label))
-        .child(crate::text::TextAccessibility {
-            element: Label::caption(text.clone())
+        .child(crate::text::text_accessibility(
+            Label::caption(text.clone())
                 .render(window, cx)
                 .into_element(),
+            "status-text".into(),
             text,
-            id: "status-text".into(),
-            role: Role::Label,
-        })
+            Role::Label,
+        ))
 }
 
 fn log_result(span: &Span, result: &str) {

@@ -12,7 +12,6 @@ use yard_shell::{
     Bar, Click, Extension, Item, Job, JobContext, JobResult, JobSpec, JobState, Progress, Side,
     background_jobs_debug_visible_text,
 };
-use yard_ui::feedback::Spinner;
 
 yard_test::install_before_main!();
 
@@ -223,15 +222,18 @@ fn status_counts_jobs_and_keeps_finished_label_until_cleared(cx: &mut TestAppCon
     let (_, done_second) = hold(cx, &ext, "Export");
     frame(cx, &mut visual, 0);
     assert_eq!(text(&mut visual, LABEL), "2 jobs");
-    visual.update(|window, app| {
-        let spinner = Spinner::debug_paint("background-jobs-status-spinner", window, app)
-            .expect("multiple jobs draw a spinner");
-        assert_eq!(
-            spinner.size,
-            yard_ui::IconSize::XSmall
-                .rems()
-                .to_pixels(window.rem_size())
-        );
+    let circle = bounds(&mut visual, "background-jobs-status-spinner/circle");
+    let expected = visual.update(|window, _| {
+        yard_ui::IconSize::XSmall
+            .rems()
+            .to_pixels(window.rem_size())
+    });
+    assert!(
+        (f32::from(circle.size.width - expected)).abs() <= 0.5
+            && (f32::from(circle.size.height - expected)).abs() <= 0.5,
+        "spinner circle {circle:?} vs {expected:?}"
+    );
+    visual.update(|window, _| {
         let tree = a11y::last_tree(window);
         assert!(
             tree.nodes
@@ -463,7 +465,6 @@ fn rows_group_active_before_recent_results_and_cancel_moves_focus(cx: &mut TestA
         );
         assert!(rows[3..].iter().all(|(_, state)| *state == "Succeeded"));
         for job in [&first, &second, &waiting] {
-            assert!(Spinner::debug_paint(selector("spinner", job), window, app).is_some());
             let row_state =
                 background_jobs_debug_visible_text(selector("state", job), window, app).unwrap();
             assert_eq!(
@@ -488,6 +489,12 @@ fn rows_group_active_before_recent_results_and_cancel_moves_focus(cx: &mut TestA
             );
         }
     });
+    for job in [&first, &second, &waiting] {
+        bounds(
+            &mut visual,
+            format!("background-jobs-spinner-{}/circle", job.id()).leak(),
+        );
+    }
     let first_row = selector("row", &first);
     let start = bounds(&mut visual, first_row).top();
     visual.simulate_event(gpui::ScrollEvent {

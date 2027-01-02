@@ -85,8 +85,8 @@
 //!   - `windows-forced-colors-tour-link` (`RichText` id containing a `Span::link`
 //!     so `windows-forced-colors-tour-link/link/0` is the link hitbox)
 //!   - `windows-forced-colors-tour-disabled-button` (disabled `Button`)
-//!   - `windows-forced-colors-tour-callout` (`Callout` id; `Callout::debug_paint`
-//!     and `windows-forced-colors-tour-callout/surface`)
+//!   - `windows-forced-colors-tour-callout` (`Callout` id;
+//!     `windows-forced-colors-tour-callout/surface`)
 //!   - `windows-forced-colors-tour-image` (`Image` id backed by embedded raster
 //!     bytes; inspected through `yard_ui::image::test_support::ImageProbe`)
 //! - Four `transition` step buttons (`ButtonStyle::Subtle`, in one `ActionRow`,
@@ -126,7 +126,6 @@ use yard_test::{TestApp, Trace, capture_trace, press_key};
 use yard_ui::{
     Card, CardScroll, Headline, HeadlineSize, IconId, IconName, SectionHeader, active_theme,
     clear_icon_draws_for_test, color,
-    feedback::Callout,
     forced_colors::{SystemColorRole, active_palette},
     forced_colors_active, high_contrast, icon_draws_for_test,
     image::test_support::{ImageProbe, Paint},
@@ -148,7 +147,6 @@ const CHECKBOX: &str = "windows-forced-colors-tour-checkbox";
 const TEXT_INPUT: &str = "windows-forced-colors-tour-text-input";
 const LINK_HITBOX: &str = "windows-forced-colors-tour-link/link/0";
 const DISABLED_BUTTON: &str = "windows-forced-colors-tour-disabled-button";
-const CALLOUT_ID: &str = "windows-forced-colors-tour-callout";
 const CALLOUT_SURFACE: &str = "windows-forced-colors-tour-callout/surface";
 const IMAGE_ID: &str = "windows-forced-colors-tour-image";
 
@@ -275,6 +273,10 @@ impl LogicalQuad {
 
     fn has_left_border(&self) -> bool {
         self.border_widths[3] > 0.0 && self.border_color.a > 1e-3
+    }
+
+    fn has_top_border(&self) -> bool {
+        self.border_widths[0] > 0.0 && self.border_color.a > 1e-3
     }
 
     fn has_bottom_border(&self) -> bool {
@@ -808,29 +810,29 @@ fn assert_controls_match_palette(
         "{context}: disabled control must paint GrayText={gray_text:?} border, got {disabled_quads:#?}"
     );
 
-    // 10. Status callout: Window background, WindowText border and icon.
+    // 10. Status callout: Window background, WindowText top border and icon.
     let callout_rect = bounds(&mut visual, CALLOUT_SURFACE);
     assert!(
         contains_rect(card, callout_rect),
         "{context}: status callout"
     );
-    let callout_paint = visual
-        .update(|window, cx| Callout::debug_paint(CALLOUT_ID, window, cx))
-        .unwrap_or_else(|| panic!("{context}: missing Callout::debug_paint for {CALLOUT_ID}"));
-    assert_eq!(
-        hsla_bytes(callout_paint.background),
-        window_color,
-        "{context}: callout background must be Window"
+    let callout_frame_quads = painted_quads(&mut visual);
+    let callout_quads = quads_in(&callout_frame_quads, callout_rect);
+    let callout_icons = visual.read(icon_draws_for_test);
+    assert!(
+        has_fill_and_border(
+            &callout_quads,
+            window_color,
+            window_text,
+            LogicalQuad::has_top_border,
+        ),
+        "{context}: callout must paint Window={window_color:?} background with WindowText={window_text:?} top border, got {callout_quads:#?}"
     );
-    assert_eq!(
-        hsla_bytes(callout_paint.border),
-        window_text,
-        "{context}: callout border must be WindowText"
-    );
-    assert_eq!(
-        hsla_bytes(callout_paint.icon_color),
-        window_text,
-        "{context}: callout icon must be WindowText"
+    assert!(
+        callout_icons.iter().any(|draw| {
+            draw.id == IconId::from(IconName::Info) && hsla_bytes(draw.color) == window_text
+        }),
+        "{context}: callout must draw Info icon in WindowText={window_text:?}, got {callout_icons:?}"
     );
 
     // 11. Image: real decoded raster pixels inside the card.

@@ -1,5 +1,5 @@
 use super::{Semantics, part};
-use crate::{Icon, IconId, IconName, IconSize, Label, Space, reduced_motion};
+use crate::{Icon, IconName, IconSize, Label, Space, reduced_motion};
 use gpui::{
     Animation, AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, Styled, Transformation, Window, accesskit::Role, div, radians,
@@ -32,6 +32,10 @@ impl Progress {
             _ => None,
         }
     }
+}
+
+pub(super) fn percentage_text(fraction: f64) -> SharedString {
+    format!("{:.0}%", fraction * 100.).into()
 }
 
 /// A full-width progress track with an accessible operation name.
@@ -77,11 +81,11 @@ impl RenderOnce for ProgressBar {
             .rounded_full()
             .overflow_hidden()
             .bg(colors.element_background);
-        let mut percentage: Option<SharedString> = None;
+        let mut percentage = None;
         if let Some((value, max)) = semantics.range {
             let fraction = value / max;
             if self.show_percentage {
-                percentage = Some(format!("{:.0}%", fraction * 100.).into());
+                percentage = Some(percentage_text(fraction));
             }
             if fraction > 0. {
                 track = track.child(
@@ -121,28 +125,16 @@ impl RenderOnce for ProgressBar {
             .gap(padding)
             .child(Label::caption(self.label))
             .children(
-                percentage
-                    .clone()
-                    .map(|text| part(&self.id, "percentage").child(Label::caption(text))),
+                percentage.map(|text| part(&self.id, "percentage").child(Label::caption(text))),
             );
         let bar = div()
-            .id(self.id.clone())
-            .relative()
+            .id(self.id)
             .w_full()
             .flex()
             .flex_col()
             .gap(padding)
             .child(header)
             .child(track);
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let bar = if let Some(text) = percentage {
-            bar.child(super::debug::record(
-                Some((format!("{}/percentage", self.id), text)),
-                None,
-            ))
-        } else {
-            bar
-        };
         semantics.attach(bar)
     }
 }
@@ -176,91 +168,38 @@ impl Spinner {
         self.decorative = true;
         self
     }
-
-    #[cfg(any(debug_assertions, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn debug_paint(
-        id: impl Into<ElementId>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<super::debug::SpinnerPaint> {
-        super::debug::spinner_paint(&id.into(), window, cx)
-    }
 }
 
 impl RenderOnce for Spinner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let circle = SpinIcon {
-            #[cfg(any(debug_assertions, feature = "test-support"))]
-            id: self.id.clone(),
-            size: self.size,
-            rotation_turns: 0.,
+        let icon = Icon::new(IconName::LoadCircle)
+            .size(self.size)
+            .tint(cx.theme().colors().icon_muted);
+        let icon = if reduced_motion(cx) {
+            icon.into_any_element()
+        } else {
+            icon.with_animation(
+                "spin",
+                Animation::new(CYCLE).repeat_synced(),
+                |icon, phase| {
+                    icon.transform(Transformation::rotate(radians(
+                        phase * std::f32::consts::TAU,
+                    )))
+                },
+            )
+            .into_any_element()
         };
         let spinner = div()
             .id(self.id.clone())
             .flex()
             .items_center()
             .gap(Space::S6.rems(cx))
-            .child(if reduced_motion(cx) {
-                circle.into_any_element()
-            } else {
-                circle
-                    .with_animation(
-                        "spin",
-                        Animation::new(CYCLE).repeat_synced(),
-                        |mut icon, phase| {
-                            icon.rotation_turns = phase;
-                            icon
-                        },
-                    )
-                    .into_any_element()
-            });
+            .child(part(&self.id, "circle").flex_none().child(icon));
         if self.decorative {
             return spinner;
         }
         let semantics = Semantics::new(Role::ProgressIndicator, self.label.clone());
-        let label = part(&self.id, "label").child(Label::caption(self.label.clone()));
-        let spinner = spinner.relative().child(label);
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let spinner = spinner.child(super::debug::record(
-            Some((format!("{}/label", self.id), self.label)),
-            None,
-        ));
-        semantics.attach(spinner)
-    }
-}
-
-#[derive(IntoElement)]
-struct SpinIcon {
-    #[cfg(any(debug_assertions, feature = "test-support"))]
-    id: ElementId,
-    size: IconSize,
-    rotation_turns: f32,
-}
-
-impl RenderOnce for SpinIcon {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let icon_id = IconId::from(IconName::LoadCircle);
-        let icon = Icon::new(icon_id.clone())
-            .size(self.size)
-            .tint(cx.theme().colors().icon_muted)
-            .transform(Transformation::rotate(radians(
-                self.rotation_turns * std::f32::consts::TAU,
-            )));
-        let circle = div().relative().flex_none().child(icon);
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let circle = circle.child(super::debug::record(
-            None,
-            Some(super::debug::Paint::Spinner(
-                self.id,
-                super::debug::SpinnerPaint {
-                    svg: icon_id.bytes(cx),
-                    icon_id,
-                    size: self.size.rems().to_pixels(_window.rem_size()),
-                    rotation_turns: self.rotation_turns,
-                },
-            )),
-        ));
-        circle
+        let label = part(&self.id, "label").child(Label::caption(self.label));
+        semantics.attach(spinner.child(label))
     }
 }

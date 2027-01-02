@@ -113,7 +113,7 @@ pub enum Severity {
 }
 
 impl Severity {
-    fn appearance(self, cx: &App) -> (IconName, Hsla, Hsla, Hsla) {
+    pub(super) fn appearance(self, cx: &App) -> (IconName, Hsla, Hsla, Hsla) {
         let status = cx.theme().status();
         match self {
             Self::Info => (
@@ -224,22 +224,11 @@ impl Callout {
         self.live = Some(Live::Assertive);
         self
     }
-
-    #[cfg(any(debug_assertions, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn debug_paint(
-        id: impl Into<ElementId>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<super::debug::CalloutPaint> {
-        super::debug::callout_paint(&id.into(), window, cx)
-    }
 }
 
 impl RenderOnce for Callout {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (icon, icon_color, background, border) = self.severity.appearance(cx);
-        let icon_id = IconId::from(icon);
         let spacing = Space::S8.rems(cx);
         let mut semantics = Semantics::new(Role::Group, self.title.clone());
         semantics.description = self.body.clone();
@@ -281,11 +270,7 @@ impl RenderOnce for Callout {
             .flex()
             .items_start()
             .gap(spacing)
-            .child(
-                Icon::new(icon_id.clone())
-                    .size(IconSize::XSmall)
-                    .tint(icon_color),
-            )
+            .child(Icon::new(icon).size(IconSize::XSmall).tint(icon_color))
             .child(content);
         let action = action.map(|button| {
             part(&self.id, "action")
@@ -304,8 +289,7 @@ impl RenderOnce for Callout {
         let dismiss =
             dismiss.map(|button| part(&self.id, "dismiss").child(CardScroll::focus_target(button)));
         let mut surface = part(&self.id, "surface")
-            .id(self.id.clone())
-            .relative()
+            .id(self.id)
             .w_full()
             .flex()
             .flex_col()
@@ -331,20 +315,15 @@ impl RenderOnce for Callout {
                     .children(dismiss),
             );
         }
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let surface = surface.child(super::debug::record(
-            None,
-            Some(super::debug::Paint::Callout(
-                self.id,
-                super::debug::CalloutPaint {
-                    icon_id,
-                    icon_color,
-                    background,
-                    border,
-                },
-            )),
-        ));
         semantics.attach(surface)
+    }
+}
+
+pub(super) fn count_text(count: usize) -> SharedString {
+    if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string().into()
     }
 }
 
@@ -376,15 +355,9 @@ impl RenderOnce for Badge {
             &[("count", &count), ("label", &self.label)],
         );
         let semantics = Semantics::new(Role::Label, name);
-        let visible: SharedString = if self.count > 99 {
-            "99+".into()
-        } else {
-            count.into()
-        };
         let theme = cx.theme();
         let badge = div()
             .id(self.id.clone())
-            .relative()
             .flex_none()
             .flex()
             .items_center()
@@ -400,13 +373,9 @@ impl RenderOnce for Badge {
                 badge.text_color(crate::palette(cx).text)
             })
             .child(
-                part(&self.id, "count").child(Label::new(visible.clone()).size(LabelSize::XSmall)),
+                part(&self.id, "count")
+                    .child(Label::new(count_text(self.count)).size(LabelSize::XSmall)),
             );
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        let badge = badge.child(super::debug::record(
-            Some((format!("{}/count", self.id), visible)),
-            None,
-        ));
         semantics.attach(badge)
     }
 }

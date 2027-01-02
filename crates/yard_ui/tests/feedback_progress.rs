@@ -6,8 +6,11 @@ use gpui::{
     VisualTestContext, Window, div, px, size,
 };
 use std::time::Duration;
-use yard_ui::feedback::{Progress, ProgressBar, Spinner, debug_visible_text};
-use yard_ui::{IconSize, ProductIconTheme, Space, icon_id, reduced_motion};
+use yard_ui::feedback::{Progress, ProgressBar, Spinner};
+use yard_ui::{
+    IconSize, ProductIconTheme, Space, clear_icon_draws_for_test, icon_draws_for_test, icon_id,
+    reduced_motion,
+};
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
@@ -87,13 +90,6 @@ fn determinate_fill_and_accesskit_range_follow_clamped_value(cx: &mut TestAppCon
         );
         assert!(visual.debug_bounds("bar/percentage").is_some());
         assert!(visual.debug_bounds("quiet/percentage").is_none());
-        visual.update(|w, cx| {
-            let percentage = debug_visible_text("bar/percentage", w, cx).unwrap();
-            assert_eq!(
-                percentage.as_ref(),
-                format!("{:.0}%", expected / 40. * 100.)
-            );
-        });
         if expected == 0. {
             assert!(
                 visual
@@ -180,14 +176,18 @@ fn loading(cx: &mut TestAppContext) -> VisualTestContext {
     visual
 }
 
-fn sample(cx: &mut VisualTestContext) -> (Pixels, f32) {
-    let center = bounds(cx, "work/segment").center().x;
-    let angle = cx.update(|w, cx| {
-        Spinner::debug_paint("spinner", w, cx)
-            .unwrap()
-            .rotation_turns
-    });
-    (center, angle)
+struct SpinnerOnly;
+
+impl Render for SpinnerOnly {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Spinner::new("only", "Loading files")
+    }
+}
+
+fn sample(cx: &mut VisualTestContext) -> Pixels {
+    bounds(cx, "spinner/circle");
+    bounds(cx, "small/circle");
+    bounds(cx, "work/segment").center().x
 }
 
 fn advance(cx: &TestAppContext, visual: &mut VisualTestContext, millis: u64) {
@@ -208,23 +208,18 @@ fn loading_motion_repeats_and_a_preference_change_applies_on_the_next_frame(
     let start = sample(&mut visual);
     advance(cx, &mut visual, 500);
     let quarter = sample(&mut visual);
-    assert_ne!(quarter.0, start.0);
-    assert!((quarter.1 - start.1).abs() > 0.1);
+    assert_ne!(quarter, start);
     advance(cx, &mut visual, 500);
     let half = sample(&mut visual);
-    assert_ne!(half.0, start.0, "segment must not wrap at one second");
-    let half_rotation = (half.1 - start.1).rem_euclid(1.);
-    assert!((half_rotation - 0.5).abs() < 0.001);
+    assert_ne!(half, start, "segment must not wrap at one second");
     advance(cx, &mut visual, 1000);
     let cycle = sample(&mut visual);
-    near(cycle.0, start.0);
-    let rotation = (cycle.1 - start.1).rem_euclid(1.);
-    assert!(rotation.min(1. - rotation) < 0.001);
+    near(cycle, start);
     advance(cx, &mut visual, 250);
     visual.update(|_, cx| cx.set_reduce_motion(true));
     draw(&mut visual);
     let still = sample(&mut visual);
-    near(still.0, bounds(&mut visual, "work/track").center().x);
+    near(still, bounds(&mut visual, "work/track").center().x);
     advance(cx, &mut visual, 700);
     assert_eq!(sample(&mut visual), still);
     visual.update(|_, cx| cx.set_reduce_motion(false));
@@ -232,8 +227,43 @@ fn loading_motion_repeats_and_a_preference_change_applies_on_the_next_frame(
     let resumed = sample(&mut visual);
     advance(cx, &mut visual, 400);
     let moving = sample(&mut visual);
-    assert_ne!(moving.0, resumed.0);
-    assert_ne!(moving.1, resumed.1);
+    assert_ne!(moving, resumed);
+}
+
+#[gpui::test]
+fn spinner_requests_frames_only_while_motion_is_allowed(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        yard_ui::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let window = cx.open_window(size(px(240.), px(120.)), |_, _| SpinnerOnly);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let next_frame =
+        |visual: &mut VisualTestContext| visual.update(|w, cx| w.simulate_next_frame(cx));
+
+    draw(&mut visual);
+    bounds(&mut visual, "only/circle");
+    assert!(
+        next_frame(&mut visual) > 0,
+        "turning spinner requests a frame"
+    );
+
+    visual.update(|_, cx| cx.set_reduce_motion(true));
+    draw(&mut visual);
+    next_frame(&mut visual);
+    draw(&mut visual);
+    assert_eq!(
+        next_frame(&mut visual),
+        0,
+        "reduced motion stops the spinner from requesting frames"
+    );
+
+    visual.update(|_, cx| cx.set_reduce_motion(false));
+    draw(&mut visual);
+    assert!(
+        next_frame(&mut visual) > 0,
+        "spinner resumes requesting frames"
+    );
 }
 
 fn register_override(cx: &mut App) {
@@ -274,17 +304,35 @@ fn startup_reduced_motion_spinner_sizes_and_product_icon_override(cx: &mut TestA
         });
         let mut visual = loading(&mut app);
         let still = sample(&mut visual);
-        near(still.0, bounds(&mut visual, "work/track").center().x);
+        near(still, bounds(&mut visual, "work/track").center().x);
         advance(&app, &mut visual, 700);
         assert_eq!(sample(&mut visual), still);
-        visual.update(|w, cx| {
-            for (id, size) in [("spinner", IconSize::Medium), ("small", IconSize::XSmall)] {
-                let paint = Spinner::debug_paint(id, w, cx).expect("loading circle painted");
-                assert_eq!(paint.icon_id.as_str(), "yard.load_circle");
-                assert_eq!(paint.svg == OVERRIDE, override_icon);
-                near(paint.size, size.rems().to_pixels(w.rem_size()));
-            }
-        });
+        assert_eq!(
+            visual.update(|w, cx| w.simulate_next_frame(cx)),
+            0,
+            "reduced motion schedules no frame at startup"
+        );
+        visual.update(|_, cx| clear_icon_draws_for_test(cx));
+        draw(&mut visual);
+        let rem_size = visual.update(|w, _| w.rem_size());
+        let icon_draws = visual.read(icon_draws_for_test);
+        for (selector, size) in [
+            ("spinner/circle", IconSize::Medium),
+            ("small/circle", IconSize::XSmall),
+        ] {
+            let circle = bounds(&mut visual, selector);
+            let expected = size.rems().to_pixels(rem_size);
+            near(circle.size.width, expected);
+            near(circle.size.height, expected);
+            assert!(
+                icon_draws.iter().any(|draw| {
+                    draw.id.as_str() == "yard.load_circle"
+                        && (draw.bytes == OVERRIDE) == override_icon
+                        && (f32::from(draw.size - expected)).abs() <= 0.5
+                }),
+                "missing load_circle draw for {selector} (override={override_icon}): {icon_draws:?}"
+            );
+        }
         assert!(visual.debug_bounds("spinner/label").is_some());
         let tree = a11y::draw_tree(&mut visual);
         let indicators: Vec<_> = tree

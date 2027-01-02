@@ -3,10 +3,8 @@
 mod messages;
 mod progress;
 
-#[cfg(any(debug_assertions, feature = "test-support"))]
-mod debug;
-#[cfg(any(debug_assertions, feature = "test-support"))]
-pub use debug::debug_visible_text;
+#[cfg(test)]
+mod tests;
 
 pub use messages::{Badge, Callout, EmptyState, Severity, copy_message_button, scrollable_message};
 pub use progress::{Progress, ProgressBar, Spinner};

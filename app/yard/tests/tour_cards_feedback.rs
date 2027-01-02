@@ -11,14 +11,11 @@ use gpui::{
 use serde_json::json;
 use std::{sync::OnceLock, time::Duration};
 use tour_cards_support::{
-    BootedTour, RenderTrace, TourSpec, approx, lock_tests, verify_tour_card_template_with_env,
+    BootedTour, RenderTrace, TourSpec, approx, contains_rect, lock_tests, quads,
+    verify_tour_card_template_with_env,
     window_bars_support::{bounds, click},
 };
 use yard_test::{Trace, capture_logs};
-use yard_ui::{
-    IconId, IconName,
-    feedback::{Callout, Spinner, debug_visible_text},
-};
 
 const ENV: &str = "FEEDBACK_TOUR";
 const ADVANCE: &str = "feedback-tour-advance";
@@ -120,19 +117,43 @@ fn tick(tour: &mut BootedTour, millis: u64) {
     tour.redraw();
 }
 
-fn motion(tour: &BootedTour) -> (Pixels, [f32; 2]) {
+fn segment_center(tour: &BootedTour) -> Pixels {
     let mut visual = tour.visual();
-    let center = bounds(&mut visual, "feedback-tour-indeterminate/segment")
+    for id in SPINNERS {
+        let circle: &'static str = format!("{id}/circle").leak();
+        bounds(&mut visual, circle);
+    }
+    bounds(&mut visual, "feedback-tour-indeterminate/segment")
         .center()
-        .x;
-    let turns = visual.update(|window, cx| {
-        SPINNERS.map(|id| {
-            let paint = Spinner::debug_paint(id, window, cx).expect(id);
-            assert_eq!(paint.icon_id.as_str(), "yard.load_circle");
-            paint.rotation_turns
-        })
-    });
-    (center, turns)
+        .x
+}
+
+fn callout_surface_paint(
+    visual: &mut gpui::VisualTestContext,
+    selector: &'static str,
+) -> (gpui::Hsla, gpui::Hsla) {
+    let surface = bounds(visual, selector).dilate(px(2.));
+    visual.update(|window, _| {
+        let scale = window.scale_factor();
+        let unscale = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
+        let reconstructed = quads::reconstruct_quads(&window.painted_quads());
+        let inside: Vec<_> = reconstructed
+            .iter()
+            .filter(|quad| contains_rect(surface, quad.bounds.map(unscale)))
+            .collect();
+        let background = inside
+            .iter()
+            .find_map(|quad| quad.background.as_solid().filter(|color| color.a > 1e-3))
+            .unwrap_or_else(|| panic!("{selector}: missing background quad in {inside:?}"));
+        let border = inside
+            .iter()
+            .find_map(|quad| {
+                (quad.border_widths.top.as_f32() / scale > 0. && quad.border_color.a > 1e-3)
+                    .then_some(quad.border_color)
+            })
+            .unwrap_or_else(|| panic!("{selector}: missing top border quad in {inside:?}"));
+        (background, border)
+    })
 }
 
 #[test]
@@ -148,28 +169,25 @@ fn advance_fills_the_bar_and_reduced_motion_freezes_all_indicators() {
             .debug_bounds("feedback-tour-determinate/fill")
             .map_or(px(0.), |fill| fill.size.width)
     };
-    let percentage = |visual: &mut gpui::VisualTestContext| {
-        visual.update(|window, cx| {
-            debug_visible_text("feedback-tour-determinate/percentage", window, cx)
-                .expect("visible percentage")
-                .strip_suffix('%')
-                .expect("percentage sign")
-                .parse::<u32>()
-                .expect("numeric percentage")
-        })
+    let percentage = |tour: &mut BootedTour, visual: &mut gpui::VisualTestContext| {
+        bounds(visual, "feedback-tour-determinate/percentage");
+        tour.shaped_lines()
+            .into_iter()
+            .find_map(|line| line.strip_suffix('%')?.parse::<u32>().ok())
+            .expect("visible percentage")
     };
     let width = bounds(&mut visual, "feedback-tour-determinate/track")
         .size
         .width;
     assert_eq!(fill(&mut visual), px(0.));
-    assert_eq!(percentage(&mut visual), 0);
+    assert_eq!(percentage(&mut tour, &mut visual), 0);
     let mut previous = px(0.);
     for _ in 0..100 {
         click(&mut visual, ADVANCE);
         tour.redraw();
         let next = fill(&mut visual);
         assert!(next > previous && next <= width, "{previous:?} -> {next:?}");
-        let displayed = percentage(&mut visual) as f32;
+        let displayed = percentage(&mut tour, &mut visual) as f32;
         assert!((100. * next.as_f32() / width.as_f32() - displayed).abs() <= 1.);
         if next == width {
             break;
@@ -178,7 +196,7 @@ fn advance_fills_the_bar_and_reduced_motion_freezes_all_indicators() {
     }
     assert!(previous > px(0.), "show a partway value before completion");
     assert_eq!(fill(&mut visual), width);
-    assert_eq!(percentage(&mut visual), 100);
+    assert_eq!(percentage(&mut tour, &mut visual), 100);
 
     let snapshot = a11y::draw_tree(&mut visual);
     let indicators: Vec<_> = snapshot
@@ -206,35 +224,41 @@ fn advance_fills_the_bar_and_reduced_motion_freezes_all_indicators() {
     ] {
         bounds(&mut visual, selector);
     }
-    let start = motion(&tour);
+    let start = segment_center(&tour);
     tick(&mut tour, 500);
-    let quarter = motion(&tour);
-    assert_ne!(start.0, quarter.0);
-    for (start, moved) in start.1.into_iter().zip(quarter.1) {
-        assert!(((moved - start).rem_euclid(1.) - 0.25).abs() < 0.01);
-    }
+    let quarter = segment_center(&tour);
+    assert_ne!(start, quarter);
     tick(&mut tour, 1500);
-    assert!(approx(motion(&tour).0, start.0));
+    assert!(approx(segment_center(&tour), start));
+    assert!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "active indicators request frames"
+    );
     visual.update(|_, cx| cx.set_reduce_motion(true));
     tour.redraw();
-    let still = motion(&tour);
+    let still = segment_center(&tour);
     assert!(approx(
-        still.0,
+        still,
         bounds(&mut visual, "feedback-tour-indeterminate/track")
             .center()
             .x
     ));
     tick(&mut tour, 700);
-    assert_eq!(motion(&tour), still);
+    assert_eq!(segment_center(&tour), still);
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduced motion requests no frames"
+    );
     visual.update(|_, cx| cx.set_reduce_motion(false));
     tour.redraw();
-    let resumed = motion(&tour);
+    let resumed = segment_center(&tour);
+    assert!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+        "resumed indicators request frames"
+    );
     tick(&mut tour, 500);
-    let moved = motion(&tour);
-    assert_ne!(moved.0, resumed.0);
-    for (before, after) in resumed.1.into_iter().zip(moved.1) {
-        assert_ne!(before, after);
-    }
+    assert_ne!(segment_center(&tour), resumed);
 }
 
 #[test]
@@ -244,21 +268,12 @@ fn messages_draws_each_severity_and_count_and_runs_the_controls() {
         let mut tour = open("messages");
         let mut visual = tour.visual();
         let callouts = [
-            ("feedback-tour-info", IconName::Info),
-            ("feedback-tour-success", IconName::Check),
-            ("feedback-tour-warning", IconName::Warning),
-            ("feedback-tour-error", IconName::XCircle),
+            "feedback-tour-info/surface",
+            "feedback-tour-success/surface",
+            "feedback-tour-warning/surface",
+            "feedback-tour-error/surface",
         ];
-        let paint = |visual: &mut gpui::VisualTestContext| {
-            visual.update(|window, cx| {
-                callouts.map(|(id, icon)| {
-                    let paint = Callout::debug_paint(id, window, cx).expect(id);
-                    assert_eq!(paint.icon_id, IconId::from(icon));
-                    (paint.icon_color, paint.background, paint.border)
-                })
-            })
-        };
-        let dark = paint(&mut visual);
+        let dark = callouts.map(|selector| callout_surface_paint(&mut visual, selector));
         tour.app.write_settings(
             &mut tour.cx,
             json!({
@@ -267,22 +282,22 @@ fn messages_draws_each_severity_and_count_and_runs_the_controls() {
             }),
         );
         tour.redraw();
-        let light = paint(&mut visual);
+        let light = callouts.map(|selector| callout_surface_paint(&mut visual, selector));
         for (dark, light) in dark.into_iter().zip(light) {
             assert_ne!(dark, light, "callout paint must follow the theme");
         }
+        let lines = tour.shaped_lines();
         for (selector, display, full) in [
             ("feedback-tour-badge-zero/count", "0", 0),
             ("feedback-tour-badge-one/count", "1", 1),
             ("feedback-tour-badge-limit/count", "99", 99),
             ("feedback-tour-badge-over/count", "99+", 100),
         ] {
-            assert_eq!(
-                visual
-                    .update(|w, cx| debug_visible_text(selector, w, cx))
-                    .unwrap()
-                    .as_ref(),
-                display
+            let rect = bounds(&mut visual, selector);
+            assert!(rect.size.width > px(0.) && rect.size.height > px(0.));
+            assert!(
+                lines.iter().any(|line| line == display),
+                "expected badge text {display:?} in {lines:?}"
             );
             let tree = a11y::draw_tree(&mut visual);
             assert!(

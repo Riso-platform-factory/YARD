@@ -1,6 +1,9 @@
 #[allow(dead_code)]
 #[path = "support/a11y.rs"]
 mod a11y;
+#[allow(dead_code)]
+#[path = "support/quads.rs"]
+mod quads;
 use gpui::{
     Bounds, Context, IntoElement, ParentElement, Pixels, Render, Role, Styled, TestAppContext,
     VisualTestContext, Window,
@@ -9,9 +12,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 use theme::ActiveTheme;
-use yard_ui::feedback::{
-    Badge, Callout, EmptyState, Progress, ProgressBar, Severity, Spinner, debug_visible_text,
-};
+use yard_ui::feedback::{Badge, Callout, EmptyState, Progress, ProgressBar, Severity, Spinner};
 use yard_ui::{Button, IconName};
 
 fn open(cx: &mut TestAppContext, view: impl Render + 'static) -> VisualTestContext {
@@ -146,47 +147,64 @@ fn callout_uses_theme_status_triplets_and_explicit_live_modes(cx: &mut TestAppCo
             group.label()
         );
     }
-    visual.update(|w, cx| {
-        let theme = cx.theme();
-        let status = theme.status();
-        for (id, icon, foreground, background, border) in [
+    let expected = visual.update(|_, cx| {
+        let status = cx.theme().status();
+        [
+            ("info/surface", status.info_background, status.info_border),
             (
-                "info",
-                IconName::Info,
-                status.info,
-                status.info_background,
-                status.info_border,
-            ),
-            (
-                "success",
-                IconName::Check,
-                status.success,
+                "success/surface",
                 status.success_background,
                 status.success_border,
             ),
             (
-                "warning",
-                IconName::Warning,
-                status.warning,
+                "warning/surface",
                 status.warning_background,
                 status.warning_border,
             ),
             (
-                "error",
-                IconName::XCircle,
-                status.error,
+                "error/surface",
                 status.error_background,
                 status.error_border,
             ),
-        ] {
-            let paint = Callout::debug_paint(id, w, cx).expect("callout painted");
-            let expected_id: yard_ui::IconId = icon.into();
-            assert_eq!(paint.icon_id.as_str(), expected_id.as_str(), "{id}");
-            assert_eq!(paint.icon_color, foreground, "{id}");
-            assert_eq!(paint.background, background, "{id}");
-            assert_eq!(paint.border, border, "{id}");
-        }
+        ]
     });
+    let painted = visual.update(|w, _| {
+        let scale = w.scale_factor();
+        let unscale = |value: gpui::ScaledPixels| px(value.as_f32() / scale);
+        quads::reconstruct_quads(&w.painted_quads())
+            .into_iter()
+            .map(|quad| {
+                (
+                    quad.bounds.map(unscale),
+                    quad.background.as_solid().filter(|color| color.a > 1e-3),
+                    quad.border_widths.top.as_f32() / scale,
+                    quad.border_color,
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    for (selector, background, border) in expected {
+        let surface = bounds(&mut visual, selector).dilate(px(2.));
+        let inside: Vec<_> = painted
+            .iter()
+            .filter(|(rect, _, _, _)| {
+                rect.left() >= surface.left()
+                    && rect.right() <= surface.right()
+                    && rect.top() >= surface.top()
+                    && rect.bottom() <= surface.bottom()
+            })
+            .collect();
+        assert!(
+            inside.iter().any(|(_, bg, _, _)| *bg == Some(background)),
+            "{selector}: expected background {background:?}, got {inside:?}"
+        );
+        assert!(
+            inside
+                .iter()
+                .any(|(_, _, top_width, color)| *top_width > 0. && *color == border),
+            "{selector}: expected top border {border:?}, got {inside:?}"
+        );
+    }
 }
 
 struct AnnouncedNotices(Rc<Cell<&'static str>>);
@@ -423,16 +441,17 @@ fn badge_caps_visual_count_and_keeps_the_full_localized_accessible_name(cx: &mut
         visual.update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some(locale)));
         draw(&mut visual, 16.);
         let tree = snapshot(&mut visual);
-        for (selector, visible, count) in [
-            ("zero/count", "0", 0),
-            ("one/count", "1", 1),
-            ("limit/count", "99", 99),
-            ("over/count", "99+", 100),
+        for (selector, count) in [
+            ("zero/count", 0),
+            ("one/count", 1),
+            ("limit/count", 99),
+            ("over/count", 100),
         ] {
-            let text = visual
-                .update(|w, cx| debug_visible_text(selector, w, cx))
-                .unwrap();
-            assert_eq!(text.as_ref(), visible);
+            let rect = bounds(&mut visual, selector);
+            assert!(
+                rect.size.width > px(0.) && rect.size.height > px(0.),
+                "{selector} should have non-empty bounds: {rect:?}"
+            );
             let name = format!("{count} {label}");
             assert_eq!(named(&tree, &name).label(), Some(name.as_str()));
         }

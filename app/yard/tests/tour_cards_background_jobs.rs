@@ -15,7 +15,6 @@ use yard_shell::{
     JobSnapshot, JobState, Progress, background_jobs_debug_visible_text, background_jobs_snapshot,
 };
 use yard_test::{Trace, capture_logs_on_all_threads};
-use yard_ui::feedback::Spinner;
 
 const ENV: &str = "BACKGROUND_JOBS_TOUR";
 const PREFIX: &str = "background-jobs-tour";
@@ -285,9 +284,7 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
         assert_eq!(unknown.state, JobState::Running);
         assert_eq!(unknown.progress, Progress::Indeterminate);
         assert_eq!(text(&mut tour.visual(), LABEL), "2 jobs");
-        tour.visual().update(|window, cx| {
-            assert!(Spinner::debug_paint("background-jobs-status-spinner", window, cx).is_some());
-        });
+        bounds(&mut tour.visual(), "background-jobs-status-spinner/circle");
         press(&mut tour, ITEM);
         bounds(&mut tour.visual(), POPUP);
         tour.visual().simulate_keystrokes("escape");
@@ -306,19 +303,18 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
             text(&mut visual, row_selector("state", unknown.id)),
             "Running"
         );
-        let spinner = format!("background-jobs-spinner-{}", unknown.id);
-        let rotation = |tour: &BootedTour| {
-            tour.visual().update(|window, cx| {
-                Spinner::debug_paint(spinner.clone(), window, cx)
-                    .expect("indeterminate spinner")
-                    .rotation_turns
-            })
-        };
-        let before = rotation(&tour);
+        let spinner_circle: &'static str =
+            format!("background-jobs-spinner-{}/circle", unknown.id).leak();
+        bounds(&mut visual, spinner_circle);
         advance(&mut tour, 100);
+        // Drain frame callbacks queued earlier before checking that nothing requests another frame.
+        tour.visual()
+            .update(|window, cx| window.simulate_next_frame(cx));
+        tour.redraw();
         assert_eq!(
-            rotation(&tour),
-            before,
+            tour.visual()
+                .update(|window, cx| window.simulate_next_frame(cx)),
+            0,
             "reduced motion keeps the spinner still"
         );
         let tree = a11y::draw_tree(&mut visual);

@@ -1,6 +1,6 @@
 use gpui::{
     App, AppContext, AsyncApp, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Window, div,
+    Role, StatefulInteractiveElement, Styled, Window, div,
 };
 use tracing::Instrument;
 use yard_shell::{DataError, Db, Extension, rusqlite};
@@ -311,6 +311,8 @@ impl Render for Card {
                     .child(
                         v_flex()
                             .id("data-tour-notes")
+                            .role(Role::Group)
+                            .aria_label("Notes")
                             .gap(Space::S4.rems(cx))
                             .children(self.notes.iter().map(|note| {
                                 let done = if note.done { "done" } else { "not done" };

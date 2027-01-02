@@ -160,7 +160,7 @@ pub struct Item {
 pub(crate) struct ShellItemContent {
     pub visible: fn(&App) -> bool,
     pub name: fn(&App) -> SharedString,
-    pub render: fn(FocusHandle, bool, SharedString, Option<Pixels>) -> AnyElement,
+    pub render: fn(Option<Pixels>) -> AnyElement,
     pub activation_changed: fn(&mut Window, &mut App),
     pub activates: fn(&gpui::KeyDownEvent) -> bool,
 }
@@ -819,7 +819,7 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             rems(0.25)
         })
         .role(Role::Button)
-        .aria_label(name.clone())
+        .aria_label(name)
         .when(popup, |element| element.aria_expanded(open))
         .when_some(tooltip, |element, tooltip| {
             element.tooltip(yard_ui::Tooltip::text(tooltip))
@@ -1014,16 +1014,9 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
                     }
                 }
             })
-            .child((content.render)(
-                focus.handle.clone(),
-                open,
-                name,
-                offered_width,
-            ))
+            .child((content.render)(offered_width))
     });
-    yard_ui::BarItem::new(element, focus.handle.clone())
-        .enabled(enabled)
-        .record_accessibility(tabs)
+    yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
 }
 
 fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {

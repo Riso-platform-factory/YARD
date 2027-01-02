@@ -449,7 +449,7 @@ impl TextInput {
         self.accessible_status = status;
     }
 
-    /// Snapshot of the payload consumed by the production publishing callback.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn accessible_nodes(&self) -> Option<gpui::accesskit::TreeUpdate> {
         self.accessible_snapshot.borrow().clone()
     }
@@ -2139,7 +2139,6 @@ impl Render for TextInput {
     }
 }
 
-// Delegates the input element and records the same nodes passed to GPUI.
 struct InputAccessibility<E> {
     element: E,
     input: Entity<TextInput>,
@@ -2189,7 +2188,6 @@ impl<E: Element> Element for InputAccessibility<E> {
             x1: (f32::from(bounds.origin.x + bounds.size.width) * scale) as f64,
             y1: (f32::from(bounds.origin.y + bounds.size.height) * scale) as f64,
         });
-        // Prepare one payload; both native publication and headless inspection consume it.
         let mut nodes = Vec::new();
         let mut children = Vec::new();
         let input = self.input.read(cx);
@@ -2288,7 +2286,6 @@ impl<E: Element> Element for InputAccessibility<E> {
         }
         nodes.extend(input.completion.accessibility(self.node_id, &mut parent));
         nodes.push((self.node_id, parent));
-        crate::a11y_producer::record(window, cx, nodes.clone());
         *self.snapshot.borrow_mut() = Some(gpui::accesskit::TreeUpdate {
             nodes,
             tree: None,

@@ -30,8 +30,10 @@ use yard_ui::{
     h_flex, raised_frame, v_flex,
 };
 
+#[cfg(any(test, feature = "test-support"))]
 mod debug;
-pub use debug::{background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text};
+#[cfg(any(test, feature = "test-support"))]
+pub use debug::background_jobs_debug_visible_text;
 
 gpui::actions!(yard, [ShowBackgroundJobs]);
 
@@ -81,15 +83,7 @@ pub fn install_background_jobs_status(cx: &mut App) {
             .shell_content(items::ShellItemContent {
                 visible,
                 name: |cx| t(cx, JOBS_NAME_KEY),
-                render: |focus, expanded, name, offered_width| {
-                    StatusContent {
-                        focus,
-                        expanded,
-                        name,
-                        offered_width,
-                    }
-                    .into_any_element()
-                },
+                render: |offered_width| StatusContent { offered_width }.into_any_element(),
                 activates: activates_control,
                 activation_changed,
             })
@@ -179,9 +173,6 @@ fn measure(text: SharedString, window: &Window, cx: &App) -> Pixels {
 
 #[derive(IntoElement)]
 struct StatusContent {
-    focus: FocusHandle,
-    expanded: bool,
-    name: SharedString,
     offered_width: Option<Pixels>,
 }
 
@@ -247,8 +238,12 @@ impl RenderOnce for StatusContent {
             ),
         };
         let label = truncate(label, label_width, LabelSize::Small, window, cx);
-        let mut node = named(Role::Button, &self.name);
-        node.set_expanded(self.expanded);
+        let status = div()
+            .relative()
+            .debug_selector(|| STATUS_LABEL.into())
+            .child(Label::new(label.clone()).size(LabelSize::Small));
+        #[cfg(any(test, feature = "test-support"))]
+        let status = status.child(debug::record(STATUS_LABEL, label.clone()));
         h_flex()
             .gap(Space::S4.rems(cx))
             .when(active_count > 1, |content| {
@@ -261,14 +256,7 @@ impl RenderOnce for StatusContent {
             .when(active_count <= 1, |content| {
                 content.child(Icon::new(ICON).size(IconSize::Small))
             })
-            .child(
-                div()
-                    .relative()
-                    .debug_selector(|| STATUS_LABEL.into())
-                    .child(Label::new(label.clone()).size(LabelSize::Small))
-                    .child(debug::record(STATUS_LABEL, Some(label), None, None)),
-            )
-            .child(debug::record(ID, None, Some(node), Some(self.focus)))
+            .child(status)
     }
 }
 
@@ -473,22 +461,32 @@ fn deliver_failure_toast(window: &mut Window, cx: &mut App) {
         return;
     }
     cx.global_mut::<JobViews>().toast_ready = false;
+    #[cfg(any(test, feature = "test-support"))]
+    let shown = debug::toast_action_label(window, cx);
     let toast = Toast::localized(ToastKind::Error, |cx| {
         t(cx, "yard_shell.background_jobs.failures")
     })
-    .localized_action(debug::toast_action_label(window, cx), |window, cx| {
-        let handle = window.window_handle();
-        // The toast dismissal queues its focus restoration after this handler.
-        // The second defer runs after that restoration.
-        cx.defer(move |cx| {
+    .localized_action(
+        move |cx| {
+            let label = t(cx, "yard_shell.background_jobs.show_jobs");
+            #[cfg(any(test, feature = "test-support"))]
+            shown.replace(Some(label.clone()));
+            label
+        },
+        |window, cx| {
+            let handle = window.window_handle();
+            // The toast dismissal queues its focus restoration after this handler.
+            // The second defer runs after that restoration.
             cx.defer(move |cx| {
-                // Fails only when the window has gone.
-                handle
-                    .update(cx, |_, window, cx| items::show_shell_popup(ID, window, cx))
-                    .ok();
-            })
-        });
-    });
+                cx.defer(move |cx| {
+                    // Fails only when the window has gone.
+                    handle
+                        .update(cx, |_, window, cx| items::show_shell_popup(ID, window, cx))
+                        .ok();
+                })
+            });
+        },
+    );
     Extension::shell().show_toast(toast, window, cx);
 }
 
@@ -592,19 +590,16 @@ impl Render for JobsList {
         let width =
             (Space::S48.px(window, cx) * 8.).min((viewport.width - margin * 2.).max(Pixels::ZERO));
         let name = t(cx, JOBS_NAME_KEY);
-        let heading = debug::element(
-            div()
-                .id(HEADING)
-                .relative()
-                .debug_selector(|| HEADING.into())
-                .track_focus(&self.heading)
-                .role(Role::Heading)
-                .aria_label(name.clone())
-                .child(Headline::new(name.clone()).size(HeadlineSize::Small)),
-            HEADING,
-            Some(name),
-            Some(self.heading.clone()),
-        );
+        let heading = div()
+            .id(HEADING)
+            .relative()
+            .debug_selector(|| HEADING.into())
+            .track_focus(&self.heading)
+            .role(Role::Heading)
+            .aria_label(name.clone())
+            .child(Headline::new(name.clone()).size(HeadlineSize::Small));
+        #[cfg(any(test, feature = "test-support"))]
+        let heading = heading.child(debug::record(HEADING, name));
 
         let finished = jobs.iter().any(|job| !active(job.state));
         let previous = std::mem::take(&mut self.buttons);
@@ -678,7 +673,8 @@ impl Render for JobsList {
                 )))
             })
             .children(messages.iter().map(|message| {
-                let mut node = named(Role::Status, &message.text);
+                let mut node = Node::new(Role::Status);
+                node.set_label(message.text.as_str());
                 node.set_live(Live::Polite);
                 node.set_live_atomic();
                 node.set_value(message.text.as_ref());
@@ -688,7 +684,6 @@ impl Render for JobsList {
                     .inset_0()
                     .role(Role::Group)
                     .a11y_synthetic_children({
-                        let node = node.clone();
                         let published = message.published.clone();
                         move |builder| {
                             let id = builder.synthetic_node_id("job-announcement");
@@ -698,11 +693,6 @@ impl Render for JobsList {
                             }
                         }
                     })
-                    .child(debug::announcement(
-                        &message.key,
-                        node,
-                        message.published.clone(),
-                    ))
             }))
     }
 }
@@ -739,6 +729,13 @@ fn row(
         )),
         _ => None,
     };
+    let state_label = div()
+        .relative()
+        .flex_none()
+        .debug_selector(|| state_id.clone())
+        .child(Label::caption(state.clone()));
+    #[cfg(any(test, feature = "test-support"))]
+    let state_label = state_label.child(debug::record(state_id, state.clone()));
     let details = v_flex()
         .w_full()
         .min_w_0()
@@ -758,17 +755,7 @@ fn row(
                             .decorative(),
                     )
                 })
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .debug_selector({
-                            let state_id = state_id.clone();
-                            move || state_id.clone()
-                        })
-                        .child(Label::caption(state.clone()))
-                        .child(debug::record(state_id, Some(state.clone()), None, None)),
-                )
+                .child(state_label)
                 .children(job.status.as_ref().map(|status| {
                     let gap = Space::S4.px(window, cx);
                     let mut available = width - measure(state, window, cx) - gap;
@@ -784,7 +771,7 @@ fn row(
                         cx,
                     );
                     let selector = format!("background-jobs-status-text-{id}");
-                    div()
+                    let status = div()
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(|| selector.clone())
                         .relative()
@@ -793,8 +780,10 @@ fn row(
                             format!("background-jobs-status-tooltip-{id}"),
                             status.clone(),
                         ))
-                        .child(Label::caption(visible.clone()).truncate())
-                        .child(debug::record(selector, Some(visible), None, None))
+                        .child(Label::caption(visible.clone()).truncate());
+                    #[cfg(any(test, feature = "test-support"))]
+                    let status = status.child(debug::record(selector, visible));
+                    status
                 })),
         )
         .children(focus.map(|focus| {
@@ -820,28 +809,20 @@ fn row(
                 },
             ))
         }));
-    debug::element(
-        div()
-            .id(SharedString::from(row_id.clone()))
-            .relative()
-            .debug_selector({
-                let row_id = row_id.clone();
-                move || row_id.clone()
-            })
-            .role(Role::Group)
-            .when(title != job.title, |row| {
-                row.tooltip(private_tooltip(
-                    format!("background-jobs-title-tooltip-{id}"),
-                    job.title.clone(),
-                ))
-            })
-            .aria_label(job.title.clone())
-            .aria_description(description)
-            .child(ListItem::new(("job", id)).selectable(false).child(details)),
-        row_id,
-        None,
-        None,
-    )
+    div()
+        .id(SharedString::from(row_id.clone()))
+        .relative()
+        .debug_selector(|| row_id)
+        .role(Role::Group)
+        .when(title != job.title, |row| {
+            row.tooltip(private_tooltip(
+                format!("background-jobs-title-tooltip-{id}"),
+                job.title.clone(),
+            ))
+        })
+        .aria_label(job.title.clone())
+        .aria_description(description)
+        .child(ListItem::new(("job", id)).selectable(false).child(details))
 }
 
 fn failure(
@@ -852,46 +833,39 @@ fn failure(
     cx: &mut App,
 ) -> gpui::Div {
     let selector = format!("background-jobs-failure-{id}");
-    let copy = format!("background-jobs-copy-{id}");
     let body = div().debug_selector(|| selector.clone()).child(
         div()
             .debug_selector(|| format!("background-jobs-failure-text-{id}"))
             .child(Label::caption(message.clone())),
     );
+    let failure = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .child(scrollable_message(
+            ("job-failure", id).into(),
+            body,
+            4,
+            window,
+            cx,
+        ));
+    #[cfg(any(test, feature = "test-support"))]
+    let failure = failure.child(debug::record(selector, message.clone()));
     h_flex()
         .items_start()
         .gap(Space::S4.rems(cx))
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .child(scrollable_message(
-                    ("job-failure", id).into(),
-                    body,
-                    4,
-                    window,
-                    cx,
-                ))
-                .child(debug::record(selector, Some(message.clone()), None, None)),
-        )
+        .child(failure)
         .child(
             div()
                 .relative()
                 .flex_none()
-                .debug_selector(|| copy.clone())
+                .debug_selector(|| format!("background-jobs-copy-{id}"))
                 .child(copy_message_button(
                     ("job-copy", id).into(),
                     message,
-                    focus.clone(),
+                    focus,
                     window,
                     cx,
-                ))
-                .child(debug::record(
-                    copy,
-                    None,
-                    Some(named(Role::Button, &t(cx, "yard_ui.copy_message"))),
-                    Some(focus),
                 )),
         )
 }
@@ -904,7 +878,7 @@ fn action(
     callback: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let callback = Rc::new(callback);
-    div()
+    let control = div()
         .id(SharedString::from(format!("{id}-control")))
         .debug_selector({
             let id = id.clone();
@@ -926,7 +900,7 @@ fn action(
         })
         .child(
             Button::new(id.clone(), text.clone())
-                .with_focus_handle(focus.clone())
+                .with_focus_handle(focus)
                 .size(ButtonSize::Compact)
                 .style(ButtonStyle::Transparent)
                 .aria_label(label.clone())
@@ -945,13 +919,10 @@ fn action(
                     }
                 })
                 .on_click(move |window, cx| callback(window, cx)),
-        )
-        .child(debug::record(
-            id,
-            Some(text),
-            Some(named(Role::Button, &label)),
-            Some(focus),
-        ))
+        );
+    #[cfg(any(test, feature = "test-support"))]
+    let control = control.child(debug::record(id, text));
+    control
 }
 
 fn private_tooltip(
@@ -975,7 +946,7 @@ struct JobTooltip {
 impl Render for JobTooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selector = self.selector.clone();
-        raised_frame(div(), cx)
+        let tooltip = raised_frame(div(), cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector({
                 let selector = selector.clone();
@@ -984,13 +955,9 @@ impl Render for JobTooltip {
             .relative()
             .max_w(window.viewport_size().width * 0.75)
             .p(Space::S8.rems(cx))
-            .child(Label::new(self.text.clone()))
-            .child(debug::record(selector, Some(self.text.clone()), None, None))
+            .child(Label::new(self.text.clone()));
+        #[cfg(any(test, feature = "test-support"))]
+        let tooltip = tooltip.child(debug::record(selector, self.text.clone()));
+        tooltip
     }
-}
-
-fn named(role: Role, label: &str) -> Node {
-    let mut node = Node::new(role);
-    node.set_label(label.to_owned());
-    node
 }

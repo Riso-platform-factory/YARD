@@ -13,7 +13,7 @@ use super::window_bounds::WindowPlacement;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 mod debug;
 #[cfg(any(debug_assertions, feature = "test-support"))]
-pub use debug::{debug_drop_target_searches, debug_main_landmark_label};
+pub use debug::debug_drop_target_searches;
 
 mod frame_timing;
 pub(super) mod items;
@@ -861,26 +861,6 @@ impl Render for WindowFrame {
                     body.aria_label(effective_window_title(window, cx).unwrap_or_default())
                 }
             }
-        })
-        .map(|body| {
-            #[cfg(any(debug_assertions, feature = "test-support"))]
-            let body = {
-                // Read the actual label assigned above, rather than resolving a second title.
-                let mut node = gpui::accesskit::Node::new(Role::Main);
-                body.write_a11y_info(&mut node);
-                let label = node.label().map(SharedString::from);
-                body.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            debug::record(label.clone(), window);
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-            };
-            body
         })
         .children(self.slots.views("body"));
         let body = yard_ui::production_a11y_element(body.into_element(), |_, _, _, _| Vec::new());

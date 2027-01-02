@@ -12,11 +12,6 @@ use ui::LabelCommon;
 
 mod truncate;
 
-#[cfg(any(debug_assertions, feature = "test-support"))]
-mod debug;
-#[cfg(any(debug_assertions, feature = "test-support"))]
-pub use debug::{DebugTextA11yNode, debug_text_a11y_nodes};
-
 /// Insertion caret stroke width, shared by both editors at every UI font size.
 pub(crate) const CARET_WIDTH: Pixels = px(2.); // ui-rules: text caret, 2 px as Zed's editor
 
@@ -393,12 +388,6 @@ impl<E: Element> Element for TextAccessibility<E> {
     ) {
         self.element
             .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
-        #[cfg(any(debug_assertions, feature = "test-support"))]
-        if let Some(id) = id {
-            let mut node = gpui::accesskit::Node::new(self.role);
-            self.write_a11y_info(&mut node);
-            debug::record(id.clone(), self.text.clone(), &node, window);
-        }
     }
 
     fn a11y_role(&self) -> Option<gpui::accesskit::Role> {

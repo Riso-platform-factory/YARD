@@ -1,148 +1,11 @@
-//! Nodes prepared once for both GPUI and headless inspection.
 use gpui::{
-    accesskit::{Node, NodeId, TreeId, TreeUpdate},
+    accesskit::{Node, NodeId},
     *,
 };
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    hash::{Hash, Hasher},
-};
+use std::hash::{Hash, Hasher};
 
 type Nodes = Vec<(NodeId, Node)>;
 type Prepare = Box<dyn FnMut(NodeId, &mut Node, &mut Window, &mut App) -> Nodes>;
-#[derive(Default)]
-struct Recording {
-    enabled: bool,
-    pending: Nodes,
-    pending_ids: HashSet<NodeId>,
-    updates: Vec<TreeUpdate>,
-    latest: Nodes,
-    scheduled: bool,
-}
-#[derive(Default)]
-struct Recordings(RefCell<HashMap<WindowId, Recording>>);
-impl Global for Recordings {}
-
-pub(crate) fn recording(window: &Window, cx: &App) -> bool {
-    cx.is_test()
-        && cx.try_global::<Recordings>().is_some_and(|r| {
-            r.0.borrow()
-                .get(&window.window_handle().window_id())
-                .is_some_and(|r| r.enabled)
-        })
-}
-pub(crate) fn active(window: &Window, cx: &App) -> bool {
-    window.is_a11y_active() || recording(window, cx)
-}
-fn update(nodes: Nodes) -> TreeUpdate {
-    // GPUI owns the window root, assembled parent links and tree focus.
-    // NodeId(0) is an unavailable-focus sentinel, never a manufactured node.
-    TreeUpdate {
-        nodes,
-        tree: None,
-        tree_id: TreeId::ROOT,
-        focus: NodeId(0),
-    }
-}
-fn finish(r: &mut Recording) {
-    if !r.pending.is_empty() {
-        r.latest = r.pending.clone();
-        if r.enabled {
-            r.updates.push(update(std::mem::take(&mut r.pending)));
-        } else {
-            r.pending.clear();
-        }
-    }
-    r.pending_ids.clear();
-    r.scheduled = false;
-}
-pub(crate) fn record(window: &Window, cx: &mut App, nodes: Nodes) {
-    if !recording(window, cx) {
-        return;
-    }
-    tracing::trace!(count = nodes.len(), "recording accessibility nodes");
-    let recordings = cx.default_global::<Recordings>();
-    let mut recordings = recordings.0.borrow_mut();
-    let r = recordings
-        .entry(window.window_handle().window_id())
-        .or_default();
-    // Direct test draws do not deliver platform frame callbacks. Seeing the same
-    // production element again also marks a new draw, without inventing nodes.
-    if nodes.iter().any(|(id, _)| r.pending_ids.contains(id)) {
-        finish(r);
-    }
-    r.pending_ids.extend(nodes.iter().map(|(id, _)| *id));
-    r.pending.extend(nodes);
-    let schedule = !r.scheduled;
-    r.scheduled = true;
-    drop(recordings);
-    if schedule {
-        // Flush after this draw's window update, without requesting another frame.
-        window.defer(cx, |window, cx| {
-            if let Some(rs) = cx.try_global::<Recordings>()
-                && let Some(r) =
-                    rs.0.borrow_mut()
-                        .get_mut(&window.window_handle().window_id())
-            {
-                finish(r);
-            }
-        });
-    }
-}
-#[doc(hidden)]
-pub fn debug_production_a11y_snapshot(window: &Window, cx: &App) -> TreeUpdate {
-    let nodes = cx
-        .try_global::<Recordings>()
-        .and_then(|rs| {
-            rs.0.borrow()
-                .get(&window.window_handle().window_id())
-                .map(|r| {
-                    if r.pending.is_empty() {
-                        r.latest.clone()
-                    } else {
-                        r.pending.clone()
-                    }
-                })
-        })
-        .unwrap_or_default();
-    update(nodes)
-}
-// TODO(a11y-headless-capture): Tests still record YARD's input nodes. Switch to
-// VisualTestContext::simulate_accessibility_activation (gpui/src/app/test_context.rs)
-// and read GPUI's last frame with Window::debug_a11y_tree_json (gpui/src/window.rs).
-// https://github.com/Riso-platform-factory/YARD/issues/82
-#[doc(hidden)]
-pub fn debug_enable_production_a11y(window: &mut Window, cx: &mut App) {
-    if !cx.is_test() {
-        return;
-    }
-    cx.default_global::<Recordings>().0.borrow_mut().insert(
-        window.window_handle().window_id(),
-        Recording {
-            enabled: true,
-            ..Recording::default()
-        },
-    );
-    window.refresh();
-}
-// TODO(a11y-headless-capture): Tests still drain YARD's queue. After simulated
-// activation, read Window::last_a11y_tree_update (gpui/src/window/a11y.rs)
-// after each draw because GPUI retains only the last frame.
-// https://github.com/Riso-platform-factory/YARD/issues/82
-#[doc(hidden)]
-pub fn debug_take_production_a11y_updates(window: &mut Window, cx: &mut App) -> Vec<TreeUpdate> {
-    if !recording(window, cx) {
-        return Vec::new();
-    }
-    let rs = cx.default_global::<Recordings>();
-    let mut rs = rs.0.borrow_mut();
-    let Some(r) = rs.get_mut(&window.window_handle().window_id()) else {
-        return Vec::new();
-    };
-    finish(r);
-    std::mem::take(&mut r.updates)
-}
 
 /// The identity GPUI derives from its cached element path hash.
 pub(crate) fn node_id(id: Option<&GlobalElementId>) -> NodeId {
@@ -171,7 +34,6 @@ pub(crate) fn synthetic(parent: NodeId, key: impl Hash) -> NodeId {
     key.hash(&mut hash);
     NodeId(hash.finish())
 }
-/// An element whose prepared payload is used unchanged by GPUI and recording.
 pub struct Produced<E> {
     element: E,
     prepare: Prepare,
@@ -238,7 +100,7 @@ impl<E: Element> Element for Produced<E> {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let state = self.element.prepaint(id, inspector, bounds, layout, w, cx);
-        if active(w, cx) {
+        if w.is_a11y_active() {
             let mut node = Node::new(self.element.a11y_role().unwrap_or(Role::GenericContainer));
             self.element.write_a11y_info(&mut node);
             let scale = w.scale_factor();
@@ -253,11 +115,6 @@ impl<E: Element> Element for Produced<E> {
                 count = self.children.len() + 1,
                 "prepared accessibility nodes"
             );
-            if recording(w, cx) {
-                let mut payload = self.children.clone();
-                payload.push((self.id, node.clone()));
-                record(w, cx, payload);
-            }
             self.node = Some(node);
         }
         state

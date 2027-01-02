@@ -411,10 +411,6 @@ impl Render for CommandPalette {
             .then(|| t(cx, "command_palette.empty"));
         self.input
             .update(cx, |input, _| input.set_accessible_status(status));
-        let palette = cx.weak_entity();
-        cx.default_global::<PaletteAccessibility>()
-            .0
-            .insert(window.window_handle().window_id(), palette);
         let count = self.matches.len();
         let body = if count == 0 {
             self.accessible_listbox
@@ -558,23 +554,4 @@ impl Render for CommandPalette {
                 ),
             )
     }
-}
-
-#[derive(Default)]
-struct PaletteAccessibility(
-    std::collections::HashMap<gpui::WindowId, gpui::WeakEntity<CommandPalette>>,
-);
-impl Global for PaletteAccessibility {}
-
-/// The search input's current production accessibility payload.
-pub fn palette_input_a11y_nodes(window: &Window, cx: &App) -> Option<gpui::accesskit::TreeUpdate> {
-    let palette = cx
-        .try_global::<PaletteAccessibility>()?
-        .0
-        .get(&window.window_handle().window_id())?
-        .upgrade()?;
-    let input = palette.read(cx).input.read(cx).accessible_nodes()?;
-    let mut tree = yard_ui::debug_production_a11y_snapshot(window, cx);
-    tree.focus = input.focus;
-    Some(tree)
 }

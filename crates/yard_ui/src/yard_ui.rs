@@ -9,10 +9,7 @@ pub use forced_colors::set_system_forced_colors_for_test;
 
 mod a11y_preferences;
 mod a11y_producer;
-pub use a11y_producer::{
-    debug_enable_production_a11y, debug_production_a11y_snapshot,
-    debug_take_production_a11y_updates, produce as production_a11y_element,
-};
+pub use a11y_producer::produce as production_a11y_element;
 mod axis;
 mod button;
 mod card;

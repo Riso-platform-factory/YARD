@@ -215,6 +215,26 @@ fn blank_bar_space_leaves_keyboard_focus_in_the_body(cx: &mut TestAppContext) {
                 app.draw(&mut cx);
                 visual.simulate_mouse_down(at, button, Default::default());
                 app.draw(&mut cx);
+                if region == STATUS && button == gpui::MouseButton::Right {
+                    visual.simulate_mouse_up(at, button, Default::default());
+                    app.draw(&mut cx);
+                    assert!(
+                        visual.update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx).is_some()),
+                        "{button:?} click in {region} ({meet:?}) opens the item menu"
+                    );
+                    press_key(&mut visual, "escape");
+                    app.draw(&mut cx);
+                    assert!(
+                        visual.update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx).is_none()),
+                        "Escape closes the {region} item menu ({meet:?})"
+                    );
+                    assert_eq!(
+                        focused(&mut visual),
+                        document,
+                        "Escape after {button:?} click in {region} ({meet:?}) returns focus to the document"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     focused(&mut visual),
                     document,

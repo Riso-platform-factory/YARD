@@ -281,6 +281,7 @@ pub fn configure_bars(cx: &mut App, mut bars: Bars) {
         }
     }
     cx.default_global::<BarRegistry>().config = bars;
+    item_menu::register(cx);
     let [left, right] = if cfg!(target_os = "macos") {
         ["cmd-b", "cmd-alt-b"]
     } else {

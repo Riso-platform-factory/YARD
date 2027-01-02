@@ -545,14 +545,15 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "cafd865f0e0aea63",
+      "crates/yard_shell/src/shell.rs": "fbf9948dd4854b72",
       "crates/yard_shell/src/shell/debug.rs": "3e0eb6b5eada6486",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
-      "crates/yard_shell/src/shell/items.rs": "765e4de62a6a2221",
+      "crates/yard_shell/src/shell/item_menu.rs": "5e9d0d1b96096023",
+      "crates/yard_shell/src/shell/items.rs": "9f92abe95fa959bd",
       "crates/yard_shell/src/shell/pages.rs": "e062441274f56add",
       "crates/yard_shell/src/shell/pane_cleanup.rs": "81af43e853919b6d",
       "crates/yard_shell/src/shell/pane_keys.rs": "3f762483efbdd56d",
-      "crates/yard_shell/src/shell/side_bars.rs": "a61e8c7620c7fbd3",
+      "crates/yard_shell/src/shell/side_bars.rs": "61a9ca185f354b38",
       "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6",
       "crates/yard_shell/src/shell/tab_close.rs": "fbc10c3e7e4a43bb",
       "crates/yard_shell/src/shell/tab_history.rs": "c9a26c28ef60ac76",

@@ -347,3 +347,41 @@ fn keyboard_moves_between_search_and_sections_and_among_section_rows(cx: &mut Te
     f.draw();
     contracts::assert_native_focus(&mut f, "settings-search");
 }
+
+#[gpui::test]
+fn status_bar_hidden_items_list_shows_on_appearance_page(cx: &mut TestAppContext) {
+    let app = yard_test::TestApp::builder()
+        .settings(serde_json::json!({ "status_bar": { "hidden_items": ["sync"] } }))
+        .extension("settings_editor", settings_editor::init)
+        .boot(cx);
+    cx.simulate_window_resize(app.window().into(), size(px(1200.), px(1200.)));
+    let mut visual = app.visual(cx);
+    visual.simulate_accessibility_activation();
+    visual.dispatch_action(settings_editor::Open);
+    app.draw(cx);
+
+    let nav = drawn_bounds(&mut visual, "settings-nav:appearance");
+    visual.simulate_click(nav.center(), Default::default());
+    app.draw(cx);
+
+    let row = drawn_bounds(&mut visual, "settings-row:status_bar.hidden_items");
+    let item = drawn_bounds(&mut visual, "item:status_bar.hidden_items:0");
+    contains(row, item);
+
+    let tree = contracts::a11y::draw_tree(&mut visual);
+    let scale = visual.update(|window, _| f64::from(window.scale_factor()));
+    let x = f64::from(f32::from(item.center().x)) * scale;
+    let y = f64::from(f32::from(item.center().y)) * scale;
+    let node = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .find(|node| {
+            node.role() == Role::TextInput
+                && node
+                    .bounds()
+                    .is_some_and(|b| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1)
+        })
+        .expect("list item input on appearance page");
+    assert_eq!(node.value(), Some("sync"));
+}

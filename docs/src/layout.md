@@ -205,6 +205,7 @@ ext.set_item_hidden(cx, "sync", true);
 - **Refusals:** an item without the content it needs, or with an id another extension has taken, is refused with an `ERROR`.
 - **Long text:** the text is at most `15rem` wide, on one line, cut at its end with an ellipsis. An item without a tooltip then shows its whole text as one.
 - **Updates:** `update_item` may be called as often as the source changes: an update that changes nothing does nothing, and an open popup stays open with its content and focus.
+- **Hidden by the user:** a right-click on the status bar (or `shift-f10` on one of its items) lists its items with a check mark, and hides or shows one. The choice is kept in `settings.json` as `"status_bar": {"hidden_items": ["sync"]}` and is on the Settings page, under Appearance. An item shows when neither its extension nor the user hides it; `set_item_hidden(false)` does not bring back what the user hid.
 - **Names and keys:** each item is a button named by its whole text, else its tooltip, else its id. `enter` and `space` activate it.
 - **A view of your own:** `Item::view` draws your view inside the button in place of the icon and the text. Use it for what follows the window or changes by itself: the view observes its own source and calls `cx.notify()`, and only its window draws again.
 
@@ -304,7 +305,7 @@ pub fn application() -> yard_app::Application {
   4. the body;
   5. the right side bar;
   6. the status bar.
-- **A click on blank space** in a bar does not take the focus.
+- **A click on blank space** in a bar does not take the focus, except a right-click in the status bar: it opens the menu of the items, and closing the menu gives the focus back.
 - **Accessibility:**
   - each region is named;
   - a toggle says which side bar it controls and whether that side bar is open;

@@ -237,7 +237,7 @@ impl Item {
     }
 
     /// Its text, else its tooltip, else its id.
-    fn name(&self) -> SharedString {
+    pub(super) fn name(&self) -> SharedString {
         self.text
             .clone()
             .or_else(|| self.tooltip.clone())
@@ -501,13 +501,38 @@ impl Extension {
 /// Closes the popups of the item `id` in every window, after the current update.
 fn close_everywhere(cx: &mut App, id: String, reason: PopupCloseReason) {
     let key = ItemKey::Registered(id);
+    close_matching(cx, reason, |popup, _| popup.id == key);
+}
+
+pub(super) fn user_visibility_changed(cx: &mut App) {
+    close_matching(cx, PopupCloseReason::Hidden, |popup, cx| {
+        // A command can open the jobs list without a visible item.
+        let ItemKey::Registered(id) = &popup.id else {
+            return false;
+        };
+        !popup.restore_previous
+            && item_menu::hidden(cx).contains(id)
+            && cx
+                .global::<ItemRegistry>()
+                .items
+                .get(id)
+                .is_some_and(|entry| matches!(entry.item.bar, Bar::Status(_)))
+    });
+    redraw_everywhere(cx);
+}
+
+fn close_matching(
+    cx: &mut App,
+    reason: PopupCloseReason,
+    matches: impl Fn(&OpenPopup, &App) -> bool,
+) {
     for handle in cx.windows() {
         let Some(surface) = item_window(cx, handle.window_id()).and_then(|items| {
             items
                 .read(cx)
                 .popup
                 .as_ref()
-                .filter(|popup| popup.id == key)
+                .filter(|popup| matches(popup, cx))
                 .map(|popup| popup.surface.clone())
         }) else {
             continue;
@@ -541,8 +566,8 @@ fn notify_items(window: &Window, cx: &App) {
     }
 }
 
-/// The items shown in `bar`, a lower order first and ties by id.
-fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
+/// The items offered by extensions, a lower order first and ties by id.
+fn collect_items(cx: &App, bar: Bar, hidden: &[String]) -> Vec<(String, Item)> {
     let Some(registry) = cx.try_global::<ItemRegistry>() else {
         return Vec::new();
     };
@@ -556,12 +581,28 @@ fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
         .filter(|entry| {
             entry.item.bar == bar
                 && !entry.hidden
+                && !hidden.contains(&entry.item.id)
                 && (entry.owner == "yard" || extensions.contains_key(&entry.owner))
         })
         .map(|entry| (entry.owner.clone(), entry.item.clone()))
         .collect();
     items.sort_by(|(_, a), (_, b)| (a.order, &a.id).cmp(&(b.order, &b.id)));
     items
+}
+
+pub(super) fn status_items(cx: &App) -> impl Iterator<Item = Item> {
+    [Side::Left, Side::Center, Side::Right]
+        .into_iter()
+        .flat_map(|side| collect_items(cx, Bar::Status(side), &[]))
+        .map(|(_, item)| item)
+}
+
+fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
+    let hidden = match bar {
+        Bar::Status(_) => item_menu::hidden(cx),
+        _ => &[],
+    };
+    collect_items(cx, bar, hidden)
 }
 
 fn shown_item(cx: &App, id: &ItemKey) -> Option<(String, Item)> {
@@ -950,6 +991,10 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
         .when(cfg!(target_os = "windows") && !tabs, |element| {
             element.occlude()
         })
+        .when(
+            matches!(item.bar, Bar::Status(_)) && matches!(id, ItemKey::Registered(_)),
+            |element| item_menu::attach(element, cx),
+        )
         .on_mouse_down(gpui::MouseButton::Left, {
             let handle = focus.handle.clone();
             move |_, window, cx| {

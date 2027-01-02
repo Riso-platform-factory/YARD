@@ -159,6 +159,11 @@ ext.set_item_hidden(cx, "sync", true);
   - as a focus stop that `enter` and `space` activate;
   - with an accessible name: its whole text, else its tooltip, else its id.
 - **Hidden items** are not drawn and take no focus.
+- **The user hides a status bar item** (`c5-item-hide`) from the bar's menu: a right-click on an item or on the empty space, `shift-f10` or the menu key on a focused item.
+  - The menu has one checked or unchecked entry for each item that extensions offer in the status bar, in its order and under its accessible name. An item that its extension hides is not listed; nor are the items of a page's claim.
+  - The ids are in the setting `status_bar.hidden_items`, the only place that knows them: the items read it when they are drawn, in every window. The Settings page lists them under Appearance, which is the way back when no bar is left. An id that no item has is kept and ignored.
+  - An open popup of a hidden item closes (`reason=hidden`). A list that a command opened without its item stays.
+  - Logging: `items-hidden-by-user{count}` with `debug` "applied" when the setting changes; the write is logged by the settings.
 - **An item's view** (`Item::view`, `c5-item-view`) is drawn inside the button in place of the icon and the text, clipped to the same `15rem`.
   - It is made once for each window, when the item is first drawn there, and kept while the item is hidden or updated. It is dropped with its window, when the item is registered again, when an update gives another view, and in the Activity Bar.
   - When it notifies, only the window that holds it is drawn again.
@@ -267,7 +272,7 @@ A developer who writes nothing gets the default. Users cannot change any of this
   - a toggle says which side bar it controls and whether that side bar is open;
   - a view icon says whether it is selected, as a toggle button that is pressed while its view shows (a button's "selected" state is not reported on Windows);
   - the tabs in the page's zone are a tab list.
-- **A click on blank space** in a bar does not take the focus. A click on an item, a toggle, or a view icon moves the focus to it, and a fully clipped one takes no focus and does nothing.
+- **A click on blank space** in a bar does not take the focus, except a right-click in the status bar: it opens the menu of the items, and closing the menu gives the focus back. A click on an item, a toggle, or a view icon moves the focus to it, and a fully clipped one takes no focus and does nothing.
 
 ## Colors
 

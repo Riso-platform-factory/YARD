@@ -16,6 +16,7 @@ mod debug;
 pub use debug::debug_drop_target_searches;
 
 mod frame_timing;
+mod item_menu;
 pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
@@ -1104,7 +1105,8 @@ impl Render for StatusBarFrame {
         let mut center = items::elements(window, cx, Bar::Status(Side::Center));
         let right = items::elements(window, cx, Bar::Status(Side::Right));
         let claim = pages::claim(cx, window.window_handle().window_id(), false);
-        if left.is_empty() && center.is_empty() && right.is_empty() && claim.is_none() {
+        let has_items = !left.is_empty() || !center.is_empty() || !right.is_empty();
+        if !has_items && claim.is_none() {
             return div().into_any_element();
         }
         // A page's claim takes the middle: the center items join the left group.
@@ -1141,8 +1143,13 @@ impl Render for StatusBarFrame {
             bar = bar.right(item);
         }
         div()
+            .id("yard-status-bar")
             .debug_selector(|| "yard-status-bar".into())
             .child(bar)
+            .when(
+                has_items || items::status_items(cx).next().is_some(),
+                |bar| item_menu::attach(bar, cx),
+            )
             .into_any_element()
     }
 }

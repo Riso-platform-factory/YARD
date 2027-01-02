@@ -1,7 +1,7 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "bf6920effce3b935",
+      "extensions/command_palette/src/palette.rs": "cafd200c0503bbb6",
       "extensions/command_palette/src/palette/matching.rs": "1f5e278ac32a70a2"
     },
     "promoted": "2027-01-02"
@@ -545,7 +545,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "4a7152a59979bd19",
+      "crates/yard_shell/src/shell.rs": "bd558452bb8a8ed5",
       "crates/yard_shell/src/shell/debug.rs": "3e0eb6b5eada6486",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "87cb7250bbd6f78b",
@@ -556,7 +556,8 @@
       "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6",
       "crates/yard_shell/src/shell/tab_close.rs": "fbc10c3e7e4a43bb",
       "crates/yard_shell/src/shell/tab_history.rs": "c9a26c28ef60ac76",
-      "crates/yard_shell/src/shell/tab_menu.rs": "b39c3fcde4a20c7b"
+      "crates/yard_shell/src/shell/tab_menu.rs": "b39c3fcde4a20c7b",
+      "crates/yard_shell/src/shell/window_activation.rs": "1a42755210867e6d"
     },
     "promoted": "2027-01-02"
   },
@@ -586,12 +587,12 @@
   },
   "yard_shell/tray": {
     "files": {
-      "crates/yard_shell/src/tray.rs": "c2613c38ef9248af",
+      "crates/yard_shell/src/tray.rs": "3cb3fcc948b7ce02",
       "crates/yard_shell/src/tray/linux.rs": "7b87c0ac4b45a4e7",
       "crates/yard_shell/src/tray/macos.rs": "e0e58311bdd5bc45",
       "crates/yard_shell/src/tray/windows.rs": "c964f1d1e2faf7f4"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/undo_stack": {
     "files": {

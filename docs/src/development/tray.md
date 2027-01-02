@@ -29,11 +29,12 @@ ext.set_tray(
         .menu(vec![
             MenuItem::action("New Note", NewNote),
             MenuItem::separator(),
-            MenuItem::action("Quit", yard_shell::Quit),
+            MenuItem::action(t_with(cx, "yard_shell.tray.show", &[("name", "Notes")]), yard_shell::ShowApp),
+            MenuItem::action(t(cx, "yard_shell.tray.quit"), yard_shell::Quit),
         ]),
     cx,
 )?;
-ext.on_tray_activate(cx, |cx| show_main_window(cx));
+ext.on_tray_activate(cx, yard_shell::show_app);
 let keep_alive = ext.clone();
 ext.on_tray_status(cx, move |status, cx| {
     keep_alive.set_keep_alive(status == TrayStatus::Shown, cx);
@@ -43,6 +44,11 @@ ext.on_tray_status(cx, move |status, cx| {
 - **`Extension::set_tray(tray: Tray, cx: &mut App) -> Result<(), TrayError>`** puts the icon up, or replaces the icon, tooltip, and menu of the extension's own icon. It never waits for the system. On Linux `Ok` means that the icon is accepted; whether a tray shows it is its status.
 - **`Extension::remove_tray(cx: &mut App)`** takes it down. It does nothing if this extension has no icon.
 - **`Extension::on_tray_activate(cx, handler: impl Fn(&mut App) + 'static)`** registers one handler, which runs when the user activates the icon. A second registration by the same extension replaces the first, with a `debug` line.
+- **`yard_shell::show_app(cx: &mut App)`**, and the action **`yard::ShowApp`** that calls it, bring the application forward with one window:
+  - the active window, else the one that was active last, else the first open one; with no window open, `yard_shell::reopen` opens one;
+  - it runs after the current update, since a menu's action may still be updating the window it chose;
+  - it works without a tray: `yard_shell::init` starts to remember which window was active, and a menu's action without a window of its own uses the same order.
+- **The labels** `yard_shell.tray.show` ("Show {name}") and `yard_shell.tray.quit` ("Quit") are in `yard_shell`'s catalog, so each application does not translate them again.
 - **`Extension::tray_status(cx: &App) -> Option<TrayStatus>`** says whether the system shows the icon; `None` when this extension has no icon.
 - **`Extension::on_tray_status(cx, handler: impl Fn(TrayStatus, &mut App) + 'static)`** registers one handler for its changes; a second registration by the same extension replaces the first.
 - **`TrayStatus`** (`Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`):
@@ -102,6 +108,7 @@ ext.on_tray_status(cx, move |status, cx| {
 - **`tray-status{extension, status}`** around a delivered change of the status: `debug` "handled", or "no handler"; `warn` plus one `log::warn!` for `Failed`, with its reason. The first time that the desktop has no tray logs one WARN per icon ("no tray on this desktop yet"); a tray that restarts later adds nothing to the diagnostic log.
 - **`tray-activate{extension}`** around a delivered activation: `debug` "handled", or "no handler".
 - **`tray-menu-action{extension, action}`** around scheduling a chosen item's action: `debug` "dispatched" with `target` = `window`, `last active window`, `first window`, or `application`. GPUI runs a window's action just after, in the window's own `extension-action` group.
+- **`app-show{target}`** around `show_app`: `target` = `window`, `last active window`, `first window`, or `reopened`; `debug` "shown"; `warn` plus one `log::warn!` when the window cannot be brought forward.
 - Menu labels and the tooltip are the extension's own text and may be logged. Nothing else of the user's data passes through.
 
 ## Parts

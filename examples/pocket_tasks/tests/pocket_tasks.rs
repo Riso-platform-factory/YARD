@@ -17,8 +17,6 @@
 //!     - `"close.message"` (`"Discard the unsaved task?"` / `"Bỏ bản nháp chưa lưu?"`)
 //!     - `"close.discard"` (`"Discard"` / `"Bỏ bản nháp"`)
 //!     - `"close.cancel"` (`"Cancel"` / `"Hủy"`, registered as `PromptButton::cancel`)
-//!     - `"tray.show"` (`"Show Pocket Tasks"` / `"Hiện Pocket Tasks"`)
-//!     - `"tray.quit"` (`"Quit"` / `"Thoát"`)
 //! - SQLite table `"tasks.items"` with columns `(id, title, done, position, created)`
 //!   created by one migration step; external `BEGIN IMMEDIATE` write lock on `<data>/data.sqlite`
 //!   and `BEFORE INSERT` abort trigger `"tasks.test_fail_insert"` used as test seams.
@@ -39,8 +37,8 @@
 //! - Close-guard prompt buttons: `"Discard"` / `"Cancel"` (EN), `"Bỏ bản nháp"` / `"Hủy"` (VI);
 //!   tested via `yard_shell::install_prompt_renderer` where `PromptButton::cancel` resolves
 //!   `escape` to `DEBUG "answered"` with `label` equal to the localized cancel label.
-//! - Tray menu action items: `"Show Pocket Tasks"` / `"Hiện Pocket Tasks"` and
-//!   `"Quit"` / `"Thoát"` (`yard::Quit`).
+//! - Tray menu action items: `"Show Pocket Tasks"` / `"Hiện Pocket Tasks"` (`yard::ShowApp`)
+//!   and `"Quit"` / `"Thoát"` (`yard::Quit`), from `yard_shell.tray.show` / `yard_shell.tray.quit`.
 //! - Trace/log seams: `pocket-tasks-toggle{done}`, `pocket-tasks-delete`, `DEBUG "saved task changes"`
 //!   with `affected`, `app-quit` `DEBUG "quitting"`, `yard_i18n` `TRACE "translated"` (`key`),
 //!   and `yard_ui` `TRACE "rendering icon button"` (`id`).
@@ -703,6 +701,7 @@ fn tray_sets_two_menu_items_and_show_reopens_closed_window() {
             "tray menu must have exactly two action items (Show Pocket Tasks, Quit), got: {snapshot:#?}"
         );
         assert_eq!(actions[0].1, "Show Pocket Tasks");
+        assert_eq!(actions[0].2, "yard::ShowApp");
         assert!(!actions[0].3, "\"Show Pocket Tasks\" must be enabled");
         assert_eq!(actions[1].1, "Quit");
         assert_eq!(actions[1].2, "yard::Quit");
@@ -1460,7 +1459,9 @@ fn tray_show_activates_live_window() {
         let actions = tray_actions(&app);
         assert_eq!(actions.len(), 2);
         assert_eq!(actions[0].1, "Show Pocket Tasks");
+        assert_eq!(actions[0].2, "yard::ShowApp");
         assert_eq!(actions[1].1, "Quit");
+        assert_eq!(actions[1].2, "yard::Quit");
         let show_index = actions[0].0;
 
         let original_window: AnyWindowHandle = app.window.into();
@@ -1491,6 +1492,31 @@ fn tray_show_activates_live_window() {
             "tray Show must activate the live window via yard_shell::activate_window"
         );
 
+        app.visual().deactivate_window();
+        app.cx.run_until_parked();
+        assert_eq!(
+            app.cx.read(|cx| cx.active_window()),
+            None,
+            "window must be inactive before clicking the tray icon"
+        );
+        app.tray_backend.simulate_activate();
+        app.cx.run_until_parked();
+        assert_eq!(
+            app.cx.windows().len(),
+            1,
+            "clicking the tray icon with a live window must not open a duplicate window"
+        );
+        assert_eq!(
+            app.cx.windows()[0],
+            original_window,
+            "clicking the tray icon must keep the existing live window"
+        );
+        assert_eq!(
+            app.cx.read(|cx| cx.active_window()),
+            Some(original_window),
+            "clicking the tray icon must show and activate the live window"
+        );
+
         app.quit_cleanly();
         trace.assert_no_errors();
     });
@@ -1507,7 +1533,9 @@ fn tray_show_reopens_when_no_window_is_open_and_labels_follow_locale() {
         let vi_actions = tray_actions(&app);
         assert_eq!(vi_actions.len(), 2);
         assert_eq!(vi_actions[0].1, "Hiện Pocket Tasks");
+        assert_eq!(vi_actions[0].2, "yard::ShowApp");
         assert_eq!(vi_actions[1].1, "Thoát");
+        assert_eq!(vi_actions[1].2, "yard::Quit");
 
         // Close the live window so zero windows remain, then reopen via tray Show.
         app.visual().deactivate_window();

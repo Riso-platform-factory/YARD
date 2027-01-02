@@ -17,7 +17,5 @@
   "close.message": "Discard the unsaved task?",
   "close.discard": "Discard",
   "close.keep": "Keep Draft",
-  "close.cancel": "Cancel",
-  "tray.show": "Show Pocket Tasks",
-  "tray.quit": "Quit"
+  "close.cancel": "Cancel"
 }

@@ -175,6 +175,7 @@ fn command_label(name: &str, cx: &App) -> SharedString {
         "yard::HideOthers" => t(cx, "command_palette.action.hide_others"),
         "yard::ShowAll" => t(cx, "command_palette.action.show_all"),
         "yard::Dismiss" => t(cx, "command_palette.action.dismiss"),
+        "yard::ShowApp" => t(cx, "command_palette.action.show_app"),
         "yard::Quit" => t(cx, "command_palette.action.quit"),
         "settings_editor::Open" => t(cx, "command_palette.action.settings"),
         "text_input::Backspace" => t(cx, "command_palette.text_input.backspace"),

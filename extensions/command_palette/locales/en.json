@@ -33,6 +33,7 @@
   "action.focus_previous": "yard: focus previous",
   "action.new_window": "yard: new window",
   "action.dismiss": "yard: dismiss",
+  "action.show_app": "yard: show app",
   "action.quit": "yard: quit",
   "action.settings": "settings editor: open",
   "action.close_window": "yard: close window",

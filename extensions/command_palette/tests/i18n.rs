@@ -523,6 +523,7 @@ fn command_palette_in_vietnamese_never_shows_raw_english_platform_actions() {
         "yard::Minimize",
         "yard::Zoom",
         "yard::Quit",
+        "yard::ShowApp",
         "yard::ToggleZoom",
         "yard::Hide",
         "yard::SelectNextTab",

@@ -1,4 +1,6 @@
 {
+  "tray.show": "Show {name}",
+  "tray.quit": "Quit",
   "system_info.copy": "Copy System Information",
   "system_info.copied": "System information copied",
   "frame_timing.copy": "Copy Frame Timing",

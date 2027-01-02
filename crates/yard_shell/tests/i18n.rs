@@ -471,9 +471,16 @@ fn shell_without_yard_app_registers_yard_shell_catalogs() {
             let window = open_shell(&mut cx);
             let mut visual = VisualTestContext::from_window(window.into(), &cx);
 
-            for (locale, expected_new_item, expected_window) in
-                [("en", "New Item", "Window"), ("vi", "Mục mới", "Cửa sổ")]
-            {
+            for (
+                locale,
+                expected_new_item,
+                expected_window,
+                expected_tray_show,
+                expected_tray_quit,
+            ) in [
+                ("en", "New Item", "Window", "Show Notes", "Quit"),
+                ("vi", "Mục mới", "Cửa sổ", "Hiện Notes", "Thoát"),
+            ] {
                 set_locale(&mut cx, locale);
                 draw(window, &mut cx);
                 cx.read(|cx| {
@@ -486,6 +493,17 @@ fn shell_without_yard_app_registers_yard_shell_catalogs() {
                         yard_i18n::t(cx, "yard_shell.window").as_str(),
                         expected_window,
                         "yard_shell.window must be available without yard_app in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t_with(cx, "yard_shell.tray.show", &[("name", "Notes")])
+                            .as_str(),
+                        expected_tray_show,
+                        "yard_shell.tray.show must format the application name in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t(cx, "yard_shell.tray.quit").as_str(),
+                        expected_tray_quit,
+                        "yard_shell.tray.quit must be available without yard_app in {locale:?}"
                     );
                 });
 

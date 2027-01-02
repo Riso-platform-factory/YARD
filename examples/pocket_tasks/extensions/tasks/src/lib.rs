@@ -7,13 +7,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use store::TaskList;
-use yard_i18n::t;
+use yard_i18n::{t, t_with};
 use yard_settings::Settings;
 use yard_shell::{
-    CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt, Quit, Tray, TrayIcon, TrayStatus,
+    CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt, Quit, ShowApp, Tray, TrayIcon,
+    TrayStatus,
 };
-
-gpui::actions!(tasks, [Show]);
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(default)]
@@ -118,22 +117,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         },
     );
 
-    yard_shell::set_app_action_handler(cx, |_: &Show, cx| {
-        // Tray dispatch may already be updating the target window.
-        cx.defer(|cx| {
-            cx.activate(true);
-            let windows = cx.windows();
-            let target = cx
-                .active_window()
-                .filter(|active| windows.contains(active))
-                .or_else(|| windows.first().copied());
-            if let Some(target) = target {
-                let _ = target.update(cx, |_, window, cx| yard_shell::activate_window(window, cx));
-            } else {
-                yard_shell::reopen(cx);
-            }
-        });
-    });
+    ext.on_tray_activate(cx, yard_shell::show_app);
     let keep_alive = ext.clone();
     ext.on_tray_status(cx, move |status, cx| {
         keep_alive.set_keep_alive(status == TrayStatus::Shown, cx);
@@ -158,8 +142,15 @@ fn update_tray(ext: &Extension, cx: &mut App) -> bool {
     let tray = Tray::new(TrayIcon::png(include_bytes!("../tray.png")).template(true))
         .tooltip(t(cx, "tasks.title"))
         .menu(vec![
-            MenuItem::action(t(cx, "tasks.tray.show"), Show),
-            MenuItem::action(t(cx, "tasks.tray.quit"), Quit),
+            MenuItem::action(
+                t_with(
+                    cx,
+                    "yard_shell.tray.show",
+                    &[("name", t(cx, "tasks.title").as_str())],
+                ),
+                ShowApp,
+            ),
+            MenuItem::action(t(cx, "yard_shell.tray.quit"), Quit),
         ]);
     ext.set_tray(tray, cx).is_ok()
 }

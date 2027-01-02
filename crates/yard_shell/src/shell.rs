@@ -30,6 +30,7 @@ mod system_info;
 mod tab_close;
 mod tab_history;
 mod tab_menu;
+pub(crate) mod window_activation;
 pub use system_info::set_product;
 use tab_history::TabHistory;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
@@ -122,7 +123,7 @@ gpui::actions!(
         ReopenClosedTab
     ]
 );
-gpui::actions!(yard, [Quit]);
+gpui::actions!(yard, [Quit, ShowApp]);
 gpui::actions!(yard, [OpenRecent]);
 gpui::actions!(yard, [Minimize, Zoom, ToggleFullScreen, ToggleAlwaysOnTop]);
 #[cfg(target_os = "macos")]
@@ -4352,6 +4353,8 @@ pub fn init(cx: &mut App) {
     if std::mem::replace(&mut registry.catalogs_registered, true) {
         return;
     }
+    window_activation::init(cx);
+    set_app_action_handler(cx, |_: &ShowApp, cx| show_app(cx));
     set_app_action_handler(cx, |_: &NewWindow, cx| new_window(cx));
     set_app_action_handler(cx, |_: &CopySystemInfo, cx| system_info::copy(None, cx));
     #[cfg(target_os = "macos")]
@@ -10586,6 +10589,27 @@ pub fn set_reopen_handler(cx: &mut App, reopen: impl Fn(&mut App) + 'static) {
 pub(crate) fn has_reopen_handler(cx: &App) -> bool {
     cx.try_global::<Registry>()
         .is_some_and(|registry| registry.reopen_handler.is_some())
+}
+
+/// Brings the application and its active or most recently active window forward,
+/// reopening a window when none is open. Can be passed to `Extension::on_tray_activate`.
+pub fn show_app(cx: &mut App) {
+    // Tray action dispatch may still be updating the chosen window.
+    cx.defer(|cx| {
+        let (window, target) = window_activation::choose_window(cx);
+        let target = if window.is_some() { target } else { "reopened" };
+        let _group = tracing::info_span!("app-show", target).entered();
+        cx.activate(true);
+        if let Some(window) = window {
+            if let Err(error) = window.update(cx, |_, window, cx| activate_window(window, cx)) {
+                tracing::warn!(%error, "window activation failed");
+                log::warn!("window activation failed: {error}");
+            }
+        } else {
+            reopen(cx);
+        }
+        tracing::debug!("shown");
+    });
 }
 
 /// Reopens a window when the application has no open windows.

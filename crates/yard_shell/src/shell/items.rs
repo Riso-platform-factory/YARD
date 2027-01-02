@@ -778,10 +778,48 @@ pub(super) fn elements(window: &mut Window, cx: &mut App, bar: Bar) -> Vec<yard_
         .collect()
 }
 
+struct ItemSizes {
+    height: gpui::Rems,
+    width: gpui::Rems,
+    padding: gpui::Rems,
+    gap: gpui::Rems,
+    icon: yard_ui::IconSize,
+}
+
+struct ItemFrameState {
+    has_text: bool,
+    tooltip: Option<SharedString>,
+    open: bool,
+}
+
 fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
     let window_id = selected_window(cx).expect("items are rendered in a shell window");
-    let selector = control_id(&item.id);
     tracing::trace!(id = item.id, "rendering item");
+    let sizes = match item.bar {
+        Bar::Tabs(_) => {
+            // Match the default Wide new-item button: Small glyph, Base04
+            // horizontal padding, and the default button height.
+            let s4 = yard_ui::Space::S4.rems(cx);
+            ItemSizes {
+                height: yard_ui::ButtonSize::Default.rems(),
+                width: yard_ui::IconSize::Small.rems() + s4 * 2.,
+                padding: s4,
+                gap: s4,
+                icon: yard_ui::IconSize::Small,
+            }
+        }
+        Bar::Title(_) | Bar::Status(_) | Bar::Activity(_) => ItemSizes {
+            height: rems(1.5),
+            width: rems(1.5),
+            padding: if item.fit_bar {
+                yard_ui::Space::S6.rems(cx)
+            } else {
+                rems(0.375)
+            },
+            gap: rems(0.25),
+            icon: yard_ui::IconSize::default(),
+        },
+    };
     let focus = side_bars::control_focus(cx, &key.control());
     let (open, view, truncated) =
         item_window(cx, window_id).map_or((false, None, false), |items| {
@@ -794,61 +832,55 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
                 layout.is_some_and(|layout| layout.truncated),
             )
         });
-    let tabs = matches!(item.bar, Bar::Tabs(_));
-    // Match the default Wide new-item button: Small glyph, Base04
-    // horizontal padding, and the default button height.
-    let control_size = if tabs {
-        yard_ui::IconSize::Small.rems() + yard_ui::Space::S4.rems(cx) * 2.
-    } else {
-        rems(1.5)
-    };
     let activity = matches!(item.bar, Bar::Activity(_));
     let text = item.text.clone().filter(|_| !activity && view.is_none());
-    let name = item.name();
-    let dynamic = item.fit_bar;
-    let has_own_tooltip = item.tooltip.is_some();
     let tooltip = if open {
         None
     } else if view.is_some() {
         item.tooltip.clone().or_else(|| item.text.clone())
     } else {
-        item.tooltip.or_else(|| text.clone().filter(|_| truncated))
+        item.tooltip
+            .clone()
+            .or_else(|| text.clone().filter(|_| truncated))
     };
-    let has_text = text.is_some() || view.is_some();
-    let popup = matches!(item.click, Some(Click(ClickKind::Popup(_))));
+    let state = ItemFrameState {
+        has_text: text.is_some() || view.is_some(),
+        tooltip,
+        open,
+    };
     // A fully clipped item leaves the tab order until it shows again.
     let enabled = !focus.clipped.get();
-    let id = key;
-    let measured = focus.clone();
+    let element = item_frame(&item, &key, &sizes, state, &focus, cx)
+        .child(item_bounds_canvas(key.clone(), item.fit_bar, focus.clone()))
+        .children(item_content(&item, key, &sizes, text, view, open));
+    yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
+}
+
+fn item_frame(
+    item: &Item,
+    id: &ItemKey,
+    sizes: &ItemSizes,
+    state: ItemFrameState,
+    focus: &side_bars::BarControlFocus,
+    cx: &App,
+) -> Stateful<Div> {
+    let selector = control_id(&item.id);
+    let tabs = matches!(item.bar, Bar::Tabs(_));
+    let popup = matches!(item.click, Some(Click(ClickKind::Popup(_))));
+    let open = state.open;
     let element = yard_ui::h_flex()
         .id(selector.clone())
         .debug_selector(move || selector.clone())
-        .h(if tabs {
-            yard_ui::ButtonSize::Default.rems()
-        } else {
-            control_size
-        })
-        .when(!has_text, |element| element.w(control_size))
-        .when(has_text, |element| {
-            if tabs {
-                element.px(yard_ui::Space::S4.rems(cx))
-            } else if dynamic {
-                element.px(yard_ui::Space::S6.rems(cx))
-            } else {
-                element.px(rems(0.375))
-            }
-        })
+        .h(sizes.height)
+        .when(!state.has_text, |element| element.w(sizes.width))
+        .when(state.has_text, |element| element.px(sizes.padding))
         .flex_none()
         .justify_center()
-        .gap(if tabs {
-            yard_ui::Space::S4.rems(cx)
-        } else {
-            rems(0.25)
-        })
+        .gap(sizes.gap)
         .role(Role::Button)
-        .aria_label(name)
+        .aria_label(item.name())
         .when(popup, |element| element.aria_expanded(open))
-        .when_some(tooltip, |element, tooltip| {
+        .when_some(state.tooltip, |element, tooltip| {
             element.tooltip(yard_ui::Tooltip::text(tooltip))
         })
         .rounded_sm()
@@ -878,115 +910,6 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             },
         )
         .relative()
-        .child(
-            canvas(
-                {
-                    let id = id.clone();
-                    move |bounds, window, cx| {
-                        let clipped = side_bars::fully_clipped(bounds, window);
-                        let was_clipped = measured.clipped.replace(clipped);
-                        let window_id = window.window_handle().window_id();
-                        // An open popup reads these bounds in this frame's prepaint.
-                        let mask = window.content_mask().bounds;
-                        let hit_bounds = bounds.intersect(&mask);
-                        let Some(items) = item_window(cx, window_id) else {
-                            return;
-                        };
-                        let width_changed = items.update(cx, |items, _| {
-                            let offered = dynamic.then(|| {
-                                // The right group's trailing edge is fixed by the
-                                // bar. Reserve the space its neighbors took first.
-                                let available_start = items
-                                    .items
-                                    .iter()
-                                    .filter(|(other, layout)| {
-                                        let hit = layout.hit_bounds;
-                                        *other != &id
-                                            && hit.size.width > Pixels::ZERO
-                                            && hit.top() <= bounds.center().y
-                                            && hit.bottom() >= bounds.center().y
-                                            && hit.center().x < bounds.center().x
-                                    })
-                                    .fold(mask.left(), |start, (_, layout)| {
-                                        start.max(layout.hit_bounds.right())
-                                    });
-                                (bounds.right().min(mask.right()) - available_start)
-                                    .max(Pixels::ZERO)
-                            });
-                            let layout = items.items.entry(id.clone()).or_default();
-                            layout.bounds = bounds;
-                            layout.hit_bounds = hit_bounds;
-                            let mut width_changed = false;
-                            if let Some(offered) = offered {
-                                let previous = layout.offered_width;
-                                if !clipped
-                                    && (previous.is_some() || offered < bounds.size.width)
-                                    && previous.is_none_or(|width| {
-                                        (width - offered).abs() > window.rem_size() / 32.
-                                    })
-                                {
-                                    layout.offered_width = Some(offered);
-                                    width_changed = true;
-                                }
-                            }
-                            width_changed
-                        });
-                        if was_clipped != clipped || width_changed {
-                            // The tab order follows the clipping at the next frame.
-                            side_bars::wake_entity(window, items.downgrade());
-                        }
-                    }
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .inset_0()
-            .size_full(),
-        )
-        .children(item.icon.filter(|_| view.is_none()).map(|icon| {
-            Icon::new(icon).size(if tabs {
-                yard_ui::IconSize::Small
-            } else {
-                yard_ui::IconSize::default()
-            })
-        }))
-        .children(text.map(|text| {
-            let id = id.clone();
-            div()
-                .relative()
-                .max_w(rems(MAX_LABEL_REMS))
-                .min_w_0()
-                .child(
-                    yard_ui::Label::new(text)
-                        .id(format!("bar-item-text:{id:?}"))
-                        .size(yard_ui::LabelSize::Small)
-                        .truncate(),
-                )
-                .child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            let limit = window
-                                .pixel_snap(rems(MAX_LABEL_REMS).to_pixels(window.rem_size()));
-                            let truncated = bounds.size.width >= limit;
-                            let window_id = window.window_handle().window_id();
-                            let Some(items) = item_window(cx, window_id) else {
-                                return;
-                            };
-                            let was_truncated = items.update(cx, |items, _| {
-                                let layout = items.items.entry(id.clone()).or_default();
-                                std::mem::replace(&mut layout.truncated, truncated)
-                            });
-                            if !has_own_tooltip && !open && was_truncated != truncated {
-                                side_bars::wake_entity(window, items.downgrade());
-                            }
-                        },
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-                )
-        }))
         .cursor_pointer()
         .when(cfg!(target_os = "windows") && !tabs, |element| {
             element.occlude()
@@ -1029,36 +952,156 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             let id = id.clone();
             move |_: &FocusRight, window, cx| direction(LayoutAction::FocusRight, &id, window, cx)
         });
-    let element = element
-        .when(dynamic, |element| {
-            element.capture_key_down({
-                let id = id.clone();
-                let handle = focus.handle.clone();
-                move |event, window, cx| {
-                    if handle.is_focused(window)
-                        && !event.keystroke.modifiers.modified()
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if !event.is_held {
-                            click(&id, window, cx);
-                        }
+    element.when(item.fit_bar, |element| {
+        element.capture_key_down({
+            let id = id.clone();
+            let handle = focus.handle.clone();
+            move |event, window, cx| {
+                if handle.is_focused(window)
+                    && !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        click(&id, window, cx);
                     }
                 }
-            })
+            }
         })
-        .when_some(view, |element, view| {
-            element.child(
-                div()
-                    .min_w_0()
-                    .max_h(control_size)
-                    .when(!dynamic, |content| content.max_w(rems(MAX_LABEL_REMS)))
-                    .overflow_hidden()
-                    .child(view),
-            )
-        });
-    yard_ui::BarItem::new(element, focus.handle.clone()).enabled(enabled)
+    })
+}
+
+fn item_bounds_canvas(
+    id: ItemKey,
+    dynamic: bool,
+    measured: Rc<side_bars::BarControlFocus>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let clipped = side_bars::fully_clipped(bounds, window);
+            let was_clipped = measured.clipped.replace(clipped);
+            let window_id = window.window_handle().window_id();
+            // An open popup reads these bounds in this frame's prepaint.
+            let mask = window.content_mask().bounds;
+            let hit_bounds = bounds.intersect(&mask);
+            let Some(items) = item_window(cx, window_id) else {
+                return;
+            };
+            let width_changed = items.update(cx, |items, _| {
+                let offered = dynamic.then(|| {
+                    // The right group's trailing edge is fixed by the
+                    // bar. Reserve the space its neighbors took first.
+                    let available_start = items
+                        .items
+                        .iter()
+                        .filter(|(other, layout)| {
+                            let hit = layout.hit_bounds;
+                            *other != &id
+                                && hit.size.width > Pixels::ZERO
+                                && hit.top() <= bounds.center().y
+                                && hit.bottom() >= bounds.center().y
+                                && hit.center().x < bounds.center().x
+                        })
+                        .fold(mask.left(), |start, (_, layout)| {
+                            start.max(layout.hit_bounds.right())
+                        });
+                    (bounds.right().min(mask.right()) - available_start).max(Pixels::ZERO)
+                });
+                let layout = items.items.entry(id.clone()).or_default();
+                layout.bounds = bounds;
+                layout.hit_bounds = hit_bounds;
+                let mut width_changed = false;
+                if let Some(offered) = offered {
+                    let previous = layout.offered_width;
+                    if !clipped
+                        && (previous.is_some() || offered < bounds.size.width)
+                        && previous
+                            .is_none_or(|width| (width - offered).abs() > window.rem_size() / 32.)
+                    {
+                        layout.offered_width = Some(offered);
+                        width_changed = true;
+                    }
+                }
+                width_changed
+            });
+            if was_clipped != clipped || width_changed {
+                // The tab order follows the clipping at the next frame.
+                side_bars::wake_entity(window, items.downgrade());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+fn item_content(
+    item: &Item,
+    id: ItemKey,
+    sizes: &ItemSizes,
+    text: Option<SharedString>,
+    view: Option<AnyView>,
+    open: bool,
+) -> Vec<gpui::AnyElement> {
+    let mut children = Vec::new();
+    if let Some(view) = view {
+        children.push(
+            div()
+                .min_w_0()
+                .max_h(sizes.width)
+                .when(!item.fit_bar, |content| content.max_w(rems(MAX_LABEL_REMS)))
+                .overflow_hidden()
+                .child(view)
+                .into_any_element(),
+        );
+        return children;
+    }
+    if let Some(icon) = item.icon.clone() {
+        children.push(Icon::new(icon).size(sizes.icon).into_any_element());
+    }
+    if let Some(text) = text {
+        let has_own_tooltip = item.tooltip.is_some();
+        children.push(
+            div()
+                .relative()
+                .max_w(rems(MAX_LABEL_REMS))
+                .min_w_0()
+                .child(
+                    yard_ui::Label::new(text)
+                        .id(format!("bar-item-text:{id:?}"))
+                        .size(yard_ui::LabelSize::Small)
+                        .truncate(),
+                )
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let limit = window
+                                .pixel_snap(rems(MAX_LABEL_REMS).to_pixels(window.rem_size()));
+                            let truncated = bounds.size.width >= limit;
+                            let window_id = window.window_handle().window_id();
+                            let Some(items) = item_window(cx, window_id) else {
+                                return;
+                            };
+                            let was_truncated = items.update(cx, |items, _| {
+                                let layout = items.items.entry(id.clone()).or_default();
+                                std::mem::replace(&mut layout.truncated, truncated)
+                            });
+                            if !has_own_tooltip && !open && was_truncated != truncated {
+                                side_bars::wake_entity(window, items.downgrade());
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+                .into_any_element(),
+        );
+    }
+    children
 }
 
 fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {

@@ -483,7 +483,7 @@
       "crates/yard_shell/src/shell/debug.rs": "3e0eb6b5eada6486",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/item_menu.rs": "5e9d0d1b96096023",
-      "crates/yard_shell/src/shell/items.rs": "9f92abe95fa959bd",
+      "crates/yard_shell/src/shell/items.rs": "963a65896f658e2f",
       "crates/yard_shell/src/shell/pages.rs": "445af3a5e0bc1d39",
       "crates/yard_shell/src/shell/pane_cleanup.rs": "81af43e853919b6d",
       "crates/yard_shell/src/shell/pane_keys.rs": "3f762483efbdd56d",

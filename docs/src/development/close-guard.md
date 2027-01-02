@@ -57,7 +57,10 @@ ext.set_window_edited(window, true, cx);
 - **In the order the extensions are listed**, one after the other, on the window being closed.
   - `Allow` goes on to the next guard.
   - `Cancel` stops at once, and the window stays.
-  - `Wait` waits for its task, with no time limit, as Zed does.
+  - `Wait` waits for its task, with no time limit, as Zed does. After 5 seconds the window shows a toast that names the extension, with **Close Anyway** (**Quit Anyway** during a quit):
+    - the button ends the wait as if the guard had allowed: the next guards still run, and the task goes on by itself until it ends or the application exits. Its late result is ignored;
+    - closing the toast keeps waiting. The toast goes when the task ends, and its result counts as always;
+    - a window without YARD's shell has no toasts, and waits.
   - The window closes only when every guard allowed.
 - **Every way to close a window goes through the guards:**
   - the system's close (the red button, the Windows caption button, WM_CLOSE, Wayland and X11 close);
@@ -73,7 +76,7 @@ ext.set_window_edited(window, true, cx);
   - Restarting after an update and the last-window quit go through the same save.
 - **The last window.** Closing it runs the guards once with `CloseWindow`. When they allow, the window closes without asking again, and the application quits only when its last-window policy and keep-alive allow it.
 - **One at a time.** A second close request for a window whose guards are still running is ignored with an `info`, and so is a second quit. A quit while a window's close guards run is ignored with an `info` `a close is in progress`. Nothing stacks two prompts.
-  - When a question is open, the repeated request brings the window that asks it to the front, so a user who closed or quit from another window sees what is waited for. A close request does it for that window's own question; a quit does it for whichever window is asking. While a guard's `Wait` or the save drain runs there is no question to show, and the request is only logged.
+  - When a question is open, the repeated request brings the window that asks it to the front, so a user who closed or quit from another window sees what is waited for. A close request does it for that window's own question; a quit does it for whichever window is asking. While a guard's `Wait` runs, the request does the same and shows the wait's toast at once, also before the 5 seconds; after that only another request shows it again. While the save drain runs there is nothing to show, and the request is only logged.
   - An answer that is given but not yet read is not lost: a second close request made then runs the guards again if the first attempt ends without closing the window.
 - **One state per closing window.** `CloseGuards` keeps one attempt for each window being closed: its phase (checking, asking, answered) and whether to run again. One function ends an attempt, before the window is removed, so nothing of it can stay behind and block a later close (#96).
 - **An extension turned off** in the settings (extension-toggle) registers no guard.
@@ -95,7 +98,7 @@ Extensions keep data safe there by saving as they go: the store and node state a
 - `window-edited{window, extension, edited}`: `debug` when the window's combined state changes, `trace` otherwise.
 - `window-close-request{window}`, already there:
   - gains `intent`;
-  - a `debug` per guard (`allowed`, `cancelled`, `prompted`, `waiting`);
+  - a `debug` per guard (`allowed`, `cancelled`, `prompted`, `waiting`), `debug` "still waiting" when the toast of a wait is shown, and `info` "not waited for" when its button ends the wait, each with `extension`;
   - `info` `cancelled` with the extension that cancelled;
   - `info` `already in progress` for a repeated request.
 - `app-quit`, already there: it now surrounds the guard pass over the windows, with `windows` and its outcome (`quitting` or `cancelled`).

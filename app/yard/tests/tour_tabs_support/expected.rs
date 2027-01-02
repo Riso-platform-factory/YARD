@@ -58,7 +58,7 @@ pub const EXPECTED: &[Expected] = &[
         "window-and-layout",
         false,
         "CLOSE_TOUR",
-        ["on", "cancel"]
+        ["on", "cancel", "slow"]
     ),
     entry!(
         "colors_tour",

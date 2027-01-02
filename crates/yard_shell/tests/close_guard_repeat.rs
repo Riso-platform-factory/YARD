@@ -1,5 +1,5 @@
-//! Slice 3 contract tests: a second close or quit request while a prompt is open
-//! activates the window waiting for an answer, without stacking a prompt or
+//! A second close or quit request while a prompt is open or a guard's wait is
+//! pending activates the waiting window, without stacking a prompt or
 //! re-running the guard.
 //!
 //! GPUI's `TestPlatform::active_window()` returns the window last passed to
@@ -217,7 +217,7 @@ fn second_quit_during_quit_activates_window_with_open_prompt(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn repeat_requests_while_wait_pending_do_not_change_active_window(cx: &mut TestAppContext) {
+fn repeat_requests_while_wait_pending_activate_waiting_window(cx: &mut TestAppContext) {
     setup_shell(cx);
     let first = open_window(cx);
     let second = open_window(cx);
@@ -252,14 +252,16 @@ fn repeat_requests_while_wait_pending_do_not_change_active_window(cx: &mut TestA
     request_close(first, cx);
     assert_eq!(
         active_window(cx),
-        Some(second_handle),
-        "second close while Wait is pending must not change active window"
+        Some(first_handle),
+        "second close while Wait is pending must activate the waiting window"
     );
+    activate(second, cx);
+    assert_eq!(active_window(cx), Some(second_handle));
     dispatch_quit(cx);
     assert_eq!(
         active_window(cx),
-        Some(second_handle),
-        "Quit while close Wait is pending must not change active window"
+        Some(first_handle),
+        "Quit while close Wait is pending must activate the waiting window"
     );
     assert_eq!(calls.get(), 1);
 
@@ -279,14 +281,16 @@ fn repeat_requests_while_wait_pending_do_not_change_active_window(cx: &mut TestA
     dispatch_quit(cx);
     assert_eq!(
         active_window(cx),
-        Some(second_handle),
-        "second Quit while Wait is pending must not change active window"
+        Some(first_handle),
+        "second Quit while Wait is pending must activate the waiting window"
     );
+    activate(second, cx);
+    assert_eq!(active_window(cx), Some(second_handle));
     request_close(first, cx);
     assert_eq!(
         active_window(cx),
-        Some(second_handle),
-        "close request while Quit Wait is pending must not change active window"
+        Some(first_handle),
+        "close request while Quit Wait is pending must activate the waiting window"
     );
     assert_eq!(calls.get(), 1);
 
@@ -296,9 +300,7 @@ fn repeat_requests_while_wait_pending_do_not_change_active_window(cx: &mut TestA
 }
 
 #[gpui::test]
-fn repeat_request_during_prompt_wait_outcome_does_not_change_active_window(
-    cx: &mut TestAppContext,
-) {
+fn repeat_request_during_prompt_wait_outcome_activates_waiting_window(cx: &mut TestAppContext) {
     setup_shell(cx);
     let first = open_window(cx);
     let second = open_window(cx);
@@ -340,14 +342,16 @@ fn repeat_request_during_prompt_wait_outcome_does_not_change_active_window(
     request_close(first, cx);
     assert_eq!(
         active_window(cx),
-        Some(second_handle),
-        "second close while prompt's Wait outcome is pending must not change active window"
+        Some(first_handle),
+        "second close while prompt's Wait outcome is pending must activate the waiting window"
     );
+    activate(second, cx);
+    assert_eq!(active_window(cx), Some(second_handle));
     dispatch_quit(cx);
     assert_eq!(
         active_window(cx),
-        Some(second_handle),
-        "Quit while prompt's Wait outcome is pending must not change active window"
+        Some(first_handle),
+        "Quit while prompt's Wait outcome is pending must activate the waiting window"
     );
 
     pending.borrow_mut().take().unwrap().send(false).unwrap();

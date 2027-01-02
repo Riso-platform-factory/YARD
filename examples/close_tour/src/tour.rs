@@ -28,13 +28,16 @@ pub fn init(cx: &mut App, ext: &Extension) {
         "close_tour",
         "Close protection",
         "CLOSE_TOUR",
-        &["on", "cancel"],
+        &["on", "cancel", "slow"],
         move |_selected_case, _window, cx| {
             let ext = &owner;
             let case = _selected_case.to_owned();
-            if !matches!(case.as_str(), "on" | "cancel") {
-                return None;
-            }
+            let save_delay = match case.as_str() {
+                "on" => Some(Duration::from_secs(1)),
+                "slow" => Some(Duration::from_secs(20)),
+                "cancel" => None,
+                _ => return None,
+            };
             let _group = tracing::info_span!("close-tour-init", case).entered();
             if !guard_registered.replace(true) {
                 let guard_cards = cards.clone();
@@ -47,10 +50,10 @@ pub fn init(cx: &mut App, ext: &Extension) {
                         return CloseDecision::Allow;
                     };
                     let _group = guard_group(intent, _window).entered();
-                    if card.read(cx).cancel {
+                    let Some(delay) = card.read(cx).save_delay else {
                         tracing::info!("always cancelling");
                         return CloseDecision::Cancel;
-                    }
+                    };
                     if card.read(cx).status != Status::Edited {
                         tracing::debug!("no edits");
                         return CloseDecision::Allow;
@@ -64,7 +67,9 @@ pub fn init(cx: &mut App, ext: &Extension) {
                             &["Save", "Don't Save", "Cancel"],
                         ),
                         move |answer, _window, cx| match answer {
-                            Some(0) => CloseOutcome::Wait(save_before_close(card, _window, cx)),
+                            Some(0) => {
+                                CloseOutcome::Wait(save_before_close(card, delay, _window, cx))
+                            }
                             Some(1) => {
                                 let _group = tracing::info_span!("close-tour-discard").entered();
                                 tracing::debug!("allowed without saving");
@@ -85,7 +90,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
                 extension: extension.clone(),
                 status: Status::Ready,
                 active: true,
-                cancel: case == "cancel",
+                save_delay,
             });
             cards_on_open
                 .borrow_mut()
@@ -132,12 +137,17 @@ fn guard_group(intent: CloseIntent, window: &Window) -> tracing::Span {
     )
 }
 
-fn save_before_close(card: WeakEntity<Card>, window: &Window, cx: &App) -> Task<bool> {
+fn save_before_close(
+    card: WeakEntity<Card>,
+    delay: Duration,
+    window: &Window,
+    cx: &App,
+) -> Task<bool> {
     let group = tracing::info_span!("close-tour-save", delayed = true);
     window.spawn(cx, async move |cx| {
         async move {
             tracing::debug!("saving");
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.background_executor().timer(delay).await;
             cx.update(|window, cx| {
                 card.update(cx, |card, cx| card.set_status(Status::Saved, window, cx))
                     .is_ok()
@@ -160,7 +170,7 @@ struct Card {
     extension: Extension,
     status: Status,
     active: bool,
-    cancel: bool,
+    save_delay: Option<Duration>,
 }
 
 impl Card {

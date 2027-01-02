@@ -477,9 +477,33 @@ fn shell_without_yard_app_registers_yard_shell_catalogs() {
                 expected_window,
                 expected_tray_show,
                 expected_tray_quit,
+                expected_wait_close,
+                expected_wait_quit,
+                expected_wait_close_now,
+                expected_wait_quit_now,
             ) in [
-                ("en", "New Item", "Window", "Show Notes", "Quit"),
-                ("vi", "Mục mới", "Cửa sổ", "Hiện Notes", "Thoát"),
+                (
+                    "en",
+                    "New Item",
+                    "Window",
+                    "Show Notes",
+                    "Quit",
+                    "Notes has not finished yet. The window closes when it has.",
+                    "Notes has not finished yet. The application quits when it has.",
+                    "Close Anyway",
+                    "Quit Anyway",
+                ),
+                (
+                    "vi",
+                    "Mục mới",
+                    "Cửa sổ",
+                    "Hiện Notes",
+                    "Thoát",
+                    "Notes chưa xong. Cửa sổ sẽ đóng khi xong.",
+                    "Notes chưa xong. Ứng dụng sẽ thoát khi xong.",
+                    "Vẫn đóng",
+                    "Vẫn thoát",
+                ),
             ] {
                 set_locale(&mut cx, locale);
                 draw(window, &mut cx);
@@ -504,6 +528,36 @@ fn shell_without_yard_app_registers_yard_shell_catalogs() {
                         yard_i18n::t(cx, "yard_shell.tray.quit").as_str(),
                         expected_tray_quit,
                         "yard_shell.tray.quit must be available without yard_app in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t_with(
+                            cx,
+                            "yard_shell.close_wait.close",
+                            &[("extension", "Notes")],
+                        )
+                        .as_str(),
+                        expected_wait_close,
+                        "yard_shell.close_wait.close must format the extension name in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t_with(
+                            cx,
+                            "yard_shell.close_wait.quit",
+                            &[("extension", "Notes")],
+                        )
+                        .as_str(),
+                        expected_wait_quit,
+                        "yard_shell.close_wait.quit must format the extension name in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t(cx, "yard_shell.close_wait.close_now").as_str(),
+                        expected_wait_close_now,
+                        "yard_shell.close_wait.close_now must be available in {locale:?}"
+                    );
+                    assert_eq!(
+                        yard_i18n::t(cx, "yard_shell.close_wait.quit_now").as_str(),
+                        expected_wait_quit_now,
+                        "yard_shell.close_wait.quit_now must be available in {locale:?}"
                     );
                 });
 

@@ -25,6 +25,7 @@ fn init(cx: &mut App, ext: &Extension) {
 ```
 
 - A guard receives `CloseIntent::CloseWindow` or `CloseIntent::Quit` and returns `Allow`, `Cancel`, `Wait(task)` (true continues, false cancels), or a prompt. Dismissing the prompt cancels.
+- A `Wait` has no time limit. After 5 seconds YARD tells the user which extension the window waits for and offers **Close Anyway**; asking again shows it at once. The task is not cancelled by that, so a save still runs to its end unless the application exits first.
 - `ext.set_window_edited(window, true, cx)` marks unsaved work; the window shows it (the dot in the close button on macOS) while any extension marks it.
 - Guards run in registration order, one per extension; the first `Cancel` stops the close. Quit asks every window, the active one first.
 - The window's close button, `yard_shell::CloseWindow`, and `yard_shell::Quit` go through the guards. Quitting from the Dock, logging out, a forced quit, or calling `cx.quit()` directly do not.

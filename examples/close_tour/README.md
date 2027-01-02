@@ -17,6 +17,14 @@ On Windows, set `$env:YARD_HOME = "$env:TEMP\yard-close"` and `$env:CLOSE_TOUR =
 - Close an unedited window. It closes without a prompt.
 - With just one edited window open, close it and choose **Save** or **Don't Save**. On Linux and Windows the app quits after that window closes; on macOS it stays open without a window. The trace shows one guard pass with `intent=CloseWindow`.
 
+## A save that takes long
+
+Run with `CLOSE_TOUR=slow`: **Save** in the prompt takes 20 seconds.
+
+- Click **Edit**, close the window, choose **Save**. After 5 seconds a toast says "close_tour has not finished yet. The window closes when it has.", with **Close Anyway**. Leave it: the toast goes away, and the window closes when the save ends.
+- The same again, and close the window a second time right after **Save**: the toast is there at once. Press **Close Anyway**: the window closes.
+- The same with **Cmd+Q** (Ctrl+Q): the toast speaks of the application, with **Quit Anyway**. Open a second window, focus it, and quit again: the waiting window comes to the front with its toast.
+
 ## Quit two windows
 
 Use **New window** and click **Edit** in both windows. Focus one window and press **Cmd+Q**. The focused window prompts first. Choose **Don't Save** in that window and **Cancel** in the other. Both windows stay open. Repeat from the application menu's **Quit**, this time choosing **Save** in the first window and **Cancel** in the second. Both windows stay open and the first card shows `saved`. In a final run, allow both windows and verify that the app quits.

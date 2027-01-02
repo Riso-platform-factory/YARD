@@ -135,7 +135,7 @@ static TOURS: &[Tour] = &[
         group: "window-and-layout",
         variable: "CLOSE_TOUR",
         kind: TourKind::Page,
-        cases: &["on", "cancel"],
+        cases: &["on", "cancel", "slow"],
         init: init_close_tour,
     },
     Tour {

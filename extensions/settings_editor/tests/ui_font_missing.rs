@@ -24,11 +24,6 @@ use std::{
 };
 use yard_shell::Extension;
 
-#[cfg(target_os = "macos")]
-const SELECT_ALL: &str = "cmd-a";
-#[cfg(not(target_os = "macos"))]
-const SELECT_ALL: &str = "ctrl-a";
-
 const EN_TITLE: &str = "UI font family";
 const EN_HELP: &str = "The font family used for the interface.";
 const EN_MISSING: &str = "Nope Sans is not installed. IBM Plex Sans is used instead.";
@@ -228,10 +223,10 @@ impl Fixture {
         self.draw();
     }
 
-    fn edit(&mut self, selector: &'static str, text: &str) {
+    fn choose_font(&mut self, selector: &'static str, font: &str) {
         self.click(selector);
-        self.visual.simulate_keystrokes(SELECT_ALL);
-        self.visual.simulate_input(text);
+        self.visual.simulate_input(font);
+        self.draw();
         self.visual.simulate_keystrokes("enter");
         self.draw();
     }
@@ -268,12 +263,12 @@ impl Fixture {
         a11y::draw_tree(&mut self.visual)
     }
 
-    fn font_input<'a>(&self, tree: &'a TreeUpdate, label: &str) -> &'a Node {
+    fn font_control<'a>(&self, tree: &'a TreeUpdate, label: &str) -> &'a Node {
         &tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(label))
-            .unwrap_or_else(|| panic!("missing TextInput {label:?} in {tree:?}"))
+            .find(|(_, node)| node.role() == Role::ComboBox && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing ComboBox {label:?} in {tree:?}"))
             .1
     }
 }
@@ -297,7 +292,7 @@ fn missing_message_is_shown_only_when_the_ui_font_is_missing() {
             "unexpected missing message for {valid_settings}: {lines:?}"
         );
         let tree = f.tree();
-        let input = f.font_input(&tree, EN_TITLE);
+        let input = f.font_control(&tree, EN_TITLE);
         assert_ne!(
             input.invalid(),
             Some(Invalid::True),
@@ -316,7 +311,7 @@ fn missing_message_is_shown_only_when_the_ui_font_is_missing() {
         "expected {EN_MISSING:?} in rendered lines: {lines:?}"
     );
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_TITLE);
+    let input = f.font_control(&tree, EN_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     let description = input.description().expect("input description");
     assert!(
@@ -342,7 +337,7 @@ fn missing_message_follows_english_and_vietnamese_on_live_language_change() {
     );
     assert!(!contains_text(&lines, "Chưa cài"));
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_TITLE);
+    let input = f.font_control(&tree, EN_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     assert!(input.description().unwrap_or_default().contains(EN_MISSING));
 
@@ -359,7 +354,7 @@ fn missing_message_follows_english_and_vietnamese_on_live_language_change() {
     );
     assert!(!contains_text(&lines, "is not installed"));
     let tree = f.tree();
-    let input = f.font_input(&tree, VI_TITLE);
+    let input = f.font_control(&tree, VI_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     let description = input.description().expect("Vietnamese input description");
     assert!(
@@ -388,16 +383,19 @@ fn missing_message_clears_when_font_becomes_valid_by_page_and_by_file() {
     );
     assert!(contains_text(&f.rendered_lines(), EN_MISSING));
     let tree = f.tree();
-    assert_eq!(f.font_input(&tree, EN_TITLE).invalid(), Some(Invalid::True));
+    assert_eq!(
+        f.font_control(&tree, EN_TITLE).invalid(),
+        Some(Invalid::True)
+    );
 
-    f.edit("field:theme.ui_font_family", "Menlo");
+    f.choose_font("field:theme.ui_font_family", "Menlo");
     let lines = f.rendered_lines();
     assert!(
         !contains_text(&lines, EN_MISSING),
         "missing message must clear after page edit: {lines:?}"
     );
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_TITLE);
+    let input = f.font_control(&tree, EN_TITLE);
     assert_ne!(input.invalid(), Some(Invalid::True));
     assert_eq!(input.description(), Some(EN_HELP));
 
@@ -414,7 +412,7 @@ fn missing_message_clears_when_font_becomes_valid_by_page_and_by_file() {
         "missing message must clear after file edit: {lines:?}"
     );
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_TITLE);
+    let input = f.font_control(&tree, EN_TITLE);
     assert_ne!(input.invalid(), Some(Invalid::True));
     assert_eq!(input.description(), Some(EN_HELP));
 }
@@ -431,7 +429,7 @@ fn field_own_error_replaces_missing_ui_font_message() {
     assert!(contains_text(&f.rendered_lines(), EN_MISSING));
 
     fs::set_permissions(&f.temp.0, fs::Permissions::from_mode(0o555)).unwrap();
-    f.edit("field:theme.ui_font_family", "Menlo");
+    f.choose_font("field:theme.ui_font_family", "Menlo");
 
     let lines = f.rendered_lines();
     assert!(
@@ -443,7 +441,7 @@ fn field_own_error_replaces_missing_ui_font_message() {
         "missing font message must yield to field's own error: {lines:?}"
     );
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_TITLE);
+    let input = f.font_control(&tree, EN_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     let description = input.description().expect("input description");
     assert!(

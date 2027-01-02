@@ -233,6 +233,14 @@ impl Fixture {
         self.draw();
     }
 
+    fn choose_font(&mut self, selector: &'static str, font: &str) {
+        self.click(selector);
+        self.visual.simulate_input(font);
+        self.draw();
+        self.visual.simulate_keystrokes("enter");
+        self.draw();
+    }
+
     fn edit(&mut self, selector: &'static str, text: &str) {
         self.click(selector);
         self.visual.simulate_keystrokes(SELECT_ALL);
@@ -277,12 +285,12 @@ impl Fixture {
         a11y::draw_tree(&mut self.visual)
     }
 
-    fn font_input<'a>(&self, tree: &'a TreeUpdate, label: &str) -> &'a Node {
+    fn font_control<'a>(&self, tree: &'a TreeUpdate, label: &str) -> &'a Node {
         &tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(label))
-            .unwrap_or_else(|| panic!("missing TextInput {label:?} in {tree:?}"))
+            .find(|(_, node)| node.role() == Role::ComboBox && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing ComboBox {label:?} in {tree:?}"))
             .1
     }
 }
@@ -395,7 +403,7 @@ fn missing_message_is_shown_only_on_code_font_field_and_never_on_ui_font_field()
             "unexpected missing message for {valid_settings}: {lines:?}"
         );
         let tree = f.tree();
-        let code_input = f.font_input(&tree, EN_CODE_TITLE);
+        let code_input = f.font_control(&tree, EN_CODE_TITLE);
         assert_ne!(code_input.invalid(), Some(Invalid::True));
         assert_eq!(code_input.description(), Some(EN_CODE_HELP));
     }
@@ -410,14 +418,14 @@ fn missing_message_is_shown_only_on_code_font_field_and_never_on_ui_font_field()
         "expected {EN_CODE_MISSING:?} in rendered lines: {lines:?}"
     );
     let tree = f.tree();
-    let code_input = f.font_input(&tree, EN_CODE_TITLE);
+    let code_input = f.font_control(&tree, EN_CODE_TITLE);
     assert_eq!(code_input.invalid(), Some(Invalid::True));
     let code_desc = code_input.description().expect("code input description");
     assert!(
         code_desc.contains(EN_CODE_HELP) && code_desc.contains(EN_CODE_MISSING),
         "expected help and missing message on code font field, got {code_desc:?}"
     );
-    let ui_input = f.font_input(&tree, EN_UI_TITLE);
+    let ui_input = f.font_control(&tree, EN_UI_TITLE);
     assert_ne!(
         ui_input.invalid(),
         Some(Invalid::True),
@@ -445,11 +453,11 @@ fn both_missing_fonts_show_each_fields_own_message() {
     );
     let tree = f.tree();
     let ui_desc = f
-        .font_input(&tree, EN_UI_TITLE)
+        .font_control(&tree, EN_UI_TITLE)
         .description()
         .expect("UI description");
     let code_desc = f
-        .font_input(&tree, EN_CODE_TITLE)
+        .font_control(&tree, EN_CODE_TITLE)
         .description()
         .expect("code description");
     assert!(
@@ -473,7 +481,7 @@ fn missing_code_font_message_follows_english_and_vietnamese_on_live_language_cha
 
     assert!(contains_text(&f.rendered_lines(), EN_CODE_MISSING));
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_CODE_TITLE);
+    let input = f.font_control(&tree, EN_CODE_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     assert!(
         input
@@ -494,7 +502,7 @@ fn missing_code_font_message_follows_english_and_vietnamese_on_live_language_cha
     );
     assert!(!contains_text(&lines, "is not installed"));
     let tree = f.tree();
-    let input = f.font_input(&tree, VI_CODE_TITLE);
+    let input = f.font_control(&tree, VI_CODE_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     let desc = input.description().expect("Vietnamese description");
     assert!(desc.contains(VI_CODE_HELP) && desc.contains(VI_CODE_MISSING));
@@ -514,10 +522,10 @@ fn missing_code_font_message_clears_when_valid_by_page_and_by_file() {
     );
     assert!(contains_text(&f.rendered_lines(), EN_CODE_MISSING));
 
-    f.edit("field:theme.code_font_family", "Menlo");
+    f.choose_font("field:theme.code_font_family", "Menlo");
     assert!(!contains_text(&f.rendered_lines(), EN_CODE_MISSING));
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_CODE_TITLE);
+    let input = f.font_control(&tree, EN_CODE_TITLE);
     assert_ne!(input.invalid(), Some(Invalid::True));
     assert_eq!(input.description(), Some(EN_CODE_HELP));
 
@@ -530,7 +538,7 @@ fn missing_code_font_message_clears_when_valid_by_page_and_by_file() {
     f.write_settings(r#"{"theme":{"code_font_family":"Menlo"}}"#);
     assert!(!contains_text(&f.rendered_lines(), EN_CODE_MISSING));
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_CODE_TITLE);
+    let input = f.font_control(&tree, EN_CODE_TITLE);
     assert_ne!(input.invalid(), Some(Invalid::True));
     assert_eq!(input.description(), Some(EN_CODE_HELP));
 }
@@ -547,13 +555,13 @@ fn field_own_error_replaces_missing_code_font_message() {
     assert!(contains_text(&f.rendered_lines(), EN_CODE_MISSING));
 
     fs::set_permissions(&f.temp.0, fs::Permissions::from_mode(0o555)).unwrap();
-    f.edit("field:theme.code_font_family", "Menlo");
+    f.choose_font("field:theme.code_font_family", "Menlo");
 
     let lines = f.rendered_lines();
     assert!(contains_text(&lines, EN_WRITE_ERROR));
     assert!(!contains_text(&lines, EN_CODE_MISSING));
     let tree = f.tree();
-    let input = f.font_input(&tree, EN_CODE_TITLE);
+    let input = f.font_control(&tree, EN_CODE_TITLE);
     assert_eq!(input.invalid(), Some(Invalid::True));
     let desc = input.description().expect("input description");
     assert!(desc.contains(EN_WRITE_ERROR) && !desc.contains(EN_CODE_MISSING));

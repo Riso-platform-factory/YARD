@@ -29,7 +29,7 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "02fc3f40a72e2663",
+      "crates/yard_app/src/startup.rs": "acaf33d2c37beefc",
       "crates/yard_app/src/startup/decorations.rs": "9796b2a1f303bc45",
       "crates/yard_app/src/startup/dock_taskbar.rs": "75b89c4d33aee483",
       "crates/yard_app/src/startup/global_shortcuts.rs": "5db5975f8d594326",
@@ -42,9 +42,9 @@
   },
   "yard_app/window_creation": {
     "files": {
-      "crates/yard_app/src/window_creation.rs": "511ec4e7cab7b269"
+      "crates/yard_app/src/window_creation.rs": "4a96170e9544d2bb"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_build_config/build_script": {
     "files": {
@@ -70,25 +70,25 @@
   },
   "yard_http/client": {
     "files": {
-      "crates/yard_http/src/client.rs": "9b812795238491c6",
+      "crates/yard_http/src/client.rs": "ca042e37f6a76d40",
       "crates/yard_http/src/client/error.rs": "e009c5a02d21860e",
       "crates/yard_http/src/client/proxy.rs": "e0cf0a2da0aede70",
       "crates/yard_http/src/client/proxy_linux.rs": "288076b7a9d1aec1",
       "crates/yard_http/src/client/proxy_macos.rs": "2897a6cbe7b9614d",
-      "crates/yard_http/src/client/proxy_windows.rs": "6aca41536598c5fd"
+      "crates/yard_http/src/client/proxy_windows.rs": "a716fdcc8f961bc8"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_http/streams": {
     "files": {
-      "crates/yard_http/src/streams.rs": "f93e11ff2dce60fe",
-      "crates/yard_http/src/streams/lifetime.rs": "6d5cfa6742ac995a",
-      "crates/yard_http/src/streams/sse.rs": "afcd6b8840613670",
+      "crates/yard_http/src/streams.rs": "c8edb76adbbe52f6",
+      "crates/yard_http/src/streams/lifetime.rs": "bf2235a720397c84",
+      "crates/yard_http/src/streams/sse.rs": "4df9292398073552",
       "crates/yard_http/src/streams/sse/parser.rs": "6738f0755ca313b5",
-      "crates/yard_http/src/streams/websocket.rs": "becc795c2cfdb1b2",
+      "crates/yard_http/src/streams/websocket.rs": "a751fbae8a46609a",
       "crates/yard_http/src/streams/websocket/wire.rs": "354f4f555992bb63"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_i18n/catalog": {
     "files": {
@@ -110,8 +110,8 @@
   "yard_keymap/keymap_reload": {
     "files": {
       "crates/yard_keymap/src/keymap_reload.rs": "d886c16dcd7db328",
-      "crates/yard_keymap/src/keymap_reload/bindings.rs": "62c22cfa1606b90a",
-      "crates/yard_keymap/src/keymap_reload/layout.rs": "ab86473c75a3f305"
+      "crates/yard_keymap/src/keymap_reload/bindings.rs": "b3160939764991ad",
+      "crates/yard_keymap/src/keymap_reload/layout.rs": "86773986b8b0803f"
     },
     "promoted": "2027-01-02"
   },
@@ -171,9 +171,9 @@
   },
   "yard_log_capture/capture": {
     "files": {
-      "crates/yard_log_capture/src/capture.rs": "7c3933e769e38a21"
+      "crates/yard_log_capture/src/capture.rs": "01afe83c05866df3"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_migrate/migrate": {
     "files": {
@@ -241,9 +241,9 @@
   },
   "yard_settings/sections": {
     "files": {
-      "crates/yard_settings/src/sections.rs": "5610e0eb8eba1699"
+      "crates/yard_settings/src/sections.rs": "f46c54c59225e331"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_settings/write": {
     "files": {

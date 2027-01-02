@@ -13,7 +13,6 @@ use tracing::instrument::WithSubscriber as _;
 type Signal = Shared<BoxFuture<'static, ()>>;
 
 /// The cancellation boundary for streams owned by an application or window.
-#[doc(hidden)]
 #[derive(Clone)]
 pub struct StreamScope(Arc<Scope>);
 
@@ -113,7 +112,6 @@ impl StreamLifetime {
 
 impl HttpClient {
     /// Installs the app scope on the shared transport and all its caller handles.
-    #[doc(hidden)]
     pub fn app_stream_scope(&self) -> StreamScope {
         self.stream_context()
             .map(|context| {
@@ -127,7 +125,6 @@ impl HttpClient {
     }
 
     /// Scopes this caller's streams without changing its transport or finite requests.
-    #[doc(hidden)]
     pub fn with_stream_scope(mut self, scope: StreamScope) -> Self {
         self.stream_owner = Some(scope);
         self

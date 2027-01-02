@@ -296,7 +296,6 @@ impl EventStreamError {
     }
 }
 
-#[doc(hidden)]
 pub trait EventStreamJitter: Send + Sync {
     fn jitter(&self, delay: Duration) -> Duration;
 }
@@ -311,16 +310,15 @@ impl EventStreamJitter for RandomJitter {
     }
 }
 
-#[doc(hidden)]
 pub struct EventStreamRequest {
     pub url: String,
     pub headers: HeaderMap,
+    #[cfg(any(test, feature = "test-support"))]
     pub attempt: u32,
 }
 
 type Body = Pin<Box<dyn AsyncRead + Send>>;
 
-#[doc(hidden)]
 pub struct EventStreamResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -355,7 +353,6 @@ impl EventStreamResponse {
 }
 
 /// Why an attempt failed, and whether waiting may repair it.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventStreamFailure {
     pub error: EventStreamError,
@@ -371,7 +368,6 @@ impl From<EventStreamError> for EventStreamFailure {
     }
 }
 
-#[doc(hidden)]
 pub trait EventStreamConnector: Send + Sync {
     fn connect(
         &self,
@@ -853,6 +849,7 @@ impl<C: EventStreamConnector + ?Sized> Subscription<C> {
         let request = EventStreamRequest {
             url: self.url.to_string(),
             headers,
+            #[cfg(any(test, feature = "test-support"))]
             attempt: self.attempt,
         };
         let response = timed(

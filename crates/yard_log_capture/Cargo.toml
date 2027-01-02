@@ -12,6 +12,7 @@ path = "src/yard_log_capture.rs"
 default = ["dev"]
 # Compiles the parts that are not in production.
 dev = []
+test-support = []
 
 [dependencies]
 ctor.workspace = true

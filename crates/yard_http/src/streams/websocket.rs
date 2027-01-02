@@ -39,7 +39,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[doc(hidden)]
 pub trait WebSocketClock: Send + Sync {
     fn now(&self) -> Instant {
         Instant::now()

@@ -543,7 +543,6 @@ impl HttpClient {
     }
 
     /// A handle that refuses requests until the application installs a client.
-    #[doc(hidden)]
     pub fn unavailable() -> Self {
         Self {
             shared: Arc::new(OnceLock::new()),
@@ -553,7 +552,6 @@ impl HttpClient {
     }
 
     /// Installs the transport for a waiting handle and its existing clones.
-    #[doc(hidden)]
     pub fn activate(&self, client: &Self) {
         if let Some(shared) = client.shared.get() {
             // The first transport stays active.

@@ -161,7 +161,6 @@ impl WriteQueue {
 
 /// Wait for publication and consume any I/O failure since the last completed drain.
 /// A timeout drops the future without clearing the failure.
-#[doc(hidden)]
 pub fn pending_writes(cx: &App) -> Option<impl Future<Output = bool> + use<>> {
     let writes = &cx.try_global::<Store>()?.writes;
     let last = writes.pending();

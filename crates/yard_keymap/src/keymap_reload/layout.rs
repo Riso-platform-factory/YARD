@@ -1,6 +1,6 @@
 //! Builds every binding again when the keyboard layout changes.
 
-use crate::rebuild_bindings;
+use super::bindings::rebuild;
 use gpui::{App, Global};
 
 /// The layout the bindings were last built for.
@@ -45,11 +45,12 @@ pub fn layout_changed(cx: &mut App) {
     let id = cx.keyboard_layout().id().to_owned();
     let name = cx.keyboard_layout().name().to_owned();
     let equivalents = current_equivalents(cx);
-    layout_changed_with(cx, &id, &name, equivalents.as_deref());
+    apply_layout_change(cx, &id, &name, equivalents.as_deref());
 }
 
 /// [`layout_changed`] with a given layout, so that tests can simulate a
 /// change on a platform whose layout is fixed.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn layout_changed_with(
     cx: &mut App,
@@ -57,6 +58,10 @@ pub fn layout_changed_with(
     name: &str,
     equivalents: Option<&[(char, char)]>,
 ) {
+    apply_layout_change(cx, id, name, equivalents);
+}
+
+fn apply_layout_change(cx: &mut App, id: &str, name: &str, equivalents: Option<&[(char, char)]>) {
     let equivalents = sorted(equivalents);
     let Some(layout) = cx.try_global::<Layout>() else {
         tracing::trace!(layout = id, "keyboard layout not watched");
@@ -80,5 +85,5 @@ pub fn layout_changed_with(
     let layout = cx.global_mut::<Layout>();
     layout.id = id.to_owned();
     layout.equivalents = equivalents;
-    rebuild_bindings(cx);
+    rebuild(cx, None);
 }

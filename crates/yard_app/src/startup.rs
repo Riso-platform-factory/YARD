@@ -84,15 +84,16 @@ fn has_package_identity() -> bool {
     false
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct PackageIdentityProbe(Box<dyn Fn() -> bool>);
+#[cfg(any(test, feature = "test-support"))]
 impl gpui::Global for PackageIdentityProbe {}
 
 /// Overrides the identity probe only for a headless test application.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_package_identity_probe(cx: &mut App, probe: impl Fn() -> bool + 'static) {
-    if cx.is_test() {
-        cx.set_global(PackageIdentityProbe(Box::new(probe)));
-    }
+    cx.set_global(PackageIdentityProbe(Box::new(probe)));
 }
 
 /// Initial and minimum window sizes in logical pixels.
@@ -415,7 +416,6 @@ fn already_running(app: Application) -> ! {
 
 /// Opens the already-running refusal prompt window and calls `on_exit(1)` on
 /// refusal, open failure, or after the prompt is answered.
-#[doc(hidden)]
 pub fn open_already_running_window(
     cx: &mut App,
     app: Application,
@@ -454,6 +454,7 @@ pub fn open_already_running_window(
         app_id: Some(app.product.identifier.to_owned()),
         ..Default::default()
     };
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(hook) = cx.try_global::<WindowCreationHook>()
         && (hook.0)(&options).is_err()
     {
@@ -625,9 +626,8 @@ fn init_app(
     backends: Backends,
 ) -> Option<(HttpClient, yard_shell::Extension)> {
     let packaging = Packaging::detect_with(app.packaging, || {
-        if cx.is_test()
-            && let Some(probe) = cx.try_global::<PackageIdentityProbe>()
-        {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(probe) = cx.try_global::<PackageIdentityProbe>() {
             return (probe.0)();
         }
         has_package_identity()
@@ -1119,7 +1119,6 @@ pub fn open_initial_windows(cx: &mut App, app: Application, paths: &yard_paths::
 
 /// Opens the initial windows and invokes `on_complete` after the restore and
 /// saved-files warning handoff have finished.
-#[doc(hidden)]
 pub fn open_initial_windows_with_completion(
     cx: &mut App,
     app: Application,
@@ -1485,20 +1484,21 @@ fn resolve_window_geometry(
         .and_then(|id| cx.find_display(id))
         .or(active_display)
         .or_else(|| cx.primary_display());
-    let visible = cx
-        .try_global::<VisibleAreaOverride>()
-        .map(|area| area.0)
-        .or_else(|| {
-            display.as_ref().map(|display| {
-                platform_visible_bounds(
-                    cx,
-                    display.as_ref(),
-                    placement
-                        .map(|bounds| bounds.get_bounds().origin)
-                        .or(active_bounds.map(|bounds| bounds.origin)),
-                )
-            })
-        });
+    #[cfg(any(test, feature = "test-support"))]
+    let visible_override = cx.try_global::<VisibleAreaOverride>().map(|area| area.0);
+    #[cfg(not(any(test, feature = "test-support")))]
+    let visible_override = None;
+    let visible = visible_override.or_else(|| {
+        display.as_ref().map(|display| {
+            platform_visible_bounds(
+                cx,
+                display.as_ref(),
+                placement
+                    .map(|bounds| bounds.get_bounds().origin)
+                    .or(active_bounds.map(|bounds| bounds.origin)),
+            )
+        })
+    });
     let requested_size = initial
         .or_else(|| {
             display
@@ -1654,6 +1654,7 @@ fn open_configured_window(
     {
         titlebar.title = Some(title.clone());
     }
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(hook) = cx.try_global::<WindowCreationHook>()
         && (hook.0)(&options).is_err()
     {
@@ -1684,6 +1685,7 @@ fn open_configured_window(
                 cx.update(|cx| guard.settle(cx));
                 return Err(platform_refused());
             };
+            #[cfg(any(test, feature = "test-support"))]
             if cx.update(crate::window_creation::take_async_window_refusal) {
                 // Fails only when the window is already gone.
                 window
@@ -1751,14 +1753,19 @@ fn platform_refused() -> WindowOpenError {
     WindowOpenError::Platform
 }
 
+#[cfg(any(test, feature = "test-support"))]
 type CreationHook = dyn Fn(&WindowOptions) -> Result<(), WindowOpenError>;
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct WindowCreationHook(pub(crate) Box<CreationHook>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl gpui::Global for WindowCreationHook {}
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct VisibleAreaOverride(pub(crate) Bounds<Pixels>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl gpui::Global for VisibleAreaOverride {}
 
 /// Intersects physical EWMH work-area coordinates with a logical display.
@@ -1819,14 +1826,24 @@ pub fn x11_monitor_work_area(
 }
 
 /// Matches pinned GPUI selection: a nonempty Wayland display takes precedence.
-#[doc(hidden)]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    test,
+    feature = "test-support"
+))]
 pub fn x11_session(wayland_display: Option<&str>, display: Option<&str>) -> bool {
     !wayland_display.is_some_and(|value| !value.is_empty())
         && display.is_some_and(|value| !value.is_empty())
 }
 
 /// One X root, with physical geometry and its GPUI logical scale.
-#[doc(hidden)]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    test,
+    feature = "test-support"
+))]
 pub struct X11Screen {
     pub root: u32,
     pub screen_number: u32,
@@ -1837,7 +1854,12 @@ pub struct X11Screen {
 }
 
 /// Selects by GPUI screen number, then converts and intersects its geometry.
-#[doc(hidden)]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    test,
+    feature = "test-support"
+))]
 pub fn x11_screen_work_area(
     screens: &[X11Screen],
     selected_display: u32,

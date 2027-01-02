@@ -7,6 +7,7 @@ use http_client::{
     StatusCode, Url,
     http::{HeaderMap, HeaderName, HeaderValue, Version, header},
 };
+#[cfg(any(test, feature = "test-support"))]
 use rustls::{RootCertStore, pki_types::CertificateDer};
 use std::{
     error::Error,
@@ -29,9 +30,20 @@ mod lifetime;
 mod sse;
 mod websocket;
 pub use lifetime::StreamScope;
-pub use sse::*;
-pub use websocket::*;
+pub use sse::{EventStream, EventStreamError, EventStreamEvent, EventStreamOptions};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use sse::{
+    EventStreamConnector, EventStreamFailure, EventStreamJitter, EventStreamRequest,
+    EventStreamResponse,
+};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use websocket::WebSocketClock;
+#[cfg(not(any(test, feature = "test-support")))]
+use websocket::WebSocketClock;
 use websocket::{ConnectionSpan, RuntimeClock};
+pub use websocket::{WebSocketConnection, WebSocketMessage, WebSocketReceiver};
 
 const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -45,6 +57,7 @@ fn valid_stream_limit(bytes: usize) -> bool {
 #[derive(Clone, Debug)]
 pub struct LoopbackCapability {
     addr: SocketAddr,
+    #[cfg(any(test, feature = "test-support"))]
     test_root: Option<CertificateDer<'static>>,
 }
 
@@ -52,6 +65,7 @@ impl LoopbackCapability {
     pub fn new(addr: SocketAddr) -> Option<Self> {
         (addr.ip().is_loopback() && addr.port() != 0).then_some(Self {
             addr,
+            #[cfg(any(test, feature = "test-support"))]
             test_root: None,
         })
     }
@@ -61,6 +75,7 @@ impl LoopbackCapability {
     }
 
     /// Trusts a fixture certificate authority for WebSocket upgrades to this endpoint.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn trust_root_der(mut self, der: &[u8]) -> Self {
         self.test_root = Some(CertificateDer::from(der.to_vec()));
@@ -591,14 +606,18 @@ fn shared_stream_setup<T: Clone + Send + Sync + 'static>(
 async fn streaming_client(
     route: StreamRoute,
     http1_only: bool,
-    test_root: Option<CertificateDer<'static>>,
+    #[cfg(any(test, feature = "test-support"))] test_root: Option<CertificateDer<'static>>,
     deadline: &OpenDeadline,
 ) -> Result<zed_reqwest::Client, WebSocketError> {
     deadline.remaining()?;
     #[cfg(any(test, feature = "test-support"))]
     let test_root = test_root.or_else(|| route.stream_root().map(CertificateDer::from));
     let socks = route.proxy.as_ref().is_some_and(is_socks);
-    if !socks && test_root.is_none() {
+    #[cfg(any(test, feature = "test-support"))]
+    let has_test_root = test_root.is_some();
+    #[cfg(not(any(test, feature = "test-support")))]
+    let has_test_root = false;
+    if !socks && !has_test_root {
         let profiles = route.profiles().get_or_init(StreamProfiles::default);
         let profile = if http1_only {
             &profiles.websocket
@@ -619,20 +638,23 @@ async fn streaming_client(
     // Initialize the process-wide verifier once. A SOCKS address or fixture
     // trust root belongs to this open and is only used after shared setup.
     static TLS: OnceLock<StreamSetup<rustls::ClientConfig>> = OnceLock::new();
-    let mut tls = TLS
+    let tls = TLS
         .get_or_init(|| shared_stream_setup(|| Ok(http_client_tls::tls_config())))
         .clone()
         .await
         .map_err(|_| WebSocketError::Tls)?;
-    if let Some(root) = test_root {
+    #[cfg(any(test, feature = "test-support"))]
+    let tls = if let Some(root) = test_root {
         let mut roots = RootCertStore::empty();
         roots.add(root).map_err(|_| WebSocketError::Tls)?;
-        tls = rustls::ClientConfig::builder_with_provider(Arc::clone(tls.crypto_provider()))
+        rustls::ClientConfig::builder_with_provider(Arc::clone(tls.crypto_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|_| WebSocketError::Tls)?
             .with_root_certificates(roots)
-            .with_no_client_auth();
-    }
+            .with_no_client_auth()
+    } else {
+        tls
+    };
     deadline.remaining()?;
     build_streaming_client(route, http1_only, tls).map_err(|_| WebSocketError::Transport)
 }
@@ -673,6 +695,7 @@ impl HttpClient {
     ) -> Result<zed_reqwest::Response, OpenFailure> {
         let routes = self.stream_route(&url, loopback.is_some()).await?;
         let http1_only = matches!(kind, StreamKind::WebSocket);
+        #[cfg(any(test, feature = "test-support"))]
         let test_root = loopback
             .filter(|_| http1_only && url.scheme() == "https")
             .and_then(|cap| cap.test_root.clone());
@@ -682,8 +705,14 @@ impl HttpClient {
             let result = async {
                 prepare_first_hop(&mut route, &url, routes.len() + 1, deadline).await?;
                 let explicit_proxy = route.proxy.is_some();
-                let client =
-                    streaming_client(route, http1_only, test_root.clone(), deadline).await?;
+                let client = streaming_client(
+                    route,
+                    http1_only,
+                    #[cfg(any(test, feature = "test-support"))]
+                    test_root.clone(),
+                    deadline,
+                )
+                .await?;
                 deadline.remaining()?;
                 client
                     .get(url.clone())

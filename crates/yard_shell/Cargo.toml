@@ -180,6 +180,7 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 http_client = { workspace = true, features = ["test-support"] }
 yard_i18n = { workspace = true, default-features = false, features = ["test-support"] }
+yard_keymap = { workspace = true, default-features = false, features = ["test-support"] }
 yard_log_capture = { workspace = true, default-features = false }
 yard_settings = { workspace = true, default-features = false, features = ["test-support"] }
 yard_shell = { workspace = true, default-features = false, features = ["test-support"] }

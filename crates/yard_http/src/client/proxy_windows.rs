@@ -3,7 +3,7 @@ use super::Url;
 use crate::HttpError;
 use std::net::IpAddr;
 
-#[doc(hidden)]
+/// Current-user WinHTTP Internet Options proxy settings.
 pub struct WindowsIeConfig {
     pub auto_detect: bool,
     pub pac_url: Option<String>,
@@ -11,7 +11,7 @@ pub struct WindowsIeConfig {
     pub bypass: String,
 }
 
-#[doc(hidden)]
+/// Proxy answer returned by WinHTTP resolution.
 pub enum WindowsProxyAnswer {
     NoProxy,
     Named { proxy: String, bypass: String },

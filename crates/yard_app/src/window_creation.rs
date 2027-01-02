@@ -1,4 +1,7 @@
-use gpui::{App, Bounds, Global, Pixels, SharedString, WindowOptions};
+use gpui::{App, SharedString};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::{Bounds, Global, Pixels, WindowOptions};
+#[cfg(any(test, feature = "test-support"))]
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -7,12 +10,15 @@ use std::{
 use tracing::Instrument as _;
 
 use crate::startup::{
-    Application, VisibleAreaOverride, WindowCreationHook, WindowDefaults, WindowOpenError,
-    open_new_window, validate_window_sizes,
+    Application, WindowDefaults, WindowOpenError, open_new_window, validate_window_sizes,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::startup::{VisibleAreaOverride, WindowCreationHook};
 
+#[cfg(any(test, feature = "test-support"))]
 type Observer = dyn Fn(&WindowOptions);
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct CreationControls {
     observer: RefCell<Option<Box<Observer>>>,
@@ -20,10 +26,13 @@ struct CreationControls {
     refuse_async: Cell<bool>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct CreationControlsGlobal(Rc<CreationControls>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for CreationControlsGlobal {}
 
+#[cfg(any(test, feature = "test-support"))]
 fn creation_controls(cx: &mut App) -> Rc<CreationControls> {
     if let Some(controls) = cx.try_global::<CreationControlsGlobal>() {
         return controls.0.clone();
@@ -48,50 +57,45 @@ fn creation_controls(cx: &mut App) -> Rc<CreationControls> {
 }
 
 /// Observes the options passed to GPUI immediately before a YARD window opens.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn observe_window_creation(cx: &mut App, observe: impl Fn(&WindowOptions) + 'static) {
-    if cx.is_test() {
-        *creation_controls(cx).observer.borrow_mut() = Some(Box::new(observe));
-    }
+    *creation_controls(cx).observer.borrow_mut() = Some(Box::new(observe));
 }
 
 /// Makes the next YARD window creation return a platform refusal.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn refuse_window_creation(cx: &mut App) {
     refuse_window_creations(cx, 1);
 }
 
 /// Makes the next `count` YARD window creations return a platform refusal.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn refuse_window_creations(cx: &mut App, count: usize) {
-    if cx.is_test() {
-        creation_controls(cx).refuse.set(count);
-    }
+    creation_controls(cx).refuse.set(count);
 }
 
 /// Makes the next YARD window creation fail asynchronously after the builder
 /// and synchronous `window-open` guard have dropped.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn refuse_next_window_creation_async(cx: &mut App) {
-    if cx.is_test() {
-        creation_controls(cx).refuse_async.set(true);
-    }
+    creation_controls(cx).refuse_async.set(true);
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_async_window_refusal(cx: &mut App) -> bool {
-    if !cx.is_test() {
-        return false;
-    }
     cx.try_global::<CreationControlsGlobal>()
         .is_some_and(|controls| controls.0.refuse_async.replace(false))
 }
 
 /// Supplies a visible area for exercising geometry independently of the platform.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn override_visible_area(cx: &mut App, area: Bounds<Pixels>) {
-    if cx.is_test() {
-        cx.set_global(VisibleAreaOverride(area));
-    }
+    cx.set_global(VisibleAreaOverride(area));
 }
 
 fn extension_error(error: WindowOpenError) -> yard_shell::WindowOpenError {

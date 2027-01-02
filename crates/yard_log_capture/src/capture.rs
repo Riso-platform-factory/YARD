@@ -25,6 +25,7 @@ static INSTALL_ROUTER: OnceLock<Result<(), tracing::dispatcher::SetGlobalDefault
 static NEXT_GROUP_ID: AtomicU64 = AtomicU64::new(1);
 static INSTALL_LOGGER: OnceLock<Result<(), log::SetLoggerError>> = OnceLock::new();
 static LOGGER: DiagnosticLogger = DiagnosticLogger(Mutex::new(None));
+#[cfg(any(test, feature = "test-support"))]
 static INSTALLED_BEFORE_MAIN: AtomicBool = AtomicBool::new(false);
 
 #[doc(hidden)]
@@ -40,11 +41,13 @@ pub fn __install_before_main() {
         .get_or_init(|| log::set_logger(&LOGGER))
         .is_ok()
     {
+        #[cfg(any(test, feature = "test-support"))]
         INSTALLED_BEFORE_MAIN.store(true, Ordering::Release);
     }
 }
 
 /// Reports whether `yard_log_capture`'s diagnostic logger was installed before `main`.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn installed_before_main() -> bool {
     INSTALLED_BEFORE_MAIN.load(Ordering::Acquire)

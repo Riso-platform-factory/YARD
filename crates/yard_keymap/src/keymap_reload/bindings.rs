@@ -420,7 +420,7 @@ fn after_rebuild(cx: &mut App) {
 /// shell's, the UI kit's, the extensions', the ones installed directly
 /// through GPUI, then the user keymap's. Returns, for each kept binding,
 /// whether it was bound.
-fn rebuild(cx: &mut App, mapper: Option<KeystrokeMapper>) -> Vec<bool> {
+pub(crate) fn rebuild(cx: &mut App, mapper: Option<KeystrokeMapper>) -> Vec<bool> {
     let Cleared { foreign, before } = clear_keeping_foreign(cx);
     let kept = std::mem::take(&mut cx.default_global::<Specs>().kept);
     let mut bound = bind_specs(cx, &kept, mapper, |spec| spec.source != BindingSource::User);
@@ -438,6 +438,7 @@ fn rebuild(cx: &mut App, mapper: Option<KeystrokeMapper>) -> Vec<bool> {
 /// Clears the live bindings and builds every kept one again, in order: the
 /// shell's, the UI kit's, the extensions', the ones installed directly
 /// through GPUI, then the user keymap's.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn rebuild_bindings(cx: &mut App) {
     rebuild(cx, None);
@@ -445,13 +446,13 @@ pub fn rebuild_bindings(cx: &mut App) {
 
 /// [`rebuild_bindings`] through `mapper` instead of the platform's keyboard
 /// mapper, so that tests can build for a layout the platform does not have.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn rebuild_bindings_with_mapper(cx: &mut App, mapper: KeystrokeMapper) {
     rebuild(cx, Some(mapper));
 }
 
 /// The kept bindings, in the order they are built.
-#[doc(hidden)]
 pub fn binding_specs(cx: &App) -> Vec<BindingSpec> {
     cx.try_global::<Specs>()
         .map(|specs| specs.kept.clone())

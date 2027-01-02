@@ -9577,6 +9577,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "yard_keymap",
  "yard_log_capture",
  "yard_paths",
 ]

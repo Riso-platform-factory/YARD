@@ -87,7 +87,7 @@ fn subsequence_matching_is_case_insensitive_and_rejects_non_subsequences(cx: &mu
 }
 
 #[gpui::test]
-fn ranking_orders_word_starts_then_fewer_gaps_then_by_label(cx: &mut TestAppContext) {
+fn ranking_orders_word_starts_then_fewer_gaps_then_by_given_order(cx: &mut TestAppContext) {
     let candidates = [
         "palette test: bequest",
         "palette test: quiet",
@@ -103,8 +103,8 @@ fn ranking_orders_word_starts_then_fewer_gaps_then_by_label(cx: &mut TestAppCont
         [
             "palette test: quest",
             "palette test: quiet",
-            "palette test: banquet",
             "palette test: bequest",
+            "palette test: banquet",
         ]
     );
 }
@@ -167,7 +167,7 @@ fn words_match_in_any_order_ignoring_case_accents_and_spacing(cx: &mut TestAppCo
     type_settled(&mut open.visual, "so cua");
     assert_eq!(
         option_labels(&draw_settled(&mut open.visual)),
-        ["yard: cửa sổ mới", "yard: đóng cửa sổ"]
+        ["yard: đóng cửa sổ", "yard: cửa sổ mới"]
     );
 
     for query in ["dong cua soo", "dong xyz", "xyz"] {
@@ -294,7 +294,9 @@ fn matches_by_label_or_alias_never_by_a_mix(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn better_rank_of_label_and_alias_counts_once_and_ties_order_by_label(cx: &mut TestAppContext) {
+fn better_rank_of_label_and_alias_counts_once_and_ties_keep_the_given_order(
+    cx: &mut TestAppContext,
+) {
     let items = items_with_aliases(&[
         ("alpha: quiet", "x: bequest"),
         ("beta: banquet", "x: quest"),
@@ -323,7 +325,7 @@ fn better_rank_of_label_and_alias_counts_once_and_ties_order_by_label(cx: &mut T
     type_settled(&mut open.visual, "yard");
     assert_eq!(
         option_labels(&draw_settled(&mut open.visual)),
-        ["yard: phóng to", "yard: thu nhỏ"]
+        ["yard: thu nhỏ", "yard: phóng to"]
     );
 }
 
@@ -487,8 +489,8 @@ fn enter_while_search_runs_confirms_first_row_once_when_it_arrives(cx: &mut Test
     );
 
     draw_settled(&mut open.visual);
-    // "first match" (host index 2) sorts before "second match" (host index 1) on tie.
-    assert_eq!(*open.confirmed.borrow(), vec![2]);
+    // On a tie, "second match" (host index 1) stays before "first match" (host index 2).
+    assert_eq!(*open.confirmed.borrow(), vec![1]);
 }
 
 #[gpui::test]
@@ -580,16 +582,16 @@ fn confirmed_reports_host_index_after_filtering_by_enter_and_click(cx: &mut Test
     let mut open = open_default_picker(cx, items);
     type_settled(&mut open.visual, "match");
     let tree = draw_settled(&mut open.visual);
-    // "alpha match" (index 4) before "beta match" (index 3)
-    assert_eq!(option_labels(&tree), ["alpha match", "beta match"]);
+    // "beta match" (index 3) before "alpha match" (index 4)
+    assert_eq!(option_labels(&tree), ["beta match", "alpha match"]);
 
-    // Enter confirms displayed row 0 -> host index 4.
+    // Enter confirms displayed row 0 -> host index 3.
     open.visual.simulate_keystrokes("enter");
-    assert_eq!(*open.confirmed.borrow(), vec![4]);
+    assert_eq!(*open.confirmed.borrow(), vec![3]);
 
-    // Click displayed row 1 -> host index 3.
+    // Click displayed row 1 -> host index 4.
     click_row(&mut open.visual, 1);
-    assert_eq!(*open.confirmed.borrow(), vec![4, 3]);
+    assert_eq!(*open.confirmed.borrow(), vec![3, 4]);
 }
 
 #[gpui::test]
@@ -606,8 +608,8 @@ fn trailing_receives_the_host_item_index_after_filtering(cx: &mut TestAppContext
     type_settled(&mut open.visual, "match");
     seen.borrow_mut().clear();
     let tree = draw_settled(&mut open.visual);
-    assert_eq!(option_labels(&tree), ["match alpha", "match beta"]);
-    assert_eq!(*seen.borrow(), vec![3, 2]);
+    assert_eq!(option_labels(&tree), ["match beta", "match alpha"]);
+    assert_eq!(*seen.borrow(), vec![2, 3]);
 }
 
 #[gpui::test]
@@ -847,7 +849,7 @@ fn detail_is_not_searched_and_rows_without_detail_stay_searchable(cx: &mut TestA
     });
     assert_eq!(
         option_labels(&draw_settled(&mut open.visual)),
-        ["plain-three.note", "plain-two.note, folder-b"]
+        ["plain-two.note, folder-b", "plain-three.note"]
     );
 
     open.visual.simulate_keystrokes(select_all);

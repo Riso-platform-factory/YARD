@@ -469,13 +469,13 @@ fn a_click_on_a_row_runs_it_and_escape_runs_nothing(cx: &mut TestAppContext) {
     );
     assert!(!has_modal(&mut visual), "the click closed the palette");
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));
-    // In the narrowed list, row 2 is `banquet`: after the two word-start
-    // matches, the inside-word matches order by name.
+    // In the narrowed list, row 3 is `banquet`: after the two word-start
+    // matches, the recent `bequest` comes first of the equal inside-word matches.
     visual.simulate_keystrokes(TOGGLE_KEY);
     draw(window, cx);
     visual.simulate_input("qe");
     draw(window, cx);
-    click(&mut visual, row(2));
+    click(&mut visual, row(3));
     draw(window, cx);
     assert_eq!(
         recorded(&runs),
@@ -483,7 +483,7 @@ fn a_click_on_a_row_runs_it_and_escape_runs_nothing(cx: &mut TestAppContext) {
             ("bequest", Some(String::from("a"))),
             ("banquet", Some(String::from("a"))),
         ],
-        "row 2 of the `qe` matches ran `palette_test::Banquet`"
+        "row 3 of the `qe` matches ran `palette_test::Banquet`"
     );
     assert!(!has_modal(&mut visual));
     assert_eq!(focused(&mut visual).as_deref(), Some("a"));

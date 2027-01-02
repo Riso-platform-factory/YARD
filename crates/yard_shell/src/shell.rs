@@ -8926,6 +8926,18 @@ impl Extension {
         })
     }
 
+    /// Unlike `hide_modal`, asks the modal for consent and returns whether no modal remains open.
+    pub fn request_modal_close(&self, window: &mut Window, cx: &mut App) -> bool {
+        let _window_scope = window_scope(window, cx);
+        let Some(layer) = modal_layer(window, cx) else {
+            return true;
+        };
+        layer.update(cx, |layer, cx| {
+            layer.hide_modal(yard_ui::ModalHideReason::Replaced, window, cx);
+            !layer.has_active_modal()
+        })
+    }
+
     /// Registers the section `T`, whose key must be this extension's name.
     pub fn register_settings<T: yard_settings::Settings>(&self, cx: &mut App) {
         if T::KEY != self.name {

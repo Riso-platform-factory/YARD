@@ -85,10 +85,13 @@ Extensions display transient UI above the window layout through their handle:
   ```rust
   ext.toggle_modal(window, cx, |window, cx| MyModal::new(window, cx));
   ext.hide_modal(window, cx);
+  let free = ext.request_modal_close(window, cx);
   ```
   `yard_shell::has_modal(window, cx)` reports whether a modal is open. `toggle_modal` opens at once when no modal is open; otherwise it runs after the current update, so a modal may call it on itself, and the builder owns what it uses.
 
-  A modal with something to lose implements `on_before_dismiss`. It is asked for `Escape`, `ClickOutside`, `Toggle`, and `Replaced`; returning `false` keeps the modal open. `DismissEvent` and `hide_modal` are final and never ask, and `hide_modal` returns whether a modal closed:
+  A modal with something to lose implements `on_before_dismiss`. It is asked for `Escape`, `ClickOutside`, `Toggle`, and `Replaced`; returning `false` keeps the modal open. `DismissEvent` and `hide_modal` are final and never ask, and `hide_modal` returns whether a modal closed. Before a command shows something in place of the modal, such as a page, call `request_modal_close`: it asks with `Replaced` and returns whether no modal is open any more. `open_page` does not ask: its page opens under the modal, which keeps the keyboard.
+
+  The hook looks like this:
   ```rust
   fn on_before_dismiss(&mut self, _: ModalHideReason, window: &mut Window, cx: &mut Context<Self>) -> bool {
       if !self.changed {

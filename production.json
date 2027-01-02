@@ -8,13 +8,13 @@
   },
   "settings_editor/editor": {
     "files": {
-      "extensions/settings_editor/src/editor.rs": "75a94d5418d1efb0",
+      "extensions/settings_editor/src/editor.rs": "618f5ede0a661f68",
       "extensions/settings_editor/src/editor/fields.rs": "f8f83530b03b7244",
       "extensions/settings_editor/src/editor/labels.rs": "54c00864c4a83613",
       "extensions/settings_editor/src/editor/shortcuts.rs": "f5b46031e0c603b1",
       "extensions/settings_editor/src/editor/structured.rs": "60dd516be7f2a60c"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard/menus": {
     "files": {
@@ -545,7 +545,7 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "048edb0d3ba62f22",
+      "crates/yard_shell/src/shell.rs": "4a7152a59979bd19",
       "crates/yard_shell/src/shell/debug.rs": "3e0eb6b5eada6486",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "87cb7250bbd6f78b",

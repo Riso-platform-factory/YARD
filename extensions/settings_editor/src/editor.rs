@@ -78,6 +78,9 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.on_action::<Open>(cx, {
         let ext = ext.clone();
         move |_, window, cx| {
+            if !ext.request_modal_close(window, cx) {
+                return;
+            }
             ext.open_page(window, cx, "settings_editor.settings");
             let window_id = window.window_handle().window_id();
             let editor = page_editors

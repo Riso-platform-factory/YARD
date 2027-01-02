@@ -494,6 +494,16 @@ fn expected_specs() -> Vec<Spec> {
             ("tab", "DismissDropdownOnTab", Some("Dropdown")),
             ("shift-tab", "DismissDropdownOnTab", Some("Dropdown")),
             ("escape", "DismissOpeningDropdown", Some("Dropdown")),
+            (
+                "tab",
+                "DismissSearchableDropdownTab",
+                Some("SearchableDropdown"),
+            ),
+            (
+                "shift-tab",
+                "DismissSearchableDropdownShiftTab",
+                Some("SearchableDropdown"),
+            ),
         ],
         "yard_ui",
         Ui,

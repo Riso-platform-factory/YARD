@@ -2,7 +2,7 @@ use super::{
     windows_power::{self, PowerObservation, PowerValues, Setting},
     *,
 };
-use crate::system_events_parsers::{
+use crate::system_events::system_events_parsers::{
     parse_windows_nlm_connectivity, parse_windows_power_saver_payload,
     parse_windows_power_source_payload,
 };

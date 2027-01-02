@@ -489,7 +489,6 @@ impl NativeRegistration {
     }
 }
 
-#[doc(hidden)]
 pub struct PendingGlobalShortcutRegister(Option<Arc<NativeRegistration>>, Span);
 
 impl PendingGlobalShortcutRegister {

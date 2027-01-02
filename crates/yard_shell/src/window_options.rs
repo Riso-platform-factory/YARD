@@ -1,17 +1,18 @@
-use gpui::{
-    AnyWindowHandle, App, Bounds, Global, Pixels, SharedString, Size, Task, Window, WindowId,
-};
-use std::{collections::BTreeMap, rc::Rc};
+use gpui::{AnyWindowHandle, App, Global, Pixels, SharedString, Size, Task, Window};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::{Bounds, WindowId};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use tracing::Instrument as _;
 
 mod always_on_top;
 pub use always_on_top::*;
 
-use crate::{
-    Extension,
-    shell::{FullscreenDriver, set_own_window_title, start_fullscreen_transition},
-};
+#[cfg(any(test, feature = "test-support"))]
+use crate::shell::{FullscreenDriver, start_fullscreen_transition};
+use crate::{Extension, shell::set_own_window_title};
 
 /// Optional settings for a window opened by an extension.
 #[derive(Clone, Debug, Default)]
@@ -51,7 +52,6 @@ struct Opener(Rc<Open>);
 impl Global for Opener {}
 
 /// Registers the composition root's window opener.
-#[doc(hidden)]
 pub fn set_window_options_opener(
     cx: &mut App,
     open: impl Fn(&mut App, WindowOptions) -> Result<WindowOpenTask, WindowOpenError> + 'static,
@@ -110,14 +110,17 @@ impl Extension {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct FullscreenSimulation {
     deferred: bool,
     restore_sizes: BTreeMap<WindowId, Size<Pixels>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for FullscreenSimulation {}
 
+#[cfg(any(test, feature = "test-support"))]
 fn toggle_simulated_fullscreen(window: &mut Window, cx: &mut App) {
     window.toggle_fullscreen();
     if !window.is_fullscreen()
@@ -130,6 +133,7 @@ fn toggle_simulated_fullscreen(window: &mut Window, cx: &mut App) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn install_fullscreen_simulation(cx: &mut App) {
     cx.default_global::<FullscreenSimulation>();
     cx.set_global(FullscreenDriver(|window, cx| {
@@ -139,7 +143,8 @@ fn install_fullscreen_simulation(cx: &mut App) {
     }));
 }
 
-/// Makes test fullscreen requests wait for explicit platform confirmation.
+/// Makes fullscreen requests wait for explicit platform confirmation.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn defer_fullscreen_transitions(cx: &mut App, defer: bool) {
     if !cx.is_test() {
@@ -149,7 +154,8 @@ pub fn defer_fullscreen_transitions(cx: &mut App, defer: bool) {
     install_fullscreen_simulation(cx);
 }
 
-/// Confirms a fullscreen transition held by the test platform.
+/// Confirms a held fullscreen transition.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn complete_fullscreen_transition(window: &mut Window, cx: &mut App) {
     if !cx.is_test() || cx.try_global::<FullscreenSimulation>().is_none() {
@@ -161,7 +167,8 @@ pub fn complete_fullscreen_transition(window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Resizes the test platform's windowed bounds while its fullscreen flag is set.
+/// Resizes windowed bounds while the fullscreen flag is set.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn simulate_x11_fullscreen_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &mut App) {
     if !cx.is_test() {

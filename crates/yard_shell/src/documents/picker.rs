@@ -3,11 +3,13 @@ use crate::{Extension, shell};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, WindowId, div,
-    rems,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
+#[cfg(any(test, feature = "test-support"))]
+use gpui::{WeakEntity, WindowId};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashMap;
 use std::{
-    collections::HashMap,
     ffi::OsStr,
     fmt::Write as _,
     path::{Path, PathBuf},
@@ -36,13 +38,13 @@ fn empty_message(items: Option<&[RecentPickerItem]>, cx: &App) -> SharedString {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub struct RecentPickerSnapshot {
     pub items: Vec<RecentPickerItem>,
     pub clear_label: String,
 }
 
-#[doc(hidden)]
 #[derive(Clone)]
 pub struct RecentPickerItem {
     pub id: u64,
@@ -50,13 +52,19 @@ pub struct RecentPickerItem {
     pub parent_hint: Option<String>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct TestPickers(HashMap<WindowId, WeakEntity<RecentPicker>>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for TestPickers {}
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn recent_picker_snapshot(window: &Window, cx: &App) -> Option<RecentPickerSnapshot> {
+    if !cx.is_test() {
+        return None;
+    }
     let view = cx
         .try_global::<TestPickers>()?
         .0
@@ -82,6 +90,7 @@ struct RecentPicker {
 
 impl RecentPicker {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
         if cx.is_test() {
             let view = cx.weak_entity();
             let pickers = &mut cx.default_global::<TestPickers>().0;

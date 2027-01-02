@@ -67,6 +67,7 @@ pub(super) struct Staging {
     directory: Directory,
     private: File,
     name: CString,
+    #[cfg(any(test, feature = "test-support"))]
     path: PathBuf,
     owns_pdf: bool,
 }
@@ -77,6 +78,7 @@ impl Staging {
     pub(super) fn create(directory: Directory) -> io::Result<(Self, File)> {
         for _ in 0..16 {
             let name = super::stage_name();
+            #[cfg(any(test, feature = "test-support"))]
             let path = directory.path.join(&name).join("export.pdf");
             let name = CString::new(name).expect("generated name contains no NUL");
             // The directory handle anchors this sibling even if its path moves.
@@ -110,6 +112,7 @@ impl Staging {
                 directory,
                 private,
                 name,
+                #[cfg(any(test, feature = "test-support"))]
                 path,
                 owns_pdf: false,
             };
@@ -125,6 +128,7 @@ impl Staging {
         Err(io::ErrorKind::AlreadyExists.into())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn path(&self) -> &Path {
         &self.path
     }

@@ -72,8 +72,7 @@ impl crate::Extension {
 
     /// Opens the save chooser without logging paths or native error text.
     /// A dismissed dialog returns `Ok(None)`, and a dialog failure returns `Err`.
-    #[doc(hidden)]
-    pub fn choose_new_path_private(
+    pub(crate) fn choose_new_path_private(
         &self,
         directory: &Path,
         suggested_name: Option<&str>,

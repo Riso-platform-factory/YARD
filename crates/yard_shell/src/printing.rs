@@ -3,10 +3,13 @@
 mod print;
 mod writer;
 
+#[cfg(any(test, feature = "test-support"))]
+use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::rc::Rc;
 use std::{
     fmt,
-    path::{Path, PathBuf},
-    rc::Rc,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
@@ -17,9 +20,9 @@ use futures::{
     channel::oneshot,
     future::{Either, select},
 };
-use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Global, PromptButton, PromptLevel, Window,
-};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::Global;
+use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, PromptButton, PromptLevel, Window};
 use tracing::{Instrument as _, instrument::WithSubscriber as _};
 use yard_ui::print_layout::{Pages, PrintDocument, PrintOptions, Refused, layout_until};
 
@@ -27,25 +30,29 @@ use crate::{
     Extension, FileDialogError, Prompt,
     background_jobs::{CancellationToken, Job, JobError, JobResult, JobSpec},
 };
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub use print::{
     ExportedParent, ParentExporter, PortalError, PortalResponse, PortalTransport, PrintBackend,
-    PrintFailure, PrintJob, PrintOutcome, PrintResult, PrintSeam, PrintSystem, set_parent_exporter,
-    set_portal_transport, set_print_product_name, set_print_seam, set_print_system,
+    PrintJob, PrintOutcome, PrintSeam, PrintSystem, set_parent_exporter, set_portal_transport,
+    set_print_seam, set_print_system,
 };
-#[cfg(windows)]
-pub use print::{
-    WindowsDialogAnswer, WindowsDialogRequest, WindowsFontCleanup, WindowsPrintHooks,
-    WindowsSpoolOperation, set_windows_print_hooks,
-};
+pub use print::{PrintFailure, PrintResult, set_print_product_name};
 #[cfg(all(windows, any(test, feature = "test-support")))]
+#[doc(hidden)]
 pub use print::{
-    WindowsLayoutGlyph, WindowsLayoutPage, WindowsLayoutRect, windows_layout_for_tests,
-    windows_print_to_pdf_for_tests,
+    WindowsDialogAnswer, WindowsDialogRequest, WindowsFontCleanup, WindowsLayoutGlyph,
+    WindowsLayoutPage, WindowsLayoutRect, WindowsPrintHooks, WindowsSpoolOperation,
+    set_windows_print_hooks, windows_layout_for_tests, windows_print_to_pdf_for_tests,
 };
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub use writer::{
     PdfOverwriteApproval, PdfTemporaryFile, PdfWriteError, PdfWriter, default_pdf_writer,
     set_pdf_writer,
 };
+#[cfg(not(any(test, feature = "test-support")))]
+use writer::{PdfOverwriteApproval, PdfWriter};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum PdfDestination {
@@ -128,6 +135,7 @@ impl fmt::Display for PdfExportFailure {
 
 impl std::error::Error for PdfExportFailure {}
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub enum PdfChooserOutcome {
     Chosen(PathBuf),
@@ -140,6 +148,7 @@ pub enum PdfChooserOutcome {
     Failed,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl fmt::Debug for PdfChooserOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -152,6 +161,7 @@ impl fmt::Debug for PdfChooserOutcome {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub trait PdfChooser: 'static {
     fn choose(
@@ -163,22 +173,29 @@ pub trait PdfChooser: 'static {
     ) -> oneshot::Receiver<PdfChooserOutcome>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct ExportChooser(Rc<dyn PdfChooser>);
+#[cfg(any(test, feature = "test-support"))]
 impl Global for ExportChooser {}
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_pdf_chooser(cx: &mut App, chooser: Box<dyn PdfChooser>) {
     cx.set_global(ExportChooser(Rc::from(chooser)));
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub trait PdfStartDirectoryResolver: Send + Sync + 'static {
     fn resolve(&self) -> Option<PathBuf>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct StartDirectoryResolver(Arc<dyn PdfStartDirectoryResolver>);
+#[cfg(any(test, feature = "test-support"))]
 impl Global for StartDirectoryResolver {}
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_pdf_start_directory_resolver(
     cx: &mut App,
@@ -187,18 +204,21 @@ pub fn set_pdf_start_directory_resolver(
     cx.set_global(StartDirectoryResolver(resolver));
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub trait PrintAdapter: Send + Sync + 'static {
     fn print(&self, pdf_bytes: &[u8], window: AnyWindowHandle);
 }
 
-// Kept for the export isolation tests.
+#[cfg(any(test, feature = "test-support"))]
 struct InstalledPrintAdapter {
     _adapter: Arc<dyn PrintAdapter>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for InstalledPrintAdapter {}
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_print_adapter(cx: &mut App, adapter: Arc<dyn PrintAdapter>) {
     cx.set_global(InstalledPrintAdapter { _adapter: adapter });
@@ -491,6 +511,7 @@ async fn choose_target(
     cx: &AsyncApp,
 ) -> Result<(PathBuf, Option<PdfOverwriteApproval>), PdfExportResult> {
     const SUGGESTED_NAME: &str = "Document.pdf";
+    #[cfg(any(test, feature = "test-support"))]
     let resolver = cx.update(|cx| {
         cx.try_global::<StartDirectoryResolver>()
             .map(|entry| entry.0.clone())
@@ -498,8 +519,15 @@ async fn choose_target(
     let directory = cx
         .background_spawn(async move {
             #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
-            resolver
-                .map_or_else(std::env::home_dir, |resolver| resolver.resolve())
+            let resolved = {
+                #[cfg(any(test, feature = "test-support"))]
+                let dir = resolver.map_or_else(std::env::home_dir, |resolver| resolver.resolve());
+                #[cfg(not(any(test, feature = "test-support")))]
+                let dir = std::env::home_dir();
+                dir
+            };
+            #[allow(clippy::disallowed_methods, reason = "runs on the background executor")]
+            resolved
                 .filter(|path| {
                     path.is_absolute()
                         && path.is_dir()
@@ -508,31 +536,33 @@ async fn choose_target(
                 .unwrap_or_default()
         })
         .await;
+    #[cfg(any(test, feature = "test-support"))]
     let chooser = cx.update(|cx| {
         cx.try_global::<ExportChooser>()
             .map(|entry| entry.0.clone())
     });
-    let outcome = if let Some(chooser) = chooser {
-        cx.update(|cx| chooser.choose(&directory, SUGGESTED_NAME, window, cx))
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(chooser) = chooser {
+        let outcome = cx
+            .update(|cx| chooser.choose(&directory, SUGGESTED_NAME, window, cx))
             .await
-            .unwrap_or(PdfChooserOutcome::Cancelled)
-    } else {
-        match cx
-            .update(|cx| extension.choose_new_path_private(&directory, Some(SUGGESTED_NAME), cx))
-            .await
-        {
-            Ok(Some(path)) => return confirm_existing_target(extension, window, path, cx).await,
-            Ok(None) => PdfChooserOutcome::Cancelled,
-            Err(FileDialogError::Unavailable) => PdfChooserOutcome::Unavailable,
-            Err(FileDialogError::Failed) => PdfChooserOutcome::Failed,
-        }
-    };
-    match outcome {
-        PdfChooserOutcome::Chosen(path) => Ok((path, None)),
-        PdfChooserOutcome::Approved { path, approval } => Ok((path, Some(approval))),
-        PdfChooserOutcome::Cancelled => Err(PdfExportResult::Cancelled),
-        PdfChooserOutcome::Unavailable => Err(PdfExportResult::Unavailable),
-        PdfChooserOutcome::Failed => Err(PdfExportResult::Failed(PdfExportFailure::Dialog)),
+            .unwrap_or(PdfChooserOutcome::Cancelled);
+        return match outcome {
+            PdfChooserOutcome::Chosen(path) => Ok((path, None)),
+            PdfChooserOutcome::Approved { path, approval } => Ok((path, Some(approval))),
+            PdfChooserOutcome::Cancelled => Err(PdfExportResult::Cancelled),
+            PdfChooserOutcome::Unavailable => Err(PdfExportResult::Unavailable),
+            PdfChooserOutcome::Failed => Err(PdfExportResult::Failed(PdfExportFailure::Dialog)),
+        };
+    }
+    match cx
+        .update(|cx| extension.choose_new_path_private(&directory, Some(SUGGESTED_NAME), cx))
+        .await
+    {
+        Ok(Some(path)) => confirm_existing_target(extension, window, path, cx).await,
+        Ok(None) => Err(PdfExportResult::Cancelled),
+        Err(FileDialogError::Unavailable) => Err(PdfExportResult::Unavailable),
+        Err(FileDialogError::Failed) => Err(PdfExportResult::Failed(PdfExportFailure::Dialog)),
     }
 }
 

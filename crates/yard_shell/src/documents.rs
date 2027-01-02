@@ -7,23 +7,28 @@ mod unsaved;
 
 pub use drafts::RecoveredDraft;
 pub(crate) use drafts::recover_drafts;
+#[cfg(any(test, feature = "test-support"))]
 pub use picker::{RecentPickerItem, RecentPickerSnapshot, recent_picker_snapshot};
 pub use store::{RecentDocument, recent_documents};
 pub use unsaved::{DocumentRevision, SaveResult, TrackedDocument};
 
 use crate::{Extension, OpenRecent, Shell, shell};
-use futures::future::{BoxFuture, poll_fn};
+#[cfg(any(test, feature = "test-support"))]
+use futures::future::BoxFuture;
+use futures::future::poll_fn;
 use gpui::{App, AppContext, Global, Task, WindowHandle};
 use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
     ffi::OsString,
-    fmt, fs, io,
+    fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
+#[cfg(any(test, feature = "test-support"))]
+use std::{fmt, sync::Arc};
 use tracing::Instrument as _;
 
+#[cfg(any(test, feature = "test-support"))]
 type FileChecker = Arc<dyn Fn(PathBuf) -> BoxFuture<'static, RecentFileCheck> + Send + Sync>;
 
 #[derive(Default)]
@@ -32,7 +37,9 @@ struct Documents {
     generation: u64,
     dispatched: HashMap<(String, OsString), VecDeque<u64>>,
     missing_notice_pending: bool,
+    #[cfg(any(test, feature = "test-support"))]
     checker: Option<FileChecker>,
+    #[cfg(any(test, feature = "test-support"))]
     _system_recent_recorder: Option<Box<dyn Fn(SystemRecentCall)>>,
 }
 
@@ -336,7 +343,6 @@ fn toast(window: &mut gpui::Window, cx: &mut App, message: &'static str) {
     );
 }
 
-#[doc(hidden)]
 #[derive(Debug)]
 pub enum RecentFileCheck {
     Available,
@@ -345,13 +351,17 @@ pub enum RecentFileCheck {
 }
 
 fn check_file(cx: &App, path: PathBuf, recorded_volume: Option<i64>) -> Task<RecentFileCheck> {
-    let checker = cx.global::<Documents>().checker.clone();
+    #[cfg(any(test, feature = "test-support"))]
+    let checker = cx
+        .is_test()
+        .then(|| cx.global::<Documents>().checker.clone())
+        .flatten();
     let check = async move {
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(checker) = checker {
-            checker(path).await
-        } else {
-            check_path(&path, recorded_volume)
+            return checker(path).await;
         }
+        check_path(&path, recorded_volume)
     };
     let test = cx.is_test();
     cx.background_spawn(
@@ -435,6 +445,7 @@ fn volume(path: &Path) -> Option<i64> {
     Some(i64::from(info.dwVolumeSerialNumber))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_recent_file_checker(
     cx: &mut App,
@@ -445,6 +456,7 @@ pub fn set_recent_file_checker(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_dock_menu_recorder(_cx: &mut App, _recorder: impl Fn(&[gpui::MenuItem]) + 'static) {
     #[cfg(target_os = "macos")]
@@ -453,12 +465,14 @@ pub fn set_dock_menu_recorder(_cx: &mut App, _recorder: impl Fn(&[gpui::MenuItem
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub enum SystemRecentCall {
     Add(PathBuf),
     Clear,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl fmt::Debug for SystemRecentCall {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
@@ -468,6 +482,7 @@ impl fmt::Debug for SystemRecentCall {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_system_recent_recorder(cx: &mut App, recorder: impl Fn(SystemRecentCall) + 'static) {
     // TODO(documents-system-recents): Connect this seam when GPUI supports app-scoped add and clear.

@@ -1,11 +1,14 @@
 //! Platform and protocol mappings shared with the adapter tests.
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
+use super::GlobalShortcutUnavailable;
 use super::{
-    GlobalShortcutChord, GlobalShortcutError, GlobalShortcutUnavailable,
+    GlobalShortcutChord, GlobalShortcutError,
     chord::{ALT, CTRL, PLATFORM, SHIFT},
 };
 use gpui::OperatingSystem;
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub struct SessionDescription<'a> {
     pub os: OperatingSystem,
     pub xdg_session_type: Option<&'a str>,
@@ -14,6 +17,7 @@ pub struct SessionDescription<'a> {
     pub x11_reachable: bool,
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectedBackend {
     MacOs,
@@ -22,6 +26,7 @@ pub enum SelectedBackend {
     Portal,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn select_platform(
     session: &SessionDescription<'_>,
 ) -> Result<SelectedBackend, GlobalShortcutUnavailable> {
@@ -32,6 +37,7 @@ pub fn select_platform(
     Ok(selected)
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub(super) fn select_candidate(
     session: &SessionDescription<'_>,
 ) -> Result<SelectedBackend, GlobalShortcutUnavailable> {
@@ -60,6 +66,7 @@ pub(super) fn select_candidate(
     Ok(SelectedBackend::X11)
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
@@ -90,7 +97,6 @@ const DIGITS: [&str; 10] = [
 const FUNCTION: [&str; 11] = [
     "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11",
 ];
-#[doc(hidden)]
 pub fn map_global_hotkey_chord(
     chord: &GlobalShortcutChord,
     os: OperatingSystem,
@@ -115,12 +121,14 @@ pub fn map_global_hotkey_chord(
     })
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X11ChordMapping {
     pub keysym: u32,
     pub modifiers: u16,
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub fn map_x11_chord(chord: &GlobalShortcutChord) -> Result<X11ChordMapping, GlobalShortcutError> {
     // XKB consumes these switch-VT presses before passive grabs can activate.
     if chord.has(CTRL)
@@ -170,6 +178,7 @@ fn key(chord: &GlobalShortcutChord) -> Key {
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub fn x11_lock_variant_masks(base_modifiers: u16, num_lock_mask: u16) -> Vec<u16> {
     const CAPS_LOCK: u16 = 1 << 1;
     let mut variants = Vec::with_capacity(4);
@@ -182,14 +191,35 @@ pub fn x11_lock_variant_masks(base_modifiers: u16, num_lock_mask: u16) -> Vec<u1
     variants
 }
 
-// The detail fields let tests verify that raw native diagnostics never enter our errors.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    test,
+    feature = "test-support"
+))]
 pub enum NativeStatus {
     Ok,
-    AlreadyRegistered { detail: Option<String> },
-    ServiceLost { detail: Option<String> },
-    OtherFailure { detail: String },
+    AlreadyRegistered {
+        #[cfg(any(test, feature = "test-support"))]
+        detail: Option<String>,
+    },
+    #[cfg(any(target_os = "linux", test, feature = "test-support"))]
+    ServiceLost {
+        #[cfg(any(test, feature = "test-support"))]
+        detail: Option<String>,
+    },
+    OtherFailure {
+        #[cfg(any(test, feature = "test-support"))]
+        detail: String,
+    },
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    test,
+    feature = "test-support"
+))]
 pub fn map_native_register_status(
     status: &NativeStatus,
     owned_by_this_app: bool,
@@ -203,9 +233,16 @@ pub fn map_native_register_status(
     }
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    test,
+    feature = "test-support"
+))]
 pub fn map_native_unregister_status(status: &NativeStatus) -> Result<(), GlobalShortcutError> {
     match status {
         NativeStatus::Ok => Ok(()),
+        #[cfg(any(target_os = "linux", test, feature = "test-support"))]
         NativeStatus::ServiceLost { .. } => Err(GlobalShortcutError::Unavailable(
             GlobalShortcutUnavailable::NoService,
         )),
@@ -213,19 +250,24 @@ pub fn map_native_unregister_status(status: &NativeStatus) -> Result<(), GlobalS
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub fn classify_x11_error_code(error_code: u8) -> NativeStatus {
     const BAD_ACCESS: u8 = 10;
     if error_code == BAD_ACCESS {
-        NativeStatus::AlreadyRegistered { detail: None }
+        NativeStatus::AlreadyRegistered {
+            #[cfg(any(test, feature = "test-support"))]
+            detail: None,
+        }
     } else {
         NativeStatus::OtherFailure {
+            #[cfg(any(test, feature = "test-support"))]
             detail: String::new(),
         }
     }
 }
 
 /// The PC set 1 scan code for a letter or digit's US key position.
-#[doc(hidden)]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn windows_us_scan_code(chord: &GlobalShortcutChord) -> Option<u32> {
     const LETTER_SCANS: [u32; 26] = [
         0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18,
@@ -240,7 +282,7 @@ pub fn windows_us_scan_code(chord: &GlobalShortcutChord) -> Option<u32> {
 }
 
 /// The global-hotkey code for a Windows layout's remapped virtual key.
-#[doc(hidden)]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn windows_vk_to_global_hotkey_code(virtual_key: u32) -> Option<&'static str> {
     Some(match virtual_key {
         0x30..=0x39 => DIGITS[(virtual_key - 0x30) as usize],
@@ -273,7 +315,7 @@ pub(super) fn windows_virtual_key(
     windows_vk_to_global_hotkey_code(virtual_key).map(|_| virtual_key)
 }
 
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn select_platform_with_portal(
     session: &SessionDescription<'_>,
     portal_version: Option<u32>,

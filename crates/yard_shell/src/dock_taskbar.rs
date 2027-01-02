@@ -20,8 +20,11 @@ pub use backend::{DockTaskbarNativeDetails, DockTaskbarOp};
 mod attention;
 pub use attention::{DOCK_ATTENTION_TIMEOUT, DockAttentionRequest, DockAttentionResult};
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod dock_taskbar_adapters;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod dock_taskbar_adapters;
 use backend::Native;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -267,12 +270,12 @@ impl Diagnostics {
     }
 }
 
-#[doc(hidden)]
+/// Returns the installed dock and taskbar backend, if any.
 pub fn dock_taskbar_backend(cx: &App) -> Option<&DockTaskbarBackend> {
     Some(&cx.try_global::<Service>()?.installed.as_ref()?.backend)
 }
 
-#[doc(hidden)]
+/// Installs and starts the dock and taskbar backend if none is active.
 pub fn set_dock_taskbar_backend(cx: &mut App, backend: DockTaskbarBackend) {
     let service = cx.default_global::<Service>();
     if service.installed.is_some() || service.quitting {

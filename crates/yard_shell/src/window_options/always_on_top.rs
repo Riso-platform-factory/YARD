@@ -1,4 +1,7 @@
-use gpui::{App, Global, Window};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::Global;
+use gpui::{App, Window};
+#[cfg(any(test, feature = "test-support"))]
 use std::rc::Rc;
 
 use crate::{Extension, shell::AlwaysOnTopActions};
@@ -33,19 +36,23 @@ pub trait AlwaysOnTopBackend {
     fn set(&self, window: &mut Window, on: bool, cx: &mut App) -> AlwaysOnTopResult;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct BackendOverride(Rc<dyn AlwaysOnTopBackend>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for BackendOverride {}
 
 /// Installs a backend for this application and connects it to the shell action and menu.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_always_on_top_backend(cx: &mut App, backend: Box<dyn AlwaysOnTopBackend>) {
-    cx.set_global(BackendOverride(Rc::from(backend)));
-    install_always_on_top(cx);
+    if cx.is_test() {
+        cx.set_global(BackendOverride(Rc::from(backend)));
+        install_always_on_top(cx);
+    }
 }
 
 /// Enables always-on-top integration for the staged application entry point.
-#[doc(hidden)]
 pub fn install_always_on_top(cx: &mut App) {
     cx.set_global(AlwaysOnTopActions {
         state: |window, cx| match state(window, cx) {
@@ -80,9 +87,13 @@ impl Extension {
 }
 
 fn state(window: &Window, cx: &App) -> AlwaysOnTopState {
-    if let Some(backend) = cx.try_global::<BackendOverride>() {
+    #[cfg(any(test, feature = "test-support"))]
+    if cx.is_test()
+        && let Some(backend) = cx.try_global::<BackendOverride>()
+    {
         return backend.0.state(window, cx);
     }
+    let _ = cx;
     match native(window, None) {
         AlwaysOnTopResult::On => AlwaysOnTopState::On,
         AlwaysOnTopResult::Off => AlwaysOnTopState::Off,
@@ -91,18 +102,25 @@ fn state(window: &Window, cx: &App) -> AlwaysOnTopState {
 }
 
 /// Applies an explicit request from the composition root's staged window opener.
-#[doc(hidden)]
 pub fn apply_always_on_top(window: &mut Window, on: bool, cx: &mut App) -> AlwaysOnTopResult {
     let id = window.window_handle().window_id().as_u64();
     let _group = tracing::info_span!("window-always-on-top", window = id, on).entered();
+    #[cfg(any(test, feature = "test-support"))]
     let backend = cx
-        .try_global::<BackendOverride>()
-        .map(|backend| backend.0.clone());
+        .is_test()
+        .then(|| {
+            cx.try_global::<BackendOverride>()
+                .map(|backend| backend.0.clone())
+        })
+        .flatten();
+    #[cfg(any(test, feature = "test-support"))]
     let result = if let Some(backend) = backend {
         backend.set(window, on, cx)
     } else {
         native(window, Some(on))
     };
+    #[cfg(not(any(test, feature = "test-support")))]
+    let result = native(window, Some(on));
     let result = match (on, result) {
         (false, AlwaysOnTopResult::On) | (true, AlwaysOnTopResult::Off) => {
             AlwaysOnTopResult::Failed

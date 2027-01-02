@@ -26,7 +26,17 @@ mod dock_taskbar;
 pub use dock_taskbar::*;
 
 mod documents;
-pub use documents::*;
+pub use documents::{
+    DocumentRevision, RecentDocument, RecoveredDraft, SaveResult, TrackedDocument,
+    clear_recent_documents, install_recent_documents, open_recent_document, recent_documents,
+};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use documents::{
+    RecentFileCheck, RecentPickerItem, RecentPickerSnapshot, SystemRecentCall,
+    install_recent_documents_for_tests, recent_picker_snapshot, set_dock_menu_recorder,
+    set_recent_file_checker, set_system_recent_recorder,
+};
 
 mod editable_settings;
 
@@ -46,7 +56,14 @@ mod file_notice;
 pub use file_notice::{install_keymap_notice, install_settings_notice};
 
 mod file_watch;
-pub use file_watch::*;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use file_watch::{
+    FileWatchBackend, FileWatchClock, FileWatchProbe, RawWatchEvent, file_watch_ready_for_tests,
+    file_watch_translate_native_for_tests, file_watch_worker_running_for_tests,
+    set_file_watch_for_tests,
+};
+pub use file_watch::{FileWatchEvent, FileWatchRefusal, FileWatchSubscription};
 
 mod node_state;
 pub use node_state::*;
@@ -67,11 +84,12 @@ mod instance;
 pub use instance::*;
 
 mod menu_bar;
+pub use menu_bar::{force_menu_bar, register_menu_bar};
 #[cfg(any(test, feature = "test-support"))]
-pub use menu_bar::simulate_window_hover;
+#[doc(hidden)]
 pub use menu_bar::{
-    force_menu_bar, menu_bar_a11y_nodes, register_menu_bar, set_menu_bar_always_underline,
-    set_menu_bar_system_always_underline,
+    menu_bar_a11y_nodes, set_menu_bar_always_underline, set_menu_bar_system_always_underline,
+    simulate_window_hover,
 };
 
 mod printing;
@@ -88,7 +106,10 @@ mod rich_text;
 pub use rich_text::init;
 
 mod save_queue;
-pub use save_queue::{SaveWriteGate, commit_saves, hold_save_writes, prepare_to_quit};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use save_queue::{SaveWriteGate, hold_save_writes};
+pub use save_queue::{commit_saves, prepare_to_quit};
 
 mod secrets;
 pub use secrets::*;

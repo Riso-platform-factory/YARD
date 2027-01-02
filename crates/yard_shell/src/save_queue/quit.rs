@@ -62,7 +62,6 @@ pub fn prepare_to_quit(cx: &mut App, finish: impl FnOnce(&mut App) + 'static) {
 
 /// Skip already captured saves in the shutdown fallback. Call only once
 /// the final guard checks have passed and quit or restart is committed.
-#[doc(hidden)]
 pub fn commit_saves(cx: &App) {
     for queue in queues(cx) {
         if queue.0.status.get() == SaveStatus::Captured {

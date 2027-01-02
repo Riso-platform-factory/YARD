@@ -13,13 +13,14 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, Global};
+use gpui::App;
+#[cfg(any(test, feature = "test-support"))]
+use gpui::Global;
 use yard_ui::print_layout::{Pages, write_pdf};
 
 use super::{PdfExportFailure, PdfExportRefused, PdfExportResult, Publication};
 use platform::{Directory, FileIdentity, Staging};
 
-#[doc(hidden)]
 pub struct PdfOverwriteApproval {
     path: PathBuf,
     directory: FileIdentity,
@@ -44,14 +45,12 @@ impl PdfOverwriteApproval {
     }
 }
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PdfWriteError {
     AlreadyExists,
     Failed(PdfExportFailure),
 }
 
-#[doc(hidden)]
 pub struct PdfTemporaryFile {
     file: Option<File>,
     staging: Staging,
@@ -59,6 +58,7 @@ pub struct PdfTemporaryFile {
 }
 
 impl PdfTemporaryFile {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn path(&self) -> &Path {
         self.staging.path()
     }
@@ -70,7 +70,6 @@ impl PdfTemporaryFile {
     }
 }
 
-#[doc(hidden)]
 pub trait PdfWriter: Send + Sync + 'static {
     fn write_temp(&self, temp: &mut PdfTemporaryFile, bytes: &[u8])
     -> Result<(), PdfExportFailure>;
@@ -85,20 +84,25 @@ pub trait PdfWriter: Send + Sync + 'static {
     fn remove_temp(&self, temp: &PdfTemporaryFile) -> Result<(), PdfExportFailure>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct ExportWriter(Arc<dyn PdfWriter>);
+#[cfg(any(test, feature = "test-support"))]
 impl Global for ExportWriter {}
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_pdf_writer(cx: &mut App, writer: Arc<dyn PdfWriter>) {
     cx.set_global(ExportWriter(writer));
 }
 
-pub(super) fn pdf_writer(cx: &App) -> Arc<dyn PdfWriter> {
-    cx.try_global::<ExportWriter>()
-        .map_or_else(default_pdf_writer, |entry| entry.0.clone())
+pub(super) fn pdf_writer(_cx: &App) -> Arc<dyn PdfWriter> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(entry) = _cx.try_global::<ExportWriter>() {
+        return entry.0.clone();
+    }
+    default_pdf_writer()
 }
 
-#[doc(hidden)]
 pub fn default_pdf_writer() -> Arc<dyn PdfWriter> {
     Arc::new(FileWriter)
 }

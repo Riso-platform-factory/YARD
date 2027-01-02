@@ -101,7 +101,6 @@ impl fmt::Display for FileWatchRefusal {
 
 impl std::error::Error for FileWatchRefusal {}
 
-#[doc(hidden)]
 pub trait FileWatchBackend: Send + Sync + 'static {
     fn start(&self, emit: Arc<dyn Fn(RawWatchEvent) + Send + Sync>);
     fn watch_folder(&self, folder: &Path) -> Result<(), FileWatchRefusal>;
@@ -119,7 +118,6 @@ pub trait FileWatchBackend: Send + Sync + 'static {
     }
 }
 
-#[doc(hidden)]
 pub enum RawWatchEvent {
     Changed(PathBuf),
     Removed(PathBuf),
@@ -146,7 +144,6 @@ impl fmt::Debug for RawWatchEvent {
     }
 }
 
-#[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileWatchProbe {
     Present {
@@ -172,7 +169,6 @@ impl FileWatchProbe {
     }
 }
 
-#[doc(hidden)]
 pub trait FileWatchClock: Send + Sync + 'static {
     fn now(&self) -> Instant {
         Instant::now()
@@ -375,6 +371,6 @@ fn trace_batch(span: &Span, batch: &[FileWatchEvent]) {
     tracing::trace!(parent: span, changed, removed, renamed, rescan, folder_removed, refused, "file watch batch");
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use backend::file_watch_translate_native_for_tests;

@@ -4,7 +4,6 @@ use super::super::{
 };
 use std::time::Duration;
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MacTileColors {
     pub track: [u8; 4],
@@ -13,7 +12,6 @@ pub struct MacTileColors {
     pub error: [u8; 4],
 }
 
-#[doc(hidden)]
 pub fn resolve_tile_colors(
     cx: &gpui::App,
     system_high_contrast: bool,
@@ -69,6 +67,7 @@ impl<T: MacDockTileApi> MacDockAdapter<T> {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn tile(&self) -> &T {
         &self.tile
     }
@@ -194,14 +193,17 @@ impl<T: MacAttentionApi> MacAttentionAdapter<T> {
         Self { api, active: None }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn api(&self) -> &T {
         &self.api
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn api_mut(&mut self) -> &mut T {
         &mut self.api
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_request_id(&self) -> Option<MacAttentionRequestId> {
         self.active
     }

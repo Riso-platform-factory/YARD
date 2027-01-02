@@ -2,7 +2,9 @@ use super::{
     path_monitor::{PathDelivery, PathObservation},
     *,
 };
-use crate::system_events_parsers::{parse_macos_path_status, parse_macos_power_source};
+use crate::system_events::system_events_parsers::{
+    parse_macos_path_status, parse_macos_power_source,
+};
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
 use objc2::{rc::autoreleasepool, runtime::NSObjectProtocol, sel};

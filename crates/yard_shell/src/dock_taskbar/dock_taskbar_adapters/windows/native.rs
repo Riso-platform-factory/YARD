@@ -534,7 +534,7 @@ fn register_shell(window: &Window) {
 }
 
 /// Reports the early readiness observed by the hooks for a private message-only window.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn probe_early_taskbar_button_message(
     delivery: WinEarlyMessageDelivery,
 ) -> windows::core::Result<Option<WinEarlyMessageDelivery>> {

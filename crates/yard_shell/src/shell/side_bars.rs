@@ -117,8 +117,7 @@ impl Bars {
         self.excluded & (1 << region as u8) == 0
     }
 
-    #[doc(hidden)]
-    pub fn joined_title(self) -> bool {
+    pub(crate) fn joined_title(self) -> bool {
         self.title == Meet::Joined
     }
 }
@@ -272,7 +271,7 @@ gpui::actions!(
     ]
 );
 
-#[doc(hidden)]
+/// Installs the application's window bar layout and binds its region shortcuts.
 pub fn configure_bars(cx: &mut App, mut bars: Bars) {
     for region in [Region::TitleBar, Region::Body] {
         if !bars.includes(region) {

@@ -1,25 +1,39 @@
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
+use gpui::{AppContext as _, FutureExt as _};
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
+use std::any::Any;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 use std::{
-    any::Any,
     fs::File,
     future::Future,
     io::{self, Seek as _, Write as _},
-    sync::Arc,
     time::Duration,
 };
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 use futures::future::BoxFuture;
-use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, FutureExt as _};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::App;
+use gpui::{AnyWindowHandle, AsyncApp};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::Printing;
 #[cfg(target_os = "linux")]
 use super::linux;
-use super::{Completion, PrintJob, PrintOutcome, Printing};
+use super::{Completion, PrintJob, PrintOutcome};
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 const PARENT_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 const PRINT_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[doc(hidden)]
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 #[derive(Clone)]
 pub enum PortalResponse<T> {
     Success(T),
@@ -27,10 +41,10 @@ pub enum PortalResponse<T> {
     Other,
 }
 
-#[doc(hidden)]
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub struct PortalError(pub String);
 
-#[doc(hidden)]
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub trait PortalTransport: Send + Sync + 'static {
     fn has_print_service(&self) -> BoxFuture<'static, Result<bool, PortalError>>;
     fn prepare_print(
@@ -41,52 +55,88 @@ pub trait PortalTransport: Send + Sync + 'static {
         &self,
         parent: Option<String>,
         token: u32,
-        pdf: File,
+        pdf: std::fs::File,
     ) -> BoxFuture<'static, Result<PortalResponse<()>, PortalError>>;
 }
 
-#[doc(hidden)]
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub struct ExportedParent {
     pub identifier: String,
     pub keep_alive: Box<dyn Any + Send>,
 }
 
-#[doc(hidden)]
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub trait ParentExporter: Send + Sync + 'static {
     fn export(&self, window: AnyWindowHandle) -> BoxFuture<'static, Option<ExportedParent>>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
 pub(super) struct Configuration {
     transport: Option<Arc<dyn PortalTransport>>,
     exporter: Option<Arc<dyn ParentExporter>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_portal_transport(cx: &mut App, transport: Arc<dyn PortalTransport>) {
-    cx.default_global::<Printing>().portal.transport = Some(transport);
+    if cx.is_test() {
+        cx.default_global::<Printing>().portal.transport = Some(transport);
+    }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_parent_exporter(cx: &mut App, exporter: Arc<dyn ParentExporter>) {
-    cx.default_global::<Printing>().portal.exporter = Some(exporter);
+    if cx.is_test() {
+        cx.default_global::<Printing>().portal.exporter = Some(exporter);
+    }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub(super) struct Ready {
     transport: Arc<dyn PortalTransport>,
     parent: ExportedParent,
 }
 
+#[cfg(not(any(target_os = "linux", test, feature = "test-support")))]
+pub(super) struct Ready;
+
+#[cfg(not(any(target_os = "linux", test, feature = "test-support")))]
+pub(super) async fn prepare(
+    _window: AnyWindowHandle,
+    _cx: &AsyncApp,
+) -> Result<Ready, PrintOutcome> {
+    Err(PrintOutcome::Unavailable)
+}
+
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub(super) async fn prepare(window: AnyWindowHandle, cx: &AsyncApp) -> Result<Ready, PrintOutcome> {
-    let config = cx.update(|cx| cx.default_global::<Printing>().portal.clone());
-    #[cfg(target_os = "linux")]
-    let transport = if let Some(transport) = config.transport {
-        transport
-    } else {
-        if config.exporter.is_none() && !linux::has_native_parent(window, cx) {
-            return Err(PrintOutcome::NoWindow);
+    #[cfg(any(test, feature = "test-support"))]
+    let config = cx.update(|cx| {
+        if cx.is_test() {
+            return cx.default_global::<Printing>().portal.clone();
         }
-        deadline(cx, SETUP_TIMEOUT, linux::connect(cx)).await??
+        Configuration::default()
+    });
+    #[cfg(target_os = "linux")]
+    let transport = {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(transport) = config.transport {
+            transport
+        } else {
+            if config.exporter.is_none() && !linux::has_native_parent(window, cx) {
+                return Err(PrintOutcome::NoWindow);
+            }
+            deadline(cx, SETUP_TIMEOUT, linux::connect(cx)).await??
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            if !linux::has_native_parent(window, cx) {
+                return Err(PrintOutcome::NoWindow);
+            }
+            deadline(cx, SETUP_TIMEOUT, linux::connect(cx)).await??
+        }
     };
     #[cfg(not(target_os = "linux"))]
     let transport = config.transport.ok_or(PrintOutcome::Unavailable)?;
@@ -96,15 +146,21 @@ pub(super) async fn prepare(window: AnyWindowHandle, cx: &AsyncApp) -> Result<Re
         Ok(false) => return Err(PrintOutcome::Unavailable),
         Err(_) => return Err(PrintOutcome::Failed),
     }
-    let parent = if let Some(exporter) = config.exporter {
-        deadline(cx, PARENT_TIMEOUT, exporter.export(window)).await?
-    } else {
-        #[cfg(target_os = "linux")]
-        {
-            deadline(cx, PARENT_TIMEOUT, linux::export_parent(window, cx)).await??
+    let parent = {
+        #[cfg(any(test, feature = "test-support"))]
+        let exporter = config.exporter;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let exporter: Option<Arc<dyn ParentExporter>> = None;
+        if let Some(exporter) = exporter {
+            deadline(cx, PARENT_TIMEOUT, exporter.export(window)).await?
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                deadline(cx, PARENT_TIMEOUT, linux::export_parent(window, cx)).await??
+            }
+            #[cfg(not(target_os = "linux"))]
+            None
         }
-        #[cfg(not(target_os = "linux"))]
-        None
     };
     Ok(Ready {
         transport,
@@ -113,6 +169,17 @@ pub(super) async fn prepare(window: AnyWindowHandle, cx: &AsyncApp) -> Result<Re
 }
 
 impl Ready {
+    #[cfg(not(any(target_os = "linux", test, feature = "test-support")))]
+    pub(super) async fn submit(
+        self,
+        _job: PrintJob,
+        _completion: &Completion,
+        _cx: &AsyncApp,
+    ) -> PrintOutcome {
+        PrintOutcome::Unavailable
+    }
+
+    #[cfg(any(target_os = "linux", test, feature = "test-support"))]
     pub(super) async fn submit(
         self,
         job: PrintJob,
@@ -126,6 +193,7 @@ impl Ready {
         outcome
     }
 
+    #[cfg(any(target_os = "linux", test, feature = "test-support"))]
     async fn print(&self, job: PrintJob, cx: &AsyncApp) -> Result<(), PrintOutcome> {
         let parent = Some(self.parent.identifier.clone());
         let token = response(
@@ -144,6 +212,7 @@ impl Ready {
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 async fn deadline<T>(
     cx: &AsyncApp,
     duration: Duration,
@@ -155,6 +224,7 @@ async fn deadline<T>(
         .map_err(|_| PrintOutcome::Incomplete)
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 fn response<T>(result: Result<PortalResponse<T>, PortalError>) -> Result<T, PrintOutcome> {
     match result {
         Ok(PortalResponse::Success(value)) => Ok(value),
@@ -164,6 +234,7 @@ fn response<T>(result: Result<PortalResponse<T>, PortalError>) -> Result<T, Prin
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 fn private_pdf(pdf: &[u8]) -> io::Result<File> {
     let mut file = anonymous_file()?;
     file.write_all(pdf)?;
@@ -187,7 +258,7 @@ fn anonymous_file() -> io::Result<File> {
 }
 
 // The following platforms can only enter the portal flow with a test transport.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(target_os = "linux"), any(test, feature = "test-support")))]
 fn anonymous_file() -> io::Result<File> {
     use std::os::fd::FromRawFd as _;
 
@@ -209,7 +280,7 @@ fn anonymous_file() -> io::Result<File> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, any(test, feature = "test-support")))]
 fn anonymous_file() -> io::Result<File> {
     use std::{
         fs::OpenOptions,
@@ -237,7 +308,7 @@ fn anonymous_file() -> io::Result<File> {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(all(not(any(unix, windows)), any(test, feature = "test-support")))]
 fn anonymous_file() -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())
 }

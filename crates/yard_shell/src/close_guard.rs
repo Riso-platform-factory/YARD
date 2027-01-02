@@ -481,7 +481,6 @@ impl Global for PendingWindowOpens {}
 /// Reserve main placement before yielding. Only windowless contenders wait,
 /// and they recheck after the owner finishes its retries and fallback. The
 /// lock is independent of the pending count, which includes the waiters.
-#[doc(hidden)]
 pub fn with_main_window_reservation<T: 'static>(
     cx: &mut App,
     open: impl FnOnce(&mut App, bool) -> Task<T> + 'static,

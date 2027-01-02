@@ -10,9 +10,9 @@ use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::session::SessionWindow;
 use super::window_bounds::WindowPlacement;
 
-#[cfg(any(debug_assertions, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 mod debug;
-#[cfg(any(debug_assertions, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use debug::debug_drop_target_searches;
 
 mod frame_timing;
@@ -2626,7 +2626,7 @@ fn drop_target_at(
     position: Point<Pixels>,
     dragged: &NodeId,
 ) -> Option<(NodeId, bool)> {
-    #[cfg(any(debug_assertions, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     debug::record_drop_target_search();
     let registry = cx.try_global::<Registry>()?;
     // Tab bars retain their own indexed/append drop behavior.
@@ -4381,7 +4381,6 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
 }
 
 /// Returns the title that newly created windows inherit from the application.
-#[doc(hidden)]
 pub fn application_window_title(cx: &App) -> Option<&SharedString> {
     cx.try_global::<Registry>()?.window_title.as_ref()
 }
@@ -7398,7 +7397,6 @@ impl Extension {
     }
 
     /// Runs the startup callback with this extension's icon namespace open.
-    #[doc(hidden)]
     pub fn run_init(&self, cx: &mut App, init: impl FnOnce(&mut App, &Extension)) {
         if let Some(owner) = &self.color_owner {
             owner.with_icon_init(cx, |cx| init(cx, self));
@@ -9238,16 +9236,6 @@ pub fn new_shell(window: &mut Window, cx: &mut App) -> Entity<Shell> {
     create_shell(window, cx, None, None, None, None)
 }
 
-/// Creates a shell with the title override supplied in the window's creation options.
-#[doc(hidden)]
-pub fn new_shell_with_title(
-    window: &mut Window,
-    cx: &mut App,
-    title: Option<SharedString>,
-) -> Entity<Shell> {
-    create_shell(window, cx, None, title, None, None)
-}
-
 fn request_window_close(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     if let Some(hook) = cx.try_global::<CloseRequestHook>() {
@@ -9268,20 +9256,7 @@ pub fn new_session_shell(
     create_shell(window, cx, Some(saved), None, None, saved.bounds)
 }
 
-/// Creates a shell during startup session restore using that window's own
-/// saved node state (avoiding `last_closed` captured by an earlier close).
-#[doc(hidden)]
-pub fn new_session_shell_with_state(
-    window: &mut Window,
-    cx: &mut App,
-    saved: &SessionWindow,
-    state: crate::SavedWindowState,
-) -> Entity<Shell> {
-    create_shell(window, cx, Some(saved), None, Some(state), saved.bounds)
-}
-
 /// Creates the shell with the resolved bounds passed to GPUI, before the session captures it.
-#[doc(hidden)]
 pub fn create_shell(
     window: &mut Window,
     cx: &mut App,
@@ -9825,8 +9800,10 @@ struct FullscreenTransition {
 }
 
 /// Optional driver used by the dev window-options part to model asynchronous platforms.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct FullscreenDriver(pub(crate) fn(&mut Window, &mut App));
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for FullscreenDriver {}
 
 pub(crate) struct AlwaysOnTopActions {
@@ -9856,11 +9833,14 @@ fn request_fullscreen(window: &mut Window, cx: &mut App) {
         poll: None,
     });
     drop(state);
+    #[cfg(any(test, feature = "test-support"))]
     let drive = cx
         .try_global::<FullscreenDriver>()
         .filter(|_| cx.is_test())
         .map(|driver| driver.0)
         .unwrap_or(|window, _| window.toggle_fullscreen());
+    #[cfg(not(any(test, feature = "test-support")))]
+    let drive = |window: &mut Window, _: &mut App| window.toggle_fullscreen();
     start_fullscreen_transition(window, cx, drive);
 }
 
@@ -10393,13 +10373,13 @@ fn has_open_recent_handler(cx: &App) -> bool {
         .is_some_and(|handlers| handlers.0.contains_key(&TypeId::of::<OpenRecent>()))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 type DockMenuRecorder = Box<dyn Fn(&[MenuItem])>;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 pub(crate) struct TestDockMenuRecorder(pub(crate) DockMenuRecorder);
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 impl Global for TestDockMenuRecorder {}
 
 /// Installs the static recent documents item in the macOS Dock menu.
@@ -10411,6 +10391,7 @@ pub fn install_dock_menu(_cx: &mut App) {
             return;
         }
         let items = vec![open_recent_menu_item(cx)];
+        #[cfg(any(test, feature = "test-support"))]
         if cx.is_test()
             && let Some(recorder) = cx.try_global::<TestDockMenuRecorder>()
         {

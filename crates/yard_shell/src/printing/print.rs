@@ -8,14 +8,16 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub use portal::*;
 
+#[cfg(any(windows, test, feature = "test-support"))]
+use std::sync::Arc;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     fmt,
     rc::Rc,
-    sync::Arc,
     task::Poll,
 };
 
@@ -78,7 +80,6 @@ impl fmt::Display for PrintFailure {
 
 impl std::error::Error for PrintFailure {}
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrintBackend {
     Windows,
@@ -96,7 +97,6 @@ impl PrintBackend {
     }
 }
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrintSystem {
     MacOs,
@@ -128,13 +128,11 @@ impl PrintSystem {
     }
 }
 
-#[doc(hidden)]
 pub struct PrintJob {
     pub pdf: Vec<u8>,
     pub window: AnyWindowHandle,
 }
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrintOutcome {
     HandedOff,
@@ -157,6 +155,7 @@ impl From<PrintOutcome> for PrintResult {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub trait PrintSeam: Send + Sync + 'static {
     fn print(&self, job: PrintJob) -> oneshot::Receiver<PrintOutcome>;
@@ -224,10 +223,13 @@ impl Request {
 #[derive(Default)]
 struct Printing {
     product_name: String,
+    #[cfg(any(test, feature = "test-support"))]
     system: Option<PrintSystem>,
+    #[cfg(any(test, feature = "test-support"))]
     seams: HashMap<PrintBackend, Arc<dyn PrintSeam>>,
+    #[cfg(any(test, feature = "test-support"))]
     portal: portal::Configuration,
-    #[cfg(windows)]
+    #[cfg(all(windows, any(test, feature = "test-support")))]
     windows_hooks: Option<Arc<dyn windows::WindowsPrintHooks>>,
     active: HashMap<WindowId, Rc<Request>>,
     observers: Option<(Subscription, Subscription)>,
@@ -260,17 +262,20 @@ fn observe_print_lifetime(cx: &mut App) {
     cx.default_global::<Printing>().observers = Some((closed, quit));
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_print_system(cx: &mut App, system: PrintSystem) {
     cx.default_global::<Printing>().system = Some(system);
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_print_seam(cx: &mut App, backend: PrintBackend, seam: Arc<dyn PrintSeam>) {
     cx.default_global::<Printing>().seams.insert(backend, seam);
 }
 
 enum Ready {
+    #[cfg(any(test, feature = "test-support"))]
     Seam(Arc<dyn PrintSeam>),
     #[cfg(windows)]
     Windows,
@@ -282,13 +287,9 @@ enum Ready {
 impl Ready {
     async fn prepare(
         backend: PrintBackend,
-        seam: Option<Arc<dyn PrintSeam>>,
         window: AnyWindowHandle,
         cx: &AsyncApp,
     ) -> Result<Self, PrintOutcome> {
-        if let Some(seam) = seam {
-            return Ok(Self::Seam(seam));
-        }
         #[cfg(windows)]
         if backend == PrintBackend::Windows {
             return windows::available(window, cx)
@@ -317,10 +318,11 @@ impl Ready {
         cx: &AsyncApp,
     ) -> PrintOutcome {
         let _ = cx;
-        let _ = &completion;
+        let _ = (&reply, &completion);
         match self {
             #[cfg(windows)]
             Self::Windows => PrintOutcome::Failed,
+            #[cfg(any(test, feature = "test-support"))]
             Self::Seam(seam) => {
                 *reply.borrow_mut() = Some(seam.print(job));
                 poll_fn(|cx| match reply.borrow_mut().as_mut() {
@@ -353,7 +355,10 @@ impl Extension {
         let window = window.window_handle();
         let id = window.window_id();
         let state = cx.default_global::<Printing>();
+        #[cfg(any(test, feature = "test-support"))]
         let backend = state.system.unwrap_or_else(PrintSystem::current).backend();
+        #[cfg(not(any(test, feature = "test-support")))]
+        let backend = PrintSystem::current().backend();
         let span = tracing::info_span!(
             "print",
             backend = backend.map_or("none", PrintBackend::name)
@@ -373,6 +378,7 @@ impl Extension {
             return;
         }
 
+        #[cfg(any(test, feature = "test-support"))]
         let seam = backend.and_then(|backend| state.seams.get(&backend).cloned());
         let request = Rc::new(Request {
             completion: Completion::default(),
@@ -395,9 +401,21 @@ impl Extension {
                 let Some(backend) = backend else {
                     return PrintResult::Unavailable;
                 };
-                let ready = match Ready::prepare(backend, seam, window, &async_cx).await {
-                    Ok(ready) => ready,
-                    Err(outcome) => return outcome.into(),
+                let ready = {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if let Some(seam) = seam {
+                        Ready::Seam(seam)
+                    } else {
+                        match Ready::prepare(backend, window, &async_cx).await {
+                            Ok(ready) => ready,
+                            Err(outcome) => return outcome.into(),
+                        }
+                    }
+                    #[cfg(not(any(test, feature = "test-support")))]
+                    match Ready::prepare(backend, window, &async_cx).await {
+                        Ok(ready) => ready,
+                        Err(outcome) => return outcome.into(),
+                    }
                 };
                 #[cfg(windows)]
                 if matches!(ready, Ready::Windows) {

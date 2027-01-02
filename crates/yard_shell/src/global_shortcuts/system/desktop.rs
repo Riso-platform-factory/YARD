@@ -201,10 +201,12 @@ impl NativeWorker for Owner {
             .map_err(|_| GlobalShortcutError::Failed)?;
         let status = match self.manager.register(key) {
             Ok(()) => NativeStatus::Ok,
-            Err(global_hotkey::Error::AlreadyRegistered(_)) => {
-                NativeStatus::AlreadyRegistered { detail: None }
-            }
+            Err(global_hotkey::Error::AlreadyRegistered(_)) => NativeStatus::AlreadyRegistered {
+                #[cfg(any(test, feature = "test-support"))]
+                detail: None,
+            },
             Err(_) => NativeStatus::OtherFailure {
+                #[cfg(any(test, feature = "test-support"))]
                 detail: String::new(),
             },
         };

@@ -42,6 +42,7 @@ pub(super) fn identity(file: &File) -> io::Result<FileIdentity> {
 }
 
 pub(super) struct Directory {
+    #[cfg(any(test, feature = "test-support"))]
     selected: PathBuf,
     file: File,
 }
@@ -66,6 +67,7 @@ impl Directory {
         let canonical = path.canonicalize()?;
         let file = open_directory(&canonical)?;
         Ok(Self {
+            #[cfg(any(test, feature = "test-support"))]
             selected: path.to_owned(),
             file,
         })
@@ -112,6 +114,7 @@ pub(super) struct Staging {
     private: PathBuf,
     lock: std::cell::RefCell<Option<File>>,
     id: FileIdentity,
+    #[cfg(any(test, feature = "test-support"))]
     display_path: PathBuf,
     owns_pdf: bool,
 }
@@ -122,6 +125,7 @@ impl Staging {
         for _ in 0..16 {
             let name = super::stage_name();
             let private = parent.join(&name);
+            #[cfg(any(test, feature = "test-support"))]
             let display_path = directory.selected.join(&name).join("export.pdf");
             match create_private_directory(&private) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -146,6 +150,7 @@ impl Staging {
                 private,
                 lock: Some(lock).into(),
                 id,
+                #[cfg(any(test, feature = "test-support"))]
                 display_path,
                 owns_pdf: false,
             };
@@ -162,6 +167,7 @@ impl Staging {
         Err(io::ErrorKind::AlreadyExists.into())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn path(&self) -> &Path {
         &self.display_path
     }

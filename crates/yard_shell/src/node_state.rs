@@ -114,12 +114,10 @@ pub fn discard_next_window_state(cx: &mut App) {
 
 /// Opaque saved node state for one window restored during startup.
 #[derive(Clone, Default)]
-#[doc(hidden)]
 pub struct SavedWindowState(pub(super) WindowStates);
 
 /// Take all startup state before opening any windows. Entries beyond the
 /// saved session belong to no window and drop with the iterator.
-#[doc(hidden)]
 pub fn take_startup_window_states(cx: &mut App) -> impl Iterator<Item = SavedWindowState> + use<> {
     let states = if cx.has_global::<StateFile>() {
         std::mem::take(&mut cx.global_mut::<StateFile>().pending)

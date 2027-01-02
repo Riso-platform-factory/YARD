@@ -5,20 +5,19 @@ use DockTaskbarResult::{InvalidProgress, Submitted, Unavailable};
 use DockTaskbarUnavailable::NoSurface;
 use std::{collections::HashSet, sync::Arc};
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinEarlyMessageDelivery {
     Sent,
     Posted { removed: bool },
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl WinEarlyMessageDelivery {
     fn is_delivered(self) -> bool {
         matches!(self, Self::Sent | Self::Posted { removed: true })
     }
 }
 
-#[doc(hidden)]
 pub fn resolve_overlay_colors(
     cx: &gpui::App,
     high_contrast: bool,
@@ -94,6 +93,7 @@ const DIGITS: [[u8; 5]; 11] = [
     [0b000, 0b010, 0b111, 0b010, 0b000],
 ];
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn rasterize_overlay_badge(count: u32, dpi: u32, high_contrast: bool) -> Option<OverlayBitmap> {
     let (foreground, background) = fixture_overlay_colors(high_contrast);
     rasterize_overlay_badge_with_colors(count, dpi, foreground, background)
@@ -108,7 +108,6 @@ fn fixture_overlay_colors(high_contrast: bool) -> ([u8; 4], [u8; 4]) {
     ([255, 255, 255, 255], background)
 }
 
-#[doc(hidden)]
 pub fn rasterize_overlay_badge_with_colors(
     count: u32,
     dpi: u32,
@@ -214,6 +213,7 @@ pub struct WinTaskbarAdapter<T> {
 }
 
 impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(api: T) -> Self {
         Self::with_diagnostics(api, Arc::default())
     }
@@ -232,14 +232,17 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn api(&self) -> &T {
         &self.api
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn api_mut(&mut self) -> &mut T {
         &mut self.api
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_window(&self) -> Option<WinHwnd> {
         self.active
     }
@@ -280,7 +283,7 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
         }
     }
 
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn on_early_taskbar_button_message(
         &mut self,
         hwnd: WinHwnd,
@@ -291,6 +294,7 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn early_taskbar_button_message(
         &mut self,
         hwnd: WinHwnd,
@@ -312,13 +316,14 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
         self.refresh_target(self.active == Some(hwnd)).map(|_| ())
     }
 
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn on_taskbar_button_lost(&mut self, hwnd: WinHwnd) {
         if self.taskbar_button_lost(hwnd).is_err() {
             log::warn!("could not handle taskbar button loss");
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn taskbar_button_lost(&mut self, hwnd: WinHwnd) -> Result<(), DockTaskbarFailure> {
         self.early_ready.remove(&hwnd);
         if let Some(target) = self.windows.iter_mut().find(|target| target.hwnd == hwnd) {
@@ -327,7 +332,6 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
         self.refresh_target(false).map(|_| ())
     }
 
-    #[doc(hidden)]
     pub fn on_taskbar_disappeared(&mut self) {
         self.early_ready.clear();
         for target in &mut self.windows {
@@ -481,18 +485,21 @@ impl<T: WinTaskbarApi> WinTaskbarAdapter<T> {
 #[cfg(windows)]
 pub(in crate::dock_taskbar) mod native;
 
-#[cfg(windows)]
-#[doc(hidden)]
+#[cfg(all(windows, any(test, feature = "test-support")))]
 pub use native::probe_early_taskbar_button_message;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WinFlashFlags(pub u32);
 
 pub const WIN_FLASHW_STOP: WinFlashFlags = WinFlashFlags(0);
+#[cfg(any(test, feature = "test-support"))]
 pub const WIN_FLASHW_CAPTION: WinFlashFlags = WinFlashFlags(1);
 pub const WIN_FLASHW_TRAY: WinFlashFlags = WinFlashFlags(2);
+#[cfg(any(test, feature = "test-support"))]
 pub const WIN_FLASHW_ALL: WinFlashFlags = WinFlashFlags(3);
+#[cfg(any(test, feature = "test-support"))]
 pub const WIN_FLASHW_TIMER: WinFlashFlags = WinFlashFlags(4);
+#[cfg(any(test, feature = "test-support"))]
 pub const WIN_FLASHW_TIMERNOFG: WinFlashFlags = WinFlashFlags(12);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -524,14 +531,17 @@ impl<T: WinAttentionApi> WinAttentionAdapter<T> {
         Self { api, active: None }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn api(&self) -> &T {
         &self.api
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn api_mut(&mut self) -> &mut T {
         &mut self.api
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_window(&self) -> Option<WinHwnd> {
         self.active
     }

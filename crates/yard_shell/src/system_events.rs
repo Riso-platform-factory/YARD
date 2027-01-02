@@ -3,9 +3,13 @@
 mod backend;
 mod keep_awake;
 mod native;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[path = "system_events/parsers.rs"]
 pub mod system_events_parsers;
+#[cfg(not(any(test, feature = "test-support")))]
+#[path = "system_events/parsers.rs"]
+pub(crate) mod system_events_parsers;
 
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, FutureExt as _, Global, Subscription, Task};

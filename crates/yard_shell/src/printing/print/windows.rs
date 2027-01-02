@@ -39,21 +39,20 @@ impl NativePrintState {
     }
 }
 
-#[doc(hidden)]
 pub struct WindowsDialogRequest {
     pub flags: u32,
     pub paper: i16,
+    #[cfg(any(test, feature = "test-support"))]
     pub orientation: i16,
+    #[cfg(any(test, feature = "test-support"))]
     pub window: AnyWindowHandle,
 }
-#[doc(hidden)]
 pub enum WindowsDialogAnswer {
     Cancel,
     Apply,
     Failed,
     Print(isize),
 }
-#[doc(hidden)]
 pub enum WindowsSpoolOperation {
     StartDoc(String),
     StartPage,
@@ -61,6 +60,7 @@ pub enum WindowsSpoolOperation {
     EndDoc,
     AbortDoc,
 }
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub trait WindowsPrintHooks: Send + Sync + 'static {
     fn dialog(&self, request: WindowsDialogRequest) -> WindowsDialogAnswer;
@@ -80,7 +80,6 @@ pub trait WindowsPrintHooks: Send + Sync + 'static {
 // so the retry owner can be shared without moving a borrowed DC across threads.
 static RETIRED_FONTS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
-#[doc(hidden)]
 #[derive(Default)]
 pub struct WindowsFontCleanup {
     handles: Vec<isize>,
@@ -120,16 +119,20 @@ impl Drop for WindowsFontCleanup {
         }
     }
 }
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_windows_print_hooks(cx: &mut App, hooks: Arc<dyn WindowsPrintHooks>) {
-    cx.default_global::<Printing>().windows_hooks = Some(hooks);
+    if cx.is_test() {
+        cx.default_global::<Printing>().windows_hooks = Some(hooks);
+    }
 }
 
 pub(super) fn available(window: AnyWindowHandle, cx: &AsyncApp) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     cx.update(|cx| {
-        if cx.default_global::<Printing>().windows_hooks.is_some() {
+        #[cfg(any(test, feature = "test-support"))]
+        if cx.is_test() && cx.default_global::<Printing>().windows_hooks.is_some() {
             return true;
         }
         window
@@ -175,9 +178,10 @@ impl Drop for ComApartment {
         unsafe { CoUninitialize() };
     }
 }
-struct DrawingDc<'a> {
+struct DrawingDc {
     dc: HDC,
-    hooks: Option<&'a dyn WindowsPrintHooks>,
+    #[cfg(any(test, feature = "test-support"))]
+    hooks: Option<Arc<dyn WindowsPrintHooks>>,
     fonts: WindowsFontCleanup,
 }
 
@@ -201,17 +205,18 @@ fn restore_font(dc: HDC, previous: HGDIOBJ, font: HFONT, fonts: &mut WindowsFont
     restored && deleted
 }
 
-impl Drop for DrawingDc<'_> {
+impl Drop for DrawingDc {
     fn drop(&mut self) {
-        if let Some(hooks) = self.hooks {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hooks) = &self.hooks {
             // draw (including its AbortDoc guard) has returned: the borrow ends
             // here. The DC owner decides when to release the deferred fonts.
             hooks.font_cleanup(std::mem::take(&mut self.fonts));
-        } else {
-            // SAFETY: this guard exclusively owns the printer HDC. The fonts
-            // field is dropped only after this DC teardown attempt and AbortDoc.
-            let _deleted = unsafe { DeleteDC(self.dc) };
+            return;
         }
+        // SAFETY: this guard exclusively owns the printer HDC. The fonts
+        // field is dropped only after this DC teardown attempt and AbortDoc.
+        let _deleted = unsafe { DeleteDC(self.dc) };
     }
 }
 struct DialogOwner(HWND);
@@ -245,11 +250,17 @@ pub(super) async fn submit(
     reply: Rc<RefCell<Option<oneshot::Receiver<PrintOutcome>>>>,
     cx: &AsyncApp,
 ) -> PrintOutcome {
+    #[cfg(any(test, feature = "test-support"))]
     let (hooks, name) = cx.update(|cx| {
-        let hooks = cx.default_global::<Printing>().windows_hooks.clone();
+        let hooks = cx
+            .is_test()
+            .then(|| cx.default_global::<Printing>().windows_hooks.clone())
+            .flatten();
         let name = cx.default_global::<Printing>().product_name.clone();
         (hooks, name)
     });
+    #[cfg(not(any(test, feature = "test-support")))]
+    let name = cx.update(|cx| cx.default_global::<Printing>().product_name.clone());
     let (send, receive) = oneshot::channel();
     *reply.borrow_mut() = Some(receive);
     if std::thread::Builder::new()
@@ -271,12 +282,20 @@ pub(super) async fn submit(
                         | PD_RETURNDC)
                         .0,
                     paper: paper_code(paper),
+                    #[cfg(any(test, feature = "test-support"))]
                     orientation: 1,
+                    #[cfg(any(test, feature = "test-support"))]
                     window,
                 };
-                let answer = match &hooks {
-                    Some(hooks) => hooks.dialog(request),
-                    None => dialog(request),
+                let answer = {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if let Some(hooks) = &hooks {
+                        hooks.dialog(request)
+                    } else {
+                        dialog(request)
+                    }
+                    #[cfg(not(any(test, feature = "test-support")))]
+                    dialog(request)
                 };
                 match answer {
                     WindowsDialogAnswer::Cancel | WindowsDialogAnswer::Apply => {
@@ -288,7 +307,8 @@ pub(super) async fn submit(
                         WindowsFontCleanup::retry_retired();
                         let mut drawing = DrawingDc {
                             dc,
-                            hooks: hooks.as_deref(),
+                            #[cfg(any(test, feature = "test-support"))]
+                            hooks: hooks.clone(),
                             fonts: WindowsFontCleanup::default(),
                         };
                         // SAFETY: the dialog HDC is owned by drawing, or borrowed from hooks
@@ -301,6 +321,7 @@ pub(super) async fn submit(
             };
             let outcome = cancel.finish(outcome);
             drop(apartment);
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(hooks) = hooks {
                 hooks.finished();
             }
@@ -427,18 +448,24 @@ fn dialog(request: WindowsDialogRequest) -> WindowsDialogAnswer {
     }
 }
 
-struct Fonts<'a> {
+struct Fonts {
     handles: Vec<HANDLE>,
-    hooks: Option<&'a dyn WindowsPrintHooks>,
+    #[cfg(any(test, feature = "test-support"))]
+    hooks: Option<Arc<dyn WindowsPrintHooks>>,
 }
-impl Drop for Fonts<'_> {
+impl Drop for Fonts {
     fn drop(&mut self) {
         for handle in self.handles.drain(..) {
             // SAFETY: handles contains only owned successful font registrations; none is removed twice.
+            #[cfg(any(test, feature = "test-support"))]
             if unsafe { RemoveFontMemResourceEx(handle) }.as_bool()
-                && let Some(hooks) = self.hooks
+                && let Some(hooks) = &self.hooks
             {
                 hooks.font_resource(handle.0 as isize, false);
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            unsafe {
+                RemoveFontMemResourceEx(handle);
             }
         }
     }
@@ -450,9 +477,10 @@ unsafe fn draw(
     name: &str,
     output: Option<&std::path::Path>,
     cancel: &NativePrintState,
-    drawing: &mut DrawingDc<'_>,
+    drawing: &mut DrawingDc,
 ) -> PrintOutcome {
-    let hooks = drawing.hooks;
+    #[cfg(any(test, feature = "test-support"))]
+    let hooks = drawing.hooks.clone();
     let name_w = wide(name);
     let output_w = output.map(|p| {
         use std::os::windows::ffi::OsStrExt as _;
@@ -462,7 +490,8 @@ unsafe fn draw(
             .collect::<Vec<_>>()
     });
     let spool = |operation| -> bool {
-        if let Some(hooks) = hooks {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hooks) = &hooks {
             return hooks.spool(operation);
         }
         match operation {
@@ -502,7 +531,8 @@ unsafe fn draw(
     let runs = pages.native_print_runs();
     let mut resources = Fonts {
         handles: Vec::new(),
-        hooks,
+        #[cfg(any(test, feature = "test-support"))]
+        hooks: hooks.clone(),
     };
     let mut loaded = std::collections::HashSet::new();
     for run in runs.iter().flatten() {
@@ -521,17 +551,19 @@ unsafe fn draw(
                 return PrintOutcome::Failed;
             }
             resources.handles.push(handle);
-            if let Some(hooks) = hooks {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(hooks) = &hooks {
                 hooks.font_resource(handle.0 as isize, true);
             }
         }
     }
     let cap = |index: GET_DEVICE_CAPS_INDEX| {
-        hooks.map_or_else(
-            // SAFETY: dc is a live printer HDC borrowed for this draw and is deleted only after draw returns.
-            || unsafe { GetDeviceCaps(Some(dc), index) },
-            |h| h.device_cap(index.0 as i32),
-        )
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(h) = &hooks {
+            return h.device_cap(index.0 as i32);
+        }
+        // SAFETY: dc is a live printer HDC borrowed for this draw and is deleted only after draw returns.
+        unsafe { GetDeviceCaps(Some(dc), index) }
     };
     let dx = cap(LOGPIXELSX);
     let dy = cap(LOGPIXELSY);

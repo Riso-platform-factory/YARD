@@ -1,5 +1,5 @@
 use super::*;
-use crate::system_events_parsers::{
+use crate::system_events::system_events_parsers::{
     parse_network_manager_status, parse_power_profile_saver, parse_upower_on_battery,
 };
 use futures::{FutureExt as _, future, pin_mut, select, stream::FuturesUnordered};

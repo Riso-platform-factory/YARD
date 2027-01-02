@@ -1,10 +1,12 @@
 use crate::shell::window_menu_bar;
+#[cfg(any(test, feature = "test-support"))]
+use gpui::accesskit::{Node, NodeId};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Div, FocusHandle, Global, InputPreference,
     InteractiveElement, IntoElement, KeyDownEvent, Menu as AppMenu, MenuItem, Modifiers,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels,
     ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
-    accesskit::{Action, HasPopup, Node, NodeId, Orientation, Role},
+    accesskit::{Action, HasPopup, Orientation, Role},
     canvas, div,
     prelude::FluentBuilder,
 };
@@ -34,6 +36,7 @@ const ACTIVATION_ALT_GUARD: Duration = Duration::from_millis(250);
 struct MenuBar {
     forced: bool,
     always_underline: bool,
+    #[cfg(any(test, feature = "test-support"))]
     underline_override: Option<bool>,
     menus: Rc<[AppMenu]>,
 }
@@ -81,6 +84,7 @@ struct Button {
 }
 
 impl Button {
+    #[cfg(any(test, feature = "test-support"))]
     fn node(&self, index: usize, count: usize, window: &Window, cx: &App) -> Node {
         let mut node = Node::new(Role::MenuItem);
         node.set_label(self.label.to_string());
@@ -113,13 +117,20 @@ fn state(cx: &mut App) -> &mut MenuBar {
     cx.global_mut::<MenuBar>()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct SimulatedKeyboardCues(bool);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for SimulatedKeyboardCues {}
 
-fn read_keyboard_cues(cx: &App) -> bool {
-    cx.try_global::<SimulatedKeyboardCues>()
-        .map_or_else(system_always_underline, |cues| cues.0)
+fn read_keyboard_cues(_cx: &App) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if _cx.is_test()
+        && let Some(cues) = _cx.try_global::<SimulatedKeyboardCues>()
+    {
+        return cues.0;
+    }
+    system_always_underline()
 }
 
 pub(crate) fn restart_activation_guard(window: &Window, cx: &mut App) {
@@ -252,16 +263,22 @@ pub fn register_menu_bar(cx: &mut App) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_menu_bar_always_underline(cx: &mut App, enabled: bool) {
-    state(cx).underline_override = Some(enabled);
-    cx.refresh_windows();
+    if cx.is_test() {
+        state(cx).underline_override = Some(enabled);
+        cx.refresh_windows();
+    }
 }
 
 /// Simulates the platform value read on window activation or creation.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_menu_bar_system_always_underline(cx: &mut App, enabled: bool) {
-    cx.set_global(SimulatedKeyboardCues(enabled));
+    if cx.is_test() {
+        cx.set_global(SimulatedKeyboardCues(enabled));
+    }
 }
 
 /// GPUI's test window stores the native hover callback but cannot dispatch it.
@@ -282,6 +299,7 @@ pub fn force_menu_bar(cx: &mut App, force: bool) {
     cx.refresh_windows();
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn menu_bar_a11y_nodes(window: &Window, cx: &App) -> Option<yard_ui::MenuAccessibility> {
     let bar = window_bar(window, cx)?;
@@ -398,7 +416,13 @@ fn attach(bar: TitleBar, window: &Window, cx: &App) -> TitleBar {
         return bar;
     };
     let model = cx.global::<MenuBar>();
-    let always_underline = model.underline_override.unwrap_or(model.always_underline);
+    let always_underline = {
+        #[cfg(any(test, feature = "test-support"))]
+        let override_value = cx.is_test().then_some(model.underline_override).flatten();
+        #[cfg(not(any(test, feature = "test-support")))]
+        let override_value: Option<bool> = None;
+        override_value.unwrap_or(model.always_underline)
+    };
     let modal = crate::has_modal(window, cx);
     let focus = &bar_state.focus;
     let collapsed = bar_state.collapsed;

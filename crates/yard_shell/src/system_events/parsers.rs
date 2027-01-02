@@ -2,6 +2,7 @@
 
 use super::{NetworkStatus, PowerSource};
 
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn parse_windows_ac_line_status(value: u8) -> Option<PowerSource> {
     match value {
         0 => Some(PowerSource::BatteryOrUps),
@@ -11,6 +12,7 @@ pub fn parse_windows_ac_line_status(value: u8) -> Option<PowerSource> {
 }
 
 /// Reconcile a live directed setting with the coarse system snapshot.
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn reconcile_windows_power_source(
     ac_line_status: u8,
     battery_flag: u8,
@@ -31,6 +33,7 @@ pub fn reconcile_windows_power_source(
     }
 }
 
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn parse_windows_power_saver_flag(value: u8) -> Option<bool> {
     match value {
         0 => Some(false),
@@ -39,6 +42,7 @@ pub fn parse_windows_power_saver_flag(value: u8) -> Option<bool> {
     }
 }
 
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn parse_windows_power_source_payload(payload: &[u8]) -> Option<PowerSource> {
     match u32::from_le_bytes(payload.try_into().ok()?) {
         0 => Some(PowerSource::External),
@@ -48,11 +52,13 @@ pub fn parse_windows_power_source_payload(payload: &[u8]) -> Option<PowerSource>
     }
 }
 
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn parse_windows_power_saver_payload(payload: &[u8]) -> Option<bool> {
     let value = u32::from_le_bytes(payload.try_into().ok()?);
     parse_windows_power_saver_flag(value.try_into().ok()?)
 }
 
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn parse_windows_nlm_connectivity(flags: u32) -> Option<NetworkStatus> {
     const INTERNET: u32 = 0x0440;
     const KNOWN: u32 = INTERNET | 0x0333;
@@ -67,6 +73,7 @@ pub fn parse_windows_nlm_connectivity(flags: u32) -> Option<NetworkStatus> {
     }
 }
 
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
 pub fn parse_macos_path_status(status: i32) -> Option<NetworkStatus> {
     match status {
         1 => Some(NetworkStatus::Online),
@@ -76,6 +83,7 @@ pub fn parse_macos_path_status(status: i32) -> Option<NetworkStatus> {
     }
 }
 
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
 pub fn parse_macos_power_source(value: &str) -> Option<PowerSource> {
     match value {
         "AC Power" => Some(PowerSource::External),
@@ -85,6 +93,7 @@ pub fn parse_macos_power_source(value: &str) -> Option<PowerSource> {
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub fn parse_upower_on_battery(on_battery: bool) -> PowerSource {
     if on_battery {
         PowerSource::Battery
@@ -93,6 +102,7 @@ pub fn parse_upower_on_battery(on_battery: bool) -> PowerSource {
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub fn parse_power_profile_saver(profile: &str) -> Option<bool> {
     match profile {
         "power-saver" => Some(true),
@@ -101,6 +111,7 @@ pub fn parse_power_profile_saver(profile: &str) -> Option<bool> {
     }
 }
 
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 pub fn parse_network_manager_status(state: u32, connectivity: u32) -> Option<NetworkStatus> {
     use NetworkStatus::{Limited, Offline, Online};
 

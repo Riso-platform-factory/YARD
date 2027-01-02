@@ -6,7 +6,9 @@ pub(super) use quit::Drain;
 pub use quit::{commit_saves, prepare_to_quit};
 
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
-use gpui::{App, AsyncApp, Global, Task};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::AsyncApp;
+use gpui::{App, Global, Task};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -266,22 +268,27 @@ impl SaveQueue {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct WriteGate {
     release: RefCell<Option<oneshot::Sender<()>>>,
     wait: Shared<oneshot::Receiver<()>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct WriteGateGlobal(Rc<WriteGate>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for WriteGateGlobal {}
 
 /// Handle that holds background save writes before they touch disk until
 /// released or dropped.
+#[cfg(any(test, feature = "test-support"))]
 pub struct SaveWriteGate {
     gate: Rc<WriteGate>,
     app: AsyncApp,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl SaveWriteGate {
     /// Releases every held background save write and removes the gate.
     pub fn release(self, cx: &mut App) {
@@ -298,6 +305,7 @@ impl SaveWriteGate {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for SaveWriteGate {
     fn drop(&mut self) {
         if let Some(sender) = self.gate.release.borrow_mut().take() {
@@ -322,6 +330,7 @@ impl Drop for SaveWriteGate {
 
 /// Holds background save writes before writing until the returned handle is
 /// released or dropped. Returns `None` outside tests.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn hold_save_writes(cx: &mut App) -> Option<SaveWriteGate> {
     if !cx.is_test() {
@@ -355,9 +364,14 @@ impl Queue {
             self.last_write.replace(Some(Task::ready(true).shared()));
             return;
         }
+        #[cfg(any(test, feature = "test-support"))]
         let gate = cx
-            .try_global::<WriteGateGlobal>()
-            .map(|global| global.0.wait.clone());
+            .is_test()
+            .then(|| {
+                cx.try_global::<WriteGateGlobal>()
+                    .map(|global| global.0.wait.clone())
+            })
+            .flatten();
         let saved = cx
             .background_executor()
             .spawn(async move {
@@ -367,6 +381,7 @@ impl Queue {
                         return true;
                     }
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some(gate) = gate {
                     // Fails only when the gate sender dropped to unblock the write.
                     gate.await.ok();

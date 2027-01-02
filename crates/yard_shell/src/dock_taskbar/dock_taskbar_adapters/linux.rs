@@ -89,6 +89,7 @@ pub(in crate::dock_taskbar) fn desktop_entry_filename(desktop_id: &str) -> Strin
     format!("{desktop_id}.desktop")
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub trait LinuxLauncherBus {
     fn has_launcher_owner(&self) -> bool;
     fn desktop_file_installed(&self, desktop_id: &str) -> bool;
@@ -113,6 +114,7 @@ impl LauncherState {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub struct LinuxDockAdapter<B> {
     desktop_id: String,
     bus: B,
@@ -120,6 +122,7 @@ pub struct LinuxDockAdapter<B> {
     closed: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<B: LinuxLauncherBus> LinuxDockAdapter<B> {
     pub fn new(desktop_id: impl Into<String>, bus: B) -> Self {
         Self {
@@ -193,8 +196,7 @@ impl<B: LinuxLauncherBus> LinuxDockAdapter<B> {
     }
 }
 
-/// The transport boundary used by the native backend and its asynchronous tests.
-#[doc(hidden)]
+/// The transport boundary used by the native backend.
 pub trait LinuxLauncherTransport {
     fn desktop_file_installed(&self, desktop_id: &str) -> bool;
     fn launcher_owner(
@@ -213,7 +215,6 @@ pub trait LinuxLauncherTransport {
     ) -> impl Future<Output = Result<(), DockTaskbarFailure>> {
         self.emit_update(owner, message)
     }
-    #[doc(hidden)]
     fn recipient_alive(
         &mut self,
         _recipient: &str,
@@ -224,7 +225,6 @@ pub trait LinuxLauncherTransport {
     fn close(&mut self) -> impl Future<Output = Result<(), DockTaskbarFailure>>;
 }
 
-#[doc(hidden)]
 pub struct AsyncLinuxDockAdapter<B> {
     stopping: Cell<bool>,
     urgent_allowed: Rc<Cell<bool>>,
@@ -244,6 +244,7 @@ use DockTaskbarFailure::{Attention, Clear, Connection};
 use DockTaskbarResult::Failed;
 
 impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(desktop_id: impl Into<String>, bus: B) -> Self {
         Self::with_urgency(desktop_id, bus, Rc::default())
     }
@@ -272,14 +273,17 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
         self.end_urgency();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_badge(&self, count: u32) -> DockTaskbarResult {
         self.write(super::super::Write::Badge(count)).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_progress(&self, progress: TaskbarProgress) -> DockTaskbarResult {
         self.write(super::super::Write::Progress(progress)).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_urgent(&self, urgent: bool) -> DockTaskbarResult {
         if !urgent {
             return self.clear_urgency().await;
@@ -292,7 +296,6 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
         result
     }
 
-    #[doc(hidden)]
     pub fn end_urgency(&self) {
         self.urgent_allowed.set(false);
     }
@@ -319,7 +322,6 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
         state.clear_recipients(None, last).await
     }
 
-    #[doc(hidden)]
     pub async fn retry_urgency_cleanup(&self) -> DockTaskbarResult {
         let mut state = self.state.lock().await;
         if self.stopping.get() {
@@ -380,7 +382,6 @@ impl<B: LinuxLauncherTransport> AsyncLinuxDockAdapter<B> {
             .await
     }
 
-    #[doc(hidden)]
     pub async fn on_launcher_owner_lost(&self, previous_owner: &str) -> DockTaskbarResult {
         if self.stopping.get() {
             return Unavailable(ShuttingDown);
@@ -630,11 +631,13 @@ pub trait X11AttentionApi {
     ) -> Result<(), DockTaskbarFailure>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub struct X11AttentionAdapter<T> {
     api: T,
     active: Option<X11Window>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<T: X11AttentionApi> X11AttentionAdapter<T> {
     pub fn new(api: T) -> Self {
         Self { api, active: None }
@@ -732,18 +735,21 @@ pub(in crate::dock_taskbar) fn x11_attention(
     .into()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, PartialEq, Eq)]
 pub struct LauncherUrgentMessage {
     pub app_uri: String,
     pub urgent: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl std::fmt::Debug for LauncherUrgentMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LauncherUrgentMessage { .. }")
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl LauncherUrgentMessage {
     pub fn to_dbus_field(&self) -> (&'static str, LauncherEntryValue) {
         launcher_urgent_field(self.urgent)
@@ -756,6 +762,7 @@ pub(in crate::dock_taskbar) fn launcher_urgent_field(
     ("urgent", LauncherEntryValue::Bool(urgent))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_launcher_urgent_message(desktop_id: &str, urgent: bool) -> LauncherUrgentMessage {
     LauncherUrgentMessage {
         app_uri: format!("application://{}", desktop_entry_filename(desktop_id)),
@@ -763,18 +770,21 @@ pub fn build_launcher_urgent_message(desktop_id: &str, urgent: bool) -> Launcher
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub trait WaylandLauncherBus {
     fn has_launcher_owner(&self) -> bool;
     fn desktop_file_installed(&self, desktop_id: &str) -> bool;
     fn emit_urgent(&mut self, message: &LauncherUrgentMessage) -> Result<(), DockTaskbarFailure>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub struct WaylandAttentionAdapter<B> {
     desktop_id: String,
     bus: B,
     urgent: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<B: WaylandLauncherBus> WaylandAttentionAdapter<B> {
     pub fn new(desktop_id: impl Into<String>, bus: B) -> Self {
         Self {

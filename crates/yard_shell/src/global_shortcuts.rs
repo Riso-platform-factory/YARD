@@ -2,14 +2,20 @@
 
 mod backend;
 mod chord;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod global_shortcuts_adapters;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod global_shortcuts_adapters;
 mod logging;
 mod system;
 #[cfg(test)]
 mod tests;
 
-pub use backend::{GlobalShortcutBackend, PendingGlobalShortcutRegister};
+pub use backend::GlobalShortcutBackend;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use backend::PendingGlobalShortcutRegister;
 #[cfg(any(test, feature = "test-support"))]
 pub use backend::{
     GlobalShortcutNativeDetails, GlobalShortcutNativeEvent, GlobalShortcutOp,
@@ -112,7 +118,7 @@ struct Entry {
     callback: Option<Rc<RefCell<Callback>>>,
 }
 
-#[doc(hidden)]
+/// Returns the installed global shortcuts backend, if any.
 pub fn global_shortcuts_backend(cx: &App) -> Option<&GlobalShortcutBackend> {
     Some(
         &cx.try_global::<Service>()?
@@ -123,7 +129,7 @@ pub fn global_shortcuts_backend(cx: &App) -> Option<&GlobalShortcutBackend> {
     )
 }
 
-#[doc(hidden)]
+/// Installs and connects the global shortcuts backend if none is active.
 pub fn set_global_shortcuts_backend(cx: &mut App, backend: GlobalShortcutBackend) {
     let service = service(cx);
     if service.installed.is_some() || service.quitting.get() {

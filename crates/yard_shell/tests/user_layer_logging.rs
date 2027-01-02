@@ -157,7 +157,7 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
             for (node, parent) in [("b", "left"), ("c", "left"), ("d", "right"), ("e", "right")] {
                 host.place(cx, node, "tour.card", parent, "children");
             }
-            // The default is fixed at window open, including init-time operations.
+            // The default is fixed at window open, including `hide_at_start`.
             host.hide_at_start(cx, "e");
             (host, guest)
         });

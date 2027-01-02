@@ -182,6 +182,7 @@ fn cold_reads_are_empty_and_closing_does_not_reopen_startup_placement(cx: &mut T
             extension.set_zoomed(window, cx, "a");
             extension.zoom_out(window, cx);
             extension.place(cx, "late", "tour.card", "root", "children");
+            extension.place_root(cx, "late-root", "tour.card");
             assert!(shell::inspect(window, cx).is_empty());
             assert!(shell::zoomed(window, cx).is_none());
         })
@@ -189,6 +190,13 @@ fn cold_reads_are_empty_and_closing_does_not_reopen_startup_placement(cx: &mut T
     let window = open(&mut app);
     activate(window, &mut app);
     assert!(!ids(window, &mut app).contains(&"late".to_string()));
+    assert!(!ids(window, &mut app).contains(&"late-root".to_string()));
+    assert!(
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[gpui::test]
@@ -587,6 +595,165 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn item_slot_and_item_tabs_declare_on_inactive_second_window_node(cx: &mut TestAppContext) {
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let extension = setup(&mut app);
+        app.update(|cx| {
+            extension.provide::<Names>(cx, "tour.container", |_, cx| {
+                cx.new(|_| Names(vec!["ada".into(), "bob".into()]))
+            });
+        });
+        let first = open(&mut app);
+        let second = open(&mut app);
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                extension.add(window, cx, "extra_row", "yard.row", "root", "children");
+                extension.add(window, cx, "extra_tabs", "yard.tabs", "root", "children");
+            })
+            .unwrap();
+        draw(second, &mut app);
+        activate(first, &mut app);
+
+        let before = trace.records().len();
+        app.update(|cx| {
+            extension.item_slot::<Names>(cx, "extra_row", "children");
+            extension.item_tabs::<Names>(cx, "extra_tabs");
+        });
+        let errors: Vec<String> = trace.records()[before..]
+            .iter()
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
+            .map(|r| r.message.clone())
+            .collect();
+        assert!(errors.is_empty(), "unexpected errors: {errors:#?}");
+
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                extension.add(
+                    window,
+                    cx,
+                    "extra_card",
+                    "tour.card",
+                    "extra_row",
+                    "children",
+                );
+                extension.add(
+                    window,
+                    cx,
+                    "extra_tab",
+                    "tour.card",
+                    "extra_tabs",
+                    "children",
+                );
+            })
+            .unwrap();
+        app.run_until_parked();
+        draw(second, &mut app);
+
+        let second_ids = ids(second, &mut app);
+        assert!(second_ids.contains(&"extra_card@ada".into()));
+        assert!(second_ids.contains(&"extra_card@bob".into()));
+        assert!(second_ids.contains(&"extra_tab@ada".into()));
+        assert!(second_ids.contains(&"extra_tab@bob".into()));
+        let first_ids = ids(first, &mut app);
+        assert!(!first_ids.contains(&"extra_row".into()));
+        assert!(!first_ids.contains(&"extra_tabs".into()));
+
+        let mut visual = gpui::VisualTestContext::from_window(second.into(), &app);
+        assert!(visual.debug_bounds("CARD-extra_card@ada").is_some());
+        assert!(visual.debug_bounds("CARD-extra_card@bob").is_some());
+        assert!(visual.debug_bounds("TAB-extra_tab@ada").is_some());
+        assert!(visual.debug_bounds("TAB-extra_tab@bob").is_some());
+    });
+}
+
+#[gpui::test]
+fn item_slot_declares_on_default_layout_after_all_windows_close(cx: &mut TestAppContext) {
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let extension = setup(&mut app);
+        app.update(|cx| {
+            extension.provide::<Names>(cx, "tour.container", |_, cx| {
+                cx.new(|_| Names(vec!["ada".into(), "bob".into()]))
+            });
+            extension.place(cx, "row", "yard.row", "root", "children");
+            extension.place(cx, "card", "tour.card", "row", "children");
+        });
+        let window = open(&mut app);
+        window
+            .update(&mut app, |_, window, _| window.remove_window())
+            .unwrap();
+        app.run_until_parked();
+
+        let before = trace.records().len();
+        app.update(|cx| extension.item_slot::<Names>(cx, "row", "children"));
+        let errors: Vec<String> = trace.records()[before..]
+            .iter()
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
+            .map(|r| r.message.clone())
+            .collect();
+        assert!(errors.is_empty(), "unexpected errors: {errors:#?}");
+
+        let reopened = open(&mut app);
+        let reopened_ids = ids(reopened, &mut app);
+        assert!(reopened_ids.contains(&"card@ada".into()));
+        assert!(reopened_ids.contains(&"card@bob".into()));
+        let mut visual = gpui::VisualTestContext::from_window(reopened.into(), &app);
+        assert!(visual.debug_bounds("CARD-card@ada").is_some());
+        assert!(visual.debug_bounds("CARD-card@bob").is_some());
+    });
+}
+
+#[gpui::test]
+fn registering_component_forgets_invalid_item_slot_in_inactive_window(cx: &mut TestAppContext) {
+    yard_log_capture::capture_logs(|trace| {
+        let mut app = cx.new_app();
+        let extension = setup(&mut app);
+        let first = open(&mut app);
+        let second = open(&mut app);
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                extension.add(window, cx, "late", "tour.late", "root", "children");
+            })
+            .unwrap();
+        activate(second, &mut app);
+        app.update(|cx| extension.item_slot::<Names>(cx, "late", "nope"));
+
+        activate(first, &mut app);
+        let before_register = trace.records().len();
+        app.update(|cx| {
+            extension.register(cx, "tour.late", &["content"], |_, slots, _, cx| {
+                cx.new(|_| Container(slots)).into()
+            });
+        });
+        let register_errors: Vec<String> = trace.records()[before_register..]
+            .iter()
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
+            .map(|r| r.message.clone())
+            .collect();
+        assert!(
+            register_errors
+                .iter()
+                .any(|message| message == "component tour.late does not declare slot nope"),
+            "missing invalid slot error on register: {register_errors:#?}"
+        );
+
+        activate(second, &mut app);
+        let before_redeclare = trace.records().len();
+        app.update(|cx| extension.item_slot::<Names>(cx, "late", "nope"));
+        let redeclare_errors: Vec<String> = trace.records()[before_redeclare..]
+            .iter()
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
+            .map(|r| r.message.clone())
+            .collect();
+        assert_eq!(
+            redeclare_errors,
+            vec!["component tour.late does not declare slot nope".to_string()]
+        );
+    });
+}
+
+#[gpui::test]
 fn late_item_declarations_and_component_registration_reach_both_windows(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let extension = setup(&mut app);
@@ -790,6 +957,7 @@ fn every_read_and_layout_entry_point_logs_no_window_after_the_last_close(cx: &mu
         });
         check(&mut |window, cx| extension.set_zoomed(window, cx, "a"));
         check(&mut |_, cx| extension.place(cx, "late", "tour.card", "root", "children"));
+        check(&mut |_, cx| extension.place_root(cx, "late-root", "tour.card"));
         check(&mut |window, cx| {
             assert_eq!(shell::shown_layout(cx, window).as_str(), "yard.default");
         });

@@ -285,7 +285,7 @@ fn every_windows_layout_work_runs_inside_its_own_window_group(cx: &mut TestAppCo
             "the add's layout-op followed the active window, not the given one"
         );
 
-        // The active route with the second window.
+        // A call given the second window while it is active.
         let mark = collect_stacks(trace).len();
         gpui::AnyWindowHandle::from(second)
             .update(&mut app, |_, window, cx| {
@@ -366,6 +366,14 @@ fn every_windows_layout_work_runs_inside_its_own_window_group(cx: &mut TestAppCo
                     && line.contains("no window")
             }),
             "a call with no window did not log `no window` at INFO: {lines:#?}"
+        );
+        let nested_windows: Vec<_> = collect_stacks(trace)
+            .into_iter()
+            .filter(|stack| stack.iter().filter(|l| l.starts_with("window ")).count() > 1)
+            .collect();
+        assert!(
+            nested_windows.is_empty(),
+            "a window group opened inside another window group: {nested_windows:#?}"
         );
         collect_lines(trace)
     });

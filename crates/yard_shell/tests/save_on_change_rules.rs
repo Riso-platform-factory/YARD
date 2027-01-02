@@ -379,3 +379,60 @@ fn releasing_or_dropping_a_save_write_gate_lets_held_writes_finish(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(saved_windows(&file)[0]["card"]["state"], window_id(first));
 }
+
+#[gpui::test]
+fn saved_zoom_belongs_to_each_window(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("state.json");
+    let captures = Rc::new(Cell::new(0));
+    let ext = cx.update(|cx| {
+        yard_ui::init(cx);
+        shell::set_state_file(cx, file.clone());
+        let ext = shell::Extension::new(cx, "rules").unwrap();
+        let captures = captures.clone();
+        ext.register(cx, "rules.card", &[], move |_, _, window, cx| {
+            let value = window.window_handle().window_id().as_u64();
+            cx.new(|_| Card {
+                value,
+                captures: captures.clone(),
+            })
+            .into()
+        });
+        ext.register_state::<Card>(cx, "rules.card");
+        ext.place_root(cx, "root", "yard.row");
+        ext.place(cx, "a", "rules.card", "root", "children");
+        ext.place(cx, "b", "rules.card", "root", "children");
+        ext
+    });
+    let first = open(cx);
+    let second = open(cx);
+    first
+        .update(cx, |_, window, cx| ext.set_zoomed(window, cx, "a"))
+        .unwrap();
+
+    let assert_saved_zoom = |cx: &mut TestAppContext, active: WindowHandle<shell::Shell>| {
+        let _ = fs::remove_file(&file);
+        active
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(shell::state_changed);
+        settle(cx);
+
+        let windows = saved_windows(&file);
+        assert_eq!(windows.len(), 2);
+        let first_saved = windows
+            .iter()
+            .find(|saved| saved["a"]["state"].as_u64() == Some(window_id(first)))
+            .expect("first window saved");
+        let second_saved = windows
+            .iter()
+            .find(|saved| saved["a"]["state"].as_u64() == Some(window_id(second)))
+            .expect("second window saved");
+        assert_eq!(first_saved["window"]["state"]["zoomed"].as_str(), Some("a"));
+        assert!(second_saved["window"]["state"]["zoomed"].is_null());
+    };
+
+    assert_saved_zoom(cx, first);
+    assert_saved_zoom(cx, second);
+}

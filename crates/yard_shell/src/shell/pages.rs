@@ -781,7 +781,7 @@ pub(super) fn zone_element(
                     let id = tab.id.clone();
                     let selector_id = if title {
                         match PageIdentity::from_tab(&id) {
-                            PageIdentity::Root => root_id(cx),
+                            PageIdentity::Root => root_id(cx, window_id),
                             PageIdentity::Page(id) => id,
                         }
                     } else {
@@ -1106,8 +1106,8 @@ impl Extension {
 
     /// Closes a tab, returning to its previous selection when it was selected.
     pub fn close_page(&self, window: &mut Window, cx: &mut App, id: &str) {
-        let _scope = window_scope(window, cx);
-        let identity = if registered(cx, id).is_none() && id == root_id(cx) {
+        let window_id = window.window_handle().window_id();
+        let identity = if registered(cx, id).is_none() && id == root_id(cx, window_id) {
             PageIdentity::Root
         } else {
             PageIdentity::Page(id.into())
@@ -1208,12 +1208,15 @@ impl PageIdentity {
     }
 }
 
-fn root_id(cx: &App) -> String {
-    window_state(cx)
-        .borrow()
-        .extension_root
-        .as_ref()
-        .map(ToString::to_string)
+fn root_id(cx: &App, window: WindowId) -> String {
+    state_of(window, cx)
+        .and_then(|state| {
+            state
+                .borrow()
+                .extension_root
+                .as_ref()
+                .map(ToString::to_string)
+        })
         .unwrap_or_else(|| "root".into())
 }
 
@@ -1241,10 +1244,9 @@ fn reveal_selected(cx: &App, window: WindowId) {
 }
 
 fn select(window: &mut Window, cx: &mut App, id: Option<String>, via: &str) {
-    let _scope = window_scope(window, cx);
-    let page = id.clone().unwrap_or_else(|| root_id(cx));
-    let _group = tracing::info_span!("page-select", page, via).entered();
     let window_id = window.window_handle().window_id();
+    let page = id.clone().unwrap_or_else(|| root_id(cx, window_id));
+    let _group = tracing::info_span!("page-select", page, via).entered();
     begin_transition(window, cx, window_id);
     let Some(pages) = window_pages(cx, window_id) else {
         return;
@@ -1268,8 +1270,9 @@ fn close(
     owner: Option<&Extension>,
 ) {
     let _scope = window_scope(window, cx);
+    let window_id = window.window_handle().window_id();
     let page = match &identity {
-        PageIdentity::Root => root_id(cx),
+        PageIdentity::Root => root_id(cx, window_id),
         PageIdentity::Page(id) => id.clone(),
     };
     let _group = tracing::info_span!("page-close", page, via).entered();
@@ -1283,7 +1286,6 @@ fn close(
     {
         return;
     }
-    let window_id = window.window_handle().window_id();
     let mut open = stack(cx, window_id);
     let Some(at) = open.iter().position(|open| open == id) else {
         tracing::info!(reason = "root or page is not open", "refused");

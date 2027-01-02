@@ -372,7 +372,7 @@ fn split_on_drop_inside_item_model_update_matches_final_keys(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn add_before_shell_creates_no_view_early(cx: &mut TestAppContext) {
+fn add_before_shell_creates_no_view_and_changes_nothing(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let (ext, created) = setup(&mut app);
     let before_shell = Rc::new(RefCell::new(Vec::new()));
@@ -405,10 +405,7 @@ fn add_before_shell_creates_no_view_early(cx: &mut TestAppContext) {
         "no view should be created before shell creation, got {:?}",
         *before_shell.borrow()
     );
-    assert_eq!(
-        app.update(copy_ids),
-        ["name@ada", "extra@ada", "name@bob", "extra@bob"]
-    );
+    assert_eq!(app.update(copy_ids), ["name@ada", "name@bob"]);
 }
 
 #[gpui::test]

@@ -11,15 +11,17 @@ pub(super) fn layout(
         tab,
         clicked,
         item_tabs,
-        move |_, cx| {
-            let Some(tabs) = tabs.upgrade() else {
+        move |window, cx| {
+            let state = state_of(window.window_handle().window_id(), cx);
+            let (Some(tabs), Some(state)) = (tabs.upgrade(), state) else {
                 return Vec::new();
             };
+            let state = state.borrow();
             tabs.read(cx)
-                .shown(cx, Emptiness::Ask)
+                .shown(&state, cx, Emptiness::Ask)
                 .into_iter()
                 .map(|id| {
-                    let closable = tab_closable(&id, item_tabs, cx);
+                    let closable = tab_closable(&state, &id, item_tabs, cx);
                     (id, closable)
                 })
                 .collect()
@@ -90,10 +92,10 @@ pub(super) fn attach<Id: Clone + Eq + 'static>(
                 close(ids, window, cx);
             }
         };
-        let Some(focus) = window
-            .focused(cx)
-            .or_else(|| window_state(cx).borrow().root_focus_handle.clone())
-        else {
+        let Some(focus) = window.focused(cx).or_else(|| {
+            let state = state_of(window.window_handle().window_id(), cx)?;
+            state.borrow().root_focus_handle.clone()
+        }) else {
             return menu;
         };
         let menu = menu.guarded_action(

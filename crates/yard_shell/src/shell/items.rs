@@ -605,10 +605,6 @@ fn shown(cx: &App, bar: Bar) -> Vec<(String, Item)> {
     collect_items(cx, bar, hidden)
 }
 
-fn shown_item(cx: &App, id: &ItemKey) -> Option<(String, Item)> {
-    shown_item_in(cx, selected_window(cx), id)
-}
-
 /// What an item is known by: a registered bar item by its id, a page's item
 /// by its page, its claim, its bar, and its id. Ids are opaque.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -644,22 +640,22 @@ fn page_control_prefix(page: &str) -> String {
 
 /// The item shown under `key`: a registered bar item, or an item of the
 /// current claim of the page showing in `window`.
-fn shown_item_in(cx: &App, window: Option<WindowId>, key: &ItemKey) -> Option<(String, Item)> {
+fn shown_item(cx: &App, window: WindowId, key: &ItemKey) -> Option<(String, Item)> {
     match key {
         ItemKey::Page {
             page,
             claim,
             title,
             id,
-        } => pages::claimed_item(cx, window?, page, *claim, *title, id),
+        } => pages::claimed_item(cx, window, page, *claim, *title, id),
         ItemKey::Registered(id) => cx
             .try_global::<ItemRegistry>()
             .and_then(|registry| registry.items.get(id))
             .and_then(|entry| {
                 if let Bar::Tabs(node) = &entry.item.bar {
-                    let state = session_window_state(cx, window?)?;
+                    let state = state_of(window, cx)?;
                     let state = state.borrow();
-                    let target = runtime_id(cx, node)?;
+                    let target = state.nodes.runtime_id(node)?;
                     let tree = state.tree.borrow();
                     if node_of(tree.current(), &target)?.component.as_str() != "yard.tabs" {
                         return None;
@@ -694,7 +690,7 @@ fn control_id(id: &str) -> String {
 
 /// Whether the item can take the focus in the window: shown and not fully clipped.
 fn focusable(cx: &App, window: WindowId, id: &ItemKey) -> bool {
-    shown_item_in(cx, Some(window), id).is_some()
+    shown_item(cx, window, id).is_some()
         && side_bars::control_clipped(cx, window, &id.control()) == Some(false)
 }
 
@@ -761,7 +757,7 @@ pub(super) fn zone_elements(
                 id: item.id.clone(),
             };
             prepare_view(&item, &key, window, cx);
-            element(item, key, cx)
+            element(item, key, window, cx)
         })
         .collect()
 }
@@ -773,7 +769,7 @@ pub(super) fn elements(window: &mut Window, cx: &mut App, bar: Bar) -> Vec<yard_
         .map(|(_, item)| {
             let key = ItemKey::Registered(item.id.clone());
             prepare_view(&item, &key, window, cx);
-            element(item, key, cx)
+            element(item, key, window, cx)
         })
         .collect()
 }
@@ -792,8 +788,8 @@ struct ItemFrameState {
     open: bool,
 }
 
-fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
-    let window_id = selected_window(cx).expect("items are rendered in a shell window");
+fn element(item: Item, key: ItemKey, window: &Window, cx: &mut App) -> yard_ui::BarItem {
+    let window_id = window.window_handle().window_id();
     tracing::trace!(id = item.id, "rendering item");
     let sizes = match item.bar {
         Bar::Tabs(_) => {
@@ -820,7 +816,7 @@ fn element(item: Item, key: ItemKey, cx: &mut App) -> yard_ui::BarItem {
             icon: yard_ui::IconSize::default(),
         },
     };
-    let focus = side_bars::control_focus(cx, &key.control());
+    let focus = side_bars::control_focus(cx, window_id, &key.control());
     let (open, view, truncated) =
         item_window(cx, window_id).map_or((false, None, false), |items| {
             let items = items.read(cx);
@@ -1106,11 +1102,12 @@ fn item_content(
 
 fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {
     let _scope = window_scope(window, cx);
-    let Some((owner, item)) = shown_item(cx, id) else {
+    let window_id = window.window_handle().window_id();
+    let Some((owner, item)) = shown_item(cx, window_id, id) else {
         return;
     };
     // A fully clipped item does nothing, even if it kept the focus.
-    if !focusable(cx, window.window_handle().window_id(), id) {
+    if !focusable(cx, window_id, id) {
         return;
     }
     let name = item.id.clone();
@@ -1118,8 +1115,7 @@ fn click(id: &ItemKey, window: &mut Window, cx: &mut App) {
         Some(ClickKind::Action(action)) => {
             let _group = tracing::info_span!("item-click", extension = owner, id = name).entered();
             tracing::debug!(action = action.name(), "dispatching");
-            let focus =
-                side_bars::control_handle(cx, window.window_handle().window_id(), &id.control());
+            let focus = side_bars::control_handle(cx, window_id, &id.control());
             match focus {
                 Some(focus) => focus.dispatch_action(action.as_ref(), window, cx),
                 None => window.dispatch_action(action.boxed_clone(), cx),
@@ -1183,7 +1179,7 @@ fn show_popup(
                         (fallback, Bounds::default())
                     }
                     (true, Some(layout)) => {
-                        let hit = if shown_item_in(cx, Some(window_id), &anchor_id).is_some()
+                        let hit = if shown_item(cx, window_id, &anchor_id).is_some()
                             && layout.hit_bounds.size.width > Pixels::ZERO
                             && layout.hit_bounds.size.height > Pixels::ZERO
                         {
@@ -1331,7 +1327,7 @@ fn popup_item(cx: &App, window_id: WindowId, id: &ItemKey) -> Option<(Item, bool
     {
         return Some((item, true));
     }
-    shown_item_in(cx, Some(window_id), id).map(|(_, item)| (item, false))
+    shown_item(cx, window_id, id).map(|(_, item)| (item, false))
 }
 
 fn shell_item(cx: &App, id: &str) -> Option<(String, Item)> {
@@ -1379,7 +1375,8 @@ fn direction(action: LayoutAction, id: &ItemKey, window: &mut Window, cx: &mut A
         item = ?id
     )
     .entered();
-    let bounds = item_bounds(cx, window.window_handle().window_id(), id);
+    let window_id = window.window_handle().window_id();
+    let bounds = item_bounds(cx, window_id, id);
     let Some(bounds) = bounds else {
         tracing::info!(reason = "no bounds for the focused item", "refused");
         return;
@@ -1387,7 +1384,9 @@ fn direction(action: LayoutAction, id: &ItemKey, window: &mut Window, cx: &mut A
     if pages::refuses_layout_actions(window, cx) {
         return;
     }
-    focus_from_bounds(action, bounds, window, cx);
+    if let Some(state) = state_of(window_id, cx) {
+        focus_from_bounds(&state, action, bounds, window, cx);
+    }
 }
 
 /// The focus handle of the item drawn at `point` that can take the focus, if any.

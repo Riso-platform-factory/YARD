@@ -418,7 +418,8 @@ impl Extension {
         let Some(side) = self.own_view_side(cx, id) else {
             return;
         };
-        let already_shown = side_bar_state(cx, side)
+        let window_id = window.window_handle().window_id();
+        let already_shown = side_bar_state_in(cx, window_id, side)
             .is_some_and(|state| state.open && state.view.as_deref() == Some(id));
         change(cx, window, side, |state| {
             state.open = true;
@@ -427,7 +428,6 @@ impl Extension {
         if has_modal(window, cx) || (already_shown && side.contains_focus(window, cx)) {
             return;
         }
-        let window_id = window.window_handle().window_id();
         if let Some(bars) = window_bars(cx, window_id) {
             bars.update(cx, |bars, _| {
                 bars.focus_pending = Some((side, id.into()));
@@ -561,11 +561,13 @@ pub(super) fn restore_state(cx: &mut App, id: WindowId, state: [Option<SideBarSt
 
 /// Reads a side bar in the current shell window, if it has any views.
 pub fn side_bar_state(cx: &App, side: SideBar) -> Option<SideBarState> {
-    effective_state(
-        cx,
-        side,
-        remembered(cx, selected_window(cx)?)[side as usize].clone(),
-    )
+    side_bar_state_in(cx, selected_window(cx)?, side)
+}
+
+/// The same in `window`; `None` also when that window is gone.
+pub(super) fn side_bar_state_in(cx: &App, window: WindowId, side: SideBar) -> Option<SideBarState> {
+    let remembered = window_bars(cx, window)?.read(cx).state[side as usize].clone();
+    effective_state(cx, side, remembered)
 }
 
 fn effective_state(
@@ -608,7 +610,8 @@ fn change(
     update: impl FnOnce(&mut SideBarState),
 ) {
     let _scope = window_scope(window, cx);
-    let Some(mut state) = side_bar_state(cx, side) else {
+    let window_id = window.window_handle().window_id();
+    let Some(mut state) = side_bar_state_in(cx, window_id, side) else {
         return;
     };
     let previous = state.clone();
@@ -628,12 +631,14 @@ fn change(
             if let Some(handle) = pages::remembered_body_focus(window, cx) {
                 tracing::debug!(target = "body", "focus moved");
                 handle.focus(window, cx);
-            } else if let Some(handle) = &window_state(cx).borrow().root_focus_handle {
+            } else if let Some(handle) =
+                state_of(window_id, cx).and_then(|state| state.borrow().root_focus_handle.clone())
+            {
                 tracing::debug!(target = "window", "focus moved");
                 handle.focus(window, cx);
             }
         }
-        let Some(bars) = window_bars(cx, window.window_handle().window_id()) else {
+        let Some(bars) = window_bars(cx, window_id) else {
             return;
         };
         bars.update(cx, |bars, _| {
@@ -841,8 +846,13 @@ pub(super) fn toggle(cx: &mut App, window: &mut Window, side: SideBar) {
     change(cx, window, side, |state| state.open = !state.open);
 }
 
-pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Stateful<Div>> {
-    let open = side_bar_state(cx, side)?.open;
+pub(super) fn toggle_control(
+    window: &Window,
+    cx: &mut App,
+    side: SideBar,
+) -> Option<gpui::Stateful<Div>> {
+    let window_id = window.window_handle().window_id();
+    let open = side_bar_state_in(cx, window_id, side)?.open;
     let id = match side {
         SideBar::Left => "yard-toggle-left",
         SideBar::Right => "yard-toggle-right",
@@ -865,6 +875,7 @@ pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Statef
             open,
             open.then_some(side),
             None,
+            window_id,
             cx,
         )
         .aria_expanded(open)
@@ -876,9 +887,8 @@ pub(super) fn toggle_control(cx: &mut App, side: SideBar) -> Option<gpui::Statef
     )
 }
 
-/// The focus handle of a bar control in the current window, kept across frames.
-pub(super) fn control_focus(cx: &mut App, id: &str) -> Rc<BarControlFocus> {
-    let window = selected_window(cx).expect("bar controls are rendered in a shell window");
+/// The focus handle of a bar control in the window, kept across frames.
+pub(super) fn control_focus(cx: &mut App, window: WindowId, id: &str) -> Rc<BarControlFocus> {
     let bars = window_bars(cx, window).expect("shell window owns its bar state");
     let existing = bars.read(cx).controls.get(id).cloned();
     existing.unwrap_or_else(|| {
@@ -931,6 +941,7 @@ pub(super) fn control_handle(cx: &App, window: WindowId, id: &str) -> Option<Foc
     Some(control.handle.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn control(
     id: String,
     title: SharedString,
@@ -938,9 +949,10 @@ fn control(
     selected: bool,
     closes: Option<SideBar>,
     badge: Option<(&str, u32)>,
+    window: WindowId,
     cx: &mut App,
 ) -> gpui::Stateful<Div> {
-    let focus = control_focus(cx, &id);
+    let focus = control_focus(cx, window, &id);
     let handle = focus.handle.clone();
     let paint_focus = handle.clone();
     let control = yard_ui::h_flex()
@@ -1088,11 +1100,17 @@ fn control(
     }
 }
 
-pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::Stateful<Div>> {
+pub(super) fn icons(
+    window: &Window,
+    cx: &mut App,
+    side: SideBar,
+    place: ViewIcons,
+) -> Vec<gpui::Stateful<Div>> {
     if config(cx).icons[side as usize] != place {
         return Vec::new();
     }
-    let Some(state) = side_bar_state(cx, side) else {
+    let window_id = window.window_handle().window_id();
+    let Some(state) = side_bar_state_in(cx, window_id, side) else {
         return Vec::new();
     };
     if place == ViewIcons::TitleBar && !state.open {
@@ -1113,6 +1131,7 @@ pub(super) fn icons(cx: &mut App, side: SideBar, place: ViewIcons) -> Vec<gpui::
                 selected,
                 (selected && place == ViewIcons::ActivityBar).then_some(side),
                 entry.badge.map(|badge| (id.as_str(), badge)),
+                window_id,
                 cx,
             )
             .on_click(move |_, window, cx| {
@@ -1144,7 +1163,7 @@ pub(super) fn activity_width(cx: &App, window: &Window) -> Pixels {
 pub(super) fn widths(cx: &App, window: &Window) -> [Pixels; 2] {
     let rem = window.rem_size();
     let preferred = SideBar::ALL.map(|side| {
-        side_bar_state(cx, side)
+        side_bar_state_in(cx, window.window_handle().window_id(), side)
             .filter(|state| state.open)
             .map_or(0., |state| state.width_rems)
     });
@@ -1180,7 +1199,7 @@ pub(super) fn activity(window: &mut Window, cx: &mut App) -> Option<gpui::Statef
     }
     let icons: Vec<_> = SideBar::ALL
         .into_iter()
-        .flat_map(|side| icons(cx, side, ViewIcons::ActivityBar))
+        .flat_map(|side| icons(window, cx, side, ViewIcons::ActivityBar))
         .collect();
     let top = items::elements(window, cx, items::Bar::Activity(items::End::Top));
     let bottom = items::elements(window, cx, items::Bar::Activity(items::End::Bottom));
@@ -1235,11 +1254,13 @@ pub(super) fn panel(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<gpui::Stateful<Div>> {
-    let selected = side_bar_state(cx, side).filter(|state| state.open)?.view?;
+    let id = window.window_handle().window_id();
+    let selected = side_bar_state_in(cx, id, side)
+        .filter(|state| state.open)?
+        .view?;
     let (key, entry) = views(cx, side)
         .into_iter()
         .find(|(_, entry)| entry.view.id == selected)?;
-    let id = window.window_handle().window_id();
     let (view, focus_due) = {
         let bars = window_bars(cx, id)?;
         let bars = bars.read(cx);
@@ -1323,8 +1344,7 @@ pub(super) fn sash(side: SideBar, width: Pixels, inset: Pixels) -> gpui::Statefu
             }
             window.prevent_default();
             let id = window.window_handle().window_id();
-            let _scope = window_context(window, cx);
-            let Some(state) = side_bar_state(cx, side).filter(|state| state.open) else {
+            let Some(state) = side_bar_state_in(cx, id, side).filter(|state| state.open) else {
                 return;
             };
             if event.click_count == 2 {
@@ -1353,9 +1373,8 @@ fn resize_drag(event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut App) 
     let Some(drag) = window_bars(cx, id).and_then(|bars| bars.read(cx).drag.clone()) else {
         return;
     };
-    let _scope = window_context(window, cx);
     let side = drag.side;
-    if !side_bar_state(cx, side).is_some_and(|state| state.open && state.view == drag.view) {
+    if !side_bar_state_in(cx, id, side).is_some_and(|state| state.open && state.view == drag.view) {
         end_drag(window, cx);
         return;
     }
@@ -1436,17 +1455,19 @@ fn first_control_in_region(
         // TODO(window-bars): GPUI does not expose paint bounds for arbitrary
         // focus handles inside contributed views. Check shell-tracked nodes.
         // https://github.com/Riso-platform-factory/YARD/issues/77
-        let clipped = window_state(cx)
-            .borrow()
-            .nodes
-            .records
-            .borrow()
-            .values()
-            .filter_map(|node| node.focus.as_ref())
-            .any(|node| {
-                node.clipped.get()
-                    && (node.handle == target || node.handle.contains(&target, window))
-            });
+        let clipped = state_of(id, cx).is_some_and(|state| {
+            state
+                .borrow()
+                .nodes
+                .records
+                .borrow()
+                .values()
+                .filter_map(|node| node.focus.as_ref())
+                .any(|node| {
+                    node.clipped.get()
+                        && (node.handle == target || node.handle.contains(&target, window))
+                })
+        });
         let clipped_control = window_bars(cx, id).is_some_and(|bars| {
             bars.read(cx)
                 .controls
@@ -1469,7 +1490,6 @@ fn restore_focus(previous: Option<FocusHandle>, window: &mut Window, cx: &mut Ap
 }
 
 fn run_pending_focus(window: &mut Window, cx: &mut App, side: SideBar) {
-    let _scope = window_context(window, cx);
     let id = window.window_handle().window_id();
     let Some(bars) = window_bars(cx, id) else {
         return;
@@ -1491,7 +1511,7 @@ fn run_pending_focus(window: &mut Window, cx: &mut App, side: SideBar) {
         bars.focus_pending = None;
     });
     if has_modal(window, cx)
-        || !side_bar_state(cx, side)
+        || !side_bar_state_in(cx, id, side)
             .is_some_and(|state| state.open && state.view.as_deref() == Some(pending_view.as_str()))
         || side.contains_focus(window, cx)
     {
@@ -1515,7 +1535,6 @@ pub(super) fn cycle(
     cx: &mut App,
     sync_focus: impl FnOnce(&Window, &App),
 ) {
-    let _scope = window_context(window, cx);
     let id = window.window_handle().window_id();
     let Some(focus) = window_bars(cx, id).and_then(|bars| bars.read(cx).focus.clone()) else {
         return;

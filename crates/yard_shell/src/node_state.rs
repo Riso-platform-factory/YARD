@@ -16,8 +16,8 @@ use yard_state::{self as state_format, SavedNode, WindowStates};
 use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::shell::{
     NodeView, Registry, SavedFiles, StateRegistration, TabsView, WindowFrame, WindowState,
-    component_of, quiet_owner_scope, record_saved_file, session_window_state, skip_saved_file,
-    try_window_state, window_state,
+    component_of, quiet_owner_scope, record_saved_file, skip_saved_file, state_of,
+    try_window_state,
 };
 
 pub(super) const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
@@ -174,7 +174,7 @@ pub(super) fn close_session_window(cx: &mut App, id: gpui::WindowId) {
     }
     let kept = super::session::window_closed(cx, id);
     let saved = (kept && !quitting)
-        .then(|| session_window_state(cx, id))
+        .then(|| state_of(id, cx))
         .flatten()
         .map(|state| {
             // The view is going away, but another window can open before quit.
@@ -218,7 +218,7 @@ fn capture_state(cx: &mut App, reason: SaveReason) -> Option<Write> {
                 let id = handle.window_id();
                 handle
                     .update(cx, |_, _, cx| {
-                        let state = session_window_state(cx, id)?;
+                        let state = state_of(id, cx)?;
                         Some(StateCapture::prepare(cx, id, state))
                     })
                     .ok()
@@ -329,8 +329,13 @@ fn wrong_state_view(node: &NodeId, state: &WindowState) {
     tracing::trace!(%node, "view is not the type that gives its state");
 }
 
-pub(super) fn restore_view_state(node: &Node, view: &AnyView, window: &mut Window, cx: &mut App) {
-    let state = window_state(cx);
+pub(super) fn restore_view_state(
+    state: &Rc<RefCell<WindowState>>,
+    node: &Node,
+    view: &AnyView,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let registration = cx.global::<Registry>().states.get(&node.component).copied();
     let (registration, saved) = {
         let mut state = state.borrow_mut();
@@ -400,10 +405,12 @@ pub(super) fn register_shell_states(cx: &mut App) {
                         try_window_state(cx).and_then(|state| state.borrow().zoomed.clone());
                     serde_json::json!({ "zoomed": zoomed.as_ref().map(NodeId::as_str) })
                 },
-                restore: |_, state, _, cx| {
+                restore: |_, state, window, cx| {
                     let node = NodeId::parse("window").unwrap();
-                    if let Some(given) = read_view_state(&node, &state, "zoomed") {
-                        window_state(cx).borrow_mut().given_zoom = Some(given);
+                    if let Some(given) = read_view_state(&node, &state, "zoomed")
+                        && let Some(state) = state_of(window.window_handle().window_id(), cx)
+                    {
+                        state.borrow_mut().given_zoom = Some(given);
                     }
                 },
             },

@@ -47,11 +47,15 @@ pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
         tracing::info!("modal keeps tab keys");
         return;
     }
-    if pages::top(cx, window.window_handle().window_id()).is_some() {
+    let window_id = window.window_handle().window_id();
+    if pages::top(cx, window_id).is_some() {
         pages::close_selected(window, cx);
         return;
     }
-    let Some(tabs) = focused_node(window, cx).and_then(|node| tabs_around(&node, cx)) else {
+    let Some(tabs) = state_of(window_id, cx).and_then(|state| {
+        let node = focused_node(window, cx)?;
+        tabs_around(&state.borrow(), &node, cx)
+    }) else {
         tracing::info!("no focused tabs container");
         return;
     };
@@ -81,7 +85,9 @@ pub(super) fn request_many(
     cx: &mut App,
 ) {
     let _scope = window_context(window, cx);
-    let state = window_state(cx);
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
     while let Some(node) = following.pop_front() {
         let _group = tracing::info_span!("tab-close", node = node.as_str(), by).entered();
         let (view, mark) = {
@@ -105,7 +111,7 @@ pub(super) fn request_many(
             following,
             by,
         }
-        .advance(window, cx);
+        .advance(&state, window, cx);
     }
 }
 
@@ -153,8 +159,7 @@ impl Request {
             .find_map(|child| self.next_guard(registry, tree, child))
     }
 
-    fn advance(mut self, window: &mut Window, cx: &mut App) {
-        let state = window_state(cx);
+    fn advance(mut self, state: &Rc<RefCell<WindowState>>, window: &mut Window, cx: &mut App) {
         let remove = Operation::Remove {
             node: self.node.clone(),
         };
@@ -180,7 +185,7 @@ impl Request {
             };
             let Some((node, guard)) = next else {
                 tracing::debug!(node = %self.node, "tab close");
-                break tab_operation(cx, Some(window), remove);
+                break tab_operation(state, cx, Some(window), remove);
             };
             self.asked.insert(node.clone());
             let handle = window.window_handle();
@@ -207,12 +212,15 @@ impl Request {
                             handle
                                 .update(cx, |_, window, cx| {
                                     let _scope = window_context(window, cx);
+                                    let Some(state) = state_of(handle.window_id(), cx) else {
+                                        return;
+                                    };
                                     if self.mark.upgrade().is_none() {
                                         tracing::info!("layout changed while waiting");
                                     } else if accepted(&node, allowed) {
-                                        self.advance(window, cx);
+                                        self.advance(&state, window, cx);
                                     } else {
-                                        self.finish(&mut window_state(cx).borrow_mut());
+                                        self.finish(&mut state.borrow_mut());
                                     }
                                 })
                                 .ok(); // The window can close while a guard is waiting.
@@ -327,7 +335,8 @@ impl ClosedTab {
             return vec![(self.parent.clone(), Position::Index(self.index))];
         }
         let mut targets = Vec::new();
-        if let Some(tabs) = focused_node(window, cx).and_then(|node| tabs_around(&node, cx)) {
+        if let Some(tabs) = focused_node(window, cx).and_then(|node| tabs_around(state, &node, cx))
+        {
             let id = &tabs.read(cx).node;
             if accepts_tabs(id) {
                 targets.push((id.clone(), Position::Last));
@@ -342,8 +351,13 @@ impl ClosedTab {
         targets
     }
 
-    fn restore(self, window: &mut Window, cx: &mut App, span: &tracing::Span) -> bool {
-        let state = window_state(cx);
+    fn restore(
+        self,
+        state: &Rc<RefCell<WindowState>>,
+        window: &mut Window,
+        cx: &mut App,
+        span: &tracing::Span,
+    ) -> bool {
         let destinations = self.destinations(window, &state.borrow(), cx);
         for (parent, at) in destinations {
             let mut operations = vec![Operation::Add {
@@ -375,6 +389,7 @@ impl ClosedTab {
             };
             state.borrow_mut().pending_states.extend(self.states);
             layout_changed(
+                state,
                 LayoutChange::Tabs {
                     applied,
                     closed: None,
@@ -385,7 +400,7 @@ impl ClosedTab {
                 span,
             );
             tracing::debug!(node = %self.root.id, %parent, "tab reopened");
-            select_tab(window, cx, &parent, self.root.id);
+            select_tab(state, window, cx, &parent, self.root.id);
             return true;
         }
         tracing::info!(node = %self.root.id, "cannot reopen tab");
@@ -397,17 +412,20 @@ pub(super) fn reopen(window: &mut Window, cx: &mut App) {
     let _scope = window_scope(window, cx);
     let span = tracing::info_span!("tab-reopen");
     let _group = span.enter();
-    if has_modal(window, cx) || pages::top(cx, window.window_handle().window_id()).is_some() {
+    let window_id = window.window_handle().window_id();
+    if has_modal(window, cx) || pages::top(cx, window_id).is_some() {
         tracing::info!("a modal or page is open");
         return;
     }
-    let state = window_state(cx);
+    let Some(state) = state_of(window_id, cx) else {
+        return;
+    };
     loop {
         let Some(tab) = state.borrow_mut().closed_tabs.pop_front() else {
             tracing::info!("no closed tabs");
             return;
         };
-        if tab.restore(window, cx, &span) {
+        if tab.restore(&state, window, cx, &span) {
             return;
         }
     }

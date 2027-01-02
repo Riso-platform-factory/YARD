@@ -419,18 +419,11 @@ pub fn set_named_layout_files(cx: &mut App, file: impl Fn(&str) -> PathBuf + 'st
 
 /// Returns the layout shown by the window.
 pub fn shown_layout(cx: &App, window: &Window) -> SharedString {
-    let _window_scope = window_context(window, cx);
-    if no_window(cx) {
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         tracing::info!("no window");
         return "yard.default".into();
-    }
-    try_window_state(cx).map_or_else(
-        || "yard.default".into(),
-        |state_handle| {
-            let layout_state = state_handle.borrow();
-            layout_state.shown_layout.clone()
-        },
-    )
+    };
+    state.borrow().shown_layout.clone()
 }
 
 fn layout_path(registry: &Registry, layout_state: &WindowState) -> Option<PathBuf> {
@@ -566,8 +559,12 @@ fn apply_replayed_operation(
     Ok(applied)
 }
 
-fn apply_named_layout(cx: &mut App, named: NamedLayout, retired: &mut RetiredReplay) {
-    let state = window_state(cx);
+fn apply_named_layout(
+    state: &Rc<RefCell<WindowState>>,
+    cx: &mut App,
+    named: NamedLayout,
+    retired: &mut RetiredReplay,
+) {
     for operation in named.operations {
         let operation = match operation {
             Ok(operation) => operation,
@@ -881,6 +878,10 @@ pub(super) struct WindowFrame {
 impl Render for WindowFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _scope = window_context(window, cx);
+        let window_id = window.window_handle().window_id();
+        let Some(state) = state_of(window_id, cx) else {
+            return div().into_any_element();
+        };
         let region =
             |i: usize, element: Div| tab_region(i as isize, element).track_focus(&self.focus[i]);
         let keep_focus =
@@ -908,17 +909,18 @@ impl Render for WindowFrame {
         .role(Role::Main)
         .map(|body| {
             // The body is named by the page it shows, the root's title for the root.
-            let page = pages::top(cx, window.window_handle().window_id())
-                .and_then(|_| pages::title(cx, window.window_handle().window_id()));
-            match (page, window_state(cx).borrow().extension_root.clone()) {
+            let page = pages::top(cx, window_id).and_then(|_| pages::title(cx, window_id));
+            let state = state.borrow();
+            match (page, state.extension_root.as_ref()) {
                 (Some(title), _) => body.aria_label(title),
                 // A single main landmark needs no name when its content has no title.
                 (None, Some(root))
-                    if node_title(&root, cx).is_none_or(|(title, _, _)| title.is_empty()) =>
+                    if node_title(&state, root, cx)
+                        .is_none_or(|(title, _, _)| title.is_empty()) =>
                 {
                     body.aria_label(effective_window_title(window, cx).unwrap_or_default())
                 }
-                (None, Some(root)) => body.aria_label(tab_title(&root, cx).0),
+                (None, Some(root)) => body.aria_label(tab_title(&state, root, cx).0),
                 (None, None) => {
                     body.aria_label(effective_window_title(window, cx).unwrap_or_default())
                 }
@@ -976,6 +978,7 @@ impl Render for WindowFrame {
                     .includes(Region::StatusBar)
                     .then_some(status),
             )
+            .into_any_element()
     }
 }
 
@@ -1031,10 +1034,10 @@ impl Render for TitleBarFrame {
         for item in left {
             bar = bar.left(item);
         }
-        if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Left) {
+        if let Some(toggle) = side_bars::toggle_control(window, cx, SideBar::Left) {
             bar = bar.left(toggle);
         }
-        for icon in side_bars::icons(cx, SideBar::Left, ViewIcons::TitleBar) {
+        for icon in side_bars::icons(window, cx, SideBar::Left, ViewIcons::TitleBar) {
             bar = bar.left(yard_ui::production_a11y_element(icon, |_, _, _, _| {
                 Vec::new()
             }));
@@ -1073,7 +1076,7 @@ impl Render for TitleBarFrame {
                 )
             };
         }
-        for icon in side_bars::icons(cx, SideBar::Right, ViewIcons::TitleBar) {
+        for icon in side_bars::icons(window, cx, SideBar::Right, ViewIcons::TitleBar) {
             bar = bar.right(yard_ui::production_a11y_element(icon, |_, _, _, _| {
                 Vec::new()
             }));
@@ -1081,7 +1084,7 @@ impl Render for TitleBarFrame {
         for item in right {
             bar = bar.right(item);
         }
-        if let Some(toggle) = side_bars::toggle_control(cx, SideBar::Right) {
+        if let Some(toggle) = side_bars::toggle_control(window, cx, SideBar::Right) {
             bar = bar.right(toggle);
         }
         yard_ui::production_a11y_element(
@@ -1203,40 +1206,42 @@ impl Render for BodyFrame {
                 .children(transition)
                 .into_any_element();
         }
-        let zoomed_view = try_window_state(cx).and_then(|state_handle| {
+        let zoomed_view = state_of(window_id, cx).and_then(|state_handle| {
             let state = state_handle.borrow();
-            let node = state.zoomed.as_ref()?;
-            let view = state.nodes.view(node)?;
+            let node = state.zoomed.clone()?;
+            let view = state.nodes.view(&node)?;
             let layers = state.tree.borrow();
-            let tabs = component_of(layers.current(), node)?.as_str() == "yard.tabs";
-            Some((node.clone(), view, tabs))
+            let tabs = component_of(layers.current(), &node)?.as_str() == "yard.tabs";
+            let title = (!tabs).then(|| tab_title(&state, &node, cx).0);
+            Some((node, view, title))
         });
         let body = div().size_full().grid().grid_cols(1).grid_rows(1);
-        let body =
-            if let Some((node, view, tabs)) = zoomed_view {
-                let card =
-                    yard_ui::raised_frame(yard_ui::v_flex(), cx)
-                        .size_full()
-                        .bg(yard_ui::palette(cx).background)
-                        .overflow_hidden()
-                        .when(!tabs, |card| {
-                            card.child(
-                                yard_ui::h_flex()
-                                    .flex_none()
-                                    .h(yard_ui::tab_bar_height(cx))
-                                    .px(yard_ui::Space::S8.rems(cx))
-                                    .gap(yard_ui::Space::S4.rems(cx))
-                                    .child(div().flex_1().min_w_0().child(
-                                        yard_ui::Label::new(tab_title(&node, cx).0).truncate(),
-                                    ))
-                                    .child(zoom_out_button(&node, cx)),
+        let body = if let Some((node, view, title)) = zoomed_view {
+            let card = yard_ui::raised_frame(yard_ui::v_flex(), cx)
+                .size_full()
+                .bg(yard_ui::palette(cx).background)
+                .overflow_hidden()
+                .when_some(title, |card, title| {
+                    card.child(
+                        yard_ui::h_flex()
+                            .flex_none()
+                            .h(yard_ui::tab_bar_height(cx))
+                            .px(yard_ui::Space::S8.rems(cx))
+                            .gap(yard_ui::Space::S4.rems(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(yard_ui::Label::new(title).truncate()),
                             )
-                        })
-                        .child(div().flex_1().min_h_0().child(view));
-                body.p(yard_ui::Space::S8.rems(cx)).child(card)
-            } else {
-                body.children(self.slots.views("children"))
-            };
+                            .child(zoom_out_button(&node, cx)),
+                    )
+                })
+                .child(div().flex_1().min_h_0().child(view));
+            body.p(yard_ui::Space::S8.rems(cx)).child(card)
+        } else {
+            body.children(self.slots.views("children"))
+        };
         body.children(transition).into_any_element()
     }
 }
@@ -1245,11 +1250,14 @@ fn zoom_out_button(node: &NodeId, cx: &App) -> impl IntoElement + use<> {
     let label = yard_i18n::t(cx, "yard_shell.zoom_out");
     let node = node.clone();
     let exit = move |window: &mut Window, cx: &mut App| {
-        let _scope = window_scope(window, cx);
-        if window_state(cx).borrow().zoomed.as_ref() == Some(&node) {
+        let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+            return;
+        };
+        if state.borrow().zoomed.as_ref() == Some(&node) {
             layout_action(LayoutAction::ToggleZoom, Some(&node), window, cx);
-            if let Some(handle) = node_focus_handle(cx, node.as_str()) {
-                handle.focus(window, cx);
+            let focus = shown_node_focus(&state.borrow(), cx, node.as_str());
+            if let Some(focus) = focus {
+                focus.handle.focus(window, cx);
             }
         }
     };
@@ -1366,12 +1374,13 @@ impl Render for Toggle {
         else {
             return div().into_any_element();
         };
-        let state = try_window_state(cx).map_or(Err(ToggleProblem::Missing), |state_handle| {
-            let layout_state = state_handle.borrow();
-            toggle_target(layout_state.tree.borrow().current(), &self.node, &target)
-        });
+        let Some(state_handle) = state_of(window.window_handle().window_id(), cx) else {
+            return div().into_any_element();
+        };
+        let layout_state = state_handle.borrow();
+        let state = toggle_target(layout_state.tree.borrow().current(), &self.node, &target);
         let toggled = match state {
-            Ok(hidden) => !hidden && !empty_now(cx, &target, Emptiness::Ask),
+            Ok(hidden) => !hidden && !empty_in(cx, &layout_state, &target, Emptiness::Ask),
             Err(problem) => {
                 let message = match problem {
                     ToggleProblem::Missing => format!(
@@ -1400,7 +1409,7 @@ impl Render for Toggle {
             .tooltip
             .clone()
             .map(SharedString::from)
-            .unwrap_or_else(|| tab_title(&target, cx).0);
+            .unwrap_or_else(|| tab_title(&layout_state, &target, cx).0);
         tracing::trace!(
             toggle = %self.node,
             node = %target,
@@ -1417,7 +1426,9 @@ impl Render for Toggle {
             .tooltip(yard_ui::Tooltip::text(tooltip))
             .on_click(move |window, cx| {
                 let _window = window_scope(window, cx);
-                click_toggle(cx, &toggle)
+                if let Some(state) = state_of(window.window_handle().window_id(), cx) {
+                    click_toggle(&state, cx, &toggle);
+                }
             })
             .into_any_element()
     }
@@ -1425,10 +1436,8 @@ impl Render for Toggle {
 
 /// Shows a toggle's node when it is hidden, first hiding the other shown
 /// nodes of its slot with `alone`, and hides it when it is shown.
-fn click_toggle(cx: &mut App, toggle: &NodeId) {
-    let _window_scope = selected_scope(cx);
+fn click_toggle(state_handle: &Rc<RefCell<WindowState>>, cx: &mut App, toggle: &NodeId) {
     let Some((target, alone, hidden, others)) = (|| {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         let props = layout_state
             .nodes
@@ -1478,17 +1487,9 @@ fn click_toggle(cx: &mut App, toggle: &NodeId) {
     .entered();
     tracing::debug!(alone, others = others.len(), "toggle clicked");
     for other in others {
-        run_op("yard", None, cx, "hide", other.as_str(), |_, node| {
-            Ok(Operation::SetHidden { node, hidden: true })
-        });
+        set_hidden("yard", state_handle, None, cx, other.as_str(), true);
     }
-    let op = if hidden { "show" } else { "hide" };
-    run_op("yard", None, cx, op, target.as_str(), |_, node| {
-        Ok(Operation::SetHidden {
-            node,
-            hidden: !hidden,
-        })
-    });
+    set_hidden("yard", state_handle, None, cx, target.as_str(), !hidden);
 }
 
 struct NodeFocus {
@@ -1506,10 +1507,15 @@ pub(super) struct NodeView {
 }
 
 impl NodeView {
-    fn set_drop_zone(&mut self, zone: Option<(DropZone, bool)>, cx: &mut Context<Self>) {
+    fn set_drop_zone(
+        &mut self,
+        state: &WindowState,
+        zone: Option<(DropZone, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.zone != zone {
             self.zone = zone;
-            let target = drop_target_name(cx, &self.node);
+            let target = drop_target_name(state, &self.node);
             tracing::trace!(target = %target, zone = zone.map_or("none", |(zone, _)| zone.name()), "drop zone");
             cx.notify();
         }
@@ -1518,26 +1524,28 @@ impl NodeView {
 
 impl Render for NodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _window_scope = window_context(window, cx);
         let node = self.node.clone();
-        let (in_bar, in_title, content_tab_group) =
-            try_window_state(cx).map_or((false, false, false), |state| {
-                let state = state.borrow();
-                let layers = state.tree.borrow();
-                let tree = layers.current();
-                let parent = current_location(tree, &self.node).map(|(parent, _, _, _)| parent);
-                let in_bar = parent
-                    .as_ref()
-                    .is_some_and(|parent| matches!(parent.as_str(), "title_bar" | "status_bar"));
-                let in_title = parent
-                    .as_ref()
-                    .is_some_and(|parent| parent.as_str() == "title_bar");
-                let is_container = component_of(tree, &self.node).is_some_and(|component| {
-                    matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")
-                });
-                // Split and tab layouts assign ordered regions to their own children.
-                (in_bar, in_title, !in_bar && !is_container)
+        let (in_bar, in_title, content_tab_group) = state_of(
+            window.window_handle().window_id(),
+            cx,
+        )
+        .map_or((false, false, false), |state| {
+            let state = state.borrow();
+            let layers = state.tree.borrow();
+            let tree = layers.current();
+            let parent = current_location(tree, &self.node).map(|(parent, _, _, _)| parent);
+            let in_bar = parent
+                .as_ref()
+                .is_some_and(|parent| matches!(parent.as_str(), "title_bar" | "status_bar"));
+            let in_title = parent
+                .as_ref()
+                .is_some_and(|parent| parent.as_str() == "title_bar");
+            let is_container = component_of(tree, &self.node).is_some_and(|component| {
+                matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")
             });
+            // Split and tab layouts assign ordered regions to their own children.
+            (in_bar, in_title, !in_bar && !is_container)
+        });
         let container = if matches!(self.node.as_str(), "title_bar" | "status_bar") {
             div().relative().w_full().flex_none()
         } else if in_bar {
@@ -1587,16 +1595,19 @@ impl Render for NodeView {
                 if is_frame_node(&view.node) {
                     return;
                 }
-                let _window_scope = window_context(window, cx);
-                let position = event.event.position;
-                let Some(zone) = zone_at(event.bounds, position) else {
-                    view.set_drop_zone(None, cx);
+                let Some(state) = state_of(window.window_handle().window_id(), cx) else {
                     return;
                 };
-                let next = drop_target_at(cx, position, &event.drag(cx).node)
+                let state = state.borrow();
+                let position = event.event.position;
+                let Some(zone) = zone_at(event.bounds, position) else {
+                    view.set_drop_zone(&state, None, cx);
+                    return;
+                };
+                let next = drop_target_at(&state, cx, position, &event.drag(cx).node)
                     .filter(|(target, _)| target == &view.node)
                     .map(|(_, accepted)| (zone, accepted));
-                view.set_drop_zone(next, cx);
+                view.set_drop_zone(&state, next, cx);
             },
         ));
         if let Some((zone, _)) = self.zone {
@@ -1613,13 +1624,11 @@ impl Render for NodeView {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let _window_scope = window_context(window, cx);
-                        if let Some(runtime) = window_state(cx)
-                            .borrow()
-                            .nodes
-                            .records
-                            .borrow_mut()
-                            .get_mut(&node)
+                        let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+                            return;
+                        };
+                        if let Some(runtime) =
+                            state.borrow().nodes.records.borrow_mut().get_mut(&node)
                         {
                             runtime.bounds = Some(bounds);
                         }
@@ -1757,8 +1766,7 @@ struct DraggedNode {
 }
 
 impl Render for DraggedNode {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _window_scope = window_context(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = yard_ui::palette(cx);
         div()
             .px_3()
@@ -2016,7 +2024,7 @@ impl Default for Registry {
                 ComponentId::parse(name).unwrap(),
                 Component {
                     slots: vec![SlotName::parse("children").unwrap()],
-                    create: Rc::new(move |node, slots, _, cx| {
+                    create: Rc::new(move |node, slots, window, cx| {
                         let (shares, sizes) = read_sizes(&node.id, &node.component, &node.props);
                         let rem_size = yard_ui::ui_font_size(cx);
                         let split = cx.new(|_| Split {
@@ -2031,19 +2039,24 @@ impl Default for Registry {
                             rem_size,
                         });
 
-                        let state_handle = window_state(cx);
+                        let Some(state_handle) = state_of(window.window_handle().window_id(), cx)
+                        else {
+                            return split.into();
+                        };
                         let mut layout_state = state_handle.borrow_mut();
                         layout_state.splits.push(split.downgrade());
                         let weak = split.downgrade();
+                        let tell_state = Rc::downgrade(&state_handle);
                         let tell_node = node.id.clone();
                         let tell_component = node.component.clone();
                         let teller: Teller = Rc::new(move |props, cx| {
-                            let Some(split) = weak.upgrade() else {
+                            let (Some(split), Some(state)) = (weak.upgrade(), tell_state.upgrade())
+                            else {
                                 return;
                             };
                             let (shares, sizes) = read_sizes(&tell_node, &tell_component, props);
                             split.update(cx, |split, cx| {
-                                split.set_sizes(shares, sizes, cx);
+                                split.set_sizes(&state.borrow(), shares, sizes, cx);
                                 cx.notify();
                             });
                             tracing::debug!(node = %tell_node, "view told");
@@ -2090,7 +2103,9 @@ impl Default for Registry {
                             pending: None,
                         }
                     });
-                    window_state(cx).borrow_mut().tabs.push(tabs.downgrade());
+                    if let Some(state) = state_of(window_id, cx) {
+                        state.borrow_mut().tabs.push(tabs.downgrade());
+                    }
                     tabs.into()
                 }),
             },
@@ -2190,7 +2205,7 @@ impl Default for Registry {
             ComponentId::parse("yard.toggle").unwrap(),
             Component {
                 slots: Vec::new(),
-                create: Rc::new(|node, _, _, cx| {
+                create: Rc::new(|node, _, window, cx| {
                     let props = read_props::<ToggleProps>(&node.id, &node.component, &node.props);
                     let toggle = cx.new(|_| Toggle {
                         node: node.id.clone(),
@@ -2211,7 +2226,9 @@ impl Default for Registry {
                         });
                         tracing::debug!(node = %tell_node, "view told");
                     });
-                    window_state(cx).borrow().nodes.entry(&node.id).teller = Some(teller);
+                    if let Some(state) = state_of(window.window_handle().window_id(), cx) {
+                        state.borrow().nodes.entry(&node.id).teller = Some(teller);
+                    }
                     toggle.into()
                 }),
             },
@@ -2345,6 +2362,13 @@ impl Default for Registry {
 impl Global for Registry {}
 
 impl WindowState {
+    /// The window this state belongs to. The default layout has none.
+    fn window_id(&self) -> Option<gpui::WindowId> {
+        self.item_window
+            .as_ref()
+            .map(|(window, _)| window.window_id())
+    }
+
     pub(super) fn node_views(&self) -> Vec<(NodeId, AnyView)> {
         self.nodes
             .records
@@ -2488,6 +2512,15 @@ fn selected_window(cx: &App) -> Option<gpui::WindowId> {
         .find(|id| registry.windows.contains_key(id))
         .copied()
 }
+/// The state of the window `id`. `None` when the window is gone, or has no
+/// shell: the caller then does nothing.
+pub(super) fn state_of(id: gpui::WindowId, cx: &App) -> Option<Rc<RefCell<WindowState>>> {
+    cx.try_global::<Registry>()?
+        .windows
+        .get(&id)?
+        .state
+        .upgrade()
+}
 pub(super) fn try_window_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
     let registry = cx.try_global::<Registry>()?;
     Some(
@@ -2505,6 +2538,11 @@ fn no_window(cx: &App) -> bool {
 }
 fn selected_scope(cx: &App) -> Option<WindowScope> {
     selected_window(cx).map(|id| owner_scope(id, cx))
+}
+/// The state a public function without a window acts on: the selected window's,
+/// or the default layout before the first window opens.
+fn selected_state(cx: &App) -> Option<Rc<RefCell<WindowState>>> {
+    (!no_window(cx)).then(|| window_state(cx))
 }
 
 // Zed chooses the nearest side, with ties ordered top, right, bottom, left.
@@ -2594,14 +2632,17 @@ fn zone_overlay(zone: DropZone, color: gpui::Hsla) -> Div {
     }
 }
 
-fn drop_target_at(cx: &App, position: Point<Pixels>, dragged: &NodeId) -> Option<(NodeId, bool)> {
+fn drop_target_at(
+    layout_state: &WindowState,
+    cx: &App,
+    position: Point<Pixels>,
+    dragged: &NodeId,
+) -> Option<(NodeId, bool)> {
     #[cfg(any(debug_assertions, feature = "test-support"))]
     debug::record_drop_target_search();
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
     let registry = cx.try_global::<Registry>()?;
     // Tab bars retain their own indexed/append drop behavior.
-    let drawn_bar = find_in_drawn(registry, &layout_state, cx, |node| {
+    let drawn_bar = find_in_drawn(registry, layout_state, cx, |node| {
         layout_state
             .tabs
             .iter()
@@ -2619,7 +2660,7 @@ fn drop_target_at(cx: &App, position: Point<Pixels>, dragged: &NodeId) -> Option
     if drawn_bar {
         return None;
     }
-    find_in_drawn(registry, &layout_state, cx, |node| {
+    find_in_drawn(registry, layout_state, cx, |node| {
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
@@ -2629,7 +2670,7 @@ fn drop_target_at(cx: &App, position: Point<Pixels>, dragged: &NodeId) -> Option
             return None;
         }
         let zone = zone_at(layout_state.nodes.bounds(node)?, position)?;
-        let accepted = accepts_zone(cx, tree, dragged, &parent, component, zone);
+        let accepted = accepts_zone(layout_state, cx, tree, dragged, &parent, component, zone);
         // Stop at a split child's centre without intercepting the shell's drop.
         Some((accepted || component == "yard.tabs").then(|| (node.clone(), accepted)))
     })
@@ -2638,6 +2679,7 @@ fn drop_target_at(cx: &App, position: Point<Pixels>, dragged: &NodeId) -> Option
 
 // Only decide whether the zone takes this drag. Layout rules run on release.
 fn accepts_zone(
+    layout_state: &WindowState,
     cx: &App,
     tree: &Tree,
     node: &NodeId,
@@ -2655,8 +2697,7 @@ fn accepts_zone(
         return true;
     }
     zone != DropZone::Center
-        && window_state(cx)
-            .borrow()
+        && layout_state
             .tabs
             .iter()
             .filter_map(WeakEntity::upgrade)
@@ -2666,9 +2707,7 @@ fn accepts_zone(
             })
 }
 
-fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
+fn drop_target_name(layout_state: &WindowState, shown: &NodeId) -> NodeId {
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
     let tree = layers.current();
@@ -2681,12 +2720,14 @@ fn drop_target_name(cx: &App, shown: &NodeId) -> NodeId {
 
 fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
     let _window_scope = window_scope(window, cx);
-    if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-        shell_move(window, cx, node, shown, 0);
+    let Some(state_handle) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
+    if is_copy_id(node.as_str()) || live_copy(&state_handle.borrow(), node.as_str()) {
+        shell_move(&state_handle, window, cx, node, shown, 0);
         return;
     }
     let (parent, component) = {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
@@ -2697,7 +2738,15 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
         let Some(component) = component_of(tree, &parent) else {
             return;
         };
-        if !accepts_zone(cx, tree, node, &parent, component.as_str(), zone) {
+        if !accepts_zone(
+            &layout_state,
+            cx,
+            tree,
+            node,
+            &parent,
+            component.as_str(),
+            zone,
+        ) {
             if component.as_str() == "yard.tabs" {
                 if node == &parent || zone == DropZone::Center {
                     tracing::info!("moving a node onto itself would make a cycle");
@@ -2714,7 +2763,6 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
         if zone == DropZone::Center {
             drop_on_tab_bar(window, cx, node, &parent);
             let in_target = {
-                let state_handle = window_state(cx);
                 let layout_state = state_handle.borrow();
                 let tree_handle = layout_state.tree.clone();
                 let layers = tree_handle.borrow();
@@ -2722,7 +2770,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
                     .is_some_and(|(current, _, _, _)| current == parent)
             };
             if in_target {
-                let tabs = window_state(cx).borrow().tabs.clone();
+                let tabs = state_handle.borrow().tabs.clone();
                 for tabs in tabs {
                     tabs.update(cx, |tabs, cx| {
                         if tabs.node == parent {
@@ -2741,7 +2789,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
             Axis::Vertical
         };
         if zone.axis() == Some(axis) {
-            let shown_index = window_state(cx)
+            let shown_index = state_handle
                 .borrow()
                 .splits
                 .iter()
@@ -2753,7 +2801,7 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
                         .flatten()
                 });
             if let Some(index) = shown_index {
-                drop_on_edge(window, cx, node, &parent, index, zone.edge());
+                drop_on_edge(&state_handle, window, cx, node, &parent, index, zone.edge());
             }
             return;
         }
@@ -2762,13 +2810,14 @@ fn drop_on_zone(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId
 }
 
 fn split_on_drop(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeId, zone: DropZone) {
-    let _window_scope = window_scope(window, cx);
-    let target = &drop_target_name(cx, shown);
+    let Some(state_handle) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
+    let target = &drop_target_name(&state_handle.borrow(), shown);
     let span =
         tracing::info_span!("split-on-drop", node = %node, target = %target, edge = zone.name());
     let _group = span.enter();
     let (parent, slot, index, split, tabs) = {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
@@ -2838,7 +2887,7 @@ fn split_on_drop(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeI
             at: Position::Last,
         },
     ];
-    apply_layout_batch(cx, Some(window), operations, &span);
+    apply_layout_batch(&state_handle, cx, Some(window), operations, &span);
 }
 
 fn refresh_after_drop(window: &mut Window) {
@@ -2919,15 +2968,15 @@ fn reset_shares() -> Props {
 
 /// Records the end of a resize as one set-props on the split, as the shell.
 fn record_resize(
+    state_handle: &Rc<RefCell<WindowState>>,
     split: &NodeId,
     shown: &[NodeId],
     preferred: &[Option<Pixels>],
     resized: yard_ui::Resized,
     cx: &mut App,
 ) {
-    let _window_scope = selected_scope(cx);
     if shown.iter().any(|node| is_copy_id(node.as_str())) {
-        let entity = window_state(cx)
+        let entity = state_handle
             .borrow()
             .splits
             .iter()
@@ -2954,7 +3003,12 @@ fn record_resize(
                         }
                     }
                 }
-                split.set_sizes(split.shares.clone(), split.sizes.clone(), cx);
+                split.set_sizes(
+                    &state_handle.borrow(),
+                    split.shares.clone(),
+                    split.sizes.clone(),
+                    cx,
+                );
                 cx.notify();
             });
         }
@@ -2973,7 +3027,6 @@ fn record_resize(
         yard_ui::Resized::Reset => reset_shares(),
         yard_ui::Resized::Dragged { sizes, .. } => {
             let current = {
-                let state_handle = window_state(cx);
                 let layout_state = state_handle.borrow();
                 let tree_handle = layout_state.tree.clone();
                 let layers = tree_handle.borrow();
@@ -2993,7 +3046,8 @@ fn record_resize(
                     shown.iter().zip(&sizes).zip(preferred).enumerate()
                 {
                     if snapped_shut.contains(&index)
-                        || (is_hidden(cx, child.as_str()) && !snapped_open.contains(&index))
+                        || (hidden_in(&state_handle.borrow(), child.as_str())
+                            && !snapped_open.contains(&index))
                     {
                         continue;
                     }
@@ -3021,19 +3075,20 @@ fn record_resize(
         }
     };
     if !props.is_empty() {
-        run_op("yard", None, cx, "props", split.as_str(), |_, node| {
-            Ok(Operation::SetProps { node, props })
-        });
+        run_op(
+            "yard",
+            Some(state_handle),
+            None,
+            cx,
+            "props",
+            split.as_str(),
+            |_, node| Ok(Operation::SetProps { node, props }),
+        );
     }
-    for (indices, hidden, op) in [
-        (&snapped_shut, true, "hide"),
-        (&snapped_open, false, "show"),
-    ] {
+    for (indices, hidden) in [(&snapped_shut, true), (&snapped_open, false)] {
         for index in indices {
             if let Some(node) = shown.get(*index) {
-                run_op("yard", None, cx, op, node.as_str(), |_, node| {
-                    Ok(Operation::SetHidden { node, hidden })
-                });
+                set_hidden("yard", state_handle, None, cx, node.as_str(), hidden);
             }
         }
     }
@@ -3128,12 +3183,12 @@ struct Split {
 }
 
 impl Split {
-    fn prepare(&mut self, window: &Window, cx: &App) {
+    fn prepare(&mut self, layout_state: &WindowState, window: &Window, cx: &App) {
         self.rem_size = window.rem_size();
-        self.reconcile(cx, Emptiness::Layout);
+        self.reconcile(layout_state, cx, Emptiness::Layout);
     }
 
-    fn reconcile(&mut self, cx: &App, mode: Emptiness<'_>) {
+    fn reconcile(&mut self, layout_state: &WindowState, cx: &App, mode: Emptiness<'_>) {
         // The axis mutates this vector during mouse events. Save it against the
         // previous IDs before replacing it with the current shown children.
         let mut carried = BTreeMap::new();
@@ -3167,8 +3222,6 @@ impl Split {
             return;
         };
         let nodes = {
-            let state_handle = window_state(cx);
-            let layout_state = state_handle.borrow();
             let registry = cx.global::<Registry>();
             let layers = tree.borrow();
             let tree = layers.current();
@@ -3181,7 +3234,7 @@ impl Split {
             .into_iter()
             .filter(|child| {
                 layout_state.nodes.has_view(child)
-                    && !node_emptiness(registry, &layout_state, tree, child, mode, cx).0
+                    && !node_emptiness(registry, layout_state, tree, child, mode, cx).0
             })
             .collect();
             nodes
@@ -3190,7 +3243,7 @@ impl Split {
         let (shares, given): (Vec<_>, Vec<_>) = nodes
             .iter()
             .map(|node| {
-                let (mut child, given) = self.size_for(node, cx);
+                let (mut child, given) = self.size_for(layout_state, node, cx);
                 if same_children
                     && given.is_some()
                     && let Some(size) = carried.get(node)
@@ -3218,9 +3271,12 @@ impl Split {
     /// Chooses a fixed size before consulting the child's flexible share,
     /// and the child's preferred size where it has neither. Also gives the
     /// size it chose for a child with no entry.
-    fn size_for(&self, node: &NodeId, cx: &App) -> (yard_ui::AxisChild, Option<yard_ui::AxisSize>) {
-        let state_handle = window_state(cx);
-        let layout_state = state_handle.borrow();
+    fn size_for(
+        &self,
+        layout_state: &WindowState,
+        node: &NodeId,
+        cx: &App,
+    ) -> (yard_ui::AxisChild, Option<yard_ui::AxisSize>) {
         let registry = cx.global::<Registry>();
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
@@ -3251,7 +3307,7 @@ impl Split {
             (yard_ui::AxisSize::Flex(1.), true)
         };
         let min =
-            node_minimum(registry, &layout_state, tree, node, self.rem_size, cx).along(self.axis);
+            node_minimum(registry, layout_state, tree, node, self.rem_size, cx).along(self.axis);
         (
             yard_ui::AxisChild {
                 size,
@@ -3272,13 +3328,19 @@ impl Split {
             .collect()
     }
 
-    fn set_sizes(&mut self, shares: BTreeMap<String, f32>, sizes: BTreeMap<String, f32>, cx: &App) {
+    fn set_sizes(
+        &mut self,
+        layout_state: &WindowState,
+        shares: BTreeMap<String, f32>,
+        sizes: BTreeMap<String, f32>,
+        cx: &App,
+    ) {
         self.shares = shares;
         self.sizes = sizes;
         let (shown, given) = self
             .shown_nodes
             .iter()
-            .map(|node| self.size_for(node, cx))
+            .map(|node| self.size_for(layout_state, node, cx))
             .unzip();
         *self.shown_shares.borrow_mut() = shown;
         self.shown_given = given;
@@ -3288,7 +3350,9 @@ impl Split {
 impl Render for Split {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        self.prepare(window, cx);
+        if let Some(state) = state_of(window.window_handle().window_id(), cx) {
+            self.prepare(&state.borrow(), window, cx);
+        }
         let nodes = self.slots.nodes.upgrade();
         let children = self
             .shown_nodes
@@ -3326,7 +3390,9 @@ impl Render for Split {
                 if is_copy_id(node.as_str()) {
                     return false;
                 }
-                let state_handle = window_state(cx);
+                let Some(state_handle) = state_of(owner, cx) else {
+                    return false;
+                };
                 let layout_state = state_handle.borrow();
                 let registry = cx.global::<Registry>();
                 let allowed = required_rule_error(
@@ -3347,7 +3413,9 @@ impl Render for Split {
         })
         .on_resized(move |resized, window, cx| {
             let _window_scope = window_scope(window, cx);
-            record_resize(&split, &shown, &preferred, resized, cx);
+            if let Some(state) = state_of(window.window_handle().window_id(), cx) {
+                record_resize(&state, &split, &shown, &preferred, resized, cx);
+            }
         })
     }
 }
@@ -3523,15 +3591,15 @@ impl TabsView {
     }
 
     /// The children that have a tab: shown and not empty.
-    fn shown(&self, cx: &App, mode: Emptiness<'_>) -> Vec<NodeId> {
+    fn shown(&self, state: &WindowState, cx: &App, mode: Emptiness<'_>) -> Vec<NodeId> {
         self.slots
             .nodes("children")
             .into_iter()
-            .filter(|node| !empty_now(cx, node, mode))
+            .filter(|node| !empty_in(cx, state, node, mode))
             .collect()
     }
 
-    fn reconcile_selection(&mut self, cx: &App) {
+    fn reconcile_selection(&mut self, state: &WindowState, cx: &App) {
         let nodes = self.slots.nodes("children");
         self.history.retain(&nodes);
         if self.selected.as_ref().is_some_and(|id| nodes.contains(id)) {
@@ -3541,16 +3609,19 @@ impl TabsView {
             self.lost = self.selected.take();
         }
         // An extension may be updating a view. Only layout can confirm emptiness.
-        let shown = self.shown(cx, Emptiness::Remembered);
+        let shown = self.shown(state, cx, Emptiness::Remembered);
         self.select_shown(&shown);
     }
 
-    fn choose_first(&mut self, cx: &App) {
+    fn choose_first(&mut self, state: &WindowState, cx: &App) {
         self.history = TabHistory::default();
         self.last_shown.clear();
         self.lost = None;
         self.pending = None;
-        self.selected = self.shown(cx, Emptiness::Remembered).first().cloned();
+        self.selected = self
+            .shown(state, cx, Emptiness::Remembered)
+            .first()
+            .cloned();
     }
 
     fn select_shown(&mut self, nodes: &[NodeId]) {
@@ -3617,12 +3688,10 @@ impl TabsView {
     }
 }
 
-fn tab_closable(node: &NodeId, item_tabs: bool, cx: &App) -> bool {
+fn tab_closable(state: &WindowState, node: &NodeId, item_tabs: bool, cx: &App) -> bool {
     if is_copy_id(node.as_str()) {
         return item_tabs;
     }
-    let state = window_state(cx);
-    let state = state.borrow();
     let layers = state.tree.borrow();
     !component_of(layers.current(), node)
         .is_some_and(|component| cx.global::<Registry>().required.contains(component))
@@ -3631,7 +3700,10 @@ fn tab_closable(node: &NodeId, item_tabs: bool, cx: &App) -> bool {
 impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
-        let nodes = self.shown(cx, Emptiness::Layout);
+        let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+            return div().into_any_element();
+        };
+        let nodes = self.shown(&state.borrow(), cx, Emptiness::Layout);
         self.history.retain(&nodes);
         if self.pending.is_some() {
             self.give_pending(&nodes, true);
@@ -3668,7 +3740,7 @@ impl Render for TabsView {
                 let click_node = node.clone();
                 let target_node = node.clone();
                 let target_parent = parent.clone();
-                let (label, icon, edited) = tab_title(node, cx);
+                let (label, icon, edited) = tab_title(&state.borrow(), node, cx);
                 let dragged = DraggedNode {
                     node: node.clone(),
                     label: label.clone(),
@@ -3681,7 +3753,7 @@ impl Render for TabsView {
                 } else {
                     tab
                 };
-                let tab = if !tab_closable(node, item_tabs, cx) {
+                let tab = if !tab_closable(&state.borrow(), node, item_tabs, cx) {
                     tab
                 } else if item_tabs {
                     let tabs = parent.clone();
@@ -3694,17 +3766,17 @@ impl Render for TabsView {
                 tab_menu::layout(tab, node.clone(), entity.clone(), parent.clone(), item_tabs)
                     .selected(Some(node) == self.selected.as_ref())
                     .on_click(move |window, cx| {
-                        let _window_scope = window_context(window, cx);
                         entity
                             .update(cx, |tabs, cx| tabs.select(click_node.clone(), window, cx))
                             .ok(); // The click may have outlived the container.
                     })
                     .on_drag(dragged, |dragged, window, cx| {
-                        let _window_scope = window_context(window, cx);
                         tracing::debug!(node = %dragged.node, "drag started");
                         let preview = cx.new(|_| dragged.clone());
                         // GPUI's active drag is app-wide. Only its source window may cancel it.
-                        window_state(cx).borrow_mut().tab_drag = Some(preview.downgrade());
+                        if let Some(state) = state_of(window.window_handle().window_id(), cx) {
+                            state.borrow_mut().tab_drag = Some(preview.downgrade());
+                        }
                         preview.into()
                     })
                     .drop_side::<DraggedNode>(move |dragged, cx| {
@@ -3717,7 +3789,6 @@ impl Render for TabsView {
                         }
                     })
                     .on_drop::<DraggedNode>(move |dragged, window, cx| {
-                        let _window_scope = window_scope(window, cx);
                         drop_on_tab(window, cx, &dragged.node, &target_parent, &target_node);
                     })
             })
@@ -3729,7 +3800,6 @@ impl Render for TabsView {
             .track_scroll(&self.scroll)
             .focus_on_mouse_down(self.focus.clone())
             .on_drop::<DraggedNode>(move |dragged, window, cx| {
-                let _window_scope = window_scope(window, cx);
                 drop_on_tab_bar(window, cx, &dragged.node, &bar_parent);
             });
         // As Zed's `render_tab_bar`: the new button at the bar's end.
@@ -3772,7 +3842,6 @@ impl Render for TabsView {
                             style.bg(yard_ui::palette(cx).drop_target)
                         })
                         .on_drop::<DraggedNode>(move |dragged, window, cx| {
-                            let _window_scope = window_scope(window, cx);
                             drop_on_tab_bar(window, cx, &dragged.node, &append_parent);
                         })
                         .children(items.into_iter().enumerate().map(|(index, item)| {
@@ -3780,15 +3849,14 @@ impl Render for TabsView {
                         })),
                 );
         }
-        if window_state(cx).borrow().zoomed.as_ref() == Some(&self.node) {
+        if state.borrow().zoomed.as_ref() == Some(&self.node) {
             bar = bar.end_child(
                 tab_region(zoom_out_index, div()).child(zoom_out_button(&self.node, cx)),
             );
         }
         let content = div().flex().flex_col().size_full();
         content
-            .on_children_prepainted(move |children_bounds, window, cx| {
-                let _window_scope = window_context(window, cx);
+            .on_children_prepainted(move |children_bounds, _, cx| {
                 // Fails only when the tab bar view has gone.
                 bar_entity
                     .update(cx, |tabs, _| {
@@ -3830,16 +3898,24 @@ impl Render for TabsView {
                             .child(view)
                     }),
             )
+            .into_any_element()
     }
 }
 
-fn tab_title(node: &NodeId, cx: &App) -> (SharedString, Option<yard_ui::IconName>, bool) {
-    node_title(node, cx).unwrap_or_else(|| (SharedString::from(node.to_string()), None, false))
+fn tab_title(
+    layout_state: &WindowState,
+    node: &NodeId,
+    cx: &App,
+) -> (SharedString, Option<yard_ui::IconName>, bool) {
+    node_title(layout_state, node, cx)
+        .unwrap_or_else(|| (SharedString::from(node.to_string()), None, false))
 }
 
-fn node_title(node: &NodeId, cx: &App) -> Option<(SharedString, Option<yard_ui::IconName>, bool)> {
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
+fn node_title(
+    layout_state: &WindowState,
+    node: &NodeId,
+    cx: &App,
+) -> Option<(SharedString, Option<yard_ui::IconName>, bool)> {
     let registry = cx.global::<Registry>();
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
@@ -4000,10 +4076,6 @@ fn read_view_empty(
     }
 }
 
-fn empty_now(cx: &App, node: &NodeId, mode: Emptiness<'_>) -> bool {
-    empty_in(cx, &window_state(cx).borrow(), node, mode)
-}
-
 fn empty_in(cx: &App, layout_state: &WindowState, node: &NodeId, mode: Emptiness<'_>) -> bool {
     let Some(registry) = cx.try_global::<Registry>() else {
         return false;
@@ -4011,10 +4083,6 @@ fn empty_in(cx: &App, layout_state: &WindowState, node: &NodeId, mode: Emptiness
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
     node_emptiness(registry, layout_state, layers.current(), node, mode, cx).0
-}
-
-fn runtime_id(cx: &App, node: &str) -> Option<NodeId> {
-    try_window_state(cx)?.borrow().nodes.runtime_id(node)
 }
 
 /// Returns whether a node is empty now: its view says so, or it is a
@@ -4076,12 +4144,15 @@ fn drop_on_tab(
 ) {
     let _window_scope = window_scope(window, cx);
     refresh_after_drop(window);
-    if is_copy_id(node.as_str()) || live_copy(cx, node.as_str()) {
-        shell_move(window, cx, node, parent, 0);
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
+    if is_copy_id(node.as_str()) || live_copy(&state.borrow(), node.as_str()) {
+        shell_move(&state, window, cx, node, parent, 0);
         return;
     }
     let index = {
-        let tree_handle = window_state(cx).borrow().tree.clone();
+        let tree_handle = state.borrow().tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
         let Some(index) = slot_index_of(tree, parent, "children", target_tab) else {
@@ -4093,14 +4164,17 @@ fn drop_on_tab(
         }
         index
     };
-    shell_move(window, cx, node, parent, index);
+    shell_move(&state, window, cx, node, parent, index);
 }
 
 fn drop_on_tab_bar(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId) {
     let _window_scope = window_scope(window, cx);
     refresh_after_drop(window);
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
     {
-        let tree_handle = window_state(cx).borrow().tree.clone();
+        let tree_handle = state.borrow().tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
         if is_own_position(tree, node, parent, "children", usize::MAX) {
@@ -4108,10 +4182,11 @@ fn drop_on_tab_bar(window: &mut Window, cx: &mut App, node: &NodeId, parent: &No
             return;
         }
     }
-    shell_move(window, cx, node, parent, usize::MAX);
+    shell_move(&state, window, cx, node, parent, usize::MAX);
 }
 
 fn drop_on_edge(
+    state: &Rc<RefCell<WindowState>>,
     window: &mut Window,
     cx: &mut App,
     node: &NodeId,
@@ -4119,22 +4194,19 @@ fn drop_on_edge(
     shown_index: usize,
     edge: Edge,
 ) {
-    let _window_scope = window_scope(window, cx);
     refresh_after_drop(window);
-    let shown_child = try_window_state(cx).and_then(|state_handle| {
-        let layout_state = state_handle.borrow();
-        layout_state
-            .splits
-            .iter()
-            .filter_map(|weak| weak.upgrade())
-            .find(|split| &split.read(cx).node == split_id)
-            .and_then(|split| split.read(cx).shown_nodes.get(shown_index).cloned())
-    });
+    let shown_child = state
+        .borrow()
+        .splits
+        .iter()
+        .filter_map(|weak| weak.upgrade())
+        .find(|split| &split.read(cx).node == split_id)
+        .and_then(|split| split.read(cx).shown_nodes.get(shown_index).cloned());
     let Some(shown_child) = shown_child else {
         return;
     };
     let index = {
-        let tree_handle = window_state(cx).borrow().tree.clone();
+        let tree_handle = state.borrow().tree.clone();
         let layers = tree_handle.borrow();
         let tree = layers.current();
         let Some(slot_pos) = slot_index_of(tree, split_id, "children", &shown_child) else {
@@ -4160,7 +4232,7 @@ fn drop_on_edge(
         }
         index
     };
-    shell_move(window, cx, node, split_id, index);
+    shell_move(state, window, cx, node, split_id, index);
 }
 
 /// A position as a log field: an index logs as its number.
@@ -4174,8 +4246,16 @@ fn index_field(at: &Position) -> String {
     }
 }
 
-fn shell_move(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId, index: usize) {
+fn shell_move(
+    state: &Rc<RefCell<WindowState>>,
+    window: &mut Window,
+    cx: &mut App,
+    node: &NodeId,
+    parent: &NodeId,
+    index: usize,
+) {
     tab_operation(
+        state,
         cx,
         Some(window),
         Operation::Move {
@@ -4187,20 +4267,25 @@ fn shell_move(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId,
     );
 }
 
-fn tab_operation(cx: &mut App, window: Option<&mut Window>, operation: Operation) -> bool {
+fn tab_operation(
+    state: &Rc<RefCell<WindowState>>,
+    cx: &mut App,
+    window: Option<&mut Window>,
+    operation: Operation,
+) -> bool {
     let (op, node) = layout_operation(&operation);
     let span = tracing::info_span!("layout-op", op, node = node.as_str(), extension = "yard");
     let _group = span.enter();
-    apply_layout_batch(cx, window, vec![operation], &span)
+    apply_layout_batch(state, cx, window, vec![operation], &span)
 }
 
 fn apply_layout_batch(
+    state: &Rc<RefCell<WindowState>>,
     cx: &mut App,
     window: Option<&mut Window>,
     operations: Vec<Operation>,
     span: &tracing::Span,
 ) -> bool {
-    let state = window_state(cx);
     let (applied, closed, focus, snapshot) = {
         let state = state.borrow();
         let check = |tree: &Tree, operation: &Operation| {
@@ -4216,7 +4301,7 @@ fn apply_layout_batch(
         };
         let focus = closed
             .as_ref()
-            .and_then(|node| FocusAfterHide::before_close(node, &operations, cx));
+            .and_then(|node| FocusAfterHide::before_close(&state, node, &operations));
         let snapshot = closed
             .as_ref()
             .and_then(|node| tab_close::ClosedTab::capture(node, &state, cx));
@@ -4229,6 +4314,7 @@ fn apply_layout_batch(
         snapshot.remember(&mut state.borrow_mut());
     }
     layout_changed(
+        state,
         LayoutChange::Tabs {
             applied,
             closed,
@@ -4247,18 +4333,17 @@ pub fn is_hidden(cx: &App, node: &str) -> bool {
         tracing::info!("no window");
         return false;
     }
-    let id = if is_copy_id(node) || live_copy(cx, node) {
+    try_window_state(cx).is_some_and(|state| hidden_in(&state.borrow(), node))
+}
+
+fn hidden_in(layout_state: &WindowState, node: &str) -> bool {
+    let id = if is_copy_id(node) || live_copy(layout_state, node) {
         node.split_once('@')
             .and_then(|(template, _)| NodeId::parse(template).ok())
     } else {
         NodeId::parse(node).ok()
     };
-    id.is_some_and(|node| {
-        try_window_state(cx).is_some_and(|state_handle| {
-            let layout_state = state_handle.borrow();
-            layout_state.tree.borrow().current().is_hidden(&node)
-        })
-    })
+    id.is_some_and(|node| layout_state.tree.borrow().current().is_hidden(&node))
 }
 
 /// Returns the number of recorded runtime layout operations.
@@ -4275,8 +4360,12 @@ pub fn user_layer_len(cx: &App) -> usize {
 
 /// Returns the number of recorded runtime layout operations for this window.
 pub fn window_user_layer_len(window: &Window, cx: &App) -> usize {
-    let _scope = window_context(window, cx);
-    user_layer_len(cx)
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+        tracing::info!("no window");
+        return 0;
+    };
+    let layout_state = state.borrow();
+    layout_state.tree.borrow().user_layer().len()
 }
 
 /// Sets the file where the user layer is saved and from which it is restored.
@@ -4313,8 +4402,8 @@ pub fn set_window_title(cx: &mut App, title: impl Into<SharedString>) {
         if let Some(title) = registry.window_title.clone() {
             for handle in cx.windows() {
                 let id = handle.window_id();
-                let owns_title = session_window_state(cx, id)
-                    .is_some_and(|state| state.borrow().own_title.is_some());
+                let owns_title =
+                    state_of(id, cx).is_some_and(|state| state.borrow().own_title.is_some());
                 if !owns_title && titled_windows.get(&id) != Some(&title) {
                     // Fails only when the window has gone.
                     cx.update_window(handle, |_, window, _| window.set_window_title(&title))
@@ -4333,7 +4422,7 @@ pub fn application_window_title(cx: &App) -> Option<&SharedString> {
 }
 
 fn effective_window_title(window: &Window, cx: &App) -> Option<SharedString> {
-    session_window_state(cx, window.window_handle().window_id())
+    state_of(window.window_handle().window_id(), cx)
         .and_then(|state| state.borrow().own_title.clone())
         .or_else(|| application_window_title(cx).cloned())
 }
@@ -4351,7 +4440,7 @@ pub(crate) fn set_own_window_title(window: &mut Window, title: Option<SharedStri
         tracing::info!(reason = "nul-character", "window title refused");
         return;
     }
-    if let Some(state) = session_window_state(cx, id) {
+    if let Some(state) = state_of(id, cx) {
         state.borrow_mut().own_title = title;
         let effective = effective_window_title(window, cx).unwrap_or_default();
         window.set_window_title(&effective);
@@ -4618,9 +4707,11 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
         tracing::info!(reason = "no node has the focus", "refused");
         return;
     };
-    let shell = Extension::shell();
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
     let step = window.rem_size() * 2.;
-    let mut pane = |action| match pane_keys::run(action, node, window, cx) {
+    let mut pane = |action| match pane_keys::run(&state, action, node, window, cx) {
         Ok(()) => true,
         Err(reason) => {
             tracing::info!(reason, "refused");
@@ -4629,29 +4720,30 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
     };
     let applied = match action {
         LayoutAction::ToggleZoom => {
-            let previous = zoomed(cx);
+            let previous = state.borrow().zoomed.clone();
             if previous.is_some() {
-                shell.zoom_out(cx);
+                zoom_out("yard", Some(&state), cx);
             } else {
-                shell.set_zoomed(cx, node.as_str());
+                zoom("yard", Some(&state), cx, node.as_str());
             }
-            zoomed(cx) != previous
+            state.borrow().zoomed != previous
         }
         LayoutAction::Hide => {
-            set_hidden("yard", Some(window), cx, node.as_str(), true);
+            set_hidden("yard", &state, Some(window), cx, node.as_str(), true);
+            let layout_state = state.borrow();
             !is_copy_id(node.as_str())
-                && !live_copy(cx, node.as_str())
-                && is_hidden(cx, node.as_str())
+                && !live_copy(&layout_state, node.as_str())
+                && hidden_in(&layout_state, node.as_str())
         }
         LayoutAction::FocusLeft
         | LayoutAction::FocusRight
         | LayoutAction::FocusUp
         | LayoutAction::FocusDown => {
-            focus_by_direction(action, node, window, cx);
+            focus_by_direction(&state, action, node, window, cx);
             return;
         }
         LayoutAction::SelectNextTab | LayoutAction::SelectPreviousTab => select_adjacent_tab(
-            &shell,
+            &state,
             cx,
             window,
             node,
@@ -4676,19 +4768,25 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
     }
 }
 
-fn focus_by_direction(action: LayoutAction, node: &NodeId, window: &mut Window, cx: &mut App) {
-    let _window_scope = window_scope(window, cx);
-    let bounds = window_state(cx).borrow().nodes.bounds(node);
+fn focus_by_direction(
+    state: &Rc<RefCell<WindowState>>,
+    action: LayoutAction,
+    node: &NodeId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let bounds = state.borrow().nodes.bounds(node);
     let Some(bounds) = bounds else {
         tracing::info!(reason = "no bounds for the focused node", "refused");
         return;
     };
-    focus_from_bounds(action, bounds, window, cx);
+    focus_from_bounds(state, action, bounds, window, cx);
 }
 
 /// Moves the focus to the node or the bar item next to `bounds` in the
 /// action's direction.
 fn focus_from_bounds(
+    state: &Rc<RefCell<WindowState>>,
     action: LayoutAction,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -4701,11 +4799,18 @@ fn focus_from_bounds(
         LayoutAction::FocusDown => (DropZone::Bottom, "no node below"),
         _ => unreachable!(),
     };
-    let (target, point) = neighbour(edge, bounds, window, cx);
+    let (target, point) = neighbour(&state.borrow(), edge, bounds, window, cx);
+    // Moving the focus calls observers that may change the layout, so no
+    // borrow of the state is held over it.
     match target {
         Some(Neighbour::Node(target)) => {
-            if let Some(focus) = window_state(cx).borrow().nodes.focus(&target) {
-                focus.handle.focus(window, cx);
+            let handle = state
+                .borrow()
+                .nodes
+                .focus(&target)
+                .map(|focus| focus.handle.clone());
+            if let Some(handle) = handle {
+                handle.focus(window, cx);
                 tracing::debug!(target = %target, "done");
                 return;
             }
@@ -4726,13 +4831,12 @@ enum Neighbour {
 }
 
 fn neighbour(
+    layout_state: &WindowState,
     edge: DropZone,
     bounds: Bounds<Pixels>,
     window: &Window,
     cx: &App,
 ) -> (Option<Neighbour>, Point<Pixels>) {
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
     let registry = cx.global::<Registry>();
     let center = bounds.center();
     let distance = gpui::px(4.);
@@ -4744,7 +4848,7 @@ fn neighbour(
         DropZone::Center => unreachable!(),
     };
     let mut shown = BTreeSet::new();
-    find_in_drawn::<()>(registry, &layout_state, cx, |node| {
+    find_in_drawn::<()>(registry, layout_state, cx, |node| {
         shown.insert(node.clone());
         None
     });
@@ -4754,7 +4858,7 @@ fn neighbour(
         let layers = tree_handle.borrow();
         let tree = layers.current();
         let mut inside_shown = window_bounds.contains(&point);
-        let target = find_in_drawn(registry, &layout_state, cx, |candidate| {
+        let target = find_in_drawn(registry, layout_state, cx, |candidate| {
             let candidate_bounds = layout_state.nodes.bounds(candidate);
             inside_shown |= candidate_bounds.is_some_and(|bounds| bounds.contains(&point));
             let container = component_of(tree, candidate).is_some_and(|component| {
@@ -4800,9 +4904,7 @@ fn neighbour(
     (target, point)
 }
 
-fn tabs_around(node: &NodeId, cx: &App) -> Option<Entity<TabsView>> {
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
+fn tabs_around(layout_state: &WindowState, node: &NodeId, cx: &App) -> Option<Entity<TabsView>> {
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
     let tree = layers.current();
@@ -4823,21 +4925,20 @@ fn tabs_around(node: &NodeId, cx: &App) -> Option<Entity<TabsView>> {
 }
 
 fn select_adjacent_tab(
-    shell: &Extension,
+    state_handle: &Rc<RefCell<WindowState>>,
     cx: &mut App,
     window: &mut Window,
     node: &NodeId,
     next: bool,
 ) -> bool {
-    let _window_scope = window_scope(window, cx);
-    let Some(tabs) = tabs_around(node, cx) else {
+    let Some(tabs) = tabs_around(&state_handle.borrow(), node, cx) else {
         tracing::info!(reason = "no tabs container holds it", "refused");
         return false;
     };
     tabs.update(cx, |tabs, cx| {
         // The focused node's view is being updated by this action: every
         // other child's emptiness is read now.
-        let nodes = tabs.shown(cx, Emptiness::AskBesides(node));
+        let nodes = tabs.shown(&state_handle.borrow(), cx, Emptiness::AskBesides(node));
         tabs.select_shown(&nodes);
         if nodes.is_empty() {
             tracing::info!(reason = "no tabs", "refused");
@@ -4859,7 +4960,6 @@ fn select_adjacent_tab(
             (index + nodes.len() - 1) % nodes.len()
         };
         let zoom_inside = {
-            let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             let tree_handle = layout_state.tree.clone();
             let layers = tree_handle.borrow();
@@ -4871,7 +4971,7 @@ fn select_adjacent_tab(
         };
         if zoom_inside {
             // A zoomed descendant is drawn outside its tabs container.
-            shell.zoom_out(cx);
+            zoom_out("yard", Some(state_handle), cx);
             tabs.focus.focus(window, cx);
         }
         tabs.select(nodes[adjacent].clone(), window, cx);
@@ -4881,19 +4981,21 @@ fn select_adjacent_tab(
 
 /// Returns the innermost shown node that contains the keyboard focus.
 pub fn focused_node(window: &Window, cx: &App) -> Option<NodeId> {
-    let _window_scope = window_context(window, cx);
-    if no_window(cx) {
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         tracing::info!("no window");
         return None;
-    }
-    node_containing_focus(&window.focused(cx)?, window, cx)
+    };
+    node_containing_focus(&state.borrow(), &window.focused(cx)?, window, cx)
 }
 
-fn node_containing_focus(target: &FocusHandle, window: &Window, cx: &App) -> Option<NodeId> {
-    let state_handle = try_window_state(cx)?;
-    let layout_state = state_handle.borrow();
+fn node_containing_focus(
+    layout_state: &WindowState,
+    target: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Option<NodeId> {
     let registry = cx.try_global::<Registry>()?;
-    find_in_drawn(registry, &layout_state, cx, |node| {
+    find_in_drawn(registry, layout_state, cx, |node| {
         (!is_frame_node(node)
             && layout_state
                 .nodes
@@ -4923,9 +5025,13 @@ pub fn node_bounds(cx: &App, node: &str) -> Option<Bounds<Pixels>> {
 /// Takes a shown node's focus handle from its shell wrapper. Track it on a
 /// component element with an ID and an accessibility role.
 pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
-    let focus = shown_node_focus(cx, node).or_else(|| {
-        let state = try_window_state(cx)?;
-        let state = state.borrow();
+    if no_window(cx) {
+        tracing::info!("no window");
+        return None;
+    }
+    let state = try_window_state(cx)?;
+    let state = state.borrow();
+    let focus = shown_node_focus(&state, cx, node).or_else(|| {
         let target = state.nodes.runtime_id(node)?;
         if state.nodes.has_view(&target) {
             return None;
@@ -4940,22 +5046,21 @@ pub fn focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
 /// Returns a shown node's focus handle for queries or programmatic focus,
 /// leaving focus tracking with its current owner.
 pub fn node_focus_handle(cx: &App, node: &str) -> Option<FocusHandle> {
-    shown_node_focus(cx, node).map(|focus| focus.handle.clone())
-}
-
-fn shown_node_focus(cx: &App, node: &str) -> Option<Rc<NodeFocus>> {
     if no_window(cx) {
         tracing::info!("no window");
         return None;
     }
-    let state_handle = try_window_state(cx)?;
-    let layout_state = state_handle.borrow();
+    let state = try_window_state(cx)?;
+    shown_node_focus(&state.borrow(), cx, node).map(|focus| focus.handle.clone())
+}
+
+fn shown_node_focus(layout_state: &WindowState, cx: &App, node: &str) -> Option<Rc<NodeFocus>> {
     let target = layout_state.nodes.runtime_id(node)?;
     if is_frame_node(&target) {
         return None;
     }
     let registry = cx.try_global::<Registry>()?;
-    find_in_drawn(registry, &layout_state, cx, |current| {
+    find_in_drawn(registry, layout_state, cx, |current| {
         (current == &target)
             .then(|| layout_state.nodes.focus(current))
             .flatten()
@@ -4986,7 +5091,9 @@ fn find_in_drawn<T>(
         .as_ref()
         .filter(|node| layout_state.nodes.has_view(node));
     // A page shows in the body over the root: the root's tree is not shown.
-    let covered = selected_window(cx).is_some_and(|window| pages::top(cx, window).is_some());
+    let covered = layout_state
+        .window_id()
+        .is_some_and(|window| pages::top(cx, window).is_some());
     let is_empty = |node: &NodeId| {
         !layout_state.nodes.has_view(node)
             || node_emptiness(
@@ -5086,12 +5193,11 @@ struct LayoutFile {
     latest: Arc<Vec<Operation>>,
 }
 
-fn save(cx: &mut App) {
+fn save(state_handle: &Rc<RefCell<WindowState>>, cx: &mut App) {
     use gpui::BorrowAppContext as _;
 
     super::session::layout_changed(cx);
     let Some((path, ops)) = cx.try_global::<Registry>().and_then(|registry| {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         if !layout_state.default_fixed {
             return None;
@@ -5246,9 +5352,12 @@ enum ContainerMode<'a> {
     Reset,
 }
 
-fn reconcile_containers(cx: &mut App, mode: ContainerMode<'_>) {
+fn reconcile_containers(
+    state_handle: &Rc<RefCell<WindowState>>,
+    cx: &mut App,
+    mode: ContainerMode<'_>,
+) {
     let (splits, tabs) = {
-        let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
         layout_state
             .splits
@@ -5265,7 +5374,7 @@ fn reconcile_containers(cx: &mut App, mode: ContainerMode<'_>) {
                     split.shown_shares = Rc::new(RefCell::new(Vec::new()));
                     split.shown_given.clear();
                 }
-                split.reconcile(cx, Emptiness::Remembered);
+                split.reconcile(&state_handle.borrow(), cx, Emptiness::Remembered);
                 if let Some(tree) = split.slots.tree.upgrade() {
                     let layers = tree.borrow();
                     for (node, child) in split
@@ -5284,12 +5393,12 @@ fn reconcile_containers(cx: &mut App, mode: ContainerMode<'_>) {
             ContainerMode::Keep | ContainerMode::Close(_) => {
                 let closing_selected =
                     matches!(mode, ContainerMode::Close(id) if tabs.selected.as_ref() == Some(id));
-                tabs.reconcile_selection(cx);
+                tabs.reconcile_selection(&state_handle.borrow(), cx);
                 if closing_selected && let Some(node) = &tabs.selected {
                     tracing::debug!(tabs = %tabs.node, tab = %node, "tab selected");
                 }
             }
-            ContainerMode::Reset => tabs.choose_first(cx),
+            ContainerMode::Reset => tabs.choose_first(&state_handle.borrow(), cx),
         })
         .ok(); // A previous update may have released the tabs.
     }
@@ -5297,21 +5406,21 @@ fn reconcile_containers(cx: &mut App, mode: ContainerMode<'_>) {
 
 fn set_hidden(
     extension: &str,
+    state: &Rc<RefCell<WindowState>>,
     window: Option<&mut Window>,
     cx: &mut App,
     node: &str,
     hidden: bool,
 ) {
     let op = if hidden { "hide" } else { "show" };
-    run_op(extension, window, cx, op, node, |_, node| {
+    run_op(extension, Some(state), window, cx, op, node, |_, node| {
         Ok(Operation::SetHidden { node, hidden })
     });
 }
 
 // Keep one delivery per applied change, but read its props only after the
 // listener releases its entity. Preserve both its window and tracing parent.
-fn defer_props(node: &NodeId, cx: &mut App, span: tracing::Span) {
-    let state = window_state(cx);
+fn defer_props(state: &Rc<RefCell<WindowState>>, node: &NodeId, cx: &mut App, span: tracing::Span) {
     let Some(teller) = state
         .borrow()
         .nodes
@@ -5322,9 +5431,9 @@ fn defer_props(node: &NodeId, cx: &mut App, span: tracing::Span) {
     else {
         return;
     };
-    let state = Rc::downgrade(&state);
+    let owner = state.borrow().window_id();
+    let state = Rc::downgrade(state);
     let node = node.clone();
-    let owner = selected_window(cx);
     cx.defer(move |cx| {
         let _span = span.enter();
         if owner.is_some_and(|id| !cx.global::<Registry>().windows.contains_key(&id)) {
@@ -5370,15 +5479,13 @@ struct FocusAfterHide {
 }
 
 impl FocusAfterHide {
-    fn before_close(node: &NodeId, operations: &[Operation], cx: &App) -> Option<Self> {
+    fn before_close(state: &WindowState, node: &NodeId, operations: &[Operation]) -> Option<Self> {
         // If the pane goes too, include its bar in the focus check but
         // never its surviving sibling. Restore at the outer split's position.
         let Some(Operation::Remove { node: pane }) = operations.get(1) else {
-            return Self::before(node, cx);
+            return Self::before(state, node);
         };
-        let mut focus = Self::before(pane, cx)?;
-        let state = window_state(cx);
-        let state = state.borrow();
+        let mut focus = Self::before(state, pane)?;
         let layers = state.tree.borrow();
         for op in &operations[2..] {
             if let Operation::Remove { node } = op
@@ -5391,9 +5498,7 @@ impl FocusAfterHide {
         Some(focus)
     }
 
-    fn before(node: &NodeId, cx: &App) -> Option<Self> {
-        let state = window_state(cx);
-        let state = state.borrow();
+    fn before(state: &WindowState, node: &NodeId) -> Option<Self> {
         let layers = state.tree.borrow();
         let tree = layers.current();
         let (parent, slot, index, _) = current_location(tree, node)?;
@@ -5412,14 +5517,12 @@ impl FocusAfterHide {
         })
     }
 
-    fn restore(self, window: &mut Window, cx: &mut App) {
+    fn restore(self, state: &WindowState, window: &mut Window, cx: &mut App) {
         if !self.source.contains_focused(window, cx) {
             return;
         }
-        let state = window_state(cx);
-        let state = state.borrow();
         let mut drawn = BTreeSet::new();
-        find_in_drawn(cx.global::<Registry>(), &state, cx, |node| {
+        find_in_drawn(cx.global::<Registry>(), state, cx, |node| {
             drawn.insert(node.clone());
             None::<()>
         });
@@ -5483,21 +5586,34 @@ impl FocusAfterHide {
     }
 }
 
-fn run_op(
+/// Runs an operation of a public function without a window in the selected one.
+fn run_selected_op(
     extension: &str,
-    window: Option<&mut Window>,
     cx: &mut App,
     op: &'static str,
     node: &str,
     build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
 ) {
     let _window_scope = selected_scope(cx);
+    let state = selected_state(cx);
+    run_op(extension, state.as_ref(), None, cx, op, node, build);
+}
+
+fn run_op(
+    extension: &str,
+    state: Option<&Rc<RefCell<WindowState>>>,
+    window: Option<&mut Window>,
+    cx: &mut App,
+    op: &'static str,
+    node: &str,
+    build: impl FnOnce(String, NodeId) -> Result<Operation, String>,
+) {
     let props_span = tracing::info_span!("layout-op", op, node, extension);
     let _group = props_span.enter();
-    if no_window(cx) {
+    let Some(state) = state else {
         tracing::info!("no window");
         return;
-    }
+    };
     let node_id = match operation_id(node) {
         Ok(id) => id,
         Err(error) => {
@@ -5517,7 +5633,6 @@ fn run_op(
         return;
     }
     {
-        let state = window_state(cx);
         let state = state.borrow();
         if let Err(error) = layout_rule(
             cx.global::<Registry>(),
@@ -5532,12 +5647,12 @@ fn run_op(
     }
     let focus = match &operation {
         Operation::Remove { node } | Operation::SetHidden { node, hidden: true } => {
-            FocusAfterHide::before(node, cx)
+            FocusAfterHide::before(&state.borrow(), node)
         }
         _ => None,
     };
     let applied = {
-        let tree = window_state(cx).borrow().tree.clone();
+        let tree = state.borrow().tree.clone();
         let mut tree = tree.borrow_mut();
         tree.apply(operation)
     };
@@ -5545,6 +5660,7 @@ fn run_op(
         return;
     };
     layout_changed(
+        state,
         LayoutChange::Operation {
             node: target_node,
             applied,
@@ -5554,6 +5670,56 @@ fn run_op(
         cx,
         &props_span,
     );
+}
+
+fn zoom(extension: &str, state: Option<&Rc<RefCell<WindowState>>>, cx: &mut App, node: &str) {
+    let _group = tracing::info_span!("zoom", node, extension).entered();
+    let Some(state) = state else {
+        tracing::info!("no window");
+        return;
+    };
+    if is_copy_id(node) || live_copy(&state.borrow(), node) {
+        tracing::info!("{node} is a copy of an item slot");
+        return;
+    }
+    let id = match NodeId::parse(node) {
+        Ok(id) => id,
+        Err(error) => {
+            log::error!("invalid node ID {node:?}: {error}");
+            return;
+        }
+    };
+
+    if let Some(reason) = zoom_refusal(&state.borrow(), &id) {
+        tracing::info!("{reason}");
+        return;
+    }
+    let previous = state.borrow_mut().zoomed.replace(id.clone());
+    if let Some(previous) = &previous
+        && *previous != id
+    {
+        tracing::debug!(previous = %previous, "replaced");
+    }
+    tracing::debug!(node, "zoomed");
+    refresh_window(None, state, cx);
+    if previous.as_ref() != Some(&id) {
+        view_state_changed(state, cx);
+    }
+}
+
+fn zoom_out(extension: &str, state: Option<&Rc<RefCell<WindowState>>>, cx: &mut App) {
+    let _group = tracing::info_span!("zoom-out", extension).entered();
+    let Some(state) = state else {
+        tracing::info!("no window");
+        return;
+    };
+    let Some(node) = state.borrow_mut().zoomed.take() else {
+        tracing::debug!("nothing zoomed");
+        return;
+    };
+    tracing::debug!(node = %node, "zoomed out");
+    refresh_window(None, state, cx);
+    view_state_changed(state, cx);
 }
 
 struct LayoutBefore {
@@ -5599,10 +5765,14 @@ enum LayoutChange {
     },
 }
 
-fn create_added(id: &NodeId, window: &mut Window, cx: &mut App) {
+fn create_added(
+    state_handle: &Rc<RefCell<WindowState>>,
+    id: &NodeId,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let node = {
-        let state = window_state(cx);
-        let state = state.borrow();
+        let state = state_handle.borrow();
         let layers = state.tree.borrow();
         let tree = layers.current();
         let Some((parent, slot, _, _)) = current_location(tree, id) else {
@@ -5617,12 +5787,10 @@ fn create_added(id: &NodeId, window: &mut Window, cx: &mut App) {
         }
         node_of(tree, id).unwrap().clone()
     };
-    create_node(&node, None, ViewDepth::Node, window, cx);
+    create_node(state_handle, &node, None, ViewDepth::Node, window, cx);
 }
 
-fn retry_moved(target_node: &NodeId, cx: &App) {
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
+fn retry_moved(layout_state: &WindowState, target_node: &NodeId) {
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
     let tree = layers.current();
@@ -5640,12 +5808,12 @@ fn retry_moved(target_node: &NodeId, cx: &App) {
 }
 
 fn layout_changed(
+    state: &Rc<RefCell<WindowState>>,
     change: LayoutChange,
     mut window: Option<&mut Window>,
     cx: &mut App,
     span: &tracing::Span,
 ) {
-    let state = window_state(cx);
     let replacing = matches!(
         change,
         LayoutChange::Switch { .. } | LayoutChange::Reset { .. }
@@ -5671,7 +5839,7 @@ fn layout_changed(
     let mut follow_up = |node: &NodeId, applied: &Applied, cx: &mut App| match applied {
         Applied::Added => {
             if let Some(window) = window.as_deref_mut() {
-                create_added(node, window, cx);
+                create_added(state, node, window, cx);
             }
         }
         Applied::Removed(removed) => {
@@ -5680,7 +5848,7 @@ fn layout_changed(
                 .nodes
                 .copies(|id| removed.contains(&template_id(id)));
             for copy in copies {
-                drop_copy(cx, &copy);
+                drop_copy(state, &copy);
             }
             for id in removed {
                 let dropped = {
@@ -5695,7 +5863,7 @@ fn layout_changed(
                 }
             }
         }
-        Applied::Moved => retry_moved(node, cx),
+        Applied::Moved => retry_moved(&state.borrow(), node),
         Applied::PropsSet => to_tell.push(node.clone()),
         Applied::SetHidden(_) => {}
     };
@@ -5758,18 +5926,18 @@ fn layout_changed(
                 (tree.root().cloned(), removed)
             };
             for id in removed {
-                drop_copy(cx, &id);
+                drop_copy(state, &id);
             }
             if let Some(root) = root {
-                create_view(&root, None, window.as_deref_mut().unwrap(), cx);
+                create_view(state, &root, None, window.as_deref_mut().unwrap(), cx);
             }
         }
     }
     let items_scheduled = if replacing {
-        sync_items(window.as_deref_mut().unwrap(), cx, false);
+        sync_items(state, window.as_deref_mut().unwrap(), cx, false);
         false
     } else {
-        schedule_items(cx)
+        schedule_items(state, cx)
     };
     let mode = match &change {
         LayoutChange::Reset { .. } => ContainerMode::Reset,
@@ -5778,9 +5946,9 @@ fn layout_changed(
         } => ContainerMode::Close(node),
         _ => ContainerMode::Keep,
     };
-    reconcile_containers(cx, mode);
+    reconcile_containers(state, cx, mode);
     for node in to_tell {
-        defer_props(&node, cx, span.clone());
+        defer_props(state, &node, cx, span.clone());
     }
     let switching = matches!(change, LayoutChange::Switch { .. });
     match change {
@@ -5791,7 +5959,7 @@ fn layout_changed(
             focus: Some(focus), ..
         } => {
             if let Some(window) = window.as_deref_mut() {
-                focus.restore(window, cx);
+                focus.restore(&state.borrow(), window, cx);
             } else if let Some((handle, _)) = state.borrow().item_window.as_ref() {
                 // An extension may already be updating this window. Keep its old
                 // controls alive until we can check the last drawn focus path.
@@ -5801,8 +5969,9 @@ fn layout_changed(
                     let _group = span.enter();
                     handle
                         .update(cx, |_, window, cx| {
-                            let _scope = window_context(window, cx);
-                            focus.restore(window, cx);
+                            if let Some(state) = state_of(handle.window_id(), cx) {
+                                focus.restore(&state.borrow(), window, cx);
+                            }
                         })
                         .ok(); // The window may already have closed.
                     drop(removed_views);
@@ -5835,14 +6004,14 @@ fn layout_changed(
         }
         _ => {}
     }
-    refresh_window(window, &state, cx);
+    refresh_window(window, state, cx);
     if replacing && zoom_cleared {
         state_changed(cx);
     }
     if switching {
         super::session::layout_changed(cx);
     } else {
-        save(cx);
+        save(state, cx);
     }
     if !items_scheduled {
         notify_layout(cx);
@@ -5880,8 +6049,11 @@ fn schedule_registration_items(cx: &mut App) {
                 .update(cx, |_, window, cx| {
                     let _window_scope = window_scope(window, cx);
                     let _registration = registration.enter();
-                    sync_items(window, cx, true);
-                    reconcile_containers(cx, ContainerMode::Keep);
+                    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+                        return;
+                    };
+                    sync_items(&state, window, cx, true);
+                    reconcile_containers(&state, cx, ContainerMode::Keep);
                     window.refresh();
                 })
                 .ok();
@@ -5912,8 +6084,7 @@ fn retry_registered_component(cx: &App, component: &ComponentId) {
 
 // An operation can run inside the item model's update. Defer the read and
 // the observer notification together so observers see the resulting copies.
-fn schedule_items(cx: &mut App) -> bool {
-    let state = window_state(cx);
+fn schedule_items(state: &Rc<RefCell<WindowState>>, cx: &mut App) -> bool {
     let state = state.borrow();
     if !state.views_created
         || (cx.global::<Registry>().item_slots.is_empty() && state.item_states.is_empty())
@@ -5931,14 +6102,14 @@ fn schedule_items(cx: &mut App) -> bool {
     let operation = tracing::Span::current();
     cx.defer(move |cx| {
         let _owner = owner_scope(window.window_id(), cx);
-        if no_window(cx) {
+        let Some(state) = state_of(window.window_id(), cx) else {
             return;
-        }
+        };
         let _group = operation.enter();
         window
             .update(cx, |_, window, cx| {
-                sync_items(window, cx, false);
-                reconcile_containers(cx, ContainerMode::Keep);
+                sync_items(&state, window, cx, false);
+                reconcile_containers(&state, cx, ContainerMode::Keep);
                 window.refresh();
             })
             .ok(); // The window may already have closed.
@@ -5959,8 +6130,8 @@ pub fn item(cx: &App, node: &str) -> Option<SharedString> {
     Some(node.split_once('@')?.1.to_owned().into())
 }
 
-fn drop_copy(cx: &mut App, id: &NodeId) {
-    let dropped = window_state(cx).borrow().nodes.forget_node(id);
+fn drop_copy(state: &Rc<RefCell<WindowState>>, id: &NodeId) {
+    let dropped = state.borrow().nodes.forget_node(id);
     if let Some(view) = dropped.and_then(|runtime| runtime.view) {
         drop(view);
         tracing::debug!(node = %id, "view dropped");
@@ -5988,11 +6159,15 @@ fn item_model(
     registry.window_contexts.get(&model).cloned()
 }
 
-fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
+fn sync_items(
+    state_handle: &Rc<RefCell<WindowState>>,
+    window: &mut Window,
+    cx: &mut App,
+    notify: bool,
+) {
     let _window_scope = window_scope(window, cx);
-    let before = window_state(cx).borrow().item_children.borrow().clone();
+    let before = state_handle.borrow().item_children.borrow().clone();
     let (root, slots) = {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         let registry = cx.default_global::<Registry>();
         if registry.item_slots.is_empty() && layout_state.item_states.is_empty() {
@@ -6031,7 +6206,6 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
         (tree.root().cloned(), slots)
     };
     let template_views = {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         let tree_handle = layout_state.tree.clone();
         let layers = tree_handle.borrow();
@@ -6048,17 +6222,16 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
             .collect::<BTreeSet<_>>()
     };
     for id in template_views {
-        drop_copy(cx, &id);
+        drop_copy(state_handle, &id);
     }
     // A template moved out of an item slot becomes an ordinary view again.
     if let Some(root) = root {
-        let _view = create_view(&root, None, window, cx);
+        let _view = create_view(state_handle, &root, None, window, cx);
     }
     let mut desired = BTreeSet::new();
     let mut active = BTreeSet::new();
     for (owner, slot, declaration, templates) in slots {
         let model = {
-            let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             let registry = cx.global::<Registry>();
             let tree_handle = layout_state.tree.clone();
@@ -6073,13 +6246,13 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
         };
         let address = (owner.clone(), slot.clone());
         active.insert(address.clone());
-        let mut state = window_state(cx)
+        let mut state = state_handle
             .borrow_mut()
             .item_states
             .remove(&address)
             .unwrap_or_default();
         let slot_label = format!("{owner}.{slot}");
-        let subscriptions = window_state(cx)
+        let subscriptions = state_handle
             .borrow()
             .item_window
             .as_ref()
@@ -6144,7 +6317,7 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
             tracing::info_span!("items-changed", slot = slot_label.as_str(), added, removed)
                 .entered()
         });
-        let old_children = window_state(cx)
+        let old_children = state_handle
             .borrow()
             .item_children
             .borrow()
@@ -6154,7 +6327,7 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
         for old in old_children {
             let key = old.as_str().split_once('@').map(|(_, key)| key);
             if key.is_some_and(|key| !keys.iter().any(|current| current.as_str() == key)) {
-                drop_copy(cx, &old);
+                drop_copy(state_handle, &old);
             }
         }
         let mut children = Vec::new();
@@ -6164,7 +6337,6 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                 .filter_map(|template| {
                     let id = NodeId::copy(&template.id, key).expect("validated item key");
                     desired.insert(id.clone());
-                    let state_handle = window_state(cx);
                     let layout_state = state_handle.borrow();
                     let tree_handle = layout_state.tree.clone();
                     let layers = tree_handle.borrow();
@@ -6178,34 +6350,29 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                 .collect::<Vec<_>>();
             let new = pending
                 .iter()
-                .any(|node| !window_state(cx).borrow().nodes.has_copy(&node.id));
+                .any(|node| !state_handle.borrow().nodes.has_copy(&node.id));
             let _copy = new.then(|| {
                 tracing::info_span!("item-copy", slot = slot_label.as_str(), key = key.as_str())
                     .entered()
             });
             for node in pending {
-                let previous = window_state(cx)
+                let previous = state_handle
                     .borrow()
                     .nodes
                     .entry(&node.id)
                     .copy
                     .replace(node.clone());
-                let _view = create_view(&node, None, window, cx);
+                let _view = create_view(state_handle, &node, None, window, cx);
                 let changed = previous.as_ref().is_some_and(|old| old.props != node.props);
                 if changed {
-                    defer_props(&node.id, cx, tracing::Span::current());
+                    defer_props(state_handle, &node.id, cx, tracing::Span::current());
                 }
                 children.push(node.id);
             }
         }
         // A pending new-item selection is consumed by the next change of
         // the items, and selects the first key that change adds.
-        if keys != state.keys
-            && window_state(cx)
-                .borrow_mut()
-                .item_new_pending
-                .remove(&owner)
-        {
+        if keys != state.keys && state_handle.borrow_mut().item_new_pending.remove(&owner) {
             let first_added = keys
                 .iter()
                 .filter(|key| !state.keys.contains(key))
@@ -6221,13 +6388,12 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
                         .cloned()
                 });
             match first_added {
-                Some(copy) => select_tab(window, cx, &owner, copy),
+                Some(copy) => select_tab(state_handle, window, cx, &owner, copy),
                 None => tracing::debug!(tabs = %owner, "no new item to select"),
             }
         }
         state.keys = keys;
 
-        let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
         layout_state
             .item_children
@@ -6235,15 +6401,14 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
             .insert(address.clone(), children);
         layout_state.item_states.insert(address, state);
     }
-    let stale = window_state(cx)
+    let stale = state_handle
         .borrow()
         .nodes
         .copies(|id| !desired.contains(id));
     for id in stale {
-        drop_copy(cx, &id);
+        drop_copy(state_handle, &id);
     }
 
-    let state_handle = window_state(cx);
     let mut layout_state = state_handle.borrow_mut();
     if let Some((_, weak)) = &layout_state.item_window
         && let Some(subscriptions) = weak.upgrade()
@@ -6264,20 +6429,22 @@ fn sync_items(window: &mut Window, cx: &mut App, notify: bool) {
         .item_new_pending
         .retain(|tabs| active.contains(&(tabs.clone(), "children".to_owned())));
     drop(layout_state);
-    if notify && before != *window_state(cx).borrow().item_children.borrow() {
+    if notify && before != *state_handle.borrow().item_children.borrow() {
         notify_layout(cx);
     }
 }
 
 /// The model of the item tabs `tabs`, and its hooks.
-fn item_tabs_model(cx: &App, tabs: &NodeId) -> Option<(ItemTabsHooks, AnyEntity)> {
-    let state_handle = window_state(cx);
-    let layout_state = state_handle.borrow();
+fn item_tabs_model(
+    layout_state: &WindowState,
+    cx: &App,
+    tabs: &NodeId,
+) -> Option<(ItemTabsHooks, AnyEntity)> {
     let registry = cx.global::<Registry>();
     let hooks = registry.item_tabs.get(tabs)?.clone();
     let tree_handle = layout_state.tree.clone();
     let layers = tree_handle.borrow();
-    match item_model(registry, &layout_state, layers.current(), tabs, hooks.model) {
+    match item_model(registry, layout_state, layers.current(), tabs, hooks.model) {
         Some(model) => Some((hooks, model)),
         None => {
             log::warn!("item tabs {tabs} have no {} model", hooks.name);
@@ -6296,14 +6463,16 @@ fn ask_item_model(
     cx: &mut App,
     ask: impl FnOnce(&ItemTabsHooks, &AnyEntity, &mut Window, &mut App),
 ) {
-    let _window_scope = window_scope(window, cx);
     let _group = span.clone().entered();
-    let Some((hooks, model)) = item_tabs_model(cx, tabs) else {
+    let owner = window.window_handle().window_id();
+    let Some(state_handle) = state_of(owner, cx) else {
+        return;
+    };
+    let Some((hooks, model)) = item_tabs_model(&state_handle.borrow(), cx, tabs) else {
         return;
     };
     let address = (tabs.clone(), "children".to_owned());
 
-    let state_handle = window_state(cx);
     let mut layout_state = state_handle.borrow_mut();
     let before = item_keys(&layout_state, &address);
     layout_state.item_group_serial += 1;
@@ -6320,14 +6489,11 @@ fn ask_item_model(
     drop(layout_state);
     ask(&hooks, &model, window, cx);
     // Runs after the effects of the click, a notify during the call included.
-    let owner = window.window_handle().window_id();
     cx.defer(move |cx| {
         let _owner = owner_scope(owner, cx);
-        if no_window(cx) {
+        let Some(state_handle) = state_of(owner, cx) else {
             return;
-        }
-
-        let state_handle = window_state(cx);
+        };
         let mut layout_state = state_handle.borrow_mut();
         if layout_state
             .item_group
@@ -6359,7 +6525,6 @@ fn close_item_clicked(tabs: &NodeId, node: &NodeId, window: &mut Window, cx: &mu
     let _window_scope = window_scope(window, cx);
     let span = tracing::info_span!("item-close", tabs = %tabs, key = key.as_str());
     ask_item_model(tabs, span, false, window, cx, |hooks, model, window, cx| {
-        let _window_scope = window_scope(window, cx);
         (hooks.close)(model, &key, window, cx)
     });
 }
@@ -6368,7 +6533,6 @@ fn new_item_clicked(tabs: &NodeId, window: &mut Window, cx: &mut App) {
     let _window_scope = window_scope(window, cx);
     let span = tracing::info_span!("item-new", tabs = %tabs);
     ask_item_model(tabs, span, true, window, cx, |hooks, model, window, cx| {
-        let _window_scope = window_scope(window, cx);
         (hooks.new)(model, window, cx)
     });
 }
@@ -6377,20 +6541,29 @@ fn new_item_clicked(tabs: &NodeId, window: &mut Window, cx: &mut App) {
 /// handled when that click asked this model.
 fn item_model_notified(model: gpui::EntityId, window: &mut Window, cx: &mut App) {
     let _window_scope = window_scope(window, cx);
-    let span = window_state(cx)
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
+        return;
+    };
+    let span = state
         .borrow()
         .item_group
         .as_ref()
         .filter(|group| group.model == model)
         .map(|group| group.span.clone());
     let _group = span.map(tracing::Span::entered);
-    sync_items(window, cx, true);
-    reconcile_containers(cx, ContainerMode::Keep);
+    sync_items(&state, window, cx, true);
+    reconcile_containers(&state, cx, ContainerMode::Keep);
     window.refresh();
 }
 
-fn select_tab(window: &mut Window, cx: &mut App, tabs: &NodeId, node: NodeId) {
-    let containers = window_state(cx).borrow().tabs.clone();
+fn select_tab(
+    state: &Rc<RefCell<WindowState>>,
+    window: &mut Window,
+    cx: &mut App,
+    tabs: &NodeId,
+    node: NodeId,
+) {
+    let containers = state.borrow().tabs.clone();
     let entity = containers
         .iter()
         .filter_map(WeakEntity::upgrade)
@@ -6541,11 +6714,8 @@ fn is_copy_id(value: &str) -> bool {
     })
 }
 
-fn live_copy(cx: &App, value: &str) -> bool {
-    try_window_state(cx).is_some_and(|state_handle| {
-        let layout_state = state_handle.borrow();
-        layout_state.nodes.copy_id(value).is_some()
-    })
+fn live_copy(layout_state: &WindowState, value: &str) -> bool {
+    layout_state.nodes.copy_id(value).is_some()
 }
 
 fn operation_copy(operation: &Operation) -> Option<&NodeId> {
@@ -7495,15 +7665,20 @@ impl Extension {
     /// Shows a registered layout with its own saved user layer.
     pub fn show_layout(&self, window: &mut Window, cx: &mut App, name: &str) {
         let _window_scope = window_scope(window, cx);
-        let from = shown_layout(cx, window);
+        let state_handle = state_of(window.window_handle().window_id(), cx);
+        let from = state_handle
+            .as_ref()
+            .map_or("yard.default".into(), |state| {
+                state.borrow().shown_layout.clone()
+            });
         let props_span = tracing::info_span!("layout-switch", from = from.as_str(), to = name);
         let _group = props_span.enter();
-        if no_window(cx) {
+        let Some(state_handle) = state_handle else {
             tracing::info!("no window");
             return;
-        }
+        };
         if from.as_str() == name {
-            let unavailable = window_state(cx).borrow_mut().unavailable_layout.take();
+            let unavailable = state_handle.borrow_mut().unavailable_layout.take();
             if let Some(unavailable) = unavailable {
                 tracing::debug!(unavailable, "selected the default layout");
                 super::session::layout_changed(cx);
@@ -7522,9 +7697,8 @@ impl Extension {
             return;
         }
         let focused = focused_node(window, cx);
-        let before = LayoutBefore::capture(&window_state(cx).borrow());
+        let before = LayoutBefore::capture(&state_handle.borrow());
         {
-            let state_handle = window_state(cx);
             let mut layout_state = state_handle.borrow_mut();
             // The main window reads its layers from its files; the copy
             // kept here is what the session saves for it.
@@ -7550,41 +7724,42 @@ impl Extension {
         }
         let mut retired = RetiredReplay::default();
         if let Some(named) = named {
-            apply_named_layout(cx, named, &mut retired);
+            apply_named_layout(&state_handle, cx, named, &mut retired);
         }
-        window_state(cx).borrow().tree.borrow_mut().set_default();
-        let session_file = window_state(cx)
+        state_handle.borrow().tree.borrow_mut().set_default();
+        let session_file = state_handle
             .borrow()
             .session_layers
             .as_ref()
             .filter(|(_, given)| given.contains(name))
             .map(|(file, _)| file.clone());
         if let Some(file) = session_file {
-            if let Some(path) = layout_path(cx.global::<Registry>(), &window_state(cx).borrow()) {
+            if let Some(path) = layout_path(cx.global::<Registry>(), &state_handle.borrow()) {
                 check_layout_file(cx, &path);
             }
-            window_state(cx).borrow_mut().item_new_pending.clear();
-            let saved = window_state(cx)
+            state_handle.borrow_mut().item_new_pending.clear();
+            let saved = state_handle
                 .borrow()
                 .saved_layers
                 .get(name)
                 .cloned()
                 .unwrap_or_default();
-            apply_session_layer(cx, &file, saved, &mut retired);
-        } else if layout_path(cx.global::<Registry>(), &window_state(cx).borrow()).is_some() {
-            restore(cx, &mut retired);
+            apply_session_layer(&state_handle, cx, &file, saved, &mut retired);
+        } else if layout_path(cx.global::<Registry>(), &state_handle.borrow()).is_some() {
+            restore(&state_handle, cx, &mut retired);
         } else {
-            window_state(cx).borrow_mut().item_new_pending.clear();
-            let saved = window_state(cx)
+            state_handle.borrow_mut().item_new_pending.clear();
+            let saved = state_handle
                 .borrow()
                 .saved_layers
                 .get(name)
                 .cloned()
                 .unwrap_or_default();
             let _group = tracing::info_span!("layout-restore", layout = name).entered();
-            apply_restored(cx, saved, &mut retired);
+            apply_restored(&state_handle, cx, saved, &mut retired);
         }
         layout_changed(
+            &state_handle,
             LayoutChange::Switch { before, focused },
             Some(window),
             cx,
@@ -7602,7 +7777,6 @@ impl Extension {
         parent: &str,
         slot: &str,
     ) {
-        let _window_scope = window_scope(window, cx);
         self.add_internal(
             window,
             cx,
@@ -7627,7 +7801,6 @@ impl Extension {
         slot: &str,
         at: Position,
     ) {
-        let _window_scope = window_scope(window, cx);
         self.add_internal(
             window,
             cx,
@@ -7652,7 +7825,6 @@ impl Extension {
         slot: &str,
         placement: Placement,
     ) {
-        let _window_scope = window_scope(window, cx);
         self.add_internal(
             window,
             cx,
@@ -7677,7 +7849,6 @@ impl Extension {
         slot: &str,
         props: impl serde::Serialize,
     ) {
-        let _window_scope = window_scope(window, cx);
         self.add_internal(
             window,
             cx,
@@ -7703,8 +7874,10 @@ impl Extension {
         at: Position,
     ) {
         let _window_scope = window_scope(window, cx);
+        let state = state_of(window.window_handle().window_id(), cx);
         run_op(
             &self.name,
+            state.as_ref(),
             Some(window),
             cx,
             "add",
@@ -7735,7 +7908,7 @@ impl Extension {
     /// Sets or clears keys on any node's props and tells its view.
     pub fn set_props(&self, cx: &mut App, node: &str, props: impl serde::Serialize) {
         let props = encode_props(props);
-        run_op(&self.name, None, cx, "props", node, |_, node| {
+        run_selected_op(&self.name, cx, "props", node, |_, node| {
             Ok(Operation::SetProps {
                 node,
                 props: props?,
@@ -7745,7 +7918,7 @@ impl Extension {
 
     /// Removes a non-root node and its subtree, dropping their views.
     pub fn remove(&self, cx: &mut App, node: &str) {
-        run_op(&self.name, None, cx, "remove", node, |_, node| {
+        run_selected_op(&self.name, cx, "remove", node, |_, node| {
             Ok(Operation::Remove { node })
         });
     }
@@ -7757,7 +7930,7 @@ impl Extension {
 
     /// Moves a non-root node with its subtree to a position in a declared slot.
     pub fn move_to(&self, cx: &mut App, node: &str, parent: &str, slot: &str, at: Position) {
-        run_op(&self.name, None, cx, "move", node, |_, node| {
+        run_selected_op(&self.name, cx, "move", node, |_, node| {
             let parent = operation_id(parent)
                 .map_err(|error| format!("invalid parent ID {parent:?}: {error}"))?;
             let slot = SlotName::parse(slot)
@@ -7773,63 +7946,24 @@ impl Extension {
 
     /// Hides or shows any non-root node while retaining its view.
     pub fn set_hidden(&self, cx: &mut App, node: &str, hidden: bool) {
-        set_hidden(&self.name, None, cx, node, hidden);
+        let op = if hidden { "hide" } else { "show" };
+        run_selected_op(&self.name, cx, op, node, |_, node| {
+            Ok(Operation::SetHidden { node, hidden })
+        });
     }
 
     /// Zooms any shown non-root node without changing the layout tree.
     pub fn set_zoomed(&self, cx: &mut App, node: &str) {
         let _window_scope = selected_scope(cx);
-        let _group = tracing::info_span!("zoom", node, extension = self.name.as_str()).entered();
-        if no_window(cx) {
-            tracing::info!("no window");
-            return;
-        }
-        if is_copy_id(node) || live_copy(cx, node) {
-            tracing::info!("{node} is a copy of an item slot");
-            return;
-        }
-        let id = match NodeId::parse(node) {
-            Ok(id) => id,
-            Err(error) => {
-                log::error!("invalid node ID {node:?}: {error}");
-                return;
-            }
-        };
-
-        let state_handle = window_state(cx);
-        if let Some(reason) = zoom_refusal(&state_handle.borrow(), &id) {
-            tracing::info!("{reason}");
-            return;
-        }
-        let previous = state_handle.borrow_mut().zoomed.replace(id.clone());
-        if let Some(previous) = &previous
-            && *previous != id
-        {
-            tracing::debug!(previous = %previous, "replaced");
-        }
-        tracing::debug!(node, "zoomed");
-        refresh_window(None, &state_handle, cx);
-        if previous.as_ref() != Some(&id) {
-            view_state_changed(cx);
-        }
+        let state = selected_state(cx);
+        zoom(&self.name, state.as_ref(), cx, node);
     }
 
     /// Restores the tree with its existing views, shares, and tab selection.
     pub fn zoom_out(&self, cx: &mut App) {
         let _window_scope = selected_scope(cx);
-        let _group = tracing::info_span!("zoom-out", extension = self.name.as_str()).entered();
-        if no_window(cx) {
-            tracing::info!("no window");
-            return;
-        }
-        let state_handle = window_state(cx);
-        let Some(node) = state_handle.borrow_mut().zoomed.take() else {
-            tracing::debug!("nothing zoomed");
-            return;
-        };
-        tracing::debug!(node = %node, "zoomed out");
-        refresh_window(None, &state_handle, cx);
-        view_state_changed(cx);
+        let state = selected_state(cx);
+        zoom_out(&self.name, state.as_ref(), cx);
     }
 
     /// Drops runtime operations and reconciles the default tree and view state.
@@ -7837,12 +7971,11 @@ impl Extension {
         let _window_scope = window_scope(window, cx);
         let props_span = tracing::info_span!("layout-reset", extension = self.name.as_str());
         let _group = props_span.enter();
-        if no_window(cx) {
+        let Some(state_handle) = state_of(window.window_handle().window_id(), cx) else {
             tracing::info!("no window");
             return;
-        }
+        };
         let (before, added) = {
-            let state_handle = window_state(cx);
             let mut state = state_handle.borrow_mut();
             let has_applied = !state.tree.borrow().user_layer().is_empty();
             let before = (has_applied || !state.kept_operations.is_empty())
@@ -7884,6 +8017,7 @@ impl Extension {
             (before, added)
         };
         layout_changed(
+            &state_handle,
             LayoutChange::Reset { before, added },
             Some(window),
             cx,
@@ -8027,12 +8161,10 @@ impl Extension {
                 model: TypeId::of::<M>(),
                 name: model,
                 close: Rc::new(|entity, key, window, cx| {
-                    let _window_scope = window_scope(window, cx);
                     let entity = entity.clone().downcast::<M>().expect("declared item model");
                     entity.update(cx, |model, cx| model.close_item(key, window, cx));
                 }),
                 new: Rc::new(|entity, window, cx| {
-                    let _window_scope = window_scope(window, cx);
                     let entity = entity.clone().downcast::<M>().expect("declared item model");
                     entity.update(cx, |model, cx| model.new_item(window, cx));
                 }),
@@ -8121,7 +8253,6 @@ impl Extension {
                         .items()
                 }),
                 observe: Rc::new(|entity, window, cx| {
-                    let _window_scope = window_scope(window, cx);
                     let entity = entity.clone().downcast::<M>().expect("declared item model");
                     let window = window.window_handle();
                     cx.observe(&entity, move |entity, cx| {
@@ -8129,7 +8260,6 @@ impl Extension {
                         // Fails only when the window has gone.
                         window
                             .update(cx, |_, window, cx| {
-                                let _window_scope = window_scope(window, cx);
                                 item_model_notified(model, window, cx);
                             })
                             .ok();
@@ -8391,7 +8521,6 @@ impl Extension {
             component,
             slots,
             Rc::new(move |node, slots, window, cx| {
-                let _window_scope = window_scope(window, cx);
                 let parsed = read_props::<P>(&node.id, &node.component, &node.props);
                 let node_id = node.id.clone();
                 let entity = cx.new(|cx| create(parsed, &node_id, slots, window, cx));
@@ -8409,7 +8538,9 @@ impl Extension {
                     });
                     tracing::debug!(node = %tell_node, "view told");
                 });
-                window_state(cx).borrow().nodes.entry(&node.id).teller = Some(teller);
+                if let Some(state) = state_of(window.window_handle().window_id(), cx) {
+                    state.borrow().nodes.entry(&node.id).teller = Some(teller);
+                }
                 entity.into()
             }),
         );
@@ -8529,7 +8660,8 @@ impl Extension {
             tracing::info!("no window");
             return;
         }
-        if window_state(cx).borrow_mut().default_fixed {
+        let state_handle = window_state(cx);
+        if state_handle.borrow().default_fixed {
             tracing::info!("the window is open; add the node with add");
             return;
         }
@@ -8574,7 +8706,6 @@ impl Extension {
             tracing::info!(?region, reason = "region left out", "placement refused");
             return;
         }
-        let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
         let registry = cx.default_global::<Registry>();
         if let Some(root) = &layout_state.extension_root {
@@ -8706,7 +8837,8 @@ impl Extension {
             tracing::info!("no window");
             return;
         }
-        if window_state(cx).borrow_mut().default_fixed {
+        let state_handle = window_state(cx);
+        if state_handle.borrow().default_fixed {
             tracing::info!("the window is open; add the node with add");
             return;
         }
@@ -8772,7 +8904,7 @@ impl Extension {
         }
         if let Some(reason) = slot_count_rule_error(
             cx.global::<Registry>(),
-            window_state(cx).borrow().tree.borrow().current(),
+            state_handle.borrow().tree.borrow().current(),
             &parent,
             &slot,
             None,
@@ -8782,7 +8914,7 @@ impl Extension {
         }
         if let Some(reason) = context_rule_error(
             cx.global::<Registry>(),
-            window_state(cx).borrow().tree.borrow().current(),
+            state_handle.borrow().tree.borrow().current(),
             &id,
             Some(&component),
             &parent,
@@ -8791,7 +8923,7 @@ impl Extension {
             return;
         }
         // place_at logs its refusal as INFO.
-        window_state(cx)
+        state_handle
             .borrow()
             .tree
             .borrow_mut()
@@ -8969,7 +9101,6 @@ impl Extension {
 }
 
 fn toast_layer(window: &Window, cx: &App) -> Option<Entity<yard_ui::ToastLayer>> {
-    let _window_scope = window_context(window, cx);
     Some(
         window
             .root::<Shell>()
@@ -8982,7 +9113,6 @@ fn toast_layer(window: &Window, cx: &App) -> Option<Entity<yard_ui::ToastLayer>>
 
 /// Returns whether this window shows a toast.
 pub fn has_toast(window: &Window, cx: &App) -> bool {
-    let _window_scope = window_context(window, cx);
     toast_layer(window, cx).is_some_and(|layer| layer.read(cx).has_active_toast())
 }
 
@@ -8992,14 +9122,12 @@ pub fn toast_waiting_count(window: &Window, cx: &App) -> usize {
 }
 
 fn modal_layer(window: &Window, cx: &App) -> Option<Entity<yard_ui::ModalLayer>> {
-    let _window_scope = window_context(window, cx);
     let shell = window.root::<Shell>().flatten()?;
     Some(shell.read(cx).modal_layer.clone())
 }
 
 /// Returns whether the window's modal layer currently shows a modal.
 pub fn has_modal(window: &Window, cx: &App) -> bool {
-    let _window_scope = window_context(window, cx);
     modal_layer(window, cx).is_some_and(|layer| layer.read(cx).has_active_modal())
 }
 
@@ -9055,7 +9183,7 @@ impl Shell {
                 return Some(tabs.focus.clone());
             }
         }
-        let node = node_containing_focus(&target, window, cx)?;
+        let node = node_containing_focus(&state, &target, window, cx)?;
         let layers = state.tree.borrow();
         let component = component_of(layers.current(), &node)?;
         (!matches!(component.as_str(), "yard.row" | "yard.column" | "yard.tabs")).then_some(target)
@@ -9078,7 +9206,6 @@ impl Shell {
     }
 
     fn sync_focus(&mut self, window: &Window, cx: &App) {
-        let _window_scope = window_context(window, cx);
         let current = focused_node(window, cx);
         if self.last_focused == current {
             return;
@@ -9231,8 +9358,8 @@ pub fn create_shell(
     owned_state.borrow_mut().item_window =
         Some((window.window_handle(), Rc::downgrade(&item_subscriptions)));
     let restored = match saved {
-        Some(saved) => restore_session(cx, saved),
-        None => restore(cx, &mut RetiredReplay::default()),
+        Some(saved) => restore_session(&owned_state, cx, saved),
+        None => restore(&owned_state, cx, &mut RetiredReplay::default()),
     };
     owned_state.borrow_mut().pending_states = pending_states;
     let (frame_root, ext_root) = {
@@ -9248,7 +9375,7 @@ pub fn create_shell(
     if ext_root.is_none() {
         tracing::info!("no root placed; the window shows the background");
     }
-    let root = frame_root.and_then(|node| create_view(&node, None, window, cx));
+    let root = frame_root.and_then(|node| create_view(&owned_state, &node, None, window, cx));
     let given_zoom = {
         let mut state = owned_state.borrow_mut();
         state.views_created = true;
@@ -9270,11 +9397,11 @@ pub fn create_shell(
         }
     }
     let before_items = owned_state.borrow().item_children.borrow().clone();
-    sync_items(window, cx, false);
+    sync_items(&owned_state, window, cx, false);
     if restored || before_items != *owned_state.borrow().item_children.borrow() {
         notify_layout(cx);
     }
-    reconcile_containers(cx, ContainerMode::Keep);
+    reconcile_containers(&owned_state, cx, ContainerMode::Keep);
     // The saved tabs are given once the window's views and item copies
     // exist, also to a container a zoom keeps from being drawn; a tab that
     // has none yet waits for its container's first layout.
@@ -9283,7 +9410,7 @@ pub fn create_shell(
         // Fails only when the tab view has gone.
         tabs.update(cx, |tabs, cx| {
             if tabs.pending.is_some() {
-                let nodes = tabs.shown(cx, Emptiness::Ask);
+                let nodes = tabs.shown(&owned_state.borrow(), cx, Emptiness::Ask);
                 tabs.give_pending(&nodes, false);
             }
         })
@@ -9373,7 +9500,7 @@ pub fn create_shell(
             _drag_escape: cx.intercept_keystrokes(move |event, window, cx| {
                 if event.keystroke.key == "escape"
                     && window.window_handle().window_id() == id
-                    && session_window_state(cx, id)
+                    && state_of(id, cx)
                         .and_then(|state| state.borrow().tab_drag.as_ref()?.upgrade())
                         .is_some()
                     && cx.stop_active_drag(window)
@@ -9397,9 +9524,9 @@ pub fn create_shell(
     shell
 }
 
-fn restore(cx: &mut App, retired: &mut RetiredReplay) -> bool {
-    window_state(cx).borrow_mut().item_new_pending.clear();
-    let Some(path) = layout_path(cx.global::<Registry>(), &window_state(cx).borrow()) else {
+fn restore(state: &Rc<RefCell<WindowState>>, cx: &mut App, retired: &mut RetiredReplay) -> bool {
+    state.borrow_mut().item_new_pending.clear();
+    let Some(path) = layout_path(cx.global::<Registry>(), &state.borrow()) else {
         return false;
     };
     let _group = tracing::info_span!("layout-restore", file = %path.display()).entered();
@@ -9410,7 +9537,7 @@ fn restore(cx: &mut App, retired: &mut RetiredReplay) -> bool {
         .map(|file| (*file.latest).clone());
     pending
         .or_else(|| read_layout_file(cx, &path))
-        .is_some_and(|operations| apply_restored(cx, operations, retired))
+        .is_some_and(|operations| apply_restored(state, cx, operations, retired))
 }
 
 fn read_layout_file(cx: &App, path: &Path) -> Option<Vec<Operation>> {
@@ -9450,8 +9577,12 @@ pub fn set_extensions_off(cx: &mut App, off: bool) {
 
 /// Applies saved operations to the window's layout, each checked by the
 /// rules of a live one.
-fn apply_restored(cx: &mut App, operations: Vec<Operation>, retired: &mut RetiredReplay) -> bool {
-    let state = window_state(cx);
+fn apply_restored(
+    state: &Rc<RefCell<WindowState>>,
+    cx: &mut App,
+    operations: Vec<Operation>,
+    retired: &mut RetiredReplay,
+) -> bool {
     state.borrow().nodes.retry_failed(|_, _| true);
     let registry = cx.global::<Registry>();
     let mut applied = 0usize;
@@ -9543,19 +9674,24 @@ fn filter_unshown_layer(
 }
 
 fn apply_session_layer(
+    state: &Rc<RefCell<WindowState>>,
     cx: &mut App,
     file: &Path,
     operations: Vec<Operation>,
     retired: &mut RetiredReplay,
 ) -> bool {
     let _group = tracing::info_span!("layout-restore", file = %file.display()).entered();
-    apply_restored(cx, operations, retired)
+    apply_restored(state, cx, operations, retired)
 }
 
 /// Shows the session's named layout with its user layers in the window
 /// being created, in place of the main window's files.
-fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
-    window_state(cx).borrow_mut().item_new_pending.clear();
+fn restore_session(
+    state_handle: &Rc<RefCell<WindowState>>,
+    cx: &mut App,
+    saved: &SessionWindow,
+) -> bool {
+    state_handle.borrow_mut().item_new_pending.clear();
     let name = saved.layout.as_str();
     let named = if name == "yard.default" {
         None
@@ -9571,7 +9707,7 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     } else {
         "yard.default"
     };
-    if window_state(cx).borrow().main {
+    if state_handle.borrow().main {
         // The session supplies the layers, but the main window still saves standalone layouts.
         let registry = cx.global::<Registry>();
         for name in saved
@@ -9588,7 +9724,6 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
         }
     }
     {
-        let state_handle = window_state(cx);
         let mut layout_state = state_handle.borrow_mut();
         layout_state.saved_layers = saved
             .layers
@@ -9613,15 +9748,14 @@ fn restore_session(cx: &mut App, saved: &SessionWindow) -> bool {
     let mut retired = RetiredReplay::default();
     if let Some(named) = named {
         {
-            let state_handle = window_state(cx);
             let layout_state = state_handle.borrow();
             *layout_state.tree.borrow_mut() = Layers::new(layout_state.startup_tree.clone());
         }
-        apply_named_layout(cx, named, &mut retired);
-        window_state(cx).borrow().tree.borrow_mut().set_default();
+        apply_named_layout(state_handle, cx, named, &mut retired);
+        state_handle.borrow().tree.borrow_mut().set_default();
     }
     let operations = saved.layers.get(shown).cloned().unwrap_or_default();
-    apply_session_layer(cx, &saved.file, operations, &mut retired)
+    apply_session_layer(state_handle, cx, &saved.file, operations, &mut retired)
 }
 
 /// Why a node cannot be zoomed now, if it cannot: a node in the body, not
@@ -9666,26 +9800,14 @@ fn give_zoom(state: &RefCell<WindowState>, given: Option<String>) {
 
 /// A zoom in or out by the user: save it soon. The starting zoom an
 /// extension sets before any window opens is not saved for itself.
-fn view_state_changed(cx: &mut App) {
-    if selected_window(cx).is_some() {
+fn view_state_changed(state: &Rc<RefCell<WindowState>>, cx: &mut App) {
+    if state.borrow().window_id().is_some() {
         state_changed(cx);
     }
 }
 
-pub(super) fn session_window_state(
-    cx: &App,
-    id: gpui::WindowId,
-) -> Option<Rc<RefCell<WindowState>>> {
-    cx.try_global::<Registry>()?
-        .windows
-        .get(&id)?
-        .state
-        .upgrade()
-}
-
 pub(super) fn window_placement(window: &Window, cx: &App) -> Option<Rc<WindowPlacement>> {
-    session_window_state(cx, window.window_handle().window_id())
-        .map(|state| state.borrow().placement.clone())
+    state_of(window.window_handle().window_id(), cx).map(|state| state.borrow().placement.clone())
 }
 
 struct FullscreenTransition {
@@ -9708,7 +9830,7 @@ impl Global for AlwaysOnTopActions {}
 
 fn request_fullscreen(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    let Some(state) = session_window_state(cx, id) else {
+    let Some(state) = state_of(id, cx) else {
         return;
     };
     let entering = !window.is_fullscreen();
@@ -9740,7 +9862,7 @@ pub(crate) fn start_fullscreen_transition(
     drive: impl FnOnce(&mut Window, &mut App),
 ) {
     let id = window.window_handle().window_id();
-    let Some(state) = session_window_state(cx, id) else {
+    let Some(state) = state_of(id, cx) else {
         return;
     };
     let Some(group) = state
@@ -9785,7 +9907,7 @@ pub(crate) fn start_fullscreen_transition(
 }
 
 fn finish_fullscreen_transition(window: &mut Window, cx: &mut App, timed_out: bool) -> bool {
-    let Some(state) = session_window_state(cx, window.window_handle().window_id()) else {
+    let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         return true;
     };
     let mut state = state.borrow_mut();
@@ -9823,7 +9945,7 @@ pub(super) fn session_layers(
     cx: &App,
     id: gpui::WindowId,
 ) -> Option<(String, BTreeMap<String, Vec<Operation>>)> {
-    let state_handle = session_window_state(cx, id)?;
+    let state_handle = state_of(id, cx)?;
     let (layout, layers) = {
         let state = state_handle.borrow();
         let layout = state.shown_layout.to_string();
@@ -9840,23 +9962,24 @@ enum ViewDepth {
 }
 
 fn create_view(
+    state: &Rc<RefCell<WindowState>>,
     node: &Node,
     parent: Option<(&NodeId, &ComponentId, &[SlotName], &SlotName)>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyView> {
-    create_node(node, parent, ViewDepth::Subtree, window, cx)
+    create_node(state, node, parent, ViewDepth::Subtree, window, cx)
 }
 
 fn create_node(
+    state_handle: &Rc<RefCell<WindowState>>,
     node: &Node,
     parent: Option<(&NodeId, &ComponentId, &[SlotName], &SlotName)>,
     depth: ViewDepth,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyView> {
-    let _window_scope = window_scope(window, cx);
-    let nodes = window_state(cx).borrow().nodes.clone();
+    let nodes = state_handle.borrow().nodes.clone();
     if parent.is_some_and(|(owner, _, _, slot)| {
         cx.global::<Registry>()
             .item_slots
@@ -9892,7 +10015,6 @@ fn create_node(
         return None;
     }
     let (component, children, slots) = {
-        let state_handle = window_state(cx);
         let layout_state = state_handle.borrow();
         let registry = cx.default_global::<Registry>();
         let component = registry.components.get(&node.component).cloned();
@@ -9948,7 +10070,7 @@ fn create_node(
             tracing::debug!(node = %node.id, model = provider.name, "context created");
         }
         let view = (component.create)(node, slots.clone(), window, cx);
-        restore_view_state(node, &view, window, cx);
+        restore_view_state(state_handle, node, &view, window, cx);
         let wrapped: AnyView = cx
             .new(|_| NodeView {
                 node: node.id.clone(),
@@ -9965,6 +10087,7 @@ fn create_node(
     for (slot, nodes) in children {
         for child in &nodes {
             let _view = create_view(
+                state_handle,
                 child,
                 Some((&node.id, &node.component, &component.slots, &slot)),
                 window,
@@ -9995,24 +10118,22 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
         tracing::trace!("rendering shell");
-        let zoomed = try_window_state(cx).and_then(|state_handle| {
-            let layout_state = state_handle.borrow();
+        let window_id = window.window_handle().window_id();
+        let zoomed = {
+            let layout_state = self.state.borrow();
             for node in layout_state.nodes.records.borrow_mut().values_mut() {
                 node.laid_out = None;
             }
             layout_state.zoomed.clone()
-        });
+        };
         if let Some(node) = zoomed
-            && empty_now(cx, &node, Emptiness::Layout)
+            && empty_in(cx, &self.state.borrow(), &node, Emptiness::Layout)
         {
-            cx.defer_in(window, move |_, window, cx| {
+            cx.defer_in(window, move |shell, window, cx| {
                 let _window_scope = window_scope(window, cx);
-                if try_window_state(cx).is_some_and(|state_handle| {
-                    let layout_state = state_handle.borrow();
-                    layout_state.zoomed.as_ref() == Some(&node)
-                }) {
+                if shell.state.borrow().zoomed.as_ref() == Some(&node) {
                     tracing::debug!(node = %node, "zoomed node is empty");
-                    Extension::shell().zoom_out(cx);
+                    zoom_out("yard", Some(&shell.state), cx);
                 }
             });
         }
@@ -10080,16 +10201,22 @@ impl Render for Shell {
             .on_action(|_: &ToggleThemeMode, _, cx| {
                 yard_ui::toggle_theme_mode(cx);
             })
-            .when(side_bar_state(cx, SideBar::Left).is_some(), |root| {
-                root.on_action(|_: &ToggleLeftSideBar, window, cx| {
-                    side_bars::toggle(cx, window, SideBar::Left)
-                })
-            })
-            .when(side_bar_state(cx, SideBar::Right).is_some(), |root| {
-                root.on_action(|_: &ToggleRightSideBar, window, cx| {
-                    side_bars::toggle(cx, window, SideBar::Right)
-                })
-            })
+            .when(
+                side_bars::side_bar_state_in(cx, window_id, SideBar::Left).is_some(),
+                |root| {
+                    root.on_action(|_: &ToggleLeftSideBar, window, cx| {
+                        side_bars::toggle(cx, window, SideBar::Left)
+                    })
+                },
+            )
+            .when(
+                side_bars::side_bar_state_in(cx, window_id, SideBar::Right).is_some(),
+                |root| {
+                    root.on_action(|_: &ToggleRightSideBar, window, cx| {
+                        side_bars::toggle(cx, window, SideBar::Right)
+                    })
+                },
+            )
             .on_action(
                 cx.listener(|shell, _: &side_bars::FocusNextRegion, window, cx| {
                     if !shell.modal_layer.read(cx).has_active_modal() {

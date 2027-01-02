@@ -8,42 +8,43 @@ pub(super) enum PaneAction {
 }
 
 pub(super) fn run(
+    state: &Rc<RefCell<WindowState>>,
     action: PaneAction,
     node: &NodeId,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), &'static str> {
-    if window_state(cx).borrow().zoomed.is_some() {
+    if state.borrow().zoomed.is_some() {
         return Err("a node is zoomed");
     }
     match action {
-        PaneAction::Split(edge) => move_tab(node, edge, false, window, cx),
-        PaneAction::MoveTab(edge) => move_tab(node, edge, true, window, cx),
-        PaneAction::Resize(axis, amount) => resize(node, axis, amount, cx),
-        PaneAction::Reset => reset(node, window, cx),
+        PaneAction::Split(edge) => move_tab(state, node, edge, false, window, cx),
+        PaneAction::MoveTab(edge) => move_tab(state, node, edge, true, window, cx),
+        PaneAction::Resize(axis, amount) => resize(state, node, axis, amount, cx),
+        PaneAction::Reset => reset(state, node, window, cx),
     }
 }
 
 fn move_tab(
+    state: &Rc<RefCell<WindowState>>,
     node: &NodeId,
     edge: DropZone,
     to_neighbour: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), &'static str> {
-    let tabs = tabs_around(node, cx).ok_or("no tabs container holds it")?;
+    let tabs = tabs_around(&state.borrow(), node, cx).ok_or("no tabs container holds it")?;
     let source = tabs.read(cx);
     let tab = source.selected.clone().ok_or("no selected tab")?;
     let from_bar = node == &source.node;
     let target = if to_neighbour {
-        let state = window_state(cx);
         let state = state.borrow();
         let bounds = state
             .nodes
             .bounds(&source.node)
             .ok_or("no bounds for the tabs container")?;
-        match neighbour(edge, bounds, window, cx).0 {
-            Some(Neighbour::Node(other)) => tabs_around(&other, cx)
+        match neighbour(&state, edge, bounds, window, cx).0 {
+            Some(Neighbour::Node(other)) => tabs_around(&state, &other, cx)
                 .filter(|target| {
                     let tree = state.tree.borrow();
                     !has_ancestor(tree.current(), &source.node, target.read(cx).node.as_str())
@@ -59,22 +60,21 @@ fn move_tab(
         None if source.last_shown.len() < 2 => return Err("no other shown tab would remain"),
         None => (tab.clone(), edge),
     };
-    let before = user_layer_len(cx);
+    let user_layer_len = || state.borrow().tree.borrow().user_layer().len();
+    let before = user_layer_len();
     drop_on_zone(cx, window, &tab, &shown, zone);
-    if user_layer_len(cx) == before {
+    if user_layer_len() == before {
         return Err("the layout rules refused the drop");
     }
     // The old container must not pass focus to the replacement tab on its next draw.
     tabs.update(cx, |tabs, _| tabs.drawn = None);
-    if from_bar && let Some(focus) = window_state(cx).borrow().nodes.focus(&tab) {
+    if from_bar && let Some(focus) = state.borrow().nodes.focus(&tab) {
         focus.handle.focus(window, cx);
     }
     Ok(())
 }
 
-fn splits_around(node: &NodeId, cx: &App) -> Vec<(Entity<Split>, usize)> {
-    let state = window_state(cx);
-    let state = state.borrow();
+fn splits_around(state: &WindowState, node: &NodeId, cx: &App) -> Vec<(Entity<Split>, usize)> {
     let layers = state.tree.borrow();
     let mut child = node.clone();
     let mut splits = Vec::new();
@@ -97,8 +97,15 @@ fn splits_around(node: &NodeId, cx: &App) -> Vec<(Entity<Split>, usize)> {
     splits
 }
 
-fn resize(node: &NodeId, axis: Axis, amount: Pixels, cx: &mut App) -> Result<(), &'static str> {
-    for (entity, index) in splits_around(node, cx) {
+fn resize(
+    state: &Rc<RefCell<WindowState>>,
+    node: &NodeId,
+    axis: Axis,
+    amount: Pixels,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    let splits = splits_around(&state.borrow(), node, cx);
+    for (entity, index) in splits {
         let split = entity.read(cx);
         if split.axis != axis
             || split
@@ -111,7 +118,6 @@ fn resize(node: &NodeId, axis: Axis, amount: Pixels, cx: &mut App) -> Result<(),
         {
             continue;
         }
-        let state = window_state(cx);
         let bounds = |id| {
             state
                 .borrow()
@@ -129,6 +135,7 @@ fn resize(node: &NodeId, axis: Axis, amount: Pixels, cx: &mut App) -> Result<(),
         )
         .ok_or("no room to resize")?;
         record_resize(
+            state,
             &split.node.clone(),
             &split.shown_nodes.clone(),
             &split.preferred_sizes(),
@@ -143,10 +150,16 @@ fn resize(node: &NodeId, axis: Axis, amount: Pixels, cx: &mut App) -> Result<(),
     })
 }
 
-fn reset(node: &NodeId, window: &mut Window, cx: &mut App) -> Result<(), &'static str> {
+fn reset(
+    state: &Rc<RefCell<WindowState>>,
+    node: &NodeId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(), &'static str> {
     let mut operations = Vec::new();
     let mut reset_copies = false;
-    for (entity, _) in splits_around(node, cx) {
+    let splits = splits_around(&state.borrow(), node, cx);
+    for (entity, _) in splits {
         let split = entity.read(cx);
         if !split
             .shown_shares
@@ -162,6 +175,7 @@ fn reset(node: &NodeId, window: &mut Window, cx: &mut App) -> Result<(), &'stati
             .any(|node| is_copy_id(node.as_str()))
         {
             record_resize(
+                state,
                 &split.node.clone(),
                 &split.shown_nodes.clone(),
                 &[],
@@ -177,7 +191,13 @@ fn reset(node: &NodeId, window: &mut Window, cx: &mut App) -> Result<(), &'stati
         }
     }
     if !operations.is_empty() {
-        apply_layout_batch(cx, Some(window), operations, &tracing::Span::current());
+        apply_layout_batch(
+            state,
+            cx,
+            Some(window),
+            operations,
+            &tracing::Span::current(),
+        );
     } else if !reset_copies {
         return Err("no changed sizes");
     }

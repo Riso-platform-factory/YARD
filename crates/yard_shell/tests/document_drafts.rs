@@ -221,7 +221,8 @@ fn wait_for_recovery(
 ) {
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
-        advance_if_busy(app, trace);
+        app.executor().advance_clock(CLOCK_STEP);
+        app.run_until_parked();
         if calls.get() >= expected_calls {
             return;
         }
@@ -302,6 +303,7 @@ fn recover_empty(
     });
     let deadline = Instant::now() + EMPTY_RECOVERY_WAIT;
     while calls.get() == 0 && Instant::now() < deadline {
+        app.executor().advance_clock(CLOCK_STEP);
         app.run_until_parked();
         thread::sleep(Duration::from_millis(10));
     }

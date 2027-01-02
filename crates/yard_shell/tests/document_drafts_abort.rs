@@ -211,6 +211,7 @@ fn child_runner() {
             });
             let deadline = Instant::now() + CHILD_TIMEOUT;
             while calls.get() == 0 && Instant::now() < deadline {
+                cx.executor().advance_clock(Duration::from_millis(50));
                 cx.run_until_parked();
                 thread::sleep(Duration::from_millis(10));
             }
@@ -245,6 +246,7 @@ fn child_runner() {
             });
             let deadline = Instant::now() + Duration::from_millis(500);
             while Instant::now() < deadline {
+                cx.executor().advance_clock(Duration::from_millis(50));
                 cx.run_until_parked();
                 thread::sleep(Duration::from_millis(10));
             }

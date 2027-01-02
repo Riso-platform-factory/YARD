@@ -259,6 +259,7 @@ fn document_drafts_logging_groups_size_warn_and_privacy(cx: &mut TestAppContext)
                 });
                 let deadline = Instant::now() + WAIT_LIMIT;
                 loop {
+                    app.executor().advance_clock(Duration::from_millis(50));
                     app.run_until_parked();
                     if calls.get() > 0 {
                         break;

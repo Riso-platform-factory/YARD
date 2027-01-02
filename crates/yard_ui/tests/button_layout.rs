@@ -6,6 +6,10 @@
 //! exercise the in-crate `a11y_click_for_test` path.
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod support;
 
@@ -21,10 +25,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use support::CodeAwareTextSystem;
-use yard_ui::{
-    Button, IconName, KeyHint, KeyHintStyle, debug_enable_production_a11y,
-    debug_production_a11y_snapshot, v_flex,
-};
+use yard_ui::{Button, IconName, KeyHint, KeyHintStyle, v_flex};
 
 type Counter = Rc<Cell<u32>>;
 type ShapedLines = Arc<Mutex<Vec<String>>>;
@@ -77,10 +78,8 @@ fn open_host_with_text_system(
     let build: HostBuilder = Box::new(build);
     let window = app.open_window(size(px(width), px(height)), move |_, _| Host { build });
     let mut visual = VisualTestContext::from_window(window.into(), &app);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_frames(&mut visual);
     (visual, shaped_lines)
 }
@@ -102,10 +101,8 @@ fn open_host_with_keys_and_text_system(
     let build: HostBuilder = Box::new(build);
     let window = app.open_window(size(px(width), px(height)), move |_, _| Host { build });
     let mut visual = VisualTestContext::from_window(window.into(), &app);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_frames(&mut visual);
     (visual, shaped_lines)
 }
@@ -133,16 +130,14 @@ fn open_host(
     let build: HostBuilder = Box::new(build);
     let window = cx.open_window(size(px(width), px(height)), move |_, _| Host { build });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_frames(&mut visual);
     visual
 }
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
-    visual.update(|window, cx| debug_production_a11y_snapshot(window, cx))
+    a11y::draw_active_tree(visual)
 }
 
 fn find_button<'a>(update: &'a TreeUpdate, label: &str) -> &'a Node {
@@ -325,10 +320,8 @@ fn open_loading_view(cx: &mut TestAppContext, initial_loading: bool) -> LoadingF
         )
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_frames(&mut visual);
     LoadingFixture {
         view,

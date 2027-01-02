@@ -1970,7 +1970,6 @@ fn selection_drag_past_bottom_scrolls_parent_and_drag_in_wide_code_scrolls_horiz
             }
         });
         let mut visual = VisualTestContext::from_window(window.into(), &app);
-
         visual.update(|window, _| window.activate_window());
         settle_scheduled(&mut visual);
 

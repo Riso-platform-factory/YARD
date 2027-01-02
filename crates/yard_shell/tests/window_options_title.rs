@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{AppContext as _, TestAppContext, VisualTestContext, WindowOptions, px, size};
 use yard_shell::{Extension, Page};
 
@@ -41,7 +44,7 @@ fn draw(visual: &mut VisualTestContext) {
 }
 
 fn assert_title(visual: &mut VisualTestContext, expected: &str) {
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(visual);
     assert_eq!(visual.window_title().as_deref(), Some(expected));
     assert!(
@@ -52,8 +55,7 @@ fn assert_title(visual: &mut VisualTestContext, expected: &str) {
         visual.debug_bounds("window-title").is_some(),
         "the title bar must draw window-title"
     );
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let frame = frames.last().expect("production AccessKit frame");
+    let frame = a11y::draw_active_tree(visual);
     assert!(
         frame
             .nodes

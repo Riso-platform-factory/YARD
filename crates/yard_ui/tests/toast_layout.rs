@@ -255,7 +255,6 @@ fn wheel_over_long_message_does_not_reach_below(cx: &mut TestAppContext) {
     });
     let layer = layer_out.expect("layer created");
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-
     visual.update(|window, cx| {
         window.activate_window();
         window.set_rem_size(px(22.));

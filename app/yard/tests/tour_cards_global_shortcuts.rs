@@ -79,6 +79,7 @@
 //!     `"No service"`).
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, px};
 use serde_json::json;
@@ -856,16 +857,11 @@ fn unknown_global_shortcuts_tour_case_warns_draws_nothing_and_registers_nothing(
                 .read(yard_shell::open_pages)
                 .contains(&"tour:global_shortcuts_tour".into())
         );
-        tour.visual().update(yard_ui::debug_enable_production_a11y);
+        tour.visual().simulate_accessibility_activation();
         tour.redraw();
-        let frames = tour
-            .visual()
-            .update(yard_ui::debug_take_production_a11y_updates);
+        let tree = tour.visual().update(|window, _| a11y::last_tree(window));
         assert!(
-            frames
-                .last()
-                .unwrap()
-                .nodes
+            tree.nodes
                 .iter()
                 .any(|(_, node)| node.role() == gpui::Role::Tab
                     && node.label() == Some("Global shortcuts")

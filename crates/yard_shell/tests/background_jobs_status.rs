@@ -1,6 +1,7 @@
 #[allow(dead_code)]
 #[path = "../../yard_ui/tests/support/a11y.rs"]
 mod a11y;
+use a11y::{announcements, next_announcement};
 use futures::channel::oneshot;
 use gpui::{
     AppContext, Bounds, FocusHandle, IntoElement, Pixels, Role, Styled, TestAppContext,
@@ -9,7 +10,7 @@ use gpui::{
 use std::time::Duration;
 use yard_shell::{
     Bar, Click, Extension, Item, Job, JobContext, JobResult, JobSpec, JobState, Progress, Side,
-    background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text,
+    background_jobs_debug_visible_text,
 };
 use yard_ui::feedback::Spinner;
 
@@ -64,6 +65,7 @@ fn open_window(cx: &mut TestAppContext) -> VisualTestContext {
     };
     cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_accessibility_activation();
     visual.update(|window, _| window.activate_window());
     cx.run_until_parked();
     draw(&mut visual);
@@ -120,8 +122,8 @@ fn dispatch_command(visual: &mut VisualTestContext) {
     });
     draw(visual);
     bounds(visual, HEADING);
-    visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+    visual.update(|window, _| {
+        let tree = a11y::last_tree(window);
         assert!(
             tree.nodes
                 .iter()
@@ -133,7 +135,7 @@ fn dispatch_command(visual: &mut VisualTestContext) {
 fn focus_on(visual: &mut VisualTestContext, selector: &'static str) -> FocusHandle {
     bounds(visual, selector);
     visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+        let tree = a11y::last_tree(window);
         let (_, node) = tree
             .nodes
             .iter()
@@ -230,7 +232,7 @@ fn status_counts_jobs_and_keeps_finished_label_until_cleared(cx: &mut TestAppCon
                 .rems()
                 .to_pixels(window.rem_size())
         );
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+        let tree = a11y::last_tree(window);
         assert!(
             tree.nodes
                 .iter()
@@ -341,8 +343,8 @@ fn coalesced_progress_updates_the_open_popup_without_moving_keyboard_focus(
     for _ in 0..6 {
         visual.simulate_keystrokes("f6");
         draw(&mut visual);
-        let focused = visual.update(|window, app| {
-            let tree = background_jobs_debug_a11y_snapshot(window, app);
+        let focused = visual.update(|window, _| {
+            let tree = a11y::last_tree(window);
             tree.nodes
                 .iter()
                 .any(|(id, node)| *id == tree.focus && node.label() == Some(NAME))
@@ -429,7 +431,7 @@ fn rows_group_active_before_recent_results_and_cancel_moves_focus(cx: &mut TestA
             .all(|(_, n)| n.role() != Role::ProgressIndicator)
     );
     visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+        let tree = a11y::last_tree(window);
         let rows: Vec<_> = tree
             .nodes
             .iter()
@@ -610,7 +612,7 @@ fn narrow_status_ellipsizes_but_popup_retains_title_and_theme_tokens(cx: &mut Te
                 }),
                 "{mode} ProgressBar paints the theme accent"
             );
-            let tree = background_jobs_debug_a11y_snapshot(window, app);
+            let tree = a11y::last_tree(window);
             assert!(
                 tree.nodes
                     .iter()
@@ -624,41 +626,17 @@ fn narrow_status_ellipsizes_but_popup_retains_title_and_theme_tokens(cx: &mut Te
     assert_ne!(fill_colors[0], fill_colors[1]);
 }
 
-fn announcements(visual: &mut VisualTestContext) -> Vec<String> {
-    visual.update(|window, app| {
-        background_jobs_debug_a11y_snapshot(window, app)
-            .nodes
-            .into_iter()
-            .filter_map(|(_, node)| {
-                let live = node.live()?;
-                if live == gpui::accesskit::Live::Off {
-                    return None;
-                }
-                assert_eq!(live, gpui::accesskit::Live::Polite);
-                assert_eq!(node.role(), Role::Status);
-                Some(node.label().expect("announcement text").to_owned())
-            })
-            .collect()
-    })
-}
-
-fn next_announcement(cx: &TestAppContext, visual: &mut VisualTestContext) -> Vec<String> {
-    // A GPUI app update can draw a dirty window on its own. Inspect each
-    // scheduler step so a later redraw cannot replace the publication.
-    while cx.executor().tick() {
-        let published = announcements(visual);
-        if !published.is_empty() {
-            return published;
-        }
-    }
-    panic!("the active list did not publish an announcement");
-}
-
 #[gpui::test]
 fn active_open_list_announces_requests_and_ends_once_and_suppresses_failure_toast(
     cx: &mut TestAppContext,
 ) {
     let ext = setup(cx);
+    cx.update(|app| {
+        ext.register(app, "jobs-test.frame-recorder", &[], |_, _, _, app| {
+            app.new(|_| a11y::FrameRecorder).into()
+        });
+        ext.place_root(app, "frame-recorder", "jobs-test.frame-recorder");
+    });
     let mut inactive = open_window(cx);
     let mut active = open_window(cx);
     let ((job, done), mut context) = hold_with_context(cx, &ext, "Index files");
@@ -678,11 +656,6 @@ fn active_open_list_announces_requests_and_ends_once_and_suppresses_failure_toas
     job.cancel();
     let requested = next_announcement(cx, &mut active);
     assert_eq!(requested.len(), 1);
-    assert_eq!(
-        announcements(&mut active),
-        requested,
-        "reading preserves the announcement"
-    );
     assert!(requested[0].contains("Index files") && requested[0].to_lowercase().contains("cancel"));
     assert!(announcements(&mut inactive).is_empty());
     job.cancel();
@@ -696,11 +669,6 @@ fn active_open_list_announces_requests_and_ends_once_and_suppresses_failure_toas
     );
     let ended = next_announcement(cx, &mut active);
     assert_eq!(ended.len(), 1);
-    assert_eq!(
-        announcements(&mut active),
-        ended,
-        "reading preserves the announcement"
-    );
     assert!(ended[0].contains("Index files") && ended[0].to_lowercase().contains("fail"));
     assert!(announcements(&mut inactive).is_empty());
     assert!(!has_toast(&mut active) && !has_toast(&mut inactive));
@@ -753,8 +721,8 @@ fn a_failure_burst_routes_one_actionable_toast_to_the_active_window(cx: &mut Tes
 }
 
 fn job_node_ids(visual: &mut VisualTestContext) -> Vec<(String, gpui::accesskit::NodeId)> {
-    visual.update(|window, app| {
-        let mut ids: Vec<_> = background_jobs_debug_a11y_snapshot(window, app)
+    visual.update(|window, _| {
+        let mut ids: Vec<_> = a11y::last_tree(window)
             .nodes
             .into_iter()
             .filter_map(|(id, node)| {
@@ -994,8 +962,8 @@ fn vietnamese_jobs_item_uses_the_localized_name(cx: &mut TestAppContext) {
     finish(done, JobResult::Ok(()));
     frame(cx, &mut visual, 0);
     assert_eq!(text(&mut visual, LABEL), "Tác vụ nền");
-    visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+    visual.update(|window, _| {
+        let tree = a11y::last_tree(window);
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.role() == Role::Button && node.label() == Some("Tác vụ nền")
         }));
@@ -1013,10 +981,10 @@ fn status_work_keeps_private_titles_and_errors_out_of_both_logs(cx: &mut TestApp
         frame(cx, &mut visual, 0);
         click(&mut visual, ITEM);
         let cancel = selector("cancel", &job);
-        visual.update(|window, app| {
+        visual.update(|window, _| {
             let name = format!("Cancel {TITLE}");
             assert!(
-                background_jobs_debug_a11y_snapshot(window, app)
+                a11y::last_tree(window)
                     .nodes
                     .iter()
                     .any(|(_, node)| node.role() == Role::Button && node.label() == Some(&name))

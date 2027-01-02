@@ -1,5 +1,6 @@
 #![cfg(feature = "dev")]
 mod tour_tabs_support;
+use tour_tabs_support::a11y;
 mod window_bars_support;
 use gpui::TestAppContext;
 use std::{cell::RefCell, time::Duration};
@@ -70,19 +71,12 @@ fn session_restores_order_and_selection_but_does_not_start_unselected_tours(
         }
         let window = run.windows()[0];
         let mut visual = gpui::VisualTestContext::from_window(window, &run);
-        visual.update(yard_ui::debug_enable_production_a11y);
+        visual.simulate_accessibility_activation();
         window_bars_support::draw(window, &mut run);
-        let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-        assert!(
-            frames
-                .last()
-                .unwrap()
-                .nodes
-                .iter()
-                .any(|(_, n)| n.role() == gpui::Role::Tab
-                    && n.label() == Some("Accessibility preferences")
-                    && n.is_selected() == Some(true))
-        );
+        let tree = visual.update(|window, _| a11y::last_tree(window));
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Tab
+            && n.label() == Some("Accessibility preferences")
+            && n.is_selected() == Some(true)));
     });
 }
 #[gpui::test]

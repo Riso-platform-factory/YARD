@@ -70,10 +70,8 @@
 //!     - Status line (`date-pickers-tour-group-<n>-status`) displays the applied range formatted
 //!       with `yard_i18n::format_date` (e.g. `DateLength::Medium` or `DateLength::Short`).
 
-#[allow(dead_code)]
-#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
-mod a11y;
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{
     AnyWindowHandle, KeyUpEvent, Keystroke, Modifiers, MouseButton, TestAppContext,

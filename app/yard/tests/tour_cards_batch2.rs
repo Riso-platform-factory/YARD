@@ -1,6 +1,7 @@
 #![cfg(feature = "dev")]
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{AnyWindowHandle, FocusHandle, Modifiers, px};
 use serde_json::json;
@@ -18,14 +19,10 @@ fn settle_secrets_tour(tour: &mut BootedTour) {
 }
 
 fn click_named_button(tour: &mut BootedTour, name: &str) {
-    tour.visual().update(yard_ui::debug_enable_production_a11y);
+    tour.visual().simulate_accessibility_activation();
     tour.redraw();
-    let frames = tour
-        .visual()
-        .update(yard_ui::debug_take_production_a11y_updates);
-    let rect = frames
-        .last()
-        .expect("button AccessKit frame")
+    let tree = tour.visual().update(|window, _| a11y::last_tree(window));
+    let rect = tree
         .nodes
         .iter()
         .find(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(name))

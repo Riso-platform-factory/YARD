@@ -109,6 +109,15 @@ pub fn find_by_role(tree: &TreeUpdate, role: Role) -> (NodeId, &Node) {
         .unwrap_or_else(|| panic!("missing AccessKit node with role {role:?}"))
 }
 
+pub fn main_landmark_label(nodes: &[(NodeId, Node)]) -> Option<&str> {
+    let landmarks: Vec<_> = nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Main)
+        .collect();
+    assert_eq!(landmarks.len(), 1, "one Main landmark");
+    landmarks[0].1.label()
+}
+
 pub fn parent_of(tree: &TreeUpdate, target: NodeId) -> Option<NodeId> {
     tree.nodes
         .iter()
@@ -165,4 +174,74 @@ pub fn subtree(tree: &TreeUpdate, root: NodeId) -> TreeUpdate {
         tree_id: TreeId::ROOT,
         focus,
     }
+}
+
+pub struct FrameRecorder;
+
+impl gpui::Render for FrameRecorder {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        record_frame(window, cx);
+        gpui::Empty
+    }
+}
+
+pub fn live_announcements(tree: &TreeUpdate) -> Vec<String> {
+    tree.nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let live = node.live()?;
+            if live == gpui::accesskit::Live::Off {
+                return None;
+            }
+            assert_eq!(live, gpui::accesskit::Live::Polite);
+            assert_eq!(node.role(), Role::Status);
+            Some(node.label().expect("announcement text").to_owned())
+        })
+        .collect()
+}
+
+pub fn last_tree(window: &gpui::Window) -> TreeUpdate {
+    window
+        .last_a11y_tree_update()
+        .expect("drawn accessibility tree")
+        .clone()
+}
+
+pub fn text_nodes(window: &gpui::Window) -> Vec<(NodeId, Node)> {
+    last_tree(window)
+        .nodes
+        .into_iter()
+        .filter(|(_, node)| {
+            matches!(node.role(), Role::Heading | Role::Status | Role::Label)
+                && node.label().is_some()
+        })
+        .collect()
+}
+
+pub fn announcements(visual: &mut VisualTestContext) -> Vec<String> {
+    visual.update(|window, _| {
+        live_announcements(
+            window
+                .last_a11y_tree_update()
+                .expect("drawn accessibility tree"),
+        )
+    })
+}
+
+pub fn next_announcement(cx: &gpui::TestAppContext, visual: &mut VisualTestContext) -> Vec<String> {
+    take_frames(visual);
+    while cx.executor().tick() {
+        let published: Vec<_> = take_frames(visual)
+            .iter()
+            .flat_map(live_announcements)
+            .collect();
+        if !published.is_empty() {
+            return published;
+        }
+    }
+    panic!("the active list did not publish an announcement");
 }

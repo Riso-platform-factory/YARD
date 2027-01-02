@@ -2,6 +2,9 @@
 
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Size,
     TestAppContext, VisualTestContext, WindowOptions,
@@ -98,10 +101,8 @@ fn open_complete_tour(cx: &mut TestAppContext, window_size: Size<Pixels>) -> Vis
         })
         .unwrap();
     let mut visual = VisualTestContext::from_window(handle, cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        yard_ui::debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
     visual
 }
@@ -151,10 +152,10 @@ fn type_text(visual: &mut VisualTestContext, text: &str) {
 
 fn status_text(visual: &mut VisualTestContext) -> String {
     let statuses: Vec<String> = visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
+        a11y::text_nodes(window)
             .into_iter()
-            .filter(|node| node.role == Role::Status)
-            .map(|node| node.text.to_string())
+            .filter(|node| node.1.role() == Role::Status)
+            .map(|node| node.1.label().unwrap().to_owned())
             .collect()
     });
     statuses
@@ -168,12 +169,8 @@ fn status_text(visual: &mut VisualTestContext) -> String {
 
 fn field_node_in(visual: &mut VisualTestContext, frame_selector: &'static str, role: Role) -> Node {
     let frame = bounds(visual, frame_selector).dilate(px(2.));
-    let (update, scale) = visual.update(|window, cx| {
-        (
-            yard_ui::debug_production_a11y_snapshot(window, cx),
-            window.scale_factor() as f64,
-        )
-    });
+    let (update, scale) =
+        visual.update(|window, _| (a11y::last_tree(window), window.scale_factor() as f64));
     update
         .nodes
         .into_iter()
@@ -195,7 +192,7 @@ fn field_node_in(visual: &mut VisualTestContext, frame_selector: &'static str, r
 }
 
 fn open_option_labels(visual: &mut VisualTestContext) -> Vec<String> {
-    let update = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let update = visual.update(|window, _| a11y::last_tree(window));
     let Some((_, listbox)) = update
         .nodes
         .iter()

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 #[path = "window_bars_support/pages.rs"]
 mod pages;
 #[path = "page_tabs_support/mod.rs"]
@@ -46,10 +49,9 @@ fn pages_tabs_close_buttons_and_main_have_translated_accessible_names(cx: &mut T
         let window = app.window().into();
         resize(window, &mut run, 1200., 900.);
         let mut visual = app.visual(&run);
-        visual.update(yard_ui::debug_enable_production_a11y);
+        visual.simulate_accessibility_activation();
         draw(window, &mut run);
-        let initial = visual.update(yard_ui::debug_take_production_a11y_updates);
-        let initial = initial.last().expect("root AccessKit frame");
+        let initial = visual.update(|window, _| a11y::last_tree(window));
         assert!(
             !initial
                 .nodes
@@ -92,8 +94,7 @@ fn pages_tabs_close_buttons_and_main_have_translated_accessible_names(cx: &mut T
         open(window, &mut run, "two");
         select(&mut visual, "one");
         draw(window, &mut run);
-        let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-        let frame = frames.last().expect("production AccessKit frame");
+        let frame = visual.update(|window, _| a11y::last_tree(window));
         let nodes = &frame.nodes;
         let list = nodes
             .iter()
@@ -143,8 +144,7 @@ fn pages_tabs_close_buttons_and_main_have_translated_accessible_names(cx: &mut T
 
         pages::close(window, &mut run, "one");
         pages::close(window, &mut run, "two");
-        let after = visual.update(yard_ui::debug_take_production_a11y_updates);
-        let after = after.last().expect("post-close AccessKit frame");
+        let after = visual.update(|window, _| a11y::last_tree(window));
         assert!(
             !after
                 .nodes

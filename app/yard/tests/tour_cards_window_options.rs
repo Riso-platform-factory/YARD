@@ -1,6 +1,7 @@
 #![cfg(feature = "dev")]
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, MenuItem, Pixels, Size, TestAppContext, VisualTestContext,
@@ -675,13 +676,12 @@ fn topmost_card_and_menu_follow_the_active_window_and_show_unavailability() {
 
 fn assert_drawn_title(tour: &mut Tour, window: AnyWindowHandle, title: &str) {
     let mut visual = tour.visual(window);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(window, &mut tour.cx);
     assert_eq!(visual.window_title().as_deref(), Some(title));
     assert!(visual.debug_bounds("page-tabs").is_none());
     assert!(visual.debug_bounds("window-title").is_some());
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let frame = frames.last().expect("production AccessKit frame");
+    let frame = visual.update(|window, _| a11y::last_tree(window));
     assert!(
         frame
             .nodes

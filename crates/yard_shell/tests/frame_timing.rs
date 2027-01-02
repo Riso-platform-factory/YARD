@@ -1,5 +1,9 @@
 //! Tests for `yard::CopyFrameTiming` (C3 batch 7, YARD #173 item 2).
 
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AnyWindowHandle, ClipboardItem, Role, TestAppContext, VisualTestContext, WindowHandle,
     WindowOptions,
@@ -90,7 +94,7 @@ fn copy_frame_timing_on_empty_window_copies_report_and_shows_toast(cx: &mut Test
     });
     let window = open_shell(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
 
     visual.dispatch_action(shell::CopyFrameTiming);
     cx.run_until_parked();
@@ -117,7 +121,7 @@ fn copy_frame_timing_on_empty_window_copies_report_and_shows_toast(cx: &mut Test
             );
             window.refresh();
             let _ = window.draw(cx);
-            yard_ui::debug_production_a11y_snapshot(window, cx)
+            a11y::last_tree(window)
         })
         .expect("window is open");
 
@@ -187,7 +191,7 @@ fn copy_frame_timing_keeps_english_report_and_translates_toast_in_vietnamese(
     });
     let window = open_shell(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
 
     visual.dispatch_action(shell::CopyFrameTiming);
     cx.run_until_parked();
@@ -216,7 +220,7 @@ fn copy_frame_timing_keeps_english_report_and_translates_toast_in_vietnamese(
         .update(cx, |_, window, cx| {
             window.refresh();
             let _ = window.draw(cx);
-            yard_ui::debug_production_a11y_snapshot(window, cx)
+            a11y::last_tree(window)
         })
         .expect("window is open");
 

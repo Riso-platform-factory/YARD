@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{App, AppContext as _, Global, Menu, SystemNotification, Task, TestAppContext};
 use serde_json::{Value, json};
 use std::{
@@ -29,24 +32,17 @@ fn run_autostart(
 use yard_test::TestApp;
 
 fn has_window_title(visual: &mut gpui::VisualTestContext, title: &str) -> bool {
-    visual.update(yard_ui::debug_enable_production_a11y);
-    visual.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    let tree = a11y::draw_tree(visual);
     visual.debug_bounds("window-title").is_some()
         && visual.debug_bounds("page-tabs").is_none()
-        && visual
-            .update(yard_ui::debug_take_production_a11y_updates)
-            .last()
-            .is_some_and(|tree| {
-                tree.nodes.iter().any(|(_, node)| {
-                    node.role() == gpui::Role::Label && node.label() == Some(title)
-                }) && !tree
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| node.role() == gpui::Role::Tab)
-            })
+        && tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Label && node.label() == Some(title))
+        && !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Tab)
 }
 
 #[derive(Default)]

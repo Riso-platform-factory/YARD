@@ -2222,7 +2222,6 @@ fn placement_above_popover_clickable_and_escape_closes_list_before_popover(
         input_slot: slot_for_host,
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
 
@@ -3527,7 +3526,6 @@ fn removing_or_dropping_field_while_list_open_clears_surface_without_panic(
             });
             let host = window.entity(&app).unwrap();
             let mut visual = VisualTestContext::from_window(window.into(), &app);
-
             visual.update(|window, cx| {
                 window.activate_window();
                 let focus = host

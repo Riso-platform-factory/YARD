@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, TestAppContext,
     VisualTestContext, div, px, size,
@@ -272,16 +275,14 @@ fn a_click_on_an_enabled_item_runs_its_handler_once_per_click_and_a_disabled_ite
     let clicks = Rc::new(Cell::new(0));
     let counted = clicks.clone();
     let mut cx = open_test_window(Clicks { clicks: counted }, cx);
-    cx.update(yard_ui::debug_enable_production_a11y);
+    cx.simulate_accessibility_activation();
     draw_a_frame(&mut cx);
-    let frames = cx.update(yard_ui::debug_take_production_a11y_updates);
+    let frames = a11y::draw_active_tree(&mut cx);
     for (label, description) in [
         ("Enabled row", "Enabled row details"),
         ("Disabled row", "Disabled row details"),
     ] {
         let rows: Vec<_> = frames
-            .last()
-            .unwrap()
             .nodes
             .iter()
             .filter(|(_, node)| node.role() == gpui::Role::ListItem && node.label() == Some(label))
@@ -618,23 +619,16 @@ impl gpui::Render for DescribedRow {
 fn plain_item_description_is_on_its_own_accessibility_node(cx: &mut TestAppContext) {
     cx.update(yard_ui::init);
     let mut visual = open_test_window(DescribedRow, cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw_a_frame(&mut visual);
-    let updates = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let updates = a11y::draw_active_tree(&mut visual);
     let rows: Vec<_> = updates
-        .last()
-        .unwrap()
         .nodes
         .iter()
         .filter(|(_, node)| {
             node.role() == gpui::Role::ListItem && node.label() == Some("Plain row")
         })
         .collect();
-    assert_eq!(
-        rows.len(),
-        1,
-        "accessibility nodes: {:?}",
-        updates.last().unwrap().nodes
-    );
+    assert_eq!(rows.len(), 1, "accessibility nodes: {:?}", updates.nodes);
     assert_eq!(rows[0].1.description(), Some("Plain row details"));
 }

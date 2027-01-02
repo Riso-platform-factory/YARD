@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[allow(dead_code)]
+#[path = "../../../../crates/yard_ui/tests/support/a11y.rs"]
+pub mod a11y;
 use gpui::{TestAppContext, VisualTestContext};
 use std::{
     collections::BTreeMap,
@@ -108,12 +111,10 @@ pub fn nodes(
     app: &TestApp,
     cx: &mut TestAppContext,
 ) -> Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)> {
-    app.visual(cx).update(yard_ui::debug_enable_production_a11y);
+    app.visual(cx).simulate_accessibility_activation();
     app.draw(cx);
     app.visual(cx)
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("AccessKit frame")
+        .update(|window, _| a11y::last_tree(window))
         .nodes
 }
 pub fn click_named(app: &TestApp, cx: &mut TestAppContext, label: &str) {

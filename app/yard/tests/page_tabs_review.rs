@@ -1,4 +1,7 @@
 //! S43 review regressions: focus, independent identities, resizing and modals.
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 #[path = "window_bars_support/pages.rs"]
 mod pages;
 #[path = "page_tabs_support/mod.rs"]
@@ -70,17 +73,12 @@ fn resizing_a_settled_strip_reveals_the_selected_last_tab(cx: &mut TestAppContex
 
 type Nodes = Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)>;
 fn nodes(visual: &mut VisualTestContext) -> Nodes {
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    frames
-        .last()
-        .expect("production AccessKit frame")
-        .nodes
-        .clone()
+    visual.update(|window, _| a11y::last_tree(window).nodes)
 }
 fn click_named(visual: &mut VisualTestContext, role: Role, label: &str) {
     let nodes = nodes(visual);

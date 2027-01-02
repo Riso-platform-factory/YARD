@@ -1,6 +1,10 @@
 //! Contract tests for long tab titles (`yard_ui::Tab` and `yard_ui::TabBar`).
 
 #[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
+#[allow(dead_code)]
 #[path = "support/rich_text.rs"]
 mod rt_support;
 
@@ -203,13 +207,7 @@ fn shaped_count(text_system: &CodeAwareTextSystem, needle: &str) -> usize {
 fn a11y_nodes(
     visual: &mut VisualTestContext,
 ) -> Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)> {
-    visual.update(yard_ui::debug_enable_production_a11y);
-    draw(visual);
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production AccessKit frame")
-        .nodes
+    a11y::draw_tree(visual).nodes
 }
 
 fn check_bounds(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, IntoElement, LineLayout,
     NoopTextSystem, ParentElement, Pixels, PlatformTextSystem, Render, RenderGlyphParams, Result,
@@ -12,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use unicode_segmentation::UnicodeSegmentation;
-use yard_ui::{Label, debug_enable_production_a11y, debug_take_production_a11y_updates, h_flex};
+use yard_ui::{Label, h_flex};
 
 type ShapedLines = Arc<Mutex<Vec<(String, Pixels)>>>;
 type ChildBounds = Rc<RefCell<Vec<Bounds<Pixels>>>>;
@@ -132,18 +135,14 @@ fn draw_label(
         make_label: Box::new(make_label),
     });
     let mut visual = VisualTestContext::from_window(window.into(), &app);
-    visual.update(debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         window.refresh();
         let _ = window.draw(cx);
     });
     visual.run_until_parked();
 
-    let a11y_nodes = visual
-        .update(debug_take_production_a11y_updates)
-        .pop()
-        .map(|update| update.nodes)
-        .unwrap_or_default();
+    let a11y_nodes = a11y::draw_active_tree(&mut visual).nodes;
 
     let (drawn, shaped_width) = shaped
         .lock()

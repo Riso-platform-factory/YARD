@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 yard_test::install_before_main!();
 
 gpui::actions!(catalog_test, [OpenHTTPTab, MissingCommand]);
@@ -19,7 +22,7 @@ fn catalog_action_labels_follow_current_language_and_missing_keys_fall_back(
             })
             .boot(cx);
         let mut visual = app.visual(cx);
-        visual.update(yard_ui::debug_enable_production_a11y);
+        visual.simulate_accessibility_activation();
         visual.dispatch_action(command_palette::Toggle);
         for (locale, translated) in [("en", "Open HTTP tab"), ("vi", "Mở thẻ HTTP")] {
             visual.update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some(locale)));
@@ -30,9 +33,7 @@ fn catalog_action_labels_follow_current_language_and_missing_keys_fall_back(
                 visual.simulate_keystrokes("ctrl-a");
                 visual.simulate_input(expected);
                 app.draw(cx);
-                let tree = visual.update(|window, cx| {
-                    command_palette::palette_input_a11y_nodes(window, cx).unwrap()
-                });
+                let tree = visual.update(|window, _| a11y::last_tree(window));
                 assert!(
                     tree.nodes
                         .iter()
@@ -59,7 +60,7 @@ fn copy_system_info_label_follows_current_language(cx: &mut gpui::TestAppContext
                 .any(|action| action.name() == "yard::CopySystemInfo"),
             "yard::CopySystemInfo must be registered as an available action"
         );
-        visual.update(yard_ui::debug_enable_production_a11y);
+        visual.simulate_accessibility_activation();
         visual.dispatch_action(command_palette::Toggle);
 
         visual.update(|_, cx| yard_i18n::set_system_locale_for_tests(cx, Some("vi")));
@@ -82,9 +83,7 @@ fn copy_system_info_label_follows_current_language(cx: &mut gpui::TestAppContext
             visual.simulate_keystrokes("ctrl-a");
             visual.simulate_input(expected);
             app.draw(cx);
-            let tree = visual.update(|window, cx| {
-                command_palette::palette_input_a11y_nodes(window, cx).unwrap()
-            });
+            let tree = visual.update(|window, _| a11y::last_tree(window));
             assert!(
                 tree.nodes
                     .iter()

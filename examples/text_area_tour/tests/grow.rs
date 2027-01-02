@@ -2,6 +2,9 @@
 
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, ScrollDelta,
     ScrollEvent, Size, TestAppContext, TouchPhase, VisualTestContext, WindowOptions,
@@ -92,6 +95,7 @@ fn open_grow_tour(cx: &mut TestAppContext, window_size: Size<Pixels>) -> VisualT
         })
         .unwrap();
     let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.simulate_accessibility_activation();
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
     visual
@@ -147,10 +151,10 @@ fn approx(actual: Pixels, expected: Pixels) -> bool {
 
 fn rows_status_text(visual: &mut VisualTestContext) -> String {
     let statuses: Vec<String> = visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
+        a11y::text_nodes(window)
             .into_iter()
-            .filter(|node| node.role == Role::Status)
-            .map(|node| node.text.to_string())
+            .filter(|node| node.1.role() == Role::Status)
+            .map(|node| node.1.label().unwrap().to_owned())
             .collect()
     });
     statuses
@@ -164,17 +168,13 @@ fn rows_status_text(visual: &mut VisualTestContext) -> String {
 
 fn multiline_node_in(visual: &mut VisualTestContext, frame_selector: &'static str) -> Node {
     let frame = bounds(visual, frame_selector).dilate(px(2.));
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     settle_scheduled(visual);
-    let (updates, scale) = visual.update(|window, cx| {
-        (
-            yard_ui::debug_take_production_a11y_updates(window, cx),
-            window.scale_factor() as f64,
-        )
-    });
-    updates
+    let (update, scale) =
+        visual.update(|window, _| (a11y::last_tree(window), window.scale_factor() as f64));
+    update
+        .nodes
         .into_iter()
-        .flat_map(|update| update.nodes)
         .map(|(_, node)| node)
         .find(|node| {
             if node.role() != Role::MultilineTextInput {

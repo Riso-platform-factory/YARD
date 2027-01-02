@@ -2,6 +2,9 @@
 
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, Bounds, FocusHandle, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
     TestAppContext, VisualTestContext, WindowOptions, accesskit::Role, px, size,
@@ -105,6 +108,7 @@ fn open_controls_tour(cx: &mut TestAppContext) -> VisualTestContext {
         })
         .unwrap();
     let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.simulate_accessibility_activation();
     visual.update(|window, _| window.activate_window());
     draw(&mut visual);
     visual
@@ -145,10 +149,10 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 
 fn status_text(visual: &mut VisualTestContext) -> String {
     let statuses: Vec<String> = visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
+        a11y::text_nodes(window)
             .into_iter()
-            .filter(|node| node.role == Role::Status)
-            .map(|node| node.text.to_string())
+            .filter(|node| node.1.role() == Role::Status)
+            .map(|node| node.1.label().unwrap().to_owned())
             .collect()
     });
     assert_eq!(

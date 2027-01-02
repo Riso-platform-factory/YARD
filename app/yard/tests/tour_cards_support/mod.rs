@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[allow(dead_code)]
+#[path = "../../../../crates/yard_ui/tests/support/a11y.rs"]
+pub mod a11y;
 #[path = "../../../../crates/yard_ui/tests/support/quads.rs"]
 pub(super) mod quads;
 
@@ -639,12 +642,10 @@ fn apply_forced_colors_case(window: AnyWindowHandle, cx: &mut TestAppContext) {
         return;
     }
     let mut visual = VisualTestContext::from_window(window, cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(window, cx);
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let rect = frames
-        .last()
-        .expect("case AccessKit frame")
+    let tree = visual.update(|window, _| a11y::last_tree(window));
+    let rect = tree
         .nodes
         .iter()
         .find(|(_, n)| n.role() == gpui::Role::Tab && n.label() == Some(case.as_str()))
@@ -2120,12 +2121,10 @@ pub fn assert_refused_page(tour: &mut BootedTour, baseline: &[String], name: &st
                 .read(yard_shell::open_pages)
                 .contains(&format!("tour:{name}"))
         );
-        tour.visual().update(yard_ui::debug_enable_production_a11y);
+        tour.visual().simulate_accessibility_activation();
         tour.redraw();
-        let frames = tour
-            .visual()
-            .update(yard_ui::debug_take_production_a11y_updates);
-        let nodes = &frames.last().unwrap().nodes;
+        let tree = tour.visual().update(|window, _| a11y::last_tree(window));
+        let nodes = &tree.nodes;
         let refusal = nodes
             .iter()
             .find(|(_, node)| node.label() == Some("Unknown or refused tour case"))
@@ -2150,15 +2149,8 @@ pub fn assert_refused_page(tour: &mut BootedTour, baseline: &[String], name: &st
             (refusal.x1 - refusal.x0) / scale <= 36. * 16. - 32.,
             "refusal remains bounded by the card template"
         );
-        assert!(
-            frames
-                .last()
-                .unwrap()
-                .nodes
-                .iter()
-                .any(|(_, n)| n.role() == Role::Tab
-                    && n.label() == Some(entry.title)
-                    && n.is_selected() == Some(true))
-        );
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Tab
+            && n.label() == Some(entry.title)
+            && n.is_selected() == Some(true)));
     }
 }

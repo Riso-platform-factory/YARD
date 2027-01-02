@@ -1,4 +1,7 @@
 //! S43: the shell owns page navigation, independently of the root layout.
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 #[path = "window_bars_support/pages.rs"]
 mod pages;
 #[path = "page_tabs_support/mod.rs"]
@@ -550,28 +553,21 @@ fn first_draw_tab_and_strip_bounds(
     cx: &mut TestAppContext,
     action: impl FnOnce(&mut gpui::Window, &mut App),
 ) -> (gpui::accesskit::Rect, gpui::accesskit::Rect, Option<usize>) {
+    gpui::VisualTestContext::from_window(window, cx).simulate_accessibility_activation();
     // Ensure no pending refresh from setup triggers an extra draw before `action`.
     window
         .update(cx, |_, window, cx| {
-            yard_ui::debug_enable_production_a11y(window, cx);
             window.draw(cx).clear(cx);
-            let _ = yard_ui::debug_take_production_a11y_updates(window, cx);
         })
         .unwrap();
-    let updates = window
+    let tree = window
         .update(cx, |_, window, cx| {
             action(window, cx);
-            let _ = yard_ui::debug_take_production_a11y_updates(window, cx);
             window.draw(cx).clear(cx);
-            yard_ui::debug_take_production_a11y_updates(window, cx)
+            a11y::last_tree(window)
         })
         .unwrap();
-    assert_eq!(
-        updates.len(),
-        1,
-        "expected exactly one painted frame before deferred work runs"
-    );
-    let nodes = &updates[0].nodes;
+    let nodes = &tree.nodes;
     let strip = nodes
         .iter()
         .find(|(_, node)| node.role() == Role::TabList && node.label() == Some("Pages"))

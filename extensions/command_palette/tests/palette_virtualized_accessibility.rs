@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     Action, Role, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
     accesskit::{Node, NodeId, TreeUpdate},
@@ -24,10 +27,7 @@ probe_commands!(
 );
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("current draw's production payload")
+    visual.update(|window, _| a11y::last_tree(window))
 }
 
 fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
@@ -86,8 +86,6 @@ fn assert_results(tree: &TreeUpdate, expected: &[String]) -> Option<NodeId> {
         );
         return None;
     }
-    // This is the recorded final producer payload. GPUI's native child assembly
-    // is unavailable here (#82); the runner checks the native listbox order.
     for (position, (id, name)) in listbox.children().iter().zip(expected).enumerate() {
         let option = node(tree, *id);
         assert_eq!(option.role(), Role::ListBoxOption);
@@ -136,7 +134,7 @@ fn scrolled_palette_preserves_result_order_and_selection_through_its_lifecycle(
     let selectors: Vec<&'static str> = (0..names.len())
         .map(|index| &*Box::leak(format!("PALETTE-ROW-{index}").into_boxed_str()))
         .collect();
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.dispatch_action(command_palette::Toggle);
     app.draw(cx);
     visual.simulate_input("scroll option probe");
@@ -195,11 +193,11 @@ fn scrolled_palette_preserves_result_order_and_selection_through_its_lifecycle(
     visual.simulate_keystrokes("escape");
     app.draw(cx);
     assert!(!visual.update(|window, cx| yard_shell::has_modal(window, cx)));
-    let closed = visual.update(yard_ui::debug_take_production_a11y_updates);
+    let closed = visual.update(|window, _| a11y::last_tree(window));
     assert!(
         closed
+            .nodes
             .iter()
-            .flat_map(|update| &update.nodes)
             .all(|(_, n)| { n.role() != Role::ListBoxOption && n.active_descendant().is_none() })
     );
     visual.dispatch_action(command_palette::Toggle);

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use super::{both_open, register, root};
 use gpui::{
     App, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
@@ -484,13 +487,33 @@ fn send_tab_wheel(window: isize, position: Point<Pixels>, scale: f32) {
 }
 
 fn selected_page_title(window: &mut Window, cx: &mut App) -> String {
-    yard_ui::debug_enable_production_a11y(window, cx);
+    if !window.is_a11y_active() {
+        const WM_GETOBJECT: u32 = 0x003D;
+        const UIA_ROOT_OBJECT_ID: isize = -25;
+        const SMTO_ABORTIFHUNG: u32 = 0x0002;
+        let native_window = unsafe { GetActiveWindow() };
+        assert_ne!(native_window, 0, "active native shell window");
+        let mut result = 0;
+        // Request the native provider, which activates AccessKit before the draw.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                native_window,
+                WM_GETOBJECT,
+                0,
+                UIA_ROOT_OBJECT_ID,
+                SMTO_ABORTIFHUNG,
+                2000,
+                &mut result,
+            )
+        };
+        assert_ne!(sent, 0, "native accessibility activation");
+    }
     window.refresh();
     window.draw(cx).clear(cx);
-    yard_ui::debug_take_production_a11y_updates(window, cx)
+    assert!(window.is_a11y_active(), "native accessibility is active");
+    a11y::last_tree(window)
+        .nodes
         .iter()
-        .rev()
-        .flat_map(|frame| frame.nodes.iter())
         .find_map(|(_, node)| {
             (node.role() == gpui::Role::Main).then(|| node.label().unwrap_or_default().to_owned())
         })

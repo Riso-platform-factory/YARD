@@ -45,7 +45,7 @@ use std::{
 };
 use yard_ui::{
     Button, CustomControl, Label, Space, Toolbar, VirtualList, VirtualListEvent, VirtualListRow,
-    debug_enable_production_a11y, debug_production_a11y_snapshot, h_flex, v_flex,
+    h_flex, v_flex,
 };
 
 gpui::actions!(custom_control_test, [FocusNext, FocusPrevious]);
@@ -198,14 +198,12 @@ fn find_button<'a>(update: &'a TreeUpdate, label: &str) -> &'a Node {
 }
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
-    visual.update(|window, cx| debug_production_a11y_snapshot(window, cx))
+    a11y::draw_active_tree(visual)
 }
 
 fn enable_a11y(visual: &mut VisualTestContext) {
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     step_frames(visual, 2);
 }
 

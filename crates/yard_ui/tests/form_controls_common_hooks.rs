@@ -23,7 +23,7 @@ use gpui::{
 use std::time::Duration;
 use yard_ui::{
     Button, CheckState, Checkbox, Dropdown, IconButton, IconName, RadioGroup, Slider, Switch, Tab,
-    TabBar, Tooltip, debug_enable_production_a11y, debug_production_a11y_snapshot, v_flex,
+    TabBar, Tooltip, v_flex,
 };
 
 // Comfortably past GPUI's 500 ms tooltip show delay.
@@ -115,16 +115,14 @@ fn open_host(
     let build: ControlBuilder = Box::new(build);
     let window = cx.open_window(size(px(480.), px(360.)), move |_, _| Host { build });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_frames(&mut visual);
     visual
 }
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
-    visual.update(|window, cx| debug_production_a11y_snapshot(window, cx))
+    a11y::draw_active_tree(visual)
 }
 
 fn find_node<'a>(update: &'a TreeUpdate, role: Role, label: &str) -> &'a Node {

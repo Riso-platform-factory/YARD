@@ -1,5 +1,6 @@
 #![cfg(feature = "dev")]
 mod tour_tabs_support;
+use tour_tabs_support::a11y;
 mod window_bars_support;
 use gpui::{Role, TestAppContext};
 use tour_tabs_support::*;
@@ -352,12 +353,9 @@ fn arrows_focus_named_rows_and_reveal_the_last_row(cx: &mut TestAppContext) {
 
 fn assert_row_description(app: &yard_test::TestApp, cx: &mut TestAppContext, name: &str) {
     let entry = catalog().iter().find(|entry| entry.name == name).unwrap();
-    app.visual(cx).update(yard_ui::debug_enable_production_a11y);
+    app.visual(cx).simulate_accessibility_activation();
     app.draw(cx);
-    let frames = app
-        .visual(cx)
-        .update(yard_ui::debug_take_production_a11y_updates);
-    let frame = frames.last().unwrap();
+    let frame = app.visual(cx).update(|window, _| a11y::last_tree(window));
     let node = &frame
         .nodes
         .iter()

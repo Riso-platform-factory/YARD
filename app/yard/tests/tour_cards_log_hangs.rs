@@ -6,6 +6,7 @@
 //! Never presses "Block the UI for 6 seconds".
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::Role;
 use tour_cards_support::{BootedTour, lock_tests, window_bars_support::bounds};
@@ -55,11 +56,10 @@ fn log_tour_hangs_shows_both_buttons_and_status_line() {
         "expected button label {COPY_LABEL:?} in drawn text: {lines:#?}"
     );
 
-    let nodes = tour
-        .visual()
-        .update(|window, _| yard_ui::debug_text_a11y_nodes(window));
+    tour.visual().simulate_accessibility_activation();
+    let nodes = tour.visual().update(|window, _| a11y::text_nodes(window));
     assert!(
-        nodes.iter().any(|node| node.role == Role::Status),
+        nodes.iter().any(|node| node.1.role() == Role::Status),
         "expected a status line (Role::Status) in LOG_TOUR=hangs, got: {nodes:#?}"
     );
 }

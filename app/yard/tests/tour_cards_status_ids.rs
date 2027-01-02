@@ -1,6 +1,7 @@
 #![cfg(feature = "dev")]
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{App, accesskit::Role};
 use std::{
@@ -21,14 +22,13 @@ fn open(name: &'static str, prefix: &'static str, env: &'static str, case: &str)
     tour
 }
 
-// Inspect the real render's global ids, before native AccessKit can discard
-// duplicates. Headless TestPlatform cannot activate the native adapter.
 fn assert_distinct(tour: &mut BootedTour, expected: usize) {
+    tour.visual().simulate_accessibility_activation();
     tour.redraw();
     let statuses: Vec<_> = tour.visual().update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
+        a11y::text_nodes(window)
             .into_iter()
-            .filter(|node| node.role == Role::Status)
+            .filter(|node| node.1.role() == Role::Status)
             .collect()
     });
     assert_eq!(
@@ -39,10 +39,10 @@ fn assert_distinct(tour: &mut BootedTour, expected: usize) {
     let mut ids = HashSet::new();
     for node in &statuses {
         assert!(
-            ids.insert(node.id.clone()),
+            ids.insert(node.0),
             "status {:?} repeats accessibility id {:?}: {statuses:?}",
-            node.text,
-            node.id,
+            node.1.label(),
+            node.0,
         );
     }
 }

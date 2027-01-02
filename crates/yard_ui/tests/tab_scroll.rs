@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     IntoElement, ParentElement, ScrollDelta, ScrollEvent, ScrollHandle, Styled, TestAppContext,
     VisualTestContext, point, px, size,
@@ -164,15 +167,11 @@ impl gpui::Render for A11yBar {
 }
 
 fn open_a11y_snapshot(cx: &mut TestAppContext) -> gpui::accesskit::TreeUpdate {
-    use yard_ui::{debug_enable_production_a11y, debug_production_a11y_snapshot};
-
     cx.update(yard_ui::init);
     let window = cx.open_window(size(px(640.), px(240.)), |_, _| A11yBar);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     for _ in 0..2 {
         visual.update(|window, cx| {
             window.simulate_next_frame(cx);
@@ -180,7 +179,7 @@ fn open_a11y_snapshot(cx: &mut TestAppContext) -> gpui::accesskit::TreeUpdate {
             window.draw(cx).clear(cx);
         });
     }
-    visual.update(|window, cx| debug_production_a11y_snapshot(window, cx))
+    a11y::draw_active_tree(&mut visual)
 }
 
 fn find_a11y_node<'a>(

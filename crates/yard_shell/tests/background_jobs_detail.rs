@@ -1,13 +1,16 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
+use a11y::{announcements, next_announcement};
 use futures::channel::oneshot;
 use gpui::{
-    Bounds, FocusHandle, Pixels, Role, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    point, px, size,
+    AppContext, Bounds, FocusHandle, Pixels, Role, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use std::time::Duration;
 use yard_shell::{
     Extension, Job, JobContext, JobResult, JobSnapshot, JobSpec, JobState, Progress,
-    background_jobs_debug_a11y_snapshot, background_jobs_debug_visible_text,
-    background_jobs_snapshot,
+    background_jobs_debug_visible_text, background_jobs_snapshot,
 };
 
 yard_test::install_before_main!();
@@ -51,6 +54,7 @@ fn open_window(cx: &mut TestAppContext, width: f32, height: f32) -> VisualTestCo
     };
     cx.simulate_window_resize(window.into(), size(px(width), px(height)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_accessibility_activation();
     visual.update(|window, _| window.activate_window());
     cx.run_until_parked();
     draw(&mut visual);
@@ -130,7 +134,7 @@ fn open_popup(visual: &mut VisualTestContext) {
 fn focus_on(visual: &mut VisualTestContext, selector: &'static str) -> FocusHandle {
     bounds(visual, selector);
     visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+        let tree = a11y::last_tree(window);
         let (_, node) = tree
             .nodes
             .iter()
@@ -160,8 +164,8 @@ fn snapshot(cx: &TestAppContext, id: u64) -> JobSnapshot {
 }
 
 fn row_description(visual: &mut VisualTestContext, title: &str) -> String {
-    visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+    visual.update(|window, _| {
+        let tree = a11y::last_tree(window);
         tree.nodes
             .iter()
             .find_map(|(_, node)| {
@@ -191,34 +195,6 @@ fn assert_state_then_detail(description: &str, state: &str, detail: &str, forbid
             "description {description:?} unexpectedly contained {text:?}"
         );
     }
-}
-
-fn announcements(visual: &mut VisualTestContext) -> Vec<String> {
-    visual.update(|window, app| {
-        background_jobs_debug_a11y_snapshot(window, app)
-            .nodes
-            .into_iter()
-            .filter_map(|(_, node)| {
-                let live = node.live()?;
-                if live == gpui::accesskit::Live::Off {
-                    return None;
-                }
-                assert_eq!(live, gpui::accesskit::Live::Polite);
-                assert_eq!(node.role(), Role::Status);
-                Some(node.label().expect("announcement text").to_owned())
-            })
-            .collect()
-    })
-}
-
-fn next_announcement(cx: &TestAppContext, visual: &mut VisualTestContext) -> Vec<String> {
-    while cx.executor().tick() {
-        let published = announcements(visual);
-        if !published.is_empty() {
-            return published;
-        }
-    }
-    panic!("the active list did not publish an announcement");
 }
 
 fn clipboard_text(cx: &TestAppContext) -> Option<String> {
@@ -780,8 +756,8 @@ fn copy_button_works_by_pointer_enter_and_space_and_keeps_list_and_row_open(
     let row_sel = selector("row", &job);
     let fail_sel = selector("failure", &job);
     let copy_sel = selector("copy", &job);
-    visual.update(|window, app| {
-        let tree = background_jobs_debug_a11y_snapshot(window, app);
+    visual.update(|window, _| {
+        let tree = a11y::last_tree(window);
         assert!(
             tree.nodes.iter().any(
                 |(_, node)| node.role() == Role::Button && node.label() == Some("Copy message")
@@ -909,6 +885,15 @@ fn status_bar_toast_announcements_keep_todays_text_and_descriptions_order_state_
     cx: &mut TestAppContext,
 ) {
     let ext = setup(cx);
+    cx.update(|app| {
+        ext.register(
+            app,
+            "jobs-detail-test.frame-recorder",
+            &[],
+            |_, _, _, app| app.new(|_| a11y::FrameRecorder).into(),
+        );
+        ext.place_root(app, "frame-recorder", "jobs-detail-test.frame-recorder");
+    });
     let mut visual = open_window(cx, 800., 600.);
 
     // Status bar item keeps today's text with status and failure message set.

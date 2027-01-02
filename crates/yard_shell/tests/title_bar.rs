@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{AppContext, InteractiveElement, IntoElement, Styled, TestAppContext};
 use std::{
     cell::Cell,
@@ -248,10 +251,10 @@ fn the_window_title_stays_drawn_and_center_items_follow_it_with_no_page(cx: &mut
     );
     let bar = node_bounds(&mut visual, "title_bar").expect("the bar is drawn");
     let title = drawn_title(&mut visual).expect("the text Tour is drawn in the bar");
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(window, cx);
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let nodes = &frames.last().expect("AccessKit frame").nodes;
+    let frames = a11y::draw_active_tree(&mut visual);
+    let nodes = &frames.nodes;
     assert!(
         nodes
             .iter()

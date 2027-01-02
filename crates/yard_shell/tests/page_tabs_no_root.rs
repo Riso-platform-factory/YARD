@@ -1,5 +1,9 @@
 //! S47 acceptance tests for `yard_shell`: only pages have tabs, the root has none.
 
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, Global, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled,
@@ -109,16 +113,7 @@ fn assert_inside(outer: Bounds<Pixels>, inner: Bounds<Pixels>, label: &str) {
 }
 
 fn a11y_nodes(visual: &mut VisualTestContext) -> A11yNodes {
-    visual.update(yard_ui::debug_enable_production_a11y);
-    visual.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production AccessKit frame")
-        .nodes
+    a11y::draw_tree(visual).nodes
 }
 
 fn contains_node(
@@ -661,12 +656,7 @@ fn accessibility_has_no_pages_list_without_page_and_names_body_by_window_title(
             .any(|(_, node)| node.role() == Role::Main && node.label() == Some("Workspace")),
         "body main landmark must be named by the window title when no page is open"
     );
-    assert_eq!(
-        visual
-            .update(|window, _| yard_shell::debug_main_landmark_label(window))
-            .as_deref(),
-        Some("Workspace")
-    );
+    assert_eq!(a11y::main_landmark_label(&nodes), Some("Workspace"));
 
     // Open a page: Pages tab list appears with only the open page, title plain text goes,
     // and body (`main`) is named by the selected page's title.

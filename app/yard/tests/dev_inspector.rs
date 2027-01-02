@@ -1,5 +1,8 @@
 #![cfg(all(feature = "dev", debug_assertions))]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{AnyWindowHandle, Pixels, Role, TestAppContext, VisualTestContext, accesskit, px, size};
 use serde_json::json;
 use yard_test::{TestApp, capture_trace, press_key};
@@ -79,12 +82,10 @@ fn dispatch_toggle_inspector(app: &TestApp, cx: &mut TestAppContext) {
 }
 
 fn nodes(app: &TestApp, cx: &mut TestAppContext) -> A11yNodes {
-    app.visual(cx).update(yard_ui::debug_enable_production_a11y);
+    app.visual(cx).simulate_accessibility_activation();
     app.draw(cx);
     app.visual(cx)
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("AccessKit frame")
+        .update(|window, _| a11y::last_tree(window))
         .nodes
 }
 

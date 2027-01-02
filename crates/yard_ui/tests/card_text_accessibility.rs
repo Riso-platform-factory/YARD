@@ -1,35 +1,45 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
-    Element, IntoElement, RenderOnce, TestAppContext,
+    IntoElement, TestAppContext,
     accesskit::{Live, Node, Role},
     div, px, size,
 };
 use yard_ui::{Headline, HeadlineSize, StatusLine};
 
-// TODO(a11y-test-activation): This builds a node from Element properties.
-// Call VisualTestContext::simulate_accessibility_activation, draw the component
-// and inspect the last frame via Window::last_a11y_tree_update (gpui/src/window/a11y.rs).
-// https://github.com/Riso-platform-factory/YARD/issues/49
-fn semantics(component: impl RenderOnce, cx: &mut TestAppContext) -> Option<Node> {
-    let window = cx.open_window(size(px(500.), px(300.)), |_, cx| {
-        yard_ui::init(cx);
-        gpui::Empty
-    });
-    window
-        .update(cx, |_, window, cx| {
-            let element = component.render(window, cx).into_element();
-            let role = element.a11y_role()?;
-            assert!(element.id().is_some(), "GPUI requires an id to emit a node");
-            let mut node = Node::new(role);
-            element.write_a11y_info(&mut node);
-            Some(node)
-        })
-        .unwrap()
+fn semantics(
+    component: impl Fn() -> gpui::AnyElement + 'static,
+    cx: &mut TestAppContext,
+) -> Option<Node> {
+    struct Host<T>(T);
+    impl<T: Fn() -> gpui::AnyElement + 'static> gpui::Render for Host<T> {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            (self.0)()
+        }
+    }
+    cx.update(yard_ui::init);
+    let window = cx.open_window(size(px(500.), px(300.)), |_, _| Host(component));
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    a11y::draw_tree(&mut visual)
+        .nodes
+        .into_iter()
+        .find_map(|(_, node)| (node.role() != Role::Window).then_some(node))
 }
 
 #[gpui::test]
 fn headline_exposes_a_heading_with_its_text(cx: &mut TestAppContext) {
     let node = semantics(
-        Headline::new("Managed configuration").size(HeadlineSize::Small),
+        || {
+            Headline::new("Managed configuration")
+                .size(HeadlineSize::Small)
+                .into_any_element()
+        },
         cx,
     )
     .expect("Headline must expose an accessibility node");
@@ -39,7 +49,7 @@ fn headline_exposes_a_heading_with_its_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn status_line_exposes_readable_text(cx: &mut TestAppContext) {
-    let node = semantics(StatusLine::new("Checking policy"), cx)
+    let node = semantics(|| StatusLine::new("Checking policy").into_any_element(), cx)
         .expect("StatusLine must expose an accessibility node");
     assert!(
         node.label() == Some("Checking policy") || node.value() == Some("Checking policy"),
@@ -49,7 +59,7 @@ fn status_line_exposes_readable_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn status_line_announces_changes_politely(cx: &mut TestAppContext) {
-    let node = semantics(StatusLine::new("Checking policy"), cx)
+    let node = semantics(|| StatusLine::new("Checking policy").into_any_element(), cx)
         .expect("StatusLine must expose a live accessibility node");
     assert_eq!(node.live(), Some(Live::Polite));
 }
@@ -71,15 +81,13 @@ fn repeated_status_lines_with_explicit_ids_have_distinct_global_ids(cx: &mut Tes
         Repeated
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| window.draw(cx).clear(cx));
-    let nodes: Vec<_> = visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
-            .into_iter()
-            .filter(|node| node.role == Role::Status)
-            .collect()
-    });
+    let nodes: Vec<_> = a11y::draw_tree(&mut visual)
+        .nodes
+        .into_iter()
+        .filter(|(_, node)| node.role() == Role::Status)
+        .collect();
     assert_eq!(nodes.len(), 2);
-    assert_ne!(nodes[0].id, nodes[1].id);
+    assert_ne!(nodes[0].0, nodes[1].0);
 }
 
 #[gpui::test]
@@ -88,31 +96,21 @@ fn status_line_exposes_replacement_text_after_state_changes(cx: &mut TestAppCont
 
     struct Status {
         text: &'static str,
-        observed: std::rc::Rc<std::cell::RefCell<Option<Node>>>,
     }
     impl Render for Status {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let element = StatusLine::new(self.text).render(window, cx).into_element();
-            *self.observed.borrow_mut() = element.a11y_role().map(|role| {
-                assert!(element.id().is_some());
-                let mut node = Node::new(role);
-                element.write_a11y_info(&mut node);
-                node
-            });
-            div().child(element)
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(StatusLine::new(self.text))
         }
     }
-    let observed = std::rc::Rc::new(std::cell::RefCell::new(None));
     let window = cx.open_window(size(px(500.), px(300.)), |_, cx| {
         yard_ui::init(cx);
         Status {
             text: "Checking policy",
-            observed: observed.clone(),
         }
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| window.draw(cx).clear(cx));
-    let before = observed.borrow().clone();
+    let before_tree = a11y::draw_tree(&mut visual);
+    let before = a11y::find_by_role(&before_tree, Role::Status).1;
     window
         .update(cx, |status, window, cx| {
             status.text = "Policy applied";
@@ -120,16 +118,12 @@ fn status_line_exposes_replacement_text_after_state_changes(cx: &mut TestAppCont
             window.refresh();
         })
         .unwrap();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
-    let snapshot = observed.borrow();
-    let node = snapshot
-        .as_ref()
-        .expect("changed StatusLine must expose its new text");
+    let tree = a11y::draw_active_tree(&mut visual);
+    let node = a11y::find_by_role(&tree, Role::Status).1;
     assert!(node.label() == Some("Policy applied") || node.value() == Some("Policy applied"));
     assert_ne!(node.label(), Some("Checking policy"));
     assert_ne!(node.value(), Some("Checking policy"));
     assert_eq!(node.live(), Some(Live::Polite));
-    let before = before.expect("initial status text must also be accessible");
     assert!(before.label() == Some("Checking policy") || before.value() == Some("Checking policy"));
 }
 
@@ -139,18 +133,16 @@ fn assert_two_distinct_headlines(view: impl gpui::Render + 'static, cx: &mut Tes
         view
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| window.draw(cx).clear(cx));
-    let nodes: Vec<_> = visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
-            .into_iter()
-            .filter(|node| node.role == Role::Heading)
-            .collect()
-    });
+    let nodes: Vec<_> = a11y::draw_tree(&mut visual)
+        .nodes
+        .into_iter()
+        .filter(|(_, node)| node.role() == Role::Heading)
+        .collect();
     assert_eq!(nodes.len(), 2, "both headings must remain readable");
-    assert_eq!(nodes[0].text.as_str(), "Same title");
-    assert_eq!(nodes[1].text.as_str(), "Same title");
+    assert_eq!(nodes[0].1.label().unwrap(), "Same title");
+    assert_eq!(nodes[1].1.label().unwrap(), "Same title");
     assert_ne!(
-        nodes[0].id, nodes[1].id,
+        nodes[0].0, nodes[1].0,
         "equal text must not merge heading identities"
     );
 }

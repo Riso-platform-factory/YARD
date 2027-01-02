@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout,
     NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Result, Role, Size,
@@ -47,10 +50,8 @@ fn open_shell(cx: &mut TestAppContext) -> (WindowHandle<Shell>, VisualTestContex
         .expect("window open task completed")
         .unwrap();
     let mut visual = VisualTestContext::from_window(AnyWindowHandle::from(window), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        yard_ui::debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     draw(&mut visual);
     (window, visual)
 }
@@ -74,7 +75,7 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 fn alert_texts(visual: &mut VisualTestContext) -> Vec<String> {
-    let tree = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let tree = a11y::draw_active_tree(visual);
     tree.nodes
         .iter()
         .filter(|(_, node)| node.role() == Role::Alert)

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use futures::FutureExt as _;
 use gpui::{
     AppContext, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId,
@@ -233,16 +236,7 @@ fn open_window(
 }
 
 fn a11y_nodes(visual: &mut VisualTestContext) -> A11yNodes {
-    visual.update(yard_ui::debug_enable_production_a11y);
-    visual.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production AccessKit frame")
-        .nodes
+    a11y::draw_tree(visual).nodes
 }
 
 fn find_zoom_out_button(

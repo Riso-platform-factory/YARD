@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     TestAppContext,
     accesskit::{Node, TreeUpdate},
@@ -56,14 +59,10 @@ fn active_descendant_tracks_both_directions_and_filter_with_name_and_position(
         })
         .boot(cx);
     let mut visual = app.visual(cx);
-    // Capture actual updates from the production AccessKit publisher, rather
-    // than accepting the input's reconstructed snapshot as the only evidence.
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.dispatch_action(command_palette::Toggle);
     app.draw(cx);
-    let snapshot = |v: &mut gpui::VisualTestContext| {
-        v.update(|w, cx| command_palette::palette_input_a11y_nodes(w, cx).unwrap())
-    };
+    let snapshot = |v: &mut gpui::VisualTestContext| v.update(|w, _| a11y::last_tree(w));
     let first = snapshot(&mut visual);
     let first_name = active(&first).label().unwrap().to_owned();
     visual.simulate_keystrokes("down");
@@ -92,8 +91,7 @@ fn active_descendant_tracks_both_directions_and_filter_with_name_and_position(
             .size_of_set(),
         Some(1)
     );
-    let published = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let production = published.last().expect("live palette tree update");
+    let production = visual.update(|window, _| a11y::last_tree(window));
     let input = production
         .nodes
         .iter()
@@ -159,17 +157,12 @@ fn palette_options_are_published_once_under_the_listbox(cx: &mut TestAppContext)
         })
         .boot(cx);
     let mut visual = app.visual(cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.dispatch_action(command_palette::Toggle);
     app.draw(cx);
     visual.simulate_input("active option probe");
     app.draw(cx);
-    let published = visual.update(yard_ui::debug_take_production_a11y_updates);
-    // Check one draw's production payload, without merging separate updates or
-    // substituting the input's reconstructed snapshot.
-    let production = published
-        .last()
-        .expect("filtered palette production update");
+    let production = visual.update(|window, _| a11y::last_tree(window));
     let options: Vec<_> = production
         .nodes
         .iter()

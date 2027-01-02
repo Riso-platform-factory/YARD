@@ -1,9 +1,7 @@
 #![cfg(feature = "dev")]
 
-#[allow(dead_code)]
-#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
-mod a11y;
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{Role, VisualTestContext, accesskit::Live};
 use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
@@ -14,8 +12,7 @@ use tour_cards_support::{
 };
 use tracing::Level;
 use yard_shell::{
-    JobSnapshot, JobState, Progress, background_jobs_debug_a11y_snapshot,
-    background_jobs_debug_visible_text, background_jobs_snapshot,
+    JobSnapshot, JobState, Progress, background_jobs_debug_visible_text, background_jobs_snapshot,
 };
 use yard_test::{Trace, capture_logs_on_all_threads};
 use yard_ui::feedback::Spinner;
@@ -252,6 +249,17 @@ fn each_case_draws_one_template_card_with_its_controls() {
 fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
     let _lock = lock_tests();
     let mut tour = open(Some("progress"));
+    tour.visual().simulate_accessibility_activation();
+    tour.visual().update(|window, cx| {
+        use gpui::AppContext;
+        let ext = yard_shell::Extension::new(cx, "frame_recorder").unwrap();
+        ext.register_view(
+            cx,
+            yard_app::View::new("frames").at(yard_app::SideBar::Right),
+            |_, cx| cx.new(|_| a11y::FrameRecorder).into(),
+        );
+        ext.show_view(window, cx, "frames");
+    });
     capture_logs_on_all_threads(|trace| {
         tour.visual().update(|_, cx| cx.set_reduce_motion(true));
         press(&mut tour, KNOWN.0);
@@ -331,6 +339,13 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
             .expect("known progress total");
         assert!(value > 0. && value < max);
 
+        let existing_live: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.live() == Some(Live::Polite))
+            .map(|(id, _)| *id)
+            .collect();
+        a11y::take_frames(&mut visual);
         let mut published = BTreeMap::new();
         for _ in 0..180 {
             // Move the clock without polling so a later redraw cannot hide a publication.
@@ -340,13 +355,13 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
                 .clock()
                 .advance(Duration::from_millis(50));
             while tour.cx.executor().tick() {
-                visual.update(|window, cx| {
-                    for (id, node) in background_jobs_debug_a11y_snapshot(window, cx).nodes {
-                        if node.live() == Some(Live::Polite) {
+                for frame in a11y::take_frames(&mut visual) {
+                    for (id, node) in frame.nodes {
+                        if node.live() == Some(Live::Polite) && !existing_live.contains(&id) {
                             published.insert(id, node.label().expect("live label").to_owned());
                         }
                     }
-                });
+                }
             }
             if published.len() >= 2
                 && jobs(&tour)
@@ -358,7 +373,7 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
         }
         assert_eq!(state(&tour, known.id), JobState::Succeeded);
         assert_eq!(state(&tour, unknown.id), JobState::Succeeded);
-        assert_eq!(published.len(), 2);
+        assert_eq!(published.len(), 2, "{published:?}");
         for row in &rows {
             assert_eq!(
                 published
@@ -371,12 +386,13 @@ fn progress_jobs_appear_in_the_status_item_and_list_then_succeed() {
             );
         }
         advance(&mut tour, 100);
-        visual.update(|window, cx| {
+        visual.update(|window, _| {
             assert!(
-                background_jobs_debug_a11y_snapshot(window, cx)
+                a11y::last_tree(window)
                     .nodes
                     .iter()
-                    .all(|(_, node)| node.live() != Some(Live::Polite))
+                    .all(|(id, node)| existing_live.contains(id)
+                        || node.live() != Some(Live::Polite))
             );
         });
         assert_eq!(
@@ -411,6 +427,7 @@ fn row_selector(part: &str, id: u64) -> &'static str {
 fn many_jobs_obey_both_limits_and_cancel_through_the_list() {
     let _lock = lock_tests();
     let mut tour = open(Some("many"));
+    tour.visual().simulate_accessibility_activation();
     capture_logs_on_all_threads(|trace| {
         press(&mut tour, MANY.0);
         let rows = jobs(&tour);
@@ -500,8 +517,8 @@ fn many_jobs_obey_both_limits_and_cancel_through_the_list() {
 }
 
 fn assert_focused(visual: &mut VisualTestContext, label: &str) {
-    visual.update(|window, cx| {
-        let tree = background_jobs_debug_a11y_snapshot(window, cx);
+    visual.update(|window, _| {
+        let tree = a11y::last_tree(window);
         let (_, node) = tree
             .nodes
             .iter()

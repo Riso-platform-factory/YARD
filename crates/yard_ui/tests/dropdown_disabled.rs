@@ -2,12 +2,16 @@
 //! Kept in its own test binary because `Dropdown::disabled` does not exist yet, so this file
 //! fails to compile today without blocking the rest of `dropdown.rs`.
 
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     IntoElement, ParentElement, Styled, TestAppContext, VisualTestContext,
     accesskit::{Action, Role},
     div, px, size,
 };
-use yard_ui::{Dropdown, debug_enable_production_a11y, debug_production_a11y_snapshot};
+use yard_ui::Dropdown;
 
 struct DisabledDropdownHost;
 
@@ -31,10 +35,8 @@ fn disabled_true_disables_a_dropdown_with_options_and_on_select(cx: &mut TestApp
     cx.update(yard_ui::init);
     let window = cx.open_window(size(px(400.), px(200.)), |_, _| DisabledDropdownHost);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     for _ in 0..2 {
         visual.update(|window, cx| {
             window.simulate_next_frame(cx);
@@ -42,7 +44,7 @@ fn disabled_true_disables_a_dropdown_with_options_and_on_select(cx: &mut TestApp
             window.draw(cx).clear(cx);
         });
     }
-    let snapshot = visual.update(|window, cx| debug_production_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_active_tree(&mut visual);
     let node = snapshot
         .nodes
         .into_iter()

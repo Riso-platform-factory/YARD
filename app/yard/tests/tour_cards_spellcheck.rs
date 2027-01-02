@@ -95,6 +95,7 @@
 #[path = "tour_cards_support/capture.rs"]
 mod capture;
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use capture::{CaptureSnapshot, snapshot_capture as snapshot_from_trace};
 
@@ -1164,21 +1165,12 @@ fn unknown_spellcheck_tour_case_warns_draws_nothing_and_makes_no_backend_calls()
                 .read(yard_shell::open_pages)
                 .contains(&"tour:spellcheck_tour".into())
         );
-        tour.visual().update(yard_ui::debug_enable_production_a11y);
+        tour.visual().simulate_accessibility_activation();
         tour.redraw();
-        let frames = tour
-            .visual()
-            .update(yard_ui::debug_take_production_a11y_updates);
-        assert!(
-            frames
-                .last()
-                .unwrap()
-                .nodes
-                .iter()
-                .any(|(_, n)| n.role() == gpui::Role::Tab
-                    && n.label() == Some("Spellcheck")
-                    && n.is_selected() == Some(true))
-        );
+        let tree = tour.visual().update(|window, _| a11y::last_tree(window));
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Tab
+            && n.label() == Some("Spellcheck")
+            && n.is_selected() == Some(true)));
         assert!(
             tour.backend().calls().is_empty(),
             "unknown {ENV} case must make zero spellcheck backend calls: {:?}",

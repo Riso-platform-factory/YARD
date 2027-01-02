@@ -3,6 +3,9 @@
 //! `settings.json` persistence, live UI and formatted-value redraw, custom/private-use
 //! configured tags with fallback notes, and late-registered catalogs).
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, DevicePixels, Font, FontId,
     FontMetrics, FontRun, GlyphId, Hsla, IntoElement, LineLayout, Modifiers, NoopTextSystem,
@@ -235,7 +238,7 @@ fn open_language_section(
     draw_frames(window, cx, 1);
 
     let mut visual = app.visual(cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.dispatch_action(settings_editor::Open);
     draw_frames(window, cx, 2);
     assert!(
@@ -906,8 +909,7 @@ fn assert_combobox_a11y_if_active(
     expected_name: &str,
     expected_value: &str,
 ) {
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let tree = frames.last().expect("production accessibility frame");
+    let tree = visual.update(|window, _| a11y::last_tree(window));
     let combo_boxes: Vec<_> = tree
         .nodes
         .iter()

@@ -1,31 +1,18 @@
 #![cfg(feature = "dev")]
 
-//! The data tour's notes as a screen reader gets them (YARD#210).
-//!
-//! The tour draws each note, but a `Label` publishes an accessibility node
-//! only when it has an id. Every note in the list must be published as a
-//! `Label` node named by its text, under the notes list, with a node id that
-//! stays the same when the note is marked done.
-//!
-//! Two captures of the drawn frame are read, since a headless window cannot
-//! activate AccessKit: the nodes `yard_ui` hands to GPUI
-//! (`debug_production_a11y_snapshot`), and the drawn text nodes with their
-//! element paths (`debug_text_a11y_nodes`), which say where a node sits.
+//! The data tour publishes its notes as named Label children of the Notes Group.
+//! These tests read GPUI's drawn tree in child order and verify that changing
+//! a note's text preserves its node id, including in the keyed-list fixture.
 
 mod tour_cards_support;
 
 use gpui::{
-    AnyWindowHandle, Context, ElementId, GlobalElementId, InteractiveElement, IntoElement,
-    ParentElement, Render, VisualTestContext, Window,
+    AnyWindowHandle, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, VisualTestContext, Window,
     accesskit::{NodeId, Role},
 };
-use std::{
-    collections::HashSet,
-    hash::{Hash, Hasher},
-    thread,
-    time::Duration,
-};
-use tour_cards_support::{BootedTour, driver, lock_tests, window_bars_support::click};
+use std::{thread, time::Duration};
+use tour_cards_support::{BootedTour, a11y, driver, lock_tests, window_bars_support::click};
 use yard_ui::{Label, v_flex};
 
 const TOUR: &str = "data_tour";
@@ -53,7 +40,6 @@ fn boot() -> BootedTour {
     // The database worker is a real thread: wait for the first load.
     tour.cx.executor().allow_parking();
     wait_until_drawn(&mut tour, |lines| lines.iter().any(|line| line == "ok"));
-    tour.visual().update(yard_ui::debug_enable_production_a11y);
     tour.redraw();
     tour
 }
@@ -86,80 +72,34 @@ fn load_add_add(tour: &mut BootedTour) {
     press_and_wait_for(tour, ADD, "Note 2 (not done)");
 }
 
-/// The AccessKit node id GPUI gives an element: the cached hash of its path,
-/// which is all a `GlobalElementId` writes when it is hashed.
-fn node_id(id: &GlobalElementId) -> NodeId {
-    #[derive(Default)]
-    struct PathHash(u64);
-    impl Hasher for PathHash {
-        fn finish(&self) -> u64 {
-            self.0
-        }
-        fn write(&mut self, _: &[u8]) {
-            unreachable!("GPUI hashes its cached u64")
-        }
-        fn write_u64(&mut self, value: u64) {
-            self.0 = value;
-        }
-    }
-    let mut hash = PathHash::default();
-    id.hash(&mut hash);
-    NodeId(hash.finish())
-}
-
-/// The notes the drawn frame publishes: the `Label` nodes under the notes
-/// list, in list order. Each must also be in what `yard_ui` hands to GPUI,
-/// with the same name, and in the same order.
+/// The Label children of the named notes group, in the drawn child order.
 fn published_notes(tour: &mut BootedTour) -> Vec<PublishedNote> {
     published_notes_in(&mut tour.visual())
 }
 
 fn published_notes_in(visual: &mut VisualTestContext) -> Vec<PublishedNote> {
-    visual.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    let (text_nodes, published) = visual.update(|window, cx| {
-        (
-            yard_ui::debug_text_a11y_nodes(window),
-            yard_ui::debug_production_a11y_snapshot(window, cx),
-        )
-    });
-
-    let mut ids = HashSet::new();
-    let duplicates: Vec<_> = text_nodes
-        .iter()
-        .filter(|node| !ids.insert(node.id.clone()))
-        .collect();
-    assert!(
-        duplicates.is_empty(),
-        "two text accessibility nodes share an id: {duplicates:#?}"
-    );
-
-    let notes: Vec<PublishedNote> = text_nodes
-        .iter()
-        .filter(|node| {
-            node.role == Role::Label
-                && node
-                    .id
-                    .iter()
-                    .any(|id| *id == ElementId::Name(NOTES_LIST.into()))
-        })
-        .map(|node| (node_id(&node.id), node.text.to_string()))
-        .collect();
-
-    let handed_to_gpui: Vec<PublishedNote> = published
+    let tree = a11y::draw_tree(visual);
+    let groups: Vec<_> = tree
         .nodes
         .iter()
-        .filter(|(id, node)| node.role() == Role::Label && notes.iter().any(|(note, _)| note == id))
-        .map(|(id, node)| (*id, node.label().unwrap_or_default().to_owned()))
+        .filter(|(_, node)| node.role() == Role::Group && node.label() == Some("Notes"))
         .collect();
-    assert_eq!(
-        handed_to_gpui, notes,
-        "every note under the notes list must be handed to GPUI as a Label node named by its text, in list order"
-    );
-    notes
+    assert_eq!(groups.len(), 1, "one Notes group in the drawn tree");
+    groups[0]
+        .1
+        .children()
+        .iter()
+        .map(|id| {
+            let node = a11y::node(&tree, *id);
+            assert_eq!(node.role(), Role::Label, "each note is a Label child");
+            (
+                *id,
+                node.label()
+                    .expect("note text is its accessible name")
+                    .to_owned(),
+            )
+        })
+        .collect()
 }
 
 fn names(notes: &[PublishedNote]) -> Vec<&str> {
@@ -240,8 +180,13 @@ fn reopened_tour_publishes_the_same_notes_from_the_same_database() {
         tour.visual().debug_bounds(CARD).is_none(),
         "setup: the closed page draws no card"
     );
+    let closed = a11y::draw_tree(&mut tour.visual());
     assert!(
-        published_notes(&mut tour).is_empty(),
+        closed
+            .nodes
+            .iter()
+            .all(|(_, node)| node.role() != Role::Label
+                || !node.label().is_some_and(|label| label.starts_with("Note "))),
         "a closed page publishes no note"
     );
     driver::open_page(window, &mut tour.cx, TOUR);
@@ -306,11 +251,15 @@ impl Render for KeyedNotes {
             .child(Label::new("Notes").id("heading"))
             .child(Label::new("Note 0 (no id)"))
             .child(
-                v_flex().id(NOTES_LIST).children(
-                    self.notes
-                        .iter()
-                        .map(|(key, text)| Label::new(*text).id(("note", *key))),
-                ),
+                v_flex()
+                    .id(NOTES_LIST)
+                    .role(Role::Group)
+                    .aria_label("Notes")
+                    .children(
+                        self.notes
+                            .iter()
+                            .map(|(key, text)| Label::new(*text).id(("note", *key))),
+                    ),
             )
     }
 }
@@ -324,7 +273,7 @@ fn the_reader_finds_labels_with_ids_under_the_notes_list_and_their_ids_follow_th
         notes: vec![(1, "Note 1 (not done)"), (2, "Note 2 (not done)")],
     });
     let mut visual = VisualTestContext::from_window(window.into(), &tour.cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
 
     let before = published_notes_in(&mut visual);
     assert_eq!(

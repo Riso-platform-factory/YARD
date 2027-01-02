@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 use gpui::{
     InteractiveElement, IntoElement, ParentElement, Role, ScrollDelta, ScrollEvent,
     StatefulInteractiveElement, Styled, TestAppContext, TouchPhase, UniformListScrollHandle,
@@ -66,7 +69,7 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<Listbox>, VisualTestContext) {
     });
     let entity = window.root(cx).unwrap();
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(&mut visual);
     (entity, visual)
 }
@@ -83,10 +86,7 @@ fn draw(visual: &mut VisualTestContext) {
 }
 
 fn snapshot(visual: &mut VisualTestContext) -> TreeUpdate {
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production payload")
+    a11y::draw_active_tree(visual)
 }
 
 fn node(tree: &TreeUpdate, id: NodeId) -> &Node {

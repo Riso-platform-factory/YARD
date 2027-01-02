@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../tests/support/a11y.rs"]
+mod a11y;
 use super::*;
 use crate::{Label, v_flex};
 use gpui::{InteractiveElement, Styled, TestAppContext, div, px, size};
@@ -63,13 +66,13 @@ fn optional_description_belongs_to_the_items_own_accessible_node(cx: &mut TestAp
     cx.update(crate::init);
     let window = cx.open_window(size(px(400.), px(600.)), |_, _| DescribedItems);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.update(crate::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    let frames = visual.update(crate::debug_take_production_a11y_updates);
-    let nodes = &frames.last().unwrap().nodes;
+    let frames = a11y::draw_active_tree(&mut visual);
+    let nodes = &frames.nodes;
     let items: Vec<_> = nodes
         .iter()
         .filter(|(_, node)| node.role() == gpui::Role::ListItem)

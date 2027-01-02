@@ -2456,7 +2456,6 @@ fn context_menu_right_click_across_two_views_and_unrelated_input_focuses_target_
         (host.view_a.clone(), host.view_b.clone(), host.input.clone())
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
 
@@ -2740,7 +2739,6 @@ fn open_in_card_scroll(
         }
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-
     visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
     visual

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     Action, AppContext, InteractiveElement, IntoElement, Styled, TestAppContext, VisualTestContext,
 };
@@ -133,11 +136,10 @@ fn click_command(
     visual: &mut VisualTestContext,
     label: &str,
 ) {
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(window, cx);
-    let tree = visual
-        .update(|window, cx| command_palette::palette_input_a11y_nodes(window, cx))
-        .expect("open palette accessibility tree");
+    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    let tree = visual.update(|window, _| a11y::last_tree(window));
     let matches: Vec<_> = tree
         .nodes
         .iter()
@@ -646,11 +648,10 @@ fn shown_commands(
     cx: &mut TestAppContext,
     visual: &mut VisualTestContext,
 ) -> Vec<String> {
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     draw(window, cx);
-    let tree = visual
-        .update(|window, cx| command_palette::palette_input_a11y_nodes(window, cx))
-        .expect("open palette accessibility tree");
+    assert!(visual.update(|window, cx| yard_shell::has_modal(window, cx)));
+    let tree = visual.update(|window, _| a11y::last_tree(window));
     let mut options: Vec<(usize, String)> = tree
         .nodes
         .iter()

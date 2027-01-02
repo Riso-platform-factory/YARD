@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     TestAppContext,
     accesskit::{Live, Node, NodeId, TreeUpdate},
@@ -183,7 +186,7 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
         .extension("palette_nav_test", probe_extension)
         .boot(cx);
     let mut visual = app.visual(cx);
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     let bounds = visual.debug_bounds("CARD-a").unwrap();
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
     app.draw(cx);
@@ -195,12 +198,9 @@ fn focused_query_announces_current_selection_after_navigation_filter_and_empty_r
             visual.update(|window, cx| window.focused(cx)),
             Some(focus.clone())
         );
-        // The recorder leaves tree.focus unset; inspect the actual input node
-        // and check keyboard focus independently rather than inventing tree focus.
-        visual
-            .update(yard_ui::debug_take_production_a11y_updates)
-            .pop()
-            .expect("live palette production update")
+        let tree = visual.update(|window, _| a11y::last_tree(window));
+        assert_eq!(tree.focus, input(&tree), "query keeps accessibility focus");
+        tree
     };
     let initial = snapshot(&mut visual);
     let first = selected(&initial);

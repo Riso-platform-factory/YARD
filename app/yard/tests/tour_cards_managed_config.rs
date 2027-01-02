@@ -12,6 +12,7 @@
 //! The invalid case shows known refused names and unknown counts only, never raw input.
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use std::{fs, path::PathBuf, sync::OnceLock};
 use tour_cards_support::window_bars_support::click;
@@ -145,8 +146,6 @@ fn open(case: Option<&str>) -> BootedTour {
     }
     let app = builder.boot(&mut cx);
     tour_cards_support::window_bars_support::resize(app.window().into(), &mut cx, 1100., 850.);
-    app.visual(&cx)
-        .update(yard_ui::debug_enable_production_a11y);
     BootedTour { cx, app, text }
 }
 
@@ -254,16 +253,6 @@ fn each_case_uses_the_shared_card_template() {
 fn placed_card_main_landmark_uses_the_card_title() {
     let _lock = lock_tests();
     let _env = environment(Some("locked"));
-    // TODO(a11y-test-activation): This checks a render snapshot. Call
-    // VisualTestContext::simulate_accessibility_activation and check yard-body's
-    // label in the last frame via Window::last_a11y_tree_update (gpui/src/window/a11y.rs).
-    // https://github.com/Riso-platform-factory/YARD/issues/49
-    let shell: String = include_str!("../../../crates/yard_shell/src/shell.rs")
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    assert!(shell.contains(".role(Role::Main)"));
-    assert!(shell.contains("(None,Some(root))=>body.aria_label(tab_title(&root,cx).0)"));
     capture_logs_on_all_threads(|trace| {
         let mut tour = open(Some("locked"));
         assert!(
@@ -271,14 +260,13 @@ fn placed_card_main_landmark_uses_the_card_title() {
                 .iter()
                 .any(|line| line == "Managed configuration")
         );
-        let label = tour
-            .visual()
-            .update(|window, _| yard_shell::debug_main_landmark_label(window));
+        let tree = a11y::draw_tree(&mut tour.visual());
+        let label = a11y::main_landmark_label(&tree.nodes);
         quit(&mut tour);
         assert_eq!(
-            label.as_deref(),
+            label,
             Some("Managed configuration"),
-            "the real Main builder must receive the card title"
+            "the drawn Main landmark must use the card title"
         );
         assert!(
             !format!("{:?}{:?}", trace.lines(), trace.groups()).contains("Managed configuration"),
@@ -479,10 +467,7 @@ fn updates_policy_row_is_off_managed_and_has_no_edit_or_reset() {
         assert!(visual.debug_bounds("managed:updates.automatic").is_some());
         assert!(visual.debug_bounds("field:updates.automatic").is_none());
         assert!(visual.debug_bounds("reset:updates.automatic").is_none());
-        let tree = visual
-            .update(yard_ui::debug_take_production_a11y_updates)
-            .pop()
-            .expect("production editor semantics");
+        let tree = a11y::draw_tree(&mut visual);
         let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
         for (id, node) in &tree.nodes {
             assert!(
@@ -663,11 +648,7 @@ fn check_readable_managed_value(
             "{title}: visible value must be {expected:?}, got {lines:?}"
         ));
     }
-    let tree = tour
-        .visual()
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production managed editor semantics");
+    let tree = a11y::draw_tree(&mut tour.visual());
     let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
     for (id, node) in &tree.nodes {
         assert!(
@@ -884,10 +865,7 @@ fn check_managed_row_readable_on_every_system(
         ));
     }
 
-    let tree = visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production managed editor semantics");
+    let tree = a11y::draw_tree(&mut visual);
     let mut by_id = std::collections::HashMap::with_capacity(tree.nodes.len());
     for (id, node) in &tree.nodes {
         assert!(

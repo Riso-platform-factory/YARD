@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/a11y.rs"]
+mod a11y;
 yard_log_capture::install_before_main!();
 
 use gpui::{
@@ -622,7 +625,6 @@ fn dropdown_a11y_node(
     with_on_select: bool,
 ) -> gpui::accesskit::Node {
     use gpui::accesskit::Role;
-    use yard_ui::{debug_enable_production_a11y, debug_production_a11y_snapshot};
 
     cx.update(yard_ui::init);
     let window = cx.open_window(size(px(400.), px(200.)), move |_, _| DropdownA11yHost {
@@ -631,12 +633,10 @@ fn dropdown_a11y_node(
         with_on_select,
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     step_frames(&mut visual, 2);
-    let snapshot = visual.update(|window, cx| debug_production_a11y_snapshot(window, cx));
+    let snapshot = a11y::draw_active_tree(&mut visual);
     snapshot
         .nodes
         .into_iter()

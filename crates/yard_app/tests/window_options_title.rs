@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
+#[allow(dead_code)]
 #[path = "support/window_sizes.rs"]
 mod support;
 
@@ -36,7 +39,7 @@ fn request_window(
 fn assert_title(cx: &TestAppContext, window: AnyWindowHandle, expected: &str) {
     let mut visual = VisualTestContext::from_window(window, cx);
     assert_eq!(visual.window_title().as_deref(), Some(expected));
-    visual.update(yard_ui::debug_enable_production_a11y);
+    visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         window.refresh();
         let _ = window.draw(cx);
@@ -49,8 +52,8 @@ fn assert_title(cx: &TestAppContext, window: AnyWindowHandle, expected: &str) {
         visual.debug_bounds("window-title").is_some(),
         "window title label drawn in the title bar"
     );
-    let frames = visual.update(yard_ui::debug_take_production_a11y_updates);
-    let nodes = &frames.last().expect("title accessibility frame").nodes;
+    let frames = a11y::draw_active_tree(&mut visual);
+    let nodes = &frames.nodes;
     assert!(
         nodes
             .iter()

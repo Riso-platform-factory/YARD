@@ -1,9 +1,7 @@
 #![cfg(feature = "dev")]
 
-#[allow(dead_code)]
-#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
-mod a11y;
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use gpui::{
     App, ClipboardItem, EntityId, ExternalPaths, FileDropEvent, Global, Image, ImageFormat,

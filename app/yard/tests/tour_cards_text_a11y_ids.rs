@@ -1,15 +1,14 @@
 #![cfg(feature = "dev")]
 
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use std::{collections::HashSet, fs, path::PathBuf};
 use tour_cards_support::{BootedTour, lock_tests};
 
 yard_test::install_before_main!();
 
-// These snapshots cover drawn Headline and StatusLine identities without the
-// native AccessKit adapter. They do not see repeated prepaint submissions: the
-// current seam records in TextAccessibility::paint, after prepaint has finished.
+// These snapshots cover the named text nodes in GPUI's final drawn frame.
 // Cardless cases (close=cancel, window=status-items and layout empty/error-only
 // roots) are omitted. HTTP only draws its initial card; no Fetch button is pressed.
 fn check_case(name: &'static str, env: &'static str, case: &str) {
@@ -42,13 +41,9 @@ fn check_case(name: &'static str, env: &'static str, case: &str) {
         );
         tour.cx.run_until_parked();
     }
+    tour.visual().simulate_accessibility_activation();
     tour.redraw();
-    let nodes = tour
-        .visual()
-        .update(|window, _| yard_ui::debug_text_a11y_nodes(window));
-    // Layout fixtures use plain Label rather than Headline/StatusLine, so
-    // this seam legitimately has no records there. Keep their cases in the
-    // sweep so any future semantic text gets the same uniqueness assertion.
+    let nodes = tour.visual().update(|window, _| a11y::text_nodes(window));
     assert!(
         name == "layout_tour" || !nodes.is_empty(),
         "{env}={case}: must draw text accessibility nodes"
@@ -58,17 +53,14 @@ fn check_case(name: &'static str, env: &'static str, case: &str) {
         assert_eq!(
             nodes
                 .iter()
-                .filter(|node| node.role == gpui::accesskit::Role::Status)
+                .filter(|node| node.1.role() == gpui::accesskit::Role::Status)
                 .count(),
             expected,
             "{env}={case}: every group status must be drawn: {nodes:#?}"
         );
     }
     let mut ids = HashSet::new();
-    let duplicates: Vec<_> = nodes
-        .iter()
-        .filter(|node| !ids.insert(node.id.clone()))
-        .collect();
+    let duplicates: Vec<_> = nodes.iter().filter(|node| !ids.insert(node.0)).collect();
     assert!(
         duplicates.is_empty(),
         "{env}={case}: duplicate text accessibility ids: {duplicates:#?}; frame: {nodes:#?}"
@@ -458,14 +450,13 @@ fn own_window_explanations_have_unique_text_ids(cx: &mut gpui::TestAppContext) {
             builder = builder.extension(name, init);
         }
         let app = builder.boot(cx);
+        app.visual(cx).simulate_accessibility_activation();
         for entry in yard::dev::tours::catalog()
             .iter()
             .filter(|e| e.kind == yard::dev::tours::TourKind::OwnWindow)
         {
             tour_cards_support::open_tour_page(&app, cx, entry.name);
-            let nodes = app
-                .visual(cx)
-                .update(|window, _| yard_ui::debug_text_a11y_nodes(window));
+            let nodes = app.visual(cx).update(|window, _| a11y::text_nodes(window));
             assert!(
                 !nodes.is_empty(),
                 "{} explanatory page has semantic text",
@@ -474,7 +465,7 @@ fn own_window_explanations_have_unique_text_ids(cx: &mut gpui::TestAppContext) {
             let mut ids = HashSet::new();
             for node in nodes {
                 assert!(
-                    ids.insert(node.id.clone()),
+                    ids.insert(node.0),
                     "{} duplicate text ID {:?}",
                     entry.name,
                     node

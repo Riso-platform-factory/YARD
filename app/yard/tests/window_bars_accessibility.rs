@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 mod window_bars_support;
 
 use gpui::{App, Hsla, Role, TestAppContext, VisualTestContext, accesskit::Toggled};
@@ -7,7 +10,7 @@ use window_bars_support::*;
 use yard_app::SideBar;
 use yard_shell::Extension;
 use yard_test::{TestApp, capture_trace, press_key};
-use yard_ui::{color, debug_enable_production_a11y, debug_take_production_a11y_updates};
+use yard_ui::color;
 
 yard_test::install_before_main!();
 
@@ -338,12 +341,10 @@ mod badge_text;
 type A11yNodes = Vec<(gpui::accesskit::NodeId, gpui::accesskit::Node)>;
 
 fn a11y_nodes(app: &TestApp, cx: &mut TestAppContext) -> A11yNodes {
-    app.visual(cx).update(debug_enable_production_a11y);
+    app.visual(cx).simulate_accessibility_activation();
     app.draw(cx);
     app.visual(cx)
-        .update(debug_take_production_a11y_updates)
-        .pop()
-        .expect("AccessKit frame")
+        .update(|window, _| a11y::last_tree(window))
         .nodes
 }
 

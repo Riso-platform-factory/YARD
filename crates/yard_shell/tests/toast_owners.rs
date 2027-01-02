@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{AppContext, Role, TestAppContext, VisualTestContext};
 use std::{
     cell::{Cell, RefCell},
@@ -84,7 +87,7 @@ fn waiting_count(visual: &mut VisualTestContext) -> usize {
 }
 
 fn alert_texts(visual: &mut VisualTestContext) -> Vec<String> {
-    let tree = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let tree = a11y::draw_active_tree(visual);
     tree.nodes
         .iter()
         .filter(|(_, node)| node.role() == Role::Alert)
@@ -331,10 +334,8 @@ fn extension_using_settings_notice_key_does_not_touch_the_notice(cx: &mut TestAp
     let ext = cx.update(|cx| Extension::new(cx, "ext_settings").unwrap());
     let window = open_shell_window(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        yard_ui::debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     draw_visual(&mut visual);
 
     let notice_text =

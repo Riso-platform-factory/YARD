@@ -99,6 +99,7 @@
 
 mod forced_colors_support;
 mod tour_cards_support;
+use tour_cards_support::a11y;
 
 use forced_colors_support::{
     AQUATIC, CUSTOM, DESERT, DUSK, FakeColors, NIGHT_SKY, NORMAL, Roles, SENTINELS, hsla_bytes,
@@ -908,12 +909,10 @@ fn every_case_uses_one_template_card_with_unique_a11y_text_ids() {
         opened.tour.redraw_capturing(&render);
         assert_eq!(render.snapshot().cards, 1, "{case}: expected one Card");
 
-        let landmark = opened
-            .tour
-            .visual()
-            .update(|window, _| yard_shell::debug_main_landmark_label(window));
+        let tree = a11y::draw_tree(&mut opened.tour.visual());
+        let landmark = a11y::main_landmark_label(&tree.nodes);
         assert_eq!(
-            landmark.as_deref(),
+            landmark,
             Some(TITLE),
             "{case}: main landmark must use the card title"
         );
@@ -921,7 +920,7 @@ fn every_case_uses_one_template_card_with_unique_a11y_text_ids() {
         let nodes = opened
             .tour
             .visual()
-            .update(|window, _| yard_ui::debug_text_a11y_nodes(window));
+            .update(|window, _| a11y::text_nodes(window));
         assert!(
             !nodes.is_empty(),
             "{case}: expected semantic text nodes for Headline/StatusLine"
@@ -929,9 +928,9 @@ fn every_case_uses_one_template_card_with_unique_a11y_text_ids() {
         let mut seen = HashSet::new();
         for node in &nodes {
             assert!(
-                seen.insert(node.id.clone()),
+                seen.insert(node.0),
                 "{case}: duplicate text accessibility id {:?} in {nodes:#?}",
-                node.id
+                node.0
             );
         }
     }

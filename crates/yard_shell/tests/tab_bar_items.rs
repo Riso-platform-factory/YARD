@@ -1,5 +1,9 @@
 //! Acceptance tests for #82 `tabs-trailing-actions`: bar items at the end of a `yard.tabs` bar.
 
+#[allow(dead_code)]
+#[path = "../../yard_ui/tests/support/a11y.rs"]
+mod a11y;
+
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, DismissEvent, EventEmitter, FocusHandle,
     Focusable, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
@@ -287,16 +291,7 @@ fn focused(visual: &mut VisualTestContext) -> Option<FocusHandle> {
 }
 
 fn a11y_nodes(visual: &mut VisualTestContext) -> A11yNodes {
-    visual.update(yard_ui::debug_enable_production_a11y);
-    visual.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    visual
-        .update(yard_ui::debug_take_production_a11y_updates)
-        .pop()
-        .expect("production AccessKit frame")
-        .nodes
+    a11y::draw_tree(visual).nodes
 }
 
 fn find_a11y_button<'a>(

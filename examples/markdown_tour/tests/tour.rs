@@ -2,6 +2,9 @@
 
 #![cfg(feature = "dev")]
 
+#[allow(dead_code)]
+#[path = "../../../crates/yard_ui/tests/support/a11y.rs"]
+mod a11y;
 use gpui::{
     AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, ScrollDelta,
     ScrollEvent, Size, TestAppContext, TouchPhase, VisualTestContext, WindowOptions,
@@ -159,10 +162,8 @@ fn open_markdown_tour_with_ext(
         })
         .unwrap();
     let mut visual = VisualTestContext::from_window(handle, cx);
-    visual.update(|window, cx| {
-        window.activate_window();
-        yard_ui::debug_enable_production_a11y(window, cx);
-    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, _| window.activate_window());
     settle_scheduled(&mut visual);
     (visual, ext)
 }
@@ -210,10 +211,10 @@ fn press_key(visual: &mut VisualTestContext, key: &str) {
 
 fn status_lines(visual: &mut VisualTestContext) -> Vec<String> {
     visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
+        a11y::text_nodes(window)
             .into_iter()
-            .filter(|node| node.role == Role::Status)
-            .map(|node| node.text.to_string())
+            .filter(|node| node.1.role() == Role::Status)
+            .map(|node| node.1.label().unwrap().to_owned())
             .collect()
     })
 }
@@ -287,10 +288,10 @@ fn case_1_shows_every_block_kind_and_scrolls_in_bounded_card(cx: &mut TestAppCon
 
     // Title is "Markdown" and card is bounded.
     let headings: Vec<String> = visual.update(|window, _| {
-        yard_ui::debug_text_a11y_nodes(window)
+        a11y::text_nodes(window)
             .into_iter()
-            .filter(|node| node.role == Role::Heading)
-            .map(|node| node.text.to_string())
+            .filter(|node| node.1.role() == Role::Heading)
+            .map(|node| node.1.label().unwrap().to_owned())
             .collect()
     });
     assert!(
@@ -312,7 +313,7 @@ fn case_1_shows_every_block_kind_and_scrolls_in_bounded_card(cx: &mut TestAppCon
     );
 
     // Inspect accessibility snapshot to verify every semantic block kind of section 2.
-    let snap = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = visual.update(|window, _| a11y::last_tree(window));
     let count_role = |role: Role| {
         snap.nodes
             .iter()
@@ -640,7 +641,7 @@ fn unknown_case_logs_warn_and_draws_nothing(cx: &mut TestAppContext) {
             visual.debug_bounds(MARKDOWN_VIEW).is_none(),
             "unknown MARKDOWN_TOUR case must not draw a Markdown view"
         );
-        let snap = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let snap = visual.update(|window, _| a11y::last_tree(window));
         let doc_count = snap
             .nodes
             .iter()
@@ -863,7 +864,7 @@ fn case_1_has_refused_link(cx: &mut TestAppContext) {
             });
         });
 
-        let snap = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+        let snap = visual.update(|window, _| a11y::last_tree(window));
         let links = document_links_in_order(&snap);
         let urls: Vec<&str> = links.iter().map(|(url, _)| url.as_str()).collect();
         let refused_idx = links
@@ -935,7 +936,7 @@ fn case_large_has_code_blocks_and_tables(cx: &mut TestAppContext) {
         "large report must draw tables (missing markdown-table-0)"
     );
 
-    let snap = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = visual.update(|window, _| a11y::last_tree(window));
     let code_count = snap
         .nodes
         .iter()
@@ -1062,7 +1063,7 @@ fn case_1_block_0_is_h1_title_and_refused_link_comes_later(cx: &mut TestAppConte
     }
 
     let mut visual = open_markdown_tour(cx, size(px(1400.), px(2200.)));
-    let snap = visual.update(|window, cx| yard_ui::debug_production_a11y_snapshot(window, cx));
+    let snap = visual.update(|window, _| a11y::last_tree(window));
     let map: NodeMap<'_> = snap.nodes.iter().map(|(id, node)| (*id, node)).collect();
     let (_, doc) = snap
         .nodes

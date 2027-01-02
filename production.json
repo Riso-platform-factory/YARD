@@ -743,12 +743,12 @@
   },
   "yard_ui/markdown": {
     "files": {
-      "crates/yard_ui/src/markdown.rs": "46b77c2091248ad3",
-      "crates/yard_ui/src/markdown/model.rs": "e199428f83d2c354",
-      "crates/yard_ui/src/markdown/model/background.rs": "ae8a24b7842eb4a0",
-      "crates/yard_ui/src/markdown/view.rs": "3da85c8025ada6d3"
+      "crates/yard_ui/src/markdown.rs": "efe131ba5c18f666",
+      "crates/yard_ui/src/markdown/model.rs": "c792693b7e0c7d8b",
+      "crates/yard_ui/src/markdown/model/background.rs": "ff6311af037d0964",
+      "crates/yard_ui/src/markdown/view.rs": "0f17b81683aec97e"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_ui/menu": {
     "files": {

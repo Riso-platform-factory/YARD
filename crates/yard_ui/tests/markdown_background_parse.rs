@@ -27,8 +27,8 @@ use gpui::{
     Focusable, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, InputEvent,
     InteractiveElement, IntoElement, KeyUpEvent, Keystroke, LineLayout, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, ParentElement, Pixels,
-    PlatformTextSystem, Point, Render, RenderGlyphParams, Result, Size, Styled, TestAppContext,
-    TextRenderingMode, VisualTestContext, Window, WindowHandle,
+    PlatformTextSystem, Point, Render, RenderGlyphParams, Result, ScrollDelta, ScrollEvent, Size,
+    Styled, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, Window, WindowHandle,
     accesskit::{Node, NodeId, Role, TextPosition, TextSelection, Toggled, TreeUpdate},
     div, point, px, size,
 };
@@ -364,6 +364,74 @@ impl BgFixture {
     fn select_all_and_copy_without_parking(&mut self) -> Option<String> {
         self.key_without_parking(&format!("{PRIMARY}-a"));
         self.copy_selected_without_parking()
+    }
+
+    fn key(&mut self, key: &str) {
+        self.key_without_parking(key);
+        self.settle();
+    }
+
+    fn move_mouse(&mut self, at: Point<Pixels>) {
+        self.visual
+            .simulate_mouse_move(at, None, Modifiers::default());
+        self.settle();
+    }
+
+    fn scroll_horizontal_at(&mut self, at: Point<Pixels>, delta_x: f32) {
+        self.visual.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(delta_x), px(0.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            ..ScrollEvent::default()
+        });
+        self.settle();
+    }
+
+    fn focus_next(&mut self) {
+        self.visual.update(|window, cx| window.focus_next(cx));
+        self.settle();
+    }
+
+    fn focused(&mut self) -> Option<FocusHandle> {
+        self.visual.update(|window, cx| window.focused(cx))
+    }
+
+    fn clipboard_text(&self) -> Option<String> {
+        self.visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+    }
+
+    fn press_down_without_parking(&mut self, at: Point<Pixels>) {
+        let move_ev = MouseMoveEvent {
+            position: at,
+            modifiers: Modifiers::default(),
+            pressed_button: None,
+        };
+        let down_ev = MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        };
+        self.visual.update(|window, cx| {
+            window.dispatch_event(move_ev.to_platform_input(), cx);
+            window.dispatch_event(down_ev.to_platform_input(), cx);
+        });
+    }
+
+    fn release_up_without_parking(&mut self, at: Point<Pixels>) {
+        let up_ev = MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+        };
+        self.visual.update(|window, cx| {
+            window.dispatch_event(up_ev.to_platform_input(), cx);
+        });
     }
 }
 
@@ -1002,11 +1070,11 @@ fn append_while_parse_runs_triggers_one_more_parse_including_late_text(cx: &mut 
 }
 
 // =========================================================================
-// 4. set_text while an append parse is pending: immediate, drops old parse
+// 4. set_text while an append parse is pending: old doc stays, drops append
 // =========================================================================
 
 #[gpui::test]
-fn set_text_takes_effect_immediately_and_drops_pending_append_parse(cx: &mut TestAppContext) {
+fn set_text_keeps_old_document_until_parse_and_drops_pending_append_parse(cx: &mut TestAppContext) {
     // Sub-case A: set_text called right after append before background task runs.
     {
         let mut app = cx.new_app();
@@ -1019,30 +1087,33 @@ fn set_text_takes_effect_immediately_and_drops_pending_append_parse(cx: &mut Tes
         let replacement = "# Fresh\n\nReplacement text.";
         fixture.set_text_unparked(replacement);
 
-        // Takes effect immediately on the calling thread without parking.
+        // Source updates at once; old document (before the dropped append) stays drawn until parsed.
         assert_eq!(fixture.text(), replacement);
         assert_eq!(
             fixture.plain_text(),
-            "Fresh\n\nReplacement text.",
-            "set_text must parse synchronously and take effect at once without parking"
+            "Initial.",
+            "set_text must keep the old document (before the dropped append) until its parse finishes"
         );
         assert_eq!(
             fixture.parses_run(),
-            p0 + 1,
-            "set_text must count its synchronous parse in parses_run() immediately"
+            p0,
+            "non-empty set_text must not parse synchronously on the calling thread"
         );
         fixture.draw_without_parking();
         assert!(fixture.maybe_bounds("markdown-block-0").is_some());
-        assert!(fixture.maybe_bounds("markdown-block-1").is_some());
+        assert!(
+            fixture.maybe_bounds("markdown-block-1").is_none(),
+            "new blocks must not draw before the set_text background parse finishes"
+        );
 
-        // After parking, the dropped append parse must never replace the newer source.
+        // After parking, the replacement shows and the dropped append parse is never counted.
         fixture.settle();
         assert_eq!(fixture.text(), replacement);
         assert_eq!(fixture.plain_text(), "Fresh\n\nReplacement text.");
         assert_eq!(
             fixture.parses_run(),
             p0 + 1,
-            "dropped append parse must not finish or increment parses_run() after set_text"
+            "dropped append parse must not show or increment parses_run() after set_text"
         );
         let mut ref_app = cx.new_app();
         let mut reference = BgFixture::open(&mut ref_app, 480., replacement);
@@ -1065,9 +1136,16 @@ fn set_text_takes_effect_immediately_and_drops_pending_append_parse(cx: &mut Tes
         let replacement = "Brand new content.";
         fixture.set_text_unparked(replacement);
         assert_eq!(fixture.text(), replacement);
-        assert_eq!(fixture.plain_text(), replacement);
-        assert_eq!(fixture.parses_run(), p0 + 1);
+        assert_eq!(fixture.plain_text(), "Initial.");
+        assert_eq!(fixture.parses_run(), p0);
 
+        while fixture.tick_one() {
+            let shown = fixture.plain_text();
+            assert!(
+                shown == "Initial." || shown == replacement,
+                "dropped append parse must never flash while waiting for set_text, saw {shown:?}"
+            );
+        }
         fixture.settle();
         assert_eq!(fixture.text(), replacement);
         assert_eq!(
@@ -1078,7 +1156,7 @@ fn set_text_takes_effect_immediately_and_drops_pending_append_parse(cx: &mut Tes
         assert_eq!(fixture.parses_run(), p0 + 1);
     }
 
-    // Sub-case C: set_text("") while a background append parse is pending.
+    // Sub-case C: set_text("") takes effect at once while a background append parse is pending.
     {
         let mut app = cx.new_app();
         let mut fixture = BgFixture::open(&mut app, 480., "Non-empty.");
@@ -1089,7 +1167,11 @@ fn set_text_takes_effect_immediately_and_drops_pending_append_parse(cx: &mut Tes
 
         fixture.set_text_unparked("");
         assert_eq!(fixture.text(), "");
-        assert_eq!(fixture.plain_text(), "");
+        assert_eq!(
+            fixture.plain_text(),
+            "",
+            "set_text(\"\") must take effect immediately on the calling thread"
+        );
         assert_eq!(fixture.parses_run(), p0 + 1);
 
         fixture.settle();
@@ -1097,6 +1179,448 @@ fn set_text_takes_effect_immediately_and_drops_pending_append_parse(cx: &mut Tes
         assert_eq!(fixture.plain_text(), "");
         assert_eq!(fixture.parses_run(), p0 + 1);
     }
+}
+
+// =========================================================================
+// 4b. Background parse deferral for set_text and new
+// =========================================================================
+
+#[gpui::test]
+fn set_text_is_deferred_to_background_and_view_keeps_old_document_until_parked(
+    cx: &mut TestAppContext,
+) {
+    let initial = "# Old Heading\n\nOld body paragraph.";
+    let replacement = "New one\n\nNew two\n\nNew three";
+
+    let mut fixture = BgFixture::open(cx, 480., initial);
+    let parses_before = fixture.parses_run();
+    let before_snap = capture_snapshot(&mut fixture, "before set_text");
+    assert!(fixture.maybe_bounds("markdown-block-0").is_some());
+    assert!(fixture.maybe_bounds("markdown-block-1").is_some());
+    assert!(fixture.maybe_bounds("markdown-block-2").is_none());
+
+    fixture.set_text_unparked(replacement);
+
+    assert_eq!(
+        fixture.text(),
+        replacement,
+        "text() must have the new source immediately after set_text returns"
+    );
+    assert_eq!(
+        fixture.parses_run(),
+        parses_before,
+        "non-empty set_text must not parse on the UI thread"
+    );
+    assert_eq!(
+        fixture.plain_text(),
+        before_snap.plain_text,
+        "plain_text() must stay on the old document until the background parse finishes"
+    );
+
+    // Drawing before the parse finishes still shows the old blocks, never an empty frame.
+    fixture.draw_without_parking();
+    assert!(fixture.maybe_bounds("markdown-block-0").is_some());
+    assert!(fixture.maybe_bounds("markdown-block-1").is_some());
+    assert!(fixture.maybe_bounds("markdown-block-2").is_none());
+
+    let pending_snap = capture_snapshot(&mut fixture, "while set_text parse pending");
+    assert_eq!(
+        pending_snap.a11y, before_snap.a11y,
+        "accessibility must keep publishing the old document while set_text parses"
+    );
+    assert_eq!(
+        fixture.select_all_and_copy_without_parking().as_deref(),
+        Some(before_snap.plain_text.as_str()),
+        "Select All + Copy before the swap must copy the old document"
+    );
+    assert_eq!(fixture.parses_run(), parses_before);
+
+    fixture.settle();
+    assert_eq!(fixture.parses_run(), parses_before + 1);
+    assert_eq!(fixture.plain_text(), replacement);
+    assert!(fixture.maybe_bounds("markdown-block-2").is_some());
+
+    let after_snap = capture_snapshot(&mut fixture, "after set_text settled");
+    let mut ref_app = cx.new_app();
+    let mut reference = BgFixture::open(&mut ref_app, 480., replacement);
+    let expected_snap = capture_snapshot(&mut reference, "reference replacement");
+    assert_eq!(after_snap, expected_snap);
+    assert_eq!(
+        fixture.select_all_and_copy_without_parking().as_deref(),
+        Some(expected_snap.plain_text.as_str())
+    );
+}
+
+#[gpui::test]
+fn new_sets_source_at_once_and_draws_document_after_background_parse(cx: &mut TestAppContext) {
+    init_app(cx);
+    let source = "# Created\n\nParagraph text.";
+    let window: WindowHandle<BgHost> =
+        cx.open_window(size(px(640.), px(900.)), move |window, cx| {
+            let markdown = cx.new(|cx| Markdown::new(source, window, cx).label("Doc"));
+            BgHost {
+                root: cx.focus_handle(),
+                markdown,
+                width: px(480.),
+                mounted: true,
+                render_count: Rc::new(Cell::new(0)),
+            }
+        });
+    let host = window.root(cx).expect("bg host root");
+    let markdown = host.read_with(cx, |host, _| host.markdown.clone());
+
+    // Without parking: source is set at once, plain_text is empty, no parse has completed.
+    let (text_before, plain_before, parses_before) = markdown.read_with(cx, |md, _| {
+        (
+            md.text().to_owned(),
+            md.plain_text().to_owned(),
+            md.parses_run(),
+        )
+    });
+    assert_eq!(
+        text_before, source,
+        "Markdown::new must set text() immediately"
+    );
+    assert_eq!(
+        plain_before, "",
+        "Markdown::new must leave plain_text() empty until its background parse finishes"
+    );
+    assert_eq!(
+        parses_before, 0,
+        "Markdown::new must not parse synchronously on the calling thread"
+    );
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_accessibility_activation();
+    settle_scheduled(&mut visual);
+
+    let (plain_after, parses_after) = markdown.read_with(&visual, |md, _| {
+        (md.plain_text().to_owned(), md.parses_run())
+    });
+    assert_eq!(plain_after, "Created\n\nParagraph text.");
+    assert_eq!(
+        parses_after, 1,
+        "Markdown::new must count one parse after it finishes"
+    );
+    assert!(visual.debug_bounds("markdown-block-0").is_some());
+    assert!(visual.debug_bounds("markdown-block-1").is_some());
+}
+
+#[gpui::test]
+fn multiple_unparked_set_text_calls_show_only_the_last_document(cx: &mut TestAppContext) {
+    let initial = "Original doc.";
+    let first = "First draft.";
+    let second = "Second draft.\n\nExtra paragraph.";
+    let final_doc = "Final document.";
+
+    let mut fixture = BgFixture::open(cx, 480., initial);
+    let p0 = fixture.parses_run();
+
+    for (draft, drive_bg) in [(first, true), (second, true), (final_doc, false)] {
+        fixture.set_text_unparked(draft);
+        assert_eq!(fixture.text(), draft);
+        assert_eq!(
+            fixture.plain_text(),
+            initial,
+            "intermediate set_text({draft:?}) must keep showing the original document before parking"
+        );
+        assert_eq!(fixture.parses_run(), p0);
+        fixture.draw_without_parking();
+        assert!(
+            fixture.maybe_bounds("markdown-block-0").is_some(),
+            "drawing between unparked set_text calls must never draw an empty frame"
+        );
+        assert!(fixture.maybe_bounds("markdown-block-1").is_none());
+        if drive_bg {
+            fixture.drive_background_parse_without_swap(p0);
+        }
+    }
+
+    while fixture.tick_one() {
+        let shown = fixture.plain_text();
+        assert!(
+            shown == initial || shown == final_doc,
+            "only the original or final document may ever show, saw {shown:?}"
+        );
+    }
+
+    fixture.settle();
+    assert_eq!(fixture.text(), final_doc);
+    assert_eq!(fixture.plain_text(), final_doc);
+    assert_eq!(
+        fixture.parses_run(),
+        p0 + 1,
+        "dropped intermediate set_text parses must not show or be counted"
+    );
+
+    let mut ref_app = cx.new_app();
+    let mut reference = BgFixture::open(&mut ref_app, 480., final_doc);
+    assert_eq!(
+        capture_snapshot(&mut fixture, "after multiple set_text"),
+        capture_snapshot(&mut reference, "reference final doc")
+    );
+}
+
+#[gpui::test]
+fn append_right_after_set_text_runs_at_most_one_more_parse_and_matches_set_text(
+    cx: &mut TestAppContext,
+) {
+    let base = "# New\n\nBody";
+    let tail_a = " with **more**";
+    let tail_b = " text.";
+    let full = format!("{base}{tail_a}{tail_b}");
+
+    let mut fixture = BgFixture::open(cx, 480., "Old doc.");
+    let p0 = fixture.parses_run();
+
+    fixture.set_text_unparked(base);
+    fixture.append_unparked(tail_a);
+    fixture.append_unparked(tail_b);
+    assert_eq!(fixture.text(), full);
+
+    fixture.settle();
+    let delta = fixture.parses_run() - p0;
+    assert!(
+        (1..=2).contains(&delta),
+        "append right after set_text without parking must run at most one more parse (1..=2), got {delta}"
+    );
+
+    let mut ref_app = cx.new_app();
+    let mut reference = BgFixture::open(&mut ref_app, 480., &full);
+    assert_eq!(
+        capture_snapshot(&mut fixture, "set_text then append"),
+        capture_snapshot(&mut reference, "reference set_text of whole")
+    );
+}
+
+#[gpui::test]
+fn selection_made_between_set_text_and_swap_is_cleared_after_swap(cx: &mut TestAppContext) {
+    let initial = "Alpha beta gamma";
+    let replacement = "One two three four";
+
+    for (label, reversed) in [("forward", false), ("backward", true)] {
+        let mut app = cx.new_app();
+        let mut fixture = BgFixture::open(&mut app, 480., initial);
+        fixture.set_text_unparked(replacement);
+
+        assert_eq!(
+            fixture.plain_text(),
+            initial,
+            "{label}: old document must still be active between set_text and swap"
+        );
+        let snap = fixture.snapshot();
+        let runs0 = block_text_run_nodes(&snap, 0);
+        let start = text_position_at_byte(&runs0, 0, "selection start");
+        let end = text_position_at_byte(&runs0, "Alpha beta".len(), "selection end");
+        let (anchor, focus) = if reversed { (end, start) } else { (start, end) };
+        assert!(fixture.set_a11y_selection_without_parking(TextSelection { anchor, focus }));
+        assert_eq!(
+            fixture.copy_selected_without_parking().as_deref(),
+            Some("Alpha beta"),
+            "{label}: setup selection in old document must copy before swap"
+        );
+
+        fixture.settle();
+        assert_eq!(fixture.plain_text(), replacement);
+        assert_eq!(
+            fixture.copy_selected_without_parking(),
+            None,
+            "{label}: selection made before swap must be cleared after swap so copy copies nothing"
+        );
+        if let Some(sel) = a11y_document_selection(&fixture.snapshot()) {
+            assert_eq!(
+                sel.anchor, sel.focus,
+                "{label}: published accessibility selection must be collapsed after swap"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn old_document_state_and_block_node_ids_do_not_carry_to_same_shape_set_text(
+    cx: &mut TestAppContext,
+) {
+    let collect_block_ids = |snap: &TreeUpdate| -> HashSet<NodeId> {
+        let map: NodeMap<'_> = snap.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        let doc_id = snap
+            .nodes
+            .iter()
+            .find_map(|(id, node)| (node.role() == Role::Document).then_some(*id))
+            .expect("expected Role::Document");
+        let mut ids: HashSet<NodeId> = map[&doc_id].children().iter().copied().collect();
+        let mut stack = vec![doc_id];
+        while let Some(id) = stack.pop() {
+            let node = map[&id];
+            if matches!(node.role(), Role::Code | Role::Paragraph | Role::Link) {
+                ids.insert(id);
+            }
+            for &child in node.children() {
+                stack.push(child);
+            }
+        }
+        ids
+    };
+
+    // 1. Wide code block scroll offset, hover-shown copy button, and block accessibility node ids.
+    {
+        let mut app = cx.new_app();
+        let old_doc = "Paragraph one.\n\n```rust\nlet old_wide = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200];\n```";
+        let new_doc = "Paragraph two.\n\n```rust\nlet new_wide = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200];\n```";
+        let mut fixture = BgFixture::open(&mut app, 320., old_doc);
+        let old_ids = collect_block_ids(&fixture.snapshot());
+        assert!(!old_ids.is_empty());
+
+        let code_before = fixture.bounds("markdown-code-0");
+        let content_before = fixture.bounds("markdown-code-content-0");
+        assert!(
+            content_before.size.width > code_before.size.width,
+            "setup: code block must be wider than the view"
+        );
+
+        fixture.move_mouse(code_before.center());
+        assert!(
+            fixture.maybe_bounds("markdown-code-copy-0").is_some(),
+            "setup: hovering code block must show copy button"
+        );
+        fixture.scroll_horizontal_at(code_before.center(), -160.);
+        let content_scrolled = fixture.bounds("markdown-code-content-0");
+        assert!(
+            content_scrolled.left() < content_before.left(),
+            "setup: wide code block must scroll sideways"
+        );
+
+        fixture.set_text(new_doc);
+        let content_after = fixture.bounds("markdown-code-content-0");
+        assert_eq!(
+            content_after.left(),
+            content_before.left(),
+            "new code block after set_text must start at its horizontal scroll origin"
+        );
+
+        fixture.move_mouse(point(px(2.), px(2.)));
+        assert!(
+            fixture.maybe_bounds("markdown-code-copy-0").is_none(),
+            "copy button must be hidden after set_text when the pointer has left"
+        );
+
+        let new_ids = collect_block_ids(&fixture.snapshot());
+        let shared: Vec<NodeId> = old_ids.intersection(&new_ids).copied().collect();
+        assert!(
+            shared.is_empty(),
+            "block accessibility NodeIds must differ after set_text of same shape, shared: {shared:?}"
+        );
+    }
+
+    // 2. Focused copy button.
+    {
+        let mut app = cx.new_app();
+        let old_doc = "```rust\nlet old_copy_value = 1;\n```";
+        let new_doc = "```rust\nlet new_copy_value = 2;\n```";
+        let mut fixture = BgFixture::open(&mut app, 480., old_doc);
+        let md_focus = fixture.visual.read(|cx| fixture.markdown.focus_handle(cx));
+        fixture.move_mouse(point(px(2.), px(2.)));
+        fixture.focus_next();
+        let old_copy_focus = fixture.focused();
+        assert!(old_copy_focus.is_some() && old_copy_focus != Some(md_focus.clone()));
+        assert!(
+            fixture.maybe_bounds("markdown-code-copy-0").is_some(),
+            "setup: focused copy button must be visible"
+        );
+        // Release the test's clone so only Markdown holds the old handle.
+        drop(old_copy_focus);
+
+        fixture.set_text(new_doc);
+        let focused_after = fixture.focused();
+        assert!(
+            focused_after.is_none() || focused_after == Some(md_focus),
+            "focus must not be on the new code block's copy button, got {focused_after:?}"
+        );
+        assert!(
+            fixture.maybe_bounds("markdown-code-copy-0").is_none(),
+            "new code block's copy button must stay hidden when neither hovered nor focused"
+        );
+
+        fixture
+            .visual
+            .write_to_clipboard(ClipboardItem::new_string("__NO_COPY_SENTINEL__".into()));
+        fixture.key("enter");
+        assert_eq!(
+            fixture.clipboard_text().as_deref(),
+            Some("__NO_COPY_SENTINEL__"),
+            "pressing enter after set_text must not activate the new code block's copy button"
+        );
+    }
+
+    // 3. Focused link.
+    {
+        let mut app = cx.new_app();
+        let opened: UrlLog = Rc::default();
+        let opened_cb = opened.clone();
+        let mut fixture = BgFixture::open_with(&mut app, 480., move |window, cx| {
+            let opened = opened_cb.clone();
+            Markdown::new("Visit [Old](https://old.example.com).", window, cx)
+                .label("Doc")
+                .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
+        });
+        let md_focus = fixture.visual.read(|cx| fixture.markdown.focus_handle(cx));
+        fixture.move_mouse(point(px(2.), px(2.)));
+        fixture.focus_next();
+        let old_link_focus = fixture.focused();
+        assert!(old_link_focus.is_some() && old_link_focus != Some(md_focus.clone()));
+        // Release the test's clone so only Markdown holds the old handle.
+        drop(old_link_focus);
+
+        fixture.set_text("Visit [New](https://new.example.com).");
+        let focused_after = fixture.focused();
+        assert!(
+            focused_after.is_none() || focused_after == Some(md_focus),
+            "focus must not be on the new document's link, got {focused_after:?}"
+        );
+
+        opened.borrow_mut().clear();
+        fixture.key("enter");
+        assert!(
+            opened.borrow().is_empty(),
+            "pressing enter after set_text must not open the new document's link: {:?}",
+            *opened.borrow()
+        );
+    }
+}
+
+#[gpui::test]
+fn press_in_old_document_released_after_set_text_swap_opens_no_new_link(cx: &mut TestAppContext) {
+    let opened: UrlLog = Rc::default();
+    let opened_cb = opened.clone();
+    let mut fixture = BgFixture::open_with(cx, 480., move |window, cx| {
+        let opened = opened_cb.clone();
+        Markdown::new("[Old link](https://old.example.com)", window, cx)
+            .label("Doc")
+            .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
+    });
+    let p0 = fixture.parses_run();
+    let link_pos = fixture.bounds("markdown-link-0").center();
+
+    fixture.set_text_unparked("[New link](https://new.example.com)");
+    assert_eq!(
+        fixture.parses_run(),
+        p0,
+        "setup: old document must still be active when pressing down"
+    );
+    assert_eq!(fixture.plain_text(), "Old link");
+
+    // Press in the old document, let the swap complete while held, then release on the new link.
+    fixture.press_down_without_parking(link_pos);
+    fixture.settle();
+    assert_eq!(fixture.plain_text(), "New link");
+    assert_eq!(fixture.parses_run(), p0 + 1);
+
+    fixture.release_up_without_parking(link_pos);
+    fixture.settle();
+    assert!(
+        opened.borrow().is_empty(),
+        "a press begun in the old document and released after the swap must open no link, got {:?}",
+        *opened.borrow()
+    );
 }
 
 // =========================================================================
@@ -2146,7 +2670,9 @@ fn two_parses_without_frame_variants_bold_link_code_and_table_match_set_text(
 // =========================================================================
 
 #[gpui::test]
-fn set_text_without_links_ignores_pre_frame_click_at_old_link(cx: &mut TestAppContext) {
+fn set_text_without_links_keeps_old_link_before_swap_and_ignores_pre_frame_click_after_swap(
+    cx: &mut TestAppContext,
+) {
     let opened: UrlLog = Rc::default();
     let opened_cb = opened.clone();
     let mut fixture = BgFixture::open_with(cx, 480., move |window, cx| {
@@ -2156,19 +2682,18 @@ fn set_text_without_links_ignores_pre_frame_click_at_old_link(cx: &mut TestAppCo
             .on_link(move |url, _, _| opened.borrow_mut().push(url.to_owned()))
     });
 
+    let p0 = fixture.parses_run();
     let old_link_pos = fixture.bounds("markdown-link-0").center();
-    let renders_before = fixture.render_count();
-    let markdown = fixture.markdown.clone();
 
-    // Replace with linkless text and immediately click the old link's coordinates
-    // within the same turn before any frame has rendered.
+    fixture.set_text_unparked("Plain text without any links");
+
+    // Before the swap, the old link is what the user sees and clicking it opens the old URL.
+    assert_eq!(
+        fixture.parses_run(),
+        p0,
+        "non-empty set_text must not swap in synchronously before parking"
+    );
     fixture.visual.update(|window, cx| {
-        markdown.update(cx, |md, cx| md.set_text("Plain text without any links", cx));
-        assert_eq!(
-            fixture.render_count.get(),
-            renders_before,
-            "setup: render must not have run before dispatching pre-frame click"
-        );
         dispatch_mouse_click_in_window(
             window,
             cx,
@@ -2177,16 +2702,58 @@ fn set_text_without_links_ignores_pre_frame_click_at_old_link(cx: &mut TestAppCo
             1,
             MouseButton::Left,
         );
-        assert_eq!(
-            fixture.render_count.get(),
-            renders_before,
-            "setup: click ran before the next frame"
-        );
+    });
+    assert_eq!(
+        opened.borrow().as_slice(),
+        &["https://old.example.com"],
+        "clicking the old link before the swap must still open the old URL"
+    );
+    opened.borrow_mut().clear();
+
+    // After the swap and before the next frame, clicking the old link's coordinates does nothing.
+    let target_parses = p0 + 1;
+    let renders_before = fixture.render_count();
+    let render_count = fixture.render_count.clone();
+    let window = fixture.window;
+    let md = fixture.markdown.clone();
+    let ran = Rc::new(Cell::new(false));
+    let ran_check = ran.clone();
+
+    let _sub = fixture.visual.update(|_, cx| {
+        cx.observe(&md, move |md, cx| {
+            if md.read(cx).parses_run() != target_parses || ran.replace(true) {
+                return;
+            }
+            assert_eq!(
+                render_count.get(),
+                renders_before,
+                "click observer must fire between swap-in and next frame"
+            );
+            window
+                .update(cx, |_, window, cx| {
+                    dispatch_mouse_click_in_window(
+                        window,
+                        cx,
+                        old_link_pos,
+                        Modifiers::default(),
+                        1,
+                        MouseButton::Left,
+                    );
+                    assert_eq!(
+                        render_count.get(),
+                        renders_before,
+                        "pre-frame click must complete before any frame renders"
+                    );
+                })
+                .unwrap();
+        })
     });
 
+    fixture.settle();
+    assert!(ran_check.get(), "swap-in observer must have fired");
     assert!(
         opened.borrow().is_empty(),
-        "pre-frame click after set_text without links must not invoke on_link with old URL, got {:?}",
+        "pre-frame click after set_text swap without links must not invoke on_link with old URL, got {:?}",
         *opened.borrow()
     );
 }

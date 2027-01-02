@@ -1228,13 +1228,24 @@ fn hostile_many_links_in_one_paragraph_set_text_within_deadline(cx: &mut TestApp
     );
 
     let (source, expected_plain) = make_many_links(LINK_COUNT);
-    let set_elapsed = fixture.visual.update(|_, cx| {
+    let parses_before = fixture
+        .markdown
+        .read_with(&fixture.visual, |md, _| md.parses_run());
+    let set_start = Instant::now();
+    fixture.visual.update(|_, cx| {
         fixture.markdown.update(cx, |md, cx| {
-            let set_start = Instant::now();
             md.set_text(&source, cx);
-            set_start.elapsed()
         })
     });
+    fixture.visual.run_until_parked();
+    let set_elapsed = set_start.elapsed();
+    assert!(
+        fixture
+            .markdown
+            .read_with(&fixture.visual, |md, _| md.parses_run())
+            > parses_before,
+        "expected set_text parse to finish before stopping the timer"
+    );
     assert!(
         set_elapsed < Duration::from_secs(30),
         "set_text of {LINK_COUNT} links must finish linearly (<30s), took {set_elapsed:?}"
@@ -1334,13 +1345,24 @@ fn assert_multiline_title_bracket_lines_scale_linearly(
     fixture.set_text(&warmup);
 
     let time_set_text = |fixture: &mut HostileFixture, doc: &str, verify: bool, tag: &str| {
-        let elapsed = fixture.visual.update(|_, cx| {
+        let parses_before = fixture
+            .markdown
+            .read_with(&fixture.visual, |md, _| md.parses_run());
+        let start = Instant::now();
+        fixture.visual.update(|_, cx| {
             fixture.markdown.update(cx, |md, cx| {
-                let start = Instant::now();
                 md.set_text(doc, cx);
-                start.elapsed()
             })
         });
+        fixture.visual.run_until_parked();
+        let elapsed = start.elapsed();
+        assert!(
+            fixture
+                .markdown
+                .read_with(&fixture.visual, |md, _| md.parses_run())
+                > parses_before,
+            "{label} ({tag}): expected set_text parse to finish before stopping the timer"
+        );
         if verify {
             assert_eq!(
                 fixture.plain_text(),
@@ -1511,13 +1533,24 @@ fn assert_deep_nesting_parses_within_deadline(
         Duration::from_secs(25),
         |_| {
             let parser_alone = pulldown_cmark_alone(source);
-            let elapsed = fixture.visual.update(|_, cx| {
+            let parses_before = fixture
+                .markdown
+                .read_with(&fixture.visual, |md, _| md.parses_run());
+            let start = Instant::now();
+            fixture.visual.update(|_, cx| {
                 markdown.update(cx, |md, cx| {
-                    let start = Instant::now();
                     md.set_text(source, cx);
-                    start.elapsed()
                 })
             });
+            fixture.visual.run_until_parked();
+            let elapsed = start.elapsed();
+            assert!(
+                fixture
+                    .markdown
+                    .read_with(&fixture.visual, |md, _| md.parses_run())
+                    > parses_before,
+                "{name}: expected set_text parse to finish before stopping the timer"
+            );
             (parser_alone, elapsed)
         },
         |parser_alone, elapsed| {
@@ -1603,15 +1636,26 @@ fn hostile_code_span_of_100000_lines_parses_as_fast_as_with_spaces(cx: &mut Test
     let mut fixture = HostileFixture::open_text(cx, 480., "");
     let markdown = fixture.markdown.clone();
     let mut time_set_text = |source: &str| -> Duration {
+        let parses_before = fixture
+            .markdown
+            .read_with(&fixture.visual, |md, _| md.parses_run());
+        let start = Instant::now();
         fixture.visual.update(|_, cx| {
             markdown.update(cx, |md, cx| {
-                let start = Instant::now();
                 md.set_text(source, cx);
-                let elapsed = start.elapsed();
-                assert!(md.plain_text() == shown, "both spans show `a a … b`");
-                elapsed
             })
-        })
+        });
+        fixture.visual.run_until_parked();
+        let elapsed = start.elapsed();
+        assert!(
+            fixture
+                .markdown
+                .read_with(&fixture.visual, |md, _| md.parses_run())
+                > parses_before,
+            "expected set_text parse to finish before stopping the timer"
+        );
+        assert!(fixture.plain_text() == shown, "both spans show `a a … b`");
+        elapsed
     };
     let measurement = timing::measure_ratio_with_retries(
         "code span line breaks vs spaces",

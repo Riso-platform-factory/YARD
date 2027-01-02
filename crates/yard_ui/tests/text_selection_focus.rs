@@ -545,7 +545,7 @@ fn forced_colors_keeps_full_highlight_color_with_and_without_focus() {
             harness.update_window(|window, cx| {
                 target_focus.focus(window, cx);
             });
-            harness.draw();
+            harness.settle();
             harness.update_window(|window, cx| {
                 let target = slot_out.borrow().as_ref().unwrap().clone_entity();
                 match target {

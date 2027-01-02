@@ -481,7 +481,7 @@ fn open_markdown_scene(
                 .into_any_element()
         },
     );
-    let scene = harness.draw();
+    let scene = harness.settle();
     (harness, scene)
 }
 
@@ -2076,7 +2076,7 @@ fn open_cache_scene(
                 .clone();
             scene_support::probe_box(b, "scene-md", div().w(px(480.)).child(md)).into_any_element()
         });
-    let scene = harness.draw();
+    let scene = harness.settle();
     let md = md_out.borrow().clone().expect("markdown entity");
     (harness, scene, md)
 }

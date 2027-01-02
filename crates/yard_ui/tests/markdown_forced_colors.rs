@@ -99,7 +99,7 @@ fn markdown_task_check_marks_match_checkbox_under_forced_colors_and_restore_norm
             },
         );
 
-        let scene = harness.draw();
+        let scene = harness.settle();
         let button_face = role_bytes(roles, RoleSlot::ButtonFace);
         let button_text = role_bytes(roles, RoleSlot::ButtonText);
         let highlight = role_bytes(roles, RoleSlot::Highlight);

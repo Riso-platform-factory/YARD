@@ -189,16 +189,16 @@ impl Render for Markdown {
             root = root.child(crate::control_shell::control_row_focus_ring(cx));
         }
         let keys: Vec<_> = self.blocks.iter().map(|block| block.key).collect();
-        let ids = self.ids.clone();
+        let state = self.state.clone();
         let entity = cx.entity();
         produce(root, move |root_id, node, _, cx| {
             node.set_read_only();
             node.add_action(Action::SetTextSelection);
-            node.set_children(
-                keys.iter()
-                    .filter_map(|key| ids.borrow().get(key).copied())
-                    .collect::<Vec<_>>(),
-            );
+            let children: Vec<_> = {
+                let state = state.borrow();
+                keys.iter().filter_map(|key| state.get(key)?.id).collect()
+            };
+            node.set_children(children);
             let this = entity.read(cx);
             if this.text_leaves.is_empty() {
                 let id = synthetic(root_id, "empty-text");
@@ -514,9 +514,9 @@ impl Markdown {
                     .child(
                         canvas(
                             {
-                                let bounds = self.block_bounds.clone();
+                                let state = self.state.clone();
                                 move |rect, _, _| {
-                                    bounds.borrow_mut().insert(key, rect);
+                                    state.borrow_mut().entry(key).or_default().bounds = Some(rect);
                                 }
                             },
                             |_, _, _, _| {},
@@ -527,10 +527,8 @@ impl Markdown {
                     .on_hover(move |hover, _, cx| {
                         // Fails only when the view or window has gone.
                         weak.update(cx, |this, cx| {
-                            if *hover {
-                                this.hovered = Some(key);
-                            } else if this.hovered == Some(key) {
-                                this.hovered = None;
+                            if let Some(entry) = this.state.borrow_mut().get_mut(&key) {
+                                entry.hovered = *hover;
                             }
                             cx.notify();
                         })
@@ -556,8 +554,17 @@ impl Markdown {
                     let width = (0..layout.row_count())
                         .map(|row| layout.row_width(row))
                         .fold(Pixels::ZERO, Pixels::max);
+                    let (scroll, focus, hovered) = {
+                        let state = self.state.borrow();
+                        let entry = &state[&key];
+                        (
+                            entry.scroll.clone().unwrap(),
+                            entry.copy_focus.clone().unwrap(),
+                            entry.hovered,
+                        )
+                    };
                     content = content.child(
-                        crate::ScrollArea::new(("markdown-code-scroll", key), &self.scrolls[&key])
+                        crate::ScrollArea::new(("markdown-code-scroll", key), &scroll)
                             .axes(crate::ScrollAxes::Horizontal)
                             .w_full()
                             .min_w_0()
@@ -569,11 +576,10 @@ impl Markdown {
                                     .child(self.leaf(leaf.clone(), depth, cell, counts, cx)),
                             ),
                     );
-                    let focus = self.copy_focus[&key].clone();
                     let text = leaf.value.clone();
                     let label = copy_code_label(cx);
                     // Keep a tab stop mounted while the pointer utility is hidden.
-                    let visible = self.hovered == Some(key) || focus.is_focused(window);
+                    let visible = hovered || focus.is_focused(window);
                     let mut target = div()
                         .id(("markdown-copy-target", key))
                         .absolute()
@@ -629,32 +635,30 @@ impl Markdown {
                         row_element = row_element.child(rendered.remove(&cell_block.key).unwrap());
                     }
                     let keys: Vec<_> = child.children.iter().map(|child| child.key).collect();
-                    let ids = self.ids.clone();
+                    let state = self.state.clone();
                     let key = child.key;
                     grid = grid.child(
                         produce(row_element, move |id, node, _, _| {
-                            ids.borrow_mut().insert(key, id);
+                            let children: Vec<_> = {
+                                let mut state = state.borrow_mut();
+                                state.entry(key).or_default().id = Some(id);
+                                keys.iter().filter_map(|key| state.get(key)?.id).collect()
+                            };
                             node.set_row_index(row);
-                            node.set_children(
-                                keys.iter()
-                                    .filter_map(|key| ids.borrow().get(key).copied())
-                                    .collect::<Vec<_>>(),
-                            );
+                            node.set_children(children);
                             Vec::new()
                         })
                         .with_explicit_child_order(),
                     );
                 }
+                let scroll = self.state.borrow()[&block.key].scroll.clone().unwrap();
                 content = content.child(
-                    crate::ScrollArea::new(
-                        ("markdown-table-scroll", block.key),
-                        &self.scrolls[&block.key],
-                    )
-                    .axes(crate::ScrollAxes::Horizontal)
-                    .w_full()
-                    .min_w_0()
-                    .h_auto()
-                    .child(grid),
+                    crate::ScrollArea::new(("markdown-table-scroll", block.key), &scroll)
+                        .axes(crate::ScrollAxes::Horizontal)
+                        .w_full()
+                        .min_w_0()
+                        .h_auto()
+                        .child(grid),
                 );
             }
             Kind::Cell => {
@@ -712,7 +716,7 @@ impl Markdown {
                 };
             }
         }
-        let ids = self.ids.clone();
+        let state = self.state.clone();
         let key = block.key;
         let leaf = block.leaf.clone();
         let kind = block.kind.clone();
@@ -720,24 +724,25 @@ impl Markdown {
         // Physical semantic elements keep GPUI's native tree and the producer's
         // recorded payload identical; only text runs and utility nodes are synthetic.
         produce(content, move |id, node, window, _| {
-            ids.borrow_mut().insert(key, id);
             let mut nodes = Vec::new();
             let mut child_ids = Vec::new();
-            if let Some(leaf) = &leaf {
-                if let Some((runs, _)) = leaf.runs.borrow_mut().nodes(|key| synthetic(id, key)) {
-                    child_ids.extend(runs.iter().map(|(id, _)| *id));
-                    nodes.extend(runs);
-                }
-                for index in 0..leaf.links.len() {
-                    let key = synthetic(NodeId(leaf.key), ("link", index)).0;
-                    child_ids.extend(ids.borrow().get(&key).copied());
-                }
+            if let Some(leaf) = &leaf
+                && let Some((runs, _)) = leaf.runs.borrow_mut().nodes(|key| synthetic(id, key))
+            {
+                child_ids.extend(runs.iter().map(|(id, _)| *id));
+                nodes.extend(runs);
             }
-            child_ids.extend(
-                children
-                    .iter()
-                    .filter_map(|key| ids.borrow().get(key).copied()),
-            );
+            {
+                let mut state = state.borrow_mut();
+                state.entry(key).or_default().id = Some(id);
+                if let Some(leaf) = &leaf {
+                    for index in 0..leaf.links.len() {
+                        let key = synthetic(NodeId(leaf.key), ("link", index)).0;
+                        child_ids.extend(state.get(&key).and_then(|entry| entry.id));
+                    }
+                }
+                child_ids.extend(children.iter().filter_map(|key| state.get(key)?.id));
+            }
             for (key, _, checked) in &extras {
                 let task_id = synthetic(id, key);
                 let mut task = Node::new(Role::CheckBox);
@@ -757,7 +762,7 @@ impl Markdown {
                             crate::a11y_producer::node_id(Some(id))
                         })
                     });
-                ids.borrow_mut().insert(copy_key, copy_id);
+                state.borrow_mut().entry(copy_key).or_default().id = Some(copy_id);
                 child_ids.push(copy_id);
             }
             match &kind {
@@ -1041,13 +1046,13 @@ impl Element for TextElement {
                 if focus.is_focused(window) && window.last_input_was_keyboard() {
                     target = target.child(crate::control_shell::control_row_focus_ring(cx));
                 }
-                let ids = self.entity.read(cx).ids.clone();
+                let state = self.entity.read(cx).state.clone();
                 let link_key = synthetic(NodeId(self.leaf.key), ("link", index)).0;
                 let url = link.url.clone();
                 let label = link.label.clone();
                 overlay = overlay.child(
                     produce(target, move |id, node, _, _| {
-                        ids.borrow_mut().insert(link_key, id);
+                        state.borrow_mut().entry(link_key).or_default().id = Some(id);
                         node.set_label(label.as_str());
                         node.set_url(url.as_str());
                         node.add_action(Action::Click);

@@ -821,12 +821,16 @@ impl Leaf {
 }
 
 impl Block {
-    pub fn ensure_scrolls(&self, scrolls: &mut HashMap<u64, gpui::ScrollHandle>) {
+    pub fn ensure_scrolls(&self, state: &mut HashMap<u64, super::BlockState>) {
         if matches!(self.kind, Kind::Code(_) | Kind::Table(_)) {
-            scrolls.entry(self.key).or_default();
+            state
+                .entry(self.key)
+                .or_default()
+                .scroll
+                .get_or_insert_with(Default::default);
         }
         for child in &self.children {
-            child.ensure_scrolls(scrolls);
+            child.ensure_scrolls(state);
         }
     }
 

@@ -462,14 +462,45 @@ fn assert_sample_reaches_the_adapter(view: &LinuxView, context: &str) {
 fn sample_document_shown_from_the_start_exposes_every_block_to_the_linux_adapter(
     cx: &mut TestAppContext,
 ) {
-    // The runner's passing cases: the view is created with its text.
+    // Markdown::new parses in the background, so a tree drawn before the first
+    // parse ends holds an empty document with the Text interface.
     let mut fixture = LinuxFixture::open(cx, SAMPLE_DOC);
     let updates = fixture.take_updates();
     assert!(!updates.is_empty());
+    let mut without_text = Vec::new();
+    let mut saw_whole = false;
     for (index, update) in updates.iter().enumerate() {
-        let view = linux_view(update, &format!("sample, tree {index}"));
-        assert_sample_reaches_the_adapter(&view, &format!("sample, tree {index}"));
+        let context = format!("sample, tree {index}");
+        let view = linux_view(update, &context);
+        if view.text.is_none() {
+            without_text.push(index);
+            continue;
+        }
+        if view.text.as_deref() == Some("") && view.blocks.is_empty() && view.links.is_empty() {
+            assert_eq!(view.name, "Markdown document", "{context}");
+            assert!(
+                !saw_whole,
+                "{context}: empty document must not appear after the whole document was published"
+            );
+        } else {
+            assert_sample_reaches_the_adapter(&view, &context);
+            saw_whole = true;
+        }
     }
+    assert!(
+        without_text.is_empty(),
+        "the Document must have the AT-SPI Text interface in every tree it is published in \
+         (a client keeps the interfaces of the first one): {} trees, without it: {without_text:?}",
+        updates.len()
+    );
+    assert!(
+        saw_whole,
+        "the change from the empty document to the whole document must reach the adapter in updates"
+    );
+    let last_update = linux_view(updates.last().unwrap(), "sample, last update");
+    assert_sample_reaches_the_adapter(&last_update, "sample, last update");
+    let last = linux_view(&fixture.snapshot(), "sample, last tree");
+    assert_sample_reaches_the_adapter(&last, "sample, last tree");
 }
 
 #[gpui::test]

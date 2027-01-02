@@ -159,13 +159,24 @@ impl ScalingFixture {
     }
 
     fn time_set_text(&mut self, doc: &str) -> Duration {
+        let parses_before = self
+            .markdown
+            .read_with(&self.visual, |md, _| md.parses_run());
+        let start = Instant::now();
         self.visual.update(|_, cx| {
             self.markdown.update(cx, |md, cx| {
-                let start = Instant::now();
                 md.set_text(doc, cx);
-                start.elapsed()
             })
-        })
+        });
+        self.visual.run_until_parked();
+        let elapsed = start.elapsed();
+        assert!(
+            self.markdown
+                .read_with(&self.visual, |md, _| md.parses_run())
+                > parses_before,
+            "expected set_text parse to finish before stopping the timer"
+        );
+        elapsed
     }
 }
 

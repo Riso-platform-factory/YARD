@@ -660,7 +660,7 @@ fn open_markdown_scene(
                 .into_any_element()
         },
     );
-    let scene = harness.draw();
+    let scene = harness.settle();
     (harness, scene)
 }
 

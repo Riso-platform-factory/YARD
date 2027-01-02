@@ -55,6 +55,15 @@ impl Hit {
     }
 }
 
+#[derive(Default)]
+struct BlockState {
+    id: Option<NodeId>,
+    bounds: Option<Bounds<Pixels>>,
+    scroll: Option<ScrollHandle>,
+    copy_focus: Option<FocusHandle>,
+    hovered: bool,
+}
+
 struct Press {
     start: Point<Pixels>,
     link: Option<(usize, usize)>,
@@ -78,23 +87,18 @@ pub struct Markdown {
     preferred_x: Option<Pixels>,
     press: Option<Press>,
     generation: u64,
+    installed_generation: u64,
     laid_out: Rc<Cell<usize>>,
-    ids: Rc<RefCell<HashMap<u64, NodeId>>>,
+    state: Rc<RefCell<HashMap<u64, BlockState>>>,
     pointer: Option<Point<Pixels>>,
     autoscroll: Option<Task<()>>,
-    copy_focus: HashMap<u64, FocusHandle>,
-    hovered: Option<u64>,
-    block_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     reveal: Cell<bool>,
-    scrolls: HashMap<u64, ScrollHandle>,
     source_leaves: SourceIndex,
     retired: Vec<RetiredParse>,
     pending_parse: Option<Task<()>>,
-    should_reparse: bool,
-    reparse_span: Option<tracing::Span>,
+    reparse: Option<(tracing::Span, &'static str)>,
     parses_run: usize,
     signatures: std::sync::Arc<HashMap<u64, model::background::Signature>>,
-    leaf_index: HashMap<u64, Rc<Leaf>>,
 }
 
 impl Markdown {
@@ -114,23 +118,18 @@ impl Markdown {
             preferred_x: None,
             press: None,
             generation: 0,
+            installed_generation: 0,
             laid_out: Rc::default(),
-            ids: Rc::default(),
+            state: Rc::default(),
             pointer: None,
             autoscroll: None,
-            copy_focus: HashMap::new(),
-            hovered: None,
-            block_bounds: Rc::default(),
             reveal: Cell::new(false),
-            scrolls: HashMap::new(),
             retired: Vec::new(),
             source_leaves: Default::default(),
             pending_parse: None,
-            should_reparse: false,
-            reparse_span: None,
+            reparse: None,
             parses_run: 0,
             signatures: Default::default(),
-            leaf_index: HashMap::new(),
         };
         this.set_text(text, cx);
         this
@@ -181,22 +180,15 @@ impl Markdown {
     }
 
     pub fn set_text(&mut self, text: impl AsRef<str>, cx: &mut Context<Self>) {
-        self.pending_parse.take();
-        self.should_reparse = false;
-        self.reparse_span = None;
+        self.pending_parse = None;
+        self.reparse = None;
         self.generation += 1;
         self.source = std::sync::Arc::new(text.as_ref().to_owned());
+        if !self.selection.selection().is_empty() {
+            cx.notify();
+        }
         self.selection = Selection::default();
-        self.ids.borrow_mut().clear();
-        self.leaf_index.clear();
-        self.scrolls.clear();
-        self.copy_focus.clear();
-        self.block_bounds.borrow_mut().clear();
-        self.press = None;
-        let parsed =
-            model::background::parse(&self.source, self.generation, &HashMap::new(), "set-text");
-        self.install(parsed, cx);
-        self.retired.clear();
+        self.parse("set-text", tracing::Span::current(), cx);
     }
     #[doc(hidden)]
     pub fn parses_run(&self) -> usize {
@@ -204,29 +196,42 @@ impl Markdown {
     }
     pub fn append(&mut self, text: impl AsRef<str>, cx: &mut Context<Self>) {
         let chunk = text.as_ref();
-        let parse_running = self.pending_parse.is_some();
-        tracing::trace!(bytes = chunk.len(), parse_running, "append");
+        tracing::trace!(
+            bytes = chunk.len(),
+            parse_running = self.pending_parse.is_some(),
+            "append"
+        );
         std::sync::Arc::make_mut(&mut self.source).push_str(chunk);
-        if parse_running {
-            self.should_reparse = true;
-            self.reparse_span = Some(tracing::Span::current());
-        } else {
-            self.start_parse(tracing::Span::current(), cx);
-        }
+        self.parse("append", tracing::Span::current(), cx);
     }
-    fn start_parse(&mut self, caller_span: tracing::Span, cx: &mut Context<Self>) {
+    fn parse(&mut self, reason: &'static str, caller_span: tracing::Span, cx: &mut Context<Self>) {
         use tracing::Instrument;
-        self.should_reparse = false;
+        if self.source.is_empty() {
+            self.pending_parse = None;
+            self.reparse = None;
+            let parsed =
+                model::background::parse(&self.source, self.generation, &HashMap::new(), reason);
+            self.install(parsed, cx);
+            return;
+        }
+        if self.pending_parse.is_some() {
+            self.reparse = Some((caller_span, reason));
+            return;
+        }
         let source = self.source.clone();
         let generation = self.generation;
-        let previous = self.signatures.clone();
+        let previous = if generation == self.installed_generation {
+            self.signatures.clone()
+        } else {
+            Default::default()
+        };
         let retired = std::mem::take(&mut self.retired);
         let dispatcher = tracing::dispatcher::get_default(Clone::clone);
         let task = cx.background_spawn(
             async move {
                 drop(retired);
                 tracing::dispatcher::with_default(&dispatcher, || {
-                    model::background::parse(&source, generation, &previous, "append")
+                    model::background::parse(&source, generation, &previous, reason)
                 })
             }
             .instrument(caller_span),
@@ -235,55 +240,62 @@ impl Markdown {
             let parsed = task.await;
             // Fails only when the view or window has gone.
             this.update(cx, |this, cx| {
-                if generation != this.generation {
-                    return;
-                }
-                let anchor = this.selection.anchor();
-                let cursor = this.selection.cursor();
-                let owner = source_leaf_at_offset(&this.source_leaves, anchor.min(cursor), false)
-                    .map(|leaf| leaf.source);
-                let starts: HashMap<_, _> = parsed
-                    .source_leaves
-                    .iter()
-                    .filter(|leaf| leaf.unchanged)
-                    .map(|leaf| (leaf.key, leaf.start))
-                    .collect();
-                let preserved = |offset, end| {
-                    let leaf = source_leaf_at_offset(&this.source_leaves, offset, end)?;
-                    starts
-                        .get(&leaf.key)
-                        .map(|start| start + offset.saturating_sub(leaf.start))
-                };
-                let preserved = (
-                    preserved(anchor, anchor > cursor),
-                    preserved(cursor, cursor > anchor),
-                );
-                let mapped_anchor = preserved
-                    .0
-                    .is_none()
-                    .then(|| this.source_position(anchor, anchor >= cursor));
-                let mapped_cursor = preserved
-                    .1
-                    .is_none()
-                    .then(|| this.source_position(cursor, cursor >= anchor));
+                let restore = (parsed.generation == this.installed_generation).then(|| {
+                    let anchor = this.selection.anchor();
+                    let cursor = this.selection.cursor();
+                    let owner =
+                        source_leaf_at_offset(&this.source_leaves, anchor.min(cursor), false)
+                            .map(|leaf| leaf.source);
+                    let starts: HashMap<_, _> = parsed
+                        .source_leaves
+                        .iter()
+                        .filter(|leaf| leaf.unchanged)
+                        .map(|leaf| (leaf.key, leaf.start))
+                        .collect();
+                    let preserved = |offset, end| {
+                        let leaf = source_leaf_at_offset(&this.source_leaves, offset, end)?;
+                        starts
+                            .get(&leaf.key)
+                            .map(|start| start + offset.saturating_sub(leaf.start))
+                    };
+                    let preserved = (
+                        preserved(anchor, anchor > cursor),
+                        preserved(cursor, cursor > anchor),
+                    );
+                    let mapped_anchor = preserved
+                        .0
+                        .is_none()
+                        .then(|| this.source_position(anchor, anchor >= cursor));
+                    let mapped_cursor = preserved
+                        .1
+                        .is_none()
+                        .then(|| this.source_position(cursor, cursor >= anchor));
+                    (
+                        anchor,
+                        cursor,
+                        mapped_anchor,
+                        mapped_cursor,
+                        owner,
+                        preserved,
+                    )
+                });
                 this.install(parsed, cx);
-                this.restore_selection(
-                    anchor,
-                    cursor,
-                    mapped_anchor,
-                    mapped_cursor,
-                    owner,
-                    preserved,
-                );
-                this.pending_parse.take();
-                if this.should_reparse {
-                    let parent = this
-                        .reparse_span
-                        .take()
-                        .unwrap_or_else(tracing::Span::current);
-                    this.start_parse(parent, cx);
+                if let Some((anchor, cursor, mapped_anchor, mapped_cursor, owner, preserved)) =
+                    restore
+                {
+                    this.restore_selection(
+                        anchor,
+                        cursor,
+                        mapped_anchor,
+                        mapped_cursor,
+                        owner,
+                        preserved,
+                    );
                 }
-                cx.notify();
+                this.pending_parse.take();
+                if let Some((parent, reason)) = this.reparse.take() {
+                    this.parse(reason, parent, cx);
+                }
             })
             .ok();
         }));
@@ -367,28 +379,46 @@ impl Markdown {
         leaf.start + boundary
     }
     fn install(&mut self, parsed: model::background::Document, cx: &mut Context<Self>) {
+        let new_document = parsed.generation != self.installed_generation;
+        self.installed_generation = parsed.generation;
         self.plain = parsed.plain;
         let old_index = std::mem::replace(&mut self.source_leaves, parsed.source_leaves);
         let old_signatures = std::mem::replace(&mut self.signatures, parsed.signatures);
-        self.retired.push((old_index, old_signatures));
+        if new_document {
+            self.selection = Selection::default();
+            self.preferred_x = None;
+            self.press = None;
+            self.autoscroll = None;
+            self.pointer = None;
+            self.reveal.set(false);
+            self.retired.clear();
+        } else {
+            self.retired.push((old_index, old_signatures));
+        }
         let blocks = parsed.blocks;
         let live_keys = parsed.live_keys;
-        self.ids
+        self.state
             .borrow_mut()
             .retain(|key, _| live_keys.contains(key));
-        self.copy_focus.retain(|key, _| live_keys.contains(key));
-        self.scrolls.retain(|key, _| live_keys.contains(key));
-        self.block_bounds
-            .borrow_mut()
-            .retain(|key, _| live_keys.contains(key));
+        let old_leaves: HashMap<u64, Rc<Leaf>> = if new_document {
+            HashMap::new()
+        } else {
+            self.leaves
+                .iter()
+                .map(|leaf| (leaf.key, leaf.clone()))
+                .collect()
+        };
         self.blocks = blocks
             .into_iter()
-            .map(|block| block.bind(&self.leaf_index))
+            .map(|block| block.bind(&old_leaves))
             .collect();
         self.leaves.clear();
-        for block in &self.blocks {
-            block.leaves(&mut self.leaves);
-            block.ensure_scrolls(&mut self.scrolls);
+        {
+            let mut state = self.state.borrow_mut();
+            for block in &self.blocks {
+                block.leaves(&mut self.leaves);
+                block.ensure_scrolls(&mut state);
+            }
         }
         self.text_leaves = self
             .leaves
@@ -401,19 +431,23 @@ impl Markdown {
                 .windows(2)
                 .all(|pair| pair[0].source < pair[1].source)
         );
-        self.leaf_index = self
-            .leaves
-            .iter()
-            .map(|leaf| (leaf.key, leaf.clone()))
-            .collect();
         for leaf in &self.leaves {
             leaf.focus
                 .borrow_mut()
                 .resize_with(leaf.links.len(), || cx.focus_handle().tab_stop(true));
-            if leaf.code {
-                self.copy_focus
+            if leaf.code
+                && self
+                    .state
+                    .borrow()
+                    .get(&leaf.key)
+                    .is_none_or(|entry| entry.copy_focus.is_none())
+            {
+                let focus = cx.focus_handle().tab_stop(true);
+                self.state
+                    .borrow_mut()
                     .entry(leaf.key)
-                    .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                    .or_default()
+                    .copy_focus = Some(focus);
             }
         }
         self.parses_run += 1;
@@ -620,7 +654,13 @@ impl Markdown {
             return;
         }
         if self.press.is_some() {
-            for scroll in self.scrolls.values() {
+            let scrolls: Vec<_> = self
+                .state
+                .borrow()
+                .values()
+                .filter_map(|entry| entry.scroll.clone())
+                .collect();
+            for scroll in scrolls {
                 let bounds = scroll.bounds();
                 if position.y >= bounds.top()
                     && position.y <= bounds.bottom()
@@ -822,28 +862,30 @@ impl Markdown {
             });
         let code = position
             .and_then(|position| {
+                let state = self.state.borrow();
                 self.leaves.iter().position(|leaf| {
                     leaf.code
-                        && self
-                            .block_bounds
-                            .borrow()
+                        && state
                             .get(&leaf.key)
+                            .and_then(|entry| entry.bounds)
                             .is_some_and(|bounds| bounds.contains(&position))
                 })
             })
             .or_else(|| {
-                position
-                    .is_none()
-                    .then(|| {
-                        self.leaves.iter().position(|leaf| {
-                            leaf.code
-                                && self
-                                    .copy_focus
+                position.is_none().then(|| {
+                    self.leaves.iter().position(|leaf| {
+                        let focus = leaf
+                            .code
+                            .then(|| {
+                                self.state
+                                    .borrow()
                                     .get(&leaf.key)
-                                    .is_some_and(|focus| focus.is_focused(window))
-                        })
+                                    .and_then(|entry| entry.copy_focus.clone())
+                            })
+                            .flatten();
+                        focus.is_some_and(|focus| focus.is_focused(window))
                     })
-                    .flatten()
+                })?
             });
         let focus = self.focus.clone();
         let mut menu = crate::rich_text::selectable::selection_context_menu(
@@ -877,10 +919,10 @@ impl Markdown {
             })
             .or_else(|| {
                 code.and_then(|index| {
-                    self.block_bounds
+                    self.state
                         .borrow()
                         .get(&self.leaves[index].key)
-                        .copied()
+                        .and_then(|entry| entry.bounds)
                 })
             })
             .or_else(|| {
@@ -912,7 +954,7 @@ impl Markdown {
             .min(leaf.content.plain_text().len());
         let mut runs = leaf.runs.borrow_mut();
         runs.set_selection(local, local, Affinity::Downstream);
-        let root = *self.ids.borrow().get(&leaf.key)?;
+        let root = self.state.borrow().get(&leaf.key)?.id?;
         runs.nodes(|key| crate::a11y_producer::synthetic(root, key))?
             .1
             .map(|selection| selection.focus)

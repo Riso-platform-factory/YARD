@@ -21,6 +21,7 @@ pub(in crate::markdown) struct SourceLeaf {
     pub source_map: Vec<(Range<usize>, Range<usize>)>,
 }
 pub(in crate::markdown) struct Document {
+    pub generation: u64,
     pub plain: String,
     pub source_leaves: Arc<Vec<SourceLeaf>>,
     pub blocks: Vec<ParsedBlock>,
@@ -88,6 +89,7 @@ pub(in crate::markdown) fn parse(
         })
         .collect();
     Document {
+        generation,
         plain,
         source_leaves: Arc::new(source_leaves),
         blocks,

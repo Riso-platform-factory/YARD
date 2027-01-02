@@ -68,7 +68,7 @@ The Settings page holds no list of sections or fields. Each section says in its 
 |---|---|---|
 | `x-yard-page` | a section | The platform page that holds the section: `general`, `appearance`, `accessibility`, `network`, or `extensions`. Only YARD's own sections set it. A section without it, or with another name, is a page of its own under the product's name |
 | `x-yard-groups` | a section | Its sub-groups in order: `{"key", "fields", "collapsed"}`. `collapsed` makes the sub-group an "Advanced" row. A field named in no sub-group goes at the end of the first one; a name that is not a field is skipped; a field named twice stays in the first sub-group that names it |
-| `x-yard-control` | a field | The control, when the type does not say it: `language`, `theme-light`, or `theme-dark`. Another value draws the control of the type |
+| `x-yard-control` | a field | The control, when the type does not say it: `language`, `theme-light`, `theme-dark`, or `ui-font` (a text field that says when the font is missing). Another value draws the control of the type |
 | `x-yard-title`, `x-yard-help` | a field | The catalog key of the field's title and help, for a field whose name is data, such as an extension's switch |
 
 An application's sub-group takes its heading from the catalog key `<section>.settings.group.<key>.title`, or the key made readable. A platform page's headings are in the editor's catalog (`settings_editor.subgroup.<page>.<key>`).

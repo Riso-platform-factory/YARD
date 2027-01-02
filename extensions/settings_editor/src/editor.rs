@@ -102,7 +102,7 @@ mod fields;
 mod labels;
 mod shortcuts;
 mod structured;
-use fields::{FieldControl, Picker, field_control};
+use fields::{FieldControl, TextControl, field_control};
 pub use fields::{FieldKind, NumberError, field_kind, field_title, parse_number};
 use labels::{field_help, localized_field_title, option_label, section_title, value_label};
 
@@ -240,6 +240,7 @@ struct FieldInput {
     published: PublishedInput,
     _confirm: Subscription,
     _blur: Subscription,
+    _missing_ui_font: Option<Subscription>,
 }
 
 #[derive(PartialEq)]
@@ -893,12 +894,19 @@ impl SettingsEditor {
             let path = path.clone();
             move |this, window, cx| this.commit(&path, window, cx)
         });
+        let missing_ui_font = (control.text_control == Some(TextControl::UiFont)).then(|| {
+            let path = path.clone();
+            cx.observe_global::<yard_ui::MissingUiFontChanged>(move |this, cx| {
+                this.sync_error_a11y(&path, cx);
+            })
+        });
         self.fields.entry(path.clone()).or_default().input = Some(FieldInput {
             input: input.clone(),
             control,
             published,
             _confirm: confirm,
             _blur: blur,
+            _missing_ui_font: missing_ui_font,
         });
         input
     }
@@ -958,14 +966,14 @@ impl SettingsEditor {
         let FieldControl {
             mut kind,
             nullable,
-            picker,
+            text_control,
         } = field_control(&section.schema, schema);
         let variant_description = matches!(&kind, FieldKind::Choice(_))
             .then(|| fields::choice_description(&section.schema, schema, value))
             .flatten();
-        let language_choice = picker == Some(Picker::Language);
-        let appearance = match picker {
-            Some(Picker::Theme(appearance)) => Some(appearance),
+        let language_choice = text_control == Some(TextControl::Language);
+        let appearance = match text_control {
+            Some(TextControl::Theme(appearance)) => Some(appearance),
             _ => None,
         };
         let theme_choices = appearance
@@ -997,14 +1005,10 @@ impl SettingsEditor {
                 .ok();
             }
         };
-        let error = self.fields.get(&path).and_then(|state| {
-            state
-                .error
-                .as_ref()
-                .map(|error| error.message(state.input.as_ref(), cx))
-        });
-        let control_description = join_description(field_help(key, name, schema, cx), error);
-        let invalid = self.fields.get(&path).is_some_and(|s| s.error.is_some());
+        let error = field_error(self.fields.get(&path), text_control, cx);
+        let invalid = error.is_some();
+        let control_description =
+            join_description(field_help(key, name, schema, cx), error.clone());
         let field_key = ControlKey::property(&path, &[]);
         let id = gpui::ElementId::from((row_id.clone(), "control"));
         let selectable =
@@ -1134,7 +1138,7 @@ impl SettingsEditor {
                     FieldControl {
                         kind,
                         nullable,
-                        picker,
+                        text_control,
                     },
                     published_input(value, schema),
                     (title.clone(), control_description.clone(), invalid),
@@ -1283,12 +1287,10 @@ impl SettingsEditor {
             .w_full()
             .gap_1()
             .child(content)
-            .children(self.fields.get(&path).and_then(|state| {
-                state.error.as_ref().map(|error| {
-                    Label::new(error.message(state.input.as_ref(), cx))
-                        .id((&path, "error"))
-                        .color(TextColor::Error)
-                })
+            .children(error.map(|message| {
+                Label::new(message)
+                    .id((&path, "error"))
+                    .color(TextColor::Error)
             }));
         yard_ui::production_a11y_element(row, |_, _, _, _| Vec::new()).into_any_element()
     }
@@ -2396,10 +2398,11 @@ fn sync_field_a11y(
     else {
         return;
     };
-    let error = state
-        .error
+    let text_control = state
+        .input
         .as_ref()
-        .map(|error| error.message(state.input.as_ref(), cx));
+        .and_then(|input| input.control.text_control);
+    let error = field_error(Some(state), text_control, cx);
     let invalid = error.is_some();
     if let Some(input) = &state.input {
         let title = localized_field_title(path.section, &path.field, schema, cx);
@@ -2420,6 +2423,30 @@ fn sync_field_a11y(
             input.set_field_accessibility(description, invalid, cx);
         });
     }
+}
+
+fn field_error(
+    state: Option<&FieldState>,
+    control: Option<TextControl>,
+    cx: &App,
+) -> Option<SharedString> {
+    if let Some(state) = state
+        && let Some(error) = &state.error
+    {
+        return Some(error.message(state.input.as_ref(), cx));
+    }
+    if control != Some(TextControl::UiFont) {
+        return None;
+    }
+    let family = yard_ui::missing_ui_font(cx)?;
+    Some(t_with(
+        cx,
+        "settings_editor.error.missing_ui_font",
+        &[
+            ("family", &family),
+            ("fallback", yard_ui::DEFAULT_UI_FONT_FAMILY),
+        ],
+    ))
 }
 
 fn join_description(

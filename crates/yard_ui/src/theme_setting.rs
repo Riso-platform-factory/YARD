@@ -1,8 +1,10 @@
 use gpui::{
-    App, AppContext, Context, Entity, EntityId, Font, Global, Window, WindowAppearance, font,
+    App, AppContext, Context, Entity, EntityId, Font, Global, SharedString, Task, Window,
+    WindowAppearance, font,
 };
 use std::sync::Arc;
 use theme::{ActiveTheme, Appearance, SystemAppearance};
+use tracing::Instrument;
 
 use crate::{
     a11y_preferences, colors,
@@ -72,6 +74,7 @@ pub(crate) struct ThemeSettings {
     /// The shapes used for icons throughout the interface.
     product_icon_theme: String,
     /// The font family used for the interface.
+    #[schemars(extend("x-yard-control" = "ui-font"))]
     ui_font_family: Option<String>,
     /// The font size used for the interface.
     ui_font_size: Option<f32>,
@@ -214,7 +217,7 @@ pub(crate) struct ColorInputs {
 pub(crate) struct ResolvedFont {
     pub face: Font,
     pub size: f32,
-    family: String,
+    family: SharedString,
     raw_size: f32,
     missing: bool,
 }
@@ -235,6 +238,7 @@ struct ActivePreview {
 pub(crate) struct AppliedTheme {
     pub colors: ColorInputs,
     pub font: ResolvedFont,
+    font_check: Option<Task<()>>,
     pub code: Font,
     pub density: theme::UiDensity,
     frame: Option<Mode>,
@@ -254,7 +258,8 @@ impl AppliedTheme {
                 requested: false,
                 forced_palette: None,
             },
-            font: ThemeSettings::default().resolve_font(&[]),
+            font: ThemeSettings::default().resolve_font(None),
+            font_check: None,
             code,
             density: theme::UiDensity::Default,
             frame: None,
@@ -283,8 +288,7 @@ struct Inputs<'a> {
     forced_palette: Option<SystemPalette>,
     previous_base: Option<&'a Arc<ThemeEntry>>,
     preview: Option<&'a str>,
-    fonts: &'a [String],
-    cached_font: Option<&'a ResolvedFont>,
+    previous_font: Option<&'a ResolvedFont>,
 }
 
 struct ResolvedTheme {
@@ -297,27 +301,28 @@ struct ResolvedTheme {
 }
 
 impl ThemeSettings {
-    fn family(&self) -> &str {
-        self.ui_font_family
+    fn resolve_font(&self, previous: Option<&ResolvedFont>) -> ResolvedFont {
+        let family = self
+            .ui_font_family
             .as_deref()
-            .unwrap_or(DEFAULT_UI_FONT_FAMILY)
-    }
-
-    fn resolve_font(&self, fonts: &[String]) -> ResolvedFont {
-        let family = self.family();
-        let missing = self.ui_font_family.is_some() && !fonts.iter().any(|name| name == family);
+            .unwrap_or(DEFAULT_UI_FONT_FAMILY);
         let raw_size = self.ui_font_size.unwrap_or(DEFAULT_UI_FONT_SIZE);
-        let installed = if missing {
-            DEFAULT_UI_FONT_FAMILY
+        let size = raw_size.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE);
+        if let Some(previous) = previous.filter(|font| font.family == family) {
+            ResolvedFont {
+                size,
+                raw_size,
+                ..previous.clone()
+            }
         } else {
-            family
-        };
-        ResolvedFont {
-            face: font(installed.to_owned()),
-            size: raw_size.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE),
-            family: family.to_owned(),
-            raw_size,
-            missing,
+            let family = SharedString::from(family.to_owned());
+            ResolvedFont {
+                face: font(family.clone()),
+                size,
+                family,
+                raw_size,
+                missing: false,
+            }
         }
     }
 }
@@ -364,10 +369,7 @@ fn resolve(input: Inputs<'_>) -> ResolvedTheme {
             requested: input.requested,
             forced_palette: input.forced_palette,
         },
-        font: input
-            .cached_font
-            .cloned()
-            .unwrap_or_else(|| settings.resolve_font(input.fonts)),
+        font: settings.resolve_font(input.previous_font),
         density: settings.ui_density.unwrap_or_default().into(),
     }
 }
@@ -409,15 +411,6 @@ pub(crate) fn themes_reloaded(cx: &mut App) -> bool {
 fn configured_theme(cx: &App, previous_base: Option<&Arc<ThemeEntry>>) -> ResolvedTheme {
     let settings = yard_settings::get::<ThemeSettings>(cx);
     let applied = cx.global::<AppliedTheme>();
-    let cached_font = (applied.activated
-        && settings.family() == applied.font.family
-        && settings.ui_font_size.unwrap_or(DEFAULT_UI_FONT_SIZE) == applied.font.raw_size)
-        .then_some(&applied.font);
-    let fonts = if cached_font.is_none() && settings.ui_font_family.is_some() {
-        cx.text_system().all_font_names()
-    } else {
-        Vec::new()
-    };
     resolve(Inputs {
         settings,
         system: SystemAppearance::global(cx).0,
@@ -426,8 +419,7 @@ fn configured_theme(cx: &App, previous_base: Option<&Arc<ThemeEntry>>) -> Resolv
         forced_palette: colors::forced_palette(cx),
         previous_base,
         preview: applied.preview.as_ref().map(|p| p.name.as_str()),
-        fonts: &fonts,
-        cached_font,
+        previous_font: Some(&applied.font),
     })
 }
 
@@ -528,6 +520,8 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
     if apply_settings {
         let applied = cx.global_mut::<AppliedTheme>();
         let font = resolved.font;
+        let family_changed = font.family != applied.font.family;
+        let was_missing = applied.font.missing;
         {
             let _group =
                 tracing::info_span!("ui-font-apply", family = %font.family, size = %font.raw_size)
@@ -536,9 +530,6 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
             if startup || font != applied.font {
                 if font.raw_size != font.size {
                     log::warn!("ui_font_size {} is clamped to {}", font.raw_size, font.size);
-                }
-                if font.missing {
-                    log::warn!("font {} is not installed", font.family);
                 }
                 applied.font = font;
             }
@@ -561,6 +552,13 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
                 tracing::debug!("unchanged");
             }
         }
+        if family_changed {
+            let family = applied.font.family.clone();
+            cx.global_mut::<AppliedTheme>().font_check = check_font(cx, family);
+            if was_missing {
+                cx.set_global(MissingUiFontChanged);
+            }
+        }
         let icons = yard_settings::get::<ThemeSettings>(cx)
             .product_icon_theme
             .clone();
@@ -572,9 +570,59 @@ fn apply(cx: &mut App, reason: Reason) -> bool {
     changed || refreshed
 }
 
+fn check_font(cx: &mut App, family: SharedString) -> Option<Task<()>> {
+    if matches!(family.as_ref(), DEFAULT_UI_FONT_FAMILY | ".SystemUIFont") {
+        return None;
+    }
+    let text_system = cx.text_system().clone();
+    let span = tracing::info_span!("ui-font-check", %family);
+    Some(cx.spawn(async move |cx| {
+        async move {
+            let installed = cx
+                .background_executor()
+                .spawn(
+                    async move {
+                        text_system
+                            .all_font_names()
+                            .iter()
+                            .any(|name| name == family.as_str())
+                    }
+                    .in_current_span(),
+                )
+                .await;
+            cx.update(|cx| {
+                let applied = cx.global_mut::<AppliedTheme>();
+                applied.font_check = None;
+                if installed {
+                    tracing::debug!("installed");
+                } else {
+                    tracing::debug!("missing");
+                    log::warn!("font {} is not installed", applied.font.family);
+                    applied.font.missing = true;
+                    applied.font.face = font(DEFAULT_UI_FONT_FAMILY);
+                    cx.set_global(MissingUiFontChanged);
+                    cx.refresh_windows();
+                }
+            });
+        }
+        .instrument(span)
+        .await;
+    }))
+}
+
 /// Returns the active theme's name.
 pub fn active_theme(cx: &App) -> String {
     cx.theme().name.to_string()
+}
+
+/// Published when the value returned by [`missing_ui_font`] changes.
+pub struct MissingUiFontChanged;
+impl Global for MissingUiFontChanged {}
+
+/// The configured UI font family when it is known not to be installed.
+pub fn missing_ui_font(cx: &App) -> Option<SharedString> {
+    let font = &cx.global::<AppliedTheme>().font;
+    font.missing.then(|| font.family.clone())
 }
 
 #[cfg(test)]

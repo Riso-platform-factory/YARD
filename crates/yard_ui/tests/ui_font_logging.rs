@@ -196,6 +196,41 @@ fn only<'a>(rest: &'a [TraceGroup], name: &str) -> &'a TraceGroup {
     group
 }
 
+fn assert_check_group(group: &TraceGroup, family: &str) {
+    assert_group(group, "ui-font-check");
+    assert_eq!(
+        group.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["family"],
+        "unexpected ui-font-check fields: {:#?}",
+        group.fields
+    );
+    assert_eq!(text(&group.fields["family"]), family);
+}
+
+fn no_check_group(groups: &[TraceGroup], cursor: usize) {
+    let found: Vec<_> = groups[cursor..]
+        .iter()
+        .filter(|g| g.name == "ui-font-check")
+        .collect();
+    assert!(
+        found.is_empty(),
+        "expected no ui-font-check group, got {found:#?}"
+    );
+}
+
+fn only_check_group(groups: &[TraceGroup], cursor: usize) -> &TraceGroup {
+    let found: Vec<_> = groups[cursor..]
+        .iter()
+        .filter(|g| g.name == "ui-font-check")
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected one ui-font-check group, got {found:#?}"
+    );
+    found[0]
+}
+
 fn scenario_groups<'a>(
     groups: &'a [TraceGroup],
     cursor: usize,
@@ -204,6 +239,8 @@ fn scenario_groups<'a>(
     mode: &str,
     theme: &str,
 ) -> (&'a TraceGroup, &'a TraceGroup) {
+    let end = groups.len().min(cursor + 9);
+    let slice = &groups[cursor..end];
     let [
         init_g,
         load_g,
@@ -212,9 +249,9 @@ fn scenario_groups<'a>(
         bundled_g,
         register_g,
         applies @ ..,
-    ] = &groups[cursor..]
+    ] = slice
     else {
-        panic!("expected 9 groups, got {:#?}", &groups[cursor..]);
+        panic!("expected 9 startup groups, got {slice:#?}");
     };
     assert_eq!(
         applies.len(),
@@ -374,6 +411,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -403,6 +441,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -440,6 +479,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 warn.order < applied.order,
                 "the clamp WARN must precede `applied`"
             );
+            no_check_group(&groups, groups_cursor);
             groups_cursor = groups.len();
             events_cursor = events.len();
             diagnostics_cursor = diagnostics.len();
@@ -476,12 +516,13 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 warn.order < applied.order,
                 "the clamp WARN must precede `applied`"
             );
+            no_check_group(&groups, groups_cursor);
             groups_cursor = groups.len();
             events_cursor = events.len();
             diagnostics_cursor = diagnostics.len();
         }
 
-        // 5. Installed family applies.
+        // 5. Installed family applies and checks in ui-font-check.
         let menlo = temp.path().join("menlo.json");
         let app = fonts_app(cx);
         let app_init = app.update(|cx| {
@@ -491,6 +532,8 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 Some(r#"{"theme": {"ui_font_family": "Menlo"}}"#),
             )
         });
+        app.read(|cx| assert_eq!(yard_ui::ui_font(cx).family, "Menlo"));
+        app.run_until_parked();
         app.read(|cx| assert_eq!(yard_ui::ui_font(cx).family, "Menlo"));
         {
             let groups = watched_groups(trace);
@@ -509,12 +552,19 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
             );
+            let check_g = only_check_group(&groups, groups_cursor);
+            assert_check_group(check_g, "Menlo");
+            assert_only_event(
+                &events_in_group(&events, events_cursor, check_g.id),
+                "installed",
+            );
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
+            events_cursor = events.len();
             diagnostics_cursor = diagnostics.len();
         }
 
-        // 6. Unknown family falls back to default, size still applies.
+        // 6. Unknown family applies first, then falls back inside ui-font-check; size stays.
         let nope = temp.path().join("nope.json");
         let app = fonts_app(cx);
         let app_init = app.update(|cx| {
@@ -524,6 +574,11 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 Some(r#"{"theme": {"ui_font_family": "Nope Sans", "ui_font_size": 20}}"#),
             )
         });
+        app.read(|cx| {
+            assert_eq!(yard_ui::ui_font(cx).family, "Nope Sans");
+            assert_eq!(yard_ui::ui_font_size(cx), gpui::px(20.));
+        });
+        app.run_until_parked();
         app.read(|cx| {
             assert_eq!(yard_ui::ui_font(cx).family, "IBM Plex Sans");
             assert_eq!(yard_ui::ui_font_size(cx), gpui::px(20.));
@@ -540,10 +595,20 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 "system",
                 "One Light",
             );
-            assert_font_keys(font_g);
+            assert_font_fields(font_g, "Nope Sans", 20.);
+            assert_only_event(
+                &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            let check_g = only_check_group(&groups, groups_cursor);
+            assert_check_group(check_g, "Nope Sans");
+            assert_only_event(
+                &events_in_group(&events, events_cursor, check_g.id),
+                "missing",
+            );
             let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
             assert_eq!(warn.level, log::Level::Warn);
-            assert_eq!(warn.group, Some(font_g.id));
+            assert_eq!(warn.group, Some(check_g.id));
             assert_eq!(warn.message, "font Nope Sans is not installed");
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -572,6 +637,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -591,6 +657,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -619,6 +686,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "applied",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -642,6 +710,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "unchanged",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             diagnostics_cursor = diagnostics.len();
@@ -678,6 +747,7 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 warn.order < applied.order,
                 "the clamp WARN must precede `applied`"
             );
+            no_check_group(&groups, groups_cursor);
             groups_cursor = groups.len();
             diagnostics_cursor = diagnostics.len();
         }
@@ -702,12 +772,13 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "unchanged",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
             groups_cursor = groups.len();
             diagnostics_cursor = diagnostics.len();
         }
 
-        // 10. Uninstalled family reported once.
+        // 10. Uninstalled family reported once inside ui-font-check; unrelated change stays silent.
         let uninstalled = temp.path().join("uninstalled.json");
         let app = fonts_app(cx);
         let app_init = app.update(|cx| {
@@ -717,6 +788,8 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 Some(r#"{"theme": {"ui_font_family": "Nope Sans"}}"#),
             )
         });
+        app.read(|cx| assert_eq!(yard_ui::ui_font(cx).family, "Nope Sans"));
+        app.run_until_parked();
         app.read(|cx| assert_eq!(yard_ui::ui_font(cx).family, "IBM Plex Sans"));
         {
             let groups = watched_groups(trace);
@@ -730,10 +803,20 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 "system",
                 "One Light",
             );
-            assert_font_keys(font_g);
+            assert_font_fields(font_g, "Nope Sans", 16.);
+            assert_only_event(
+                &events_in_group(&events, events_cursor, font_g.id),
+                "applied",
+            );
+            let check_g = only_check_group(&groups, groups_cursor);
+            assert_check_group(check_g, "Nope Sans");
+            assert_only_event(
+                &events_in_group(&events, events_cursor, check_g.id),
+                "missing",
+            );
             let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
             assert_eq!(warn.level, log::Level::Warn);
-            assert_eq!(warn.group, Some(font_g.id));
+            assert_eq!(warn.group, Some(check_g.id));
             assert_eq!(warn.message, "font Nope Sans is not installed");
             groups_cursor = groups.len();
             events_cursor = events.len();
@@ -760,7 +843,47 @@ fn ui_font_opens_ui_font_apply_and_logs_every_contract_line(cx: &mut TestAppCont
                 &events_in_group(&events, events_cursor, font_g.id),
                 "unchanged",
             );
+            no_check_group(&groups, groups_cursor);
             diagnostics_since(&diagnostics, diagnostics_cursor, 0);
+            groups_cursor = groups.len();
+            events_cursor = events.len();
+            diagnostics_cursor = diagnostics.len();
+        }
+
+        // 11. Two windows do not check or warn a second time.
+        let two_windows = temp.path().join("two-windows.json");
+        let mut app = fonts_app(cx);
+        app.update(|cx| {
+            startup(
+                cx,
+                &two_windows,
+                Some(r#"{"theme": {"ui_font_family": "Nope Sans"}}"#),
+            );
+        });
+        app.add_window(|window, cx| {
+            yard_ui::follow_appearance(window, cx);
+            gpui::EmptyView
+        });
+        app.add_window(|window, cx| {
+            yard_ui::follow_appearance(window, cx);
+            gpui::EmptyView
+        });
+        app.run_until_parked();
+        app.read(|cx| assert_eq!(yard_ui::ui_font(cx).family, "IBM Plex Sans"));
+        {
+            let groups = watched_groups(trace);
+            let events = watched_events(trace);
+            let diagnostics = watched_diagnostics(trace);
+            let check_g = only_check_group(&groups, groups_cursor);
+            assert_check_group(check_g, "Nope Sans");
+            assert_only_event(
+                &events_in_group(&events, events_cursor, check_g.id),
+                "missing",
+            );
+            let warn = &diagnostics_since(&diagnostics, diagnostics_cursor, 1)[0];
+            assert_eq!(warn.level, log::Level::Warn);
+            assert_eq!(warn.group, Some(check_g.id));
+            assert_eq!(warn.message, "font Nope Sans is not installed");
         }
     });
 }

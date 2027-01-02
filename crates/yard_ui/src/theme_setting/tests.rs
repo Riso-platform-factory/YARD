@@ -460,6 +460,7 @@ fn a_ui_font_family_that_is_not_installed_keeps_the_default(cx: &mut gpui::TestA
     );
     let app = fonts_app(cx);
     app.update(|cx| startup(cx, path));
+    app.run_until_parked();
     app.read(|cx| assert_ui_font(cx, "IBM Plex Sans", 20.));
 }
 
@@ -694,8 +695,7 @@ fn resolution_from_settings_and_catalog_needs_no_app() {
             forced_palette,
             previous_base: fallback,
             preview: None,
-            fonts: &[],
-            cached_font: None,
+            previous_font: None,
         });
         assert_eq!(resolved.colors.base.theme.name, expected);
         assert_eq!(resolved.missing, light == "Missing" && mode != Mode::Dark);
@@ -705,8 +705,8 @@ fn resolution_from_settings_and_catalog_needs_no_app() {
     for (family, raw_size, expected, size, missing) in [
         (None, None, DEFAULT_UI_FONT_FAMILY, 16., false),
         (Some("Installed"), Some(13.5), "Installed", 13.5, false),
-        (Some("Absent"), Some(2.), DEFAULT_UI_FONT_FAMILY, 6., true),
-        (Some(default), Some(101.), default, 100., true),
+        (Some("Absent"), Some(2.), "Absent", 6., false),
+        (Some(default), Some(101.), default, 100., false),
     ] {
         let settings = ThemeSettings {
             ui_font_family: family.map(String::from),
@@ -722,13 +722,448 @@ fn resolution_from_settings_and_catalog_needs_no_app() {
             forced_palette: None,
             previous_base: None,
             preview: None,
-            fonts: &["Installed".into()],
-            cached_font: None,
+            previous_font: None,
         });
         assert_eq!(resolved.font.face.family, expected);
         assert_eq!(resolved.font.size, size);
         assert_eq!(resolved.font.missing, missing);
         assert_eq!(resolved.font.raw_size, raw_size.unwrap_or(16.));
         assert_eq!(resolved.density, theme::UiDensity::Compact);
+    }
+}
+
+// ----- background ui-font check -----
+
+#[derive(Clone)]
+struct FakeTextSystem {
+    dispatcher: gpui::TestDispatcher,
+    installed: Arc<std::sync::Mutex<Vec<String>>>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    on_main_thread: Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl FakeTextSystem {
+    fn new(dispatcher: gpui::TestDispatcher, installed: &[&str]) -> Self {
+        Self {
+            dispatcher,
+            installed: Arc::new(std::sync::Mutex::new(
+                installed.iter().map(|name| (*name).to_owned()).collect(),
+            )),
+            calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            on_main_thread: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn on_main_thread(&self) -> Vec<bool> {
+        self.on_main_thread.lock().unwrap().clone()
+    }
+}
+
+impl gpui::PlatformTextSystem for FakeTextSystem {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        gpui::NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.on_main_thread
+            .lock()
+            .unwrap()
+            .push(gpui::PlatformDispatcher::is_main_thread(&self.dispatcher));
+        self.installed.lock().unwrap().clone()
+    }
+
+    fn font_id(&self, descriptor: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        gpui::NoopTextSystem.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        gpui::NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Bounds<f32>> {
+        gpui::NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Size<f32>> {
+        gpui::NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        gpui::NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui::RenderGlyphParams,
+    ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+        gpui::NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        raster_bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        gpui::NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(
+        &self,
+        text: &str,
+        font_size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        gpui::NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        font_id: gpui::FontId,
+        font_size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        gpui::NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+fn fake_fonts_app(
+    cx: &gpui::TestAppContext,
+    installed: &[&str],
+) -> (gpui::TestAppContext, FakeTextSystem) {
+    let fake = FakeTextSystem::new(cx.dispatcher.clone(), installed);
+    let app = gpui::TestAppContext::build_with_text_system(
+        cx.dispatcher.clone(),
+        None,
+        Arc::new(fake.clone()),
+    );
+    (app, fake)
+}
+
+fn assert_font_state(cx: &gpui::App, family: &str, size: f32) {
+    let font = crate::ui_font(cx);
+    let size = gpui::px(size);
+    assert_eq!(font.family, family);
+    assert_eq!(crate::ui_font_size(cx), size);
+    let provider = theme::theme_settings(cx);
+    assert_eq!(provider.ui_font(cx).family, font.family);
+    assert_eq!(provider.ui_font_size(cx), size);
+}
+
+#[gpui::test]
+fn requested_ui_font_applies_before_check_and_missing_falls_back_keeping_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = TempDir::new();
+    let path = settings_file(
+        &temp,
+        r#"{"theme": {"ui_font_family": "Nope Sans", "ui_font_size": 20}}"#,
+    );
+    let (app, _fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+
+    app.read(|cx| {
+        assert_font_state(cx, "Nope Sans", 20.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+
+    app.run_until_parked();
+
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 20.);
+        assert_eq!(missing_ui_font(cx), Some("Nope Sans".into()));
+    });
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["theme"]["ui_font_family"], "Nope Sans");
+}
+
+#[gpui::test]
+fn system_ui_font_applies_and_is_never_missing_when_unlisted(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(
+        &temp,
+        r#"{"theme": {"ui_font_family": ".SystemUIFont", "ui_font_size": 18}}"#,
+    );
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans"]);
+    app.update(|cx| startup(cx, path));
+
+    app.read(|cx| {
+        assert_font_state(cx, ".SystemUIFont", 18.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+
+    app.run_until_parked();
+
+    app.read(|cx| {
+        assert_font_state(cx, ".SystemUIFont", 18.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+    assert_eq!(fake.calls(), 0);
+}
+
+#[gpui::test]
+fn default_name_and_unset_ui_font_are_never_missing(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let unset = settings_file(&temp, "{}");
+    let (app, fake) = fake_fonts_app(cx, &[]);
+    app.update(|cx| startup(cx, unset));
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+    app.run_until_parked();
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+    assert_eq!(fake.calls(), 0);
+
+    let explicit = settings_file(
+        &temp,
+        &format!(r#"{{"theme": {{"ui_font_family": "{DEFAULT_UI_FONT_FAMILY}"}}}}"#),
+    );
+    let (app, fake) = fake_fonts_app(cx, &[]);
+    app.update(|cx| startup(cx, explicit));
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+    app.run_until_parked();
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+    assert_eq!(fake.calls(), 0);
+}
+
+#[gpui::test]
+fn missing_ui_font_tracks_each_state_and_clears_when_valid_again(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, "{}");
+    let (app, _fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+    app.run_until_parked();
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": "Nope Sans"}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), Some("Nope Sans".into()));
+    });
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": "Menlo"}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| {
+        assert_font_state(cx, "Menlo", 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": "Still Nope"}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), Some("Still Nope".into()));
+    });
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": ".SystemUIFont"}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| {
+        assert_font_state(cx, ".SystemUIFont", 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": "Still Nope"}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| assert_eq!(missing_ui_font(cx), Some("Still Nope".into())));
+
+    std::fs::write(
+        &path,
+        format!(r#"{{"theme": {{"ui_font_family": "{DEFAULT_UI_FONT_FAMILY}"}}}}"#),
+    )
+    .unwrap();
+    tick(&app);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": "Still Nope"}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| assert_eq!(missing_ui_font(cx), Some("Still Nope".into())));
+
+    std::fs::write(&path, r#"{"theme": {}}"#).unwrap();
+    tick(&app);
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+}
+
+fn settle<T: 'static>(app: &gpui::TestAppContext, task: gpui::Task<T>) -> T {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    app.update(|cx| {
+        cx.spawn(async move |_| {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    });
+    app.run_until_parked();
+    slot.borrow_mut().take().expect("task completed")
+}
+
+#[gpui::test]
+fn changing_ui_font_while_check_is_pending_ignores_the_older_answer(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, r#"{"theme": {"ui_font_family": "Old Missing"}}"#);
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+
+    app.read(|cx| {
+        assert_font_state(cx, "Old Missing", 16.);
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(fake.calls(), 0);
+    });
+
+    let write_task = app.update(|cx| {
+        yard_settings::write::<ThemeSettings>(cx, "ui_font_family", serde_json::json!("Menlo"))
+    });
+    let outcome = settle(&app, write_task);
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
+
+    app.read(|cx| {
+        assert_font_state(cx, "Menlo", 16.);
+        assert_eq!(missing_ui_font(cx), None);
+    });
+}
+
+#[gpui::test]
+fn changing_to_another_missing_font_while_check_is_pending_reports_only_the_newer_name(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, r#"{"theme": {"ui_font_family": "Old Missing"}}"#);
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans"]);
+    app.update(|cx| startup(cx, path));
+
+    app.read(|cx| {
+        assert_font_state(cx, "Old Missing", 16.);
+        assert_eq!(missing_ui_font(cx), None);
+        assert_eq!(fake.calls(), 0);
+    });
+
+    let write_task = app.update(|cx| {
+        yard_settings::write::<ThemeSettings>(
+            cx,
+            "ui_font_family",
+            serde_json::json!("New Missing"),
+        )
+    });
+    let outcome = settle(&app, write_task);
+    assert_eq!(outcome, yard_settings::WriteOutcome::Written);
+
+    app.read(|cx| {
+        assert_font_state(cx, DEFAULT_UI_FONT_FAMILY, 16.);
+        assert_eq!(missing_ui_font(cx), Some("New Missing".into()));
+    });
+}
+
+#[gpui::test]
+fn all_font_names_runs_off_the_ui_thread(cx: &mut gpui::TestAppContext) {
+    let temp = TempDir::new();
+    let path = settings_file(&temp, r#"{"theme": {"ui_font_family": "Menlo"}}"#);
+    let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Menlo"]);
+    app.update(|cx| startup(cx, path.clone()));
+    assert_eq!(fake.calls(), 0);
+
+    app.run_until_parked();
+    assert_eq!(fake.calls(), 1);
+    assert_eq!(fake.on_main_thread(), vec![false]);
+
+    std::fs::write(&path, r#"{"theme": {"ui_font_family": "Nope Sans"}}"#).unwrap();
+    tick(&app);
+    assert_eq!(fake.calls(), 2);
+    assert_eq!(fake.on_main_thread(), vec![false, false]);
+}
+
+#[gpui::test]
+fn all_font_names_is_not_called_again_for_size_theme_or_density_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = TempDir::new();
+    for (family, expected_family, expected_missing) in [
+        ("Menlo", "Menlo", None),
+        (
+            "Nope Sans",
+            DEFAULT_UI_FONT_FAMILY,
+            Some("Nope Sans".into()),
+        ),
+    ] {
+        let path = settings_file(
+            &temp,
+            &format!(
+                r#"{{"theme": {{"ui_font_family": "{family}", "ui_font_size": 16, "mode": "light", "ui_density": "default"}}}}"#
+            ),
+        );
+        let (app, fake) = fake_fonts_app(cx, &["IBM Plex Sans", "Menlo"]);
+        app.update(|cx| startup(cx, path.clone()));
+        app.run_until_parked();
+        assert_eq!(fake.calls(), 1);
+        app.read(|cx| {
+            assert_font_state(cx, expected_family, 16.);
+            assert_eq!(missing_ui_font(cx), expected_missing);
+        });
+
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"theme": {{"ui_font_family": "{family}", "ui_font_size": 22, "mode": "light", "ui_density": "default"}}}}"#
+            ),
+        )
+        .unwrap();
+        tick(&app);
+        assert_eq!(fake.calls(), 1);
+        app.read(|cx| assert_font_state(cx, expected_family, 22.));
+
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"theme": {{"ui_font_family": "{family}", "ui_font_size": 22, "mode": "dark", "ui_density": "default"}}}}"#
+            ),
+        )
+        .unwrap();
+        tick(&app);
+        assert_eq!(fake.calls(), 1);
+        app.read(|cx| assert_eq!(active_theme(cx), "One Dark"));
+
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"theme": {{"ui_font_family": "{family}", "ui_font_size": 22, "mode": "dark", "ui_density": "compact"}}}}"#
+            ),
+        )
+        .unwrap();
+        tick(&app);
+        assert_eq!(fake.calls(), 1);
+        app.read(|cx| {
+            assert_density(cx, theme::UiDensity::Compact);
+            assert_eq!(missing_ui_font(cx), expected_missing);
+        });
     }
 }

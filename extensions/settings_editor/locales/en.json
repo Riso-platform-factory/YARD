@@ -25,6 +25,7 @@
   "error.maximum": "Enter a number of at most {bound}.",
   "error.range": "Enter a number in the supported range.",
   "error.number": "Enter a number.",
+  "error.missing_ui_font": "{family} is not installed. {fallback} is used instead.",
   "error.unavailable": "This setting is unavailable.",
   "error.non_object": "This section in settings.json is not an object.",
   "error.invalid_value": "This value does not fit the setting.",

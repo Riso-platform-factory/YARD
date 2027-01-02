@@ -25,6 +25,7 @@
   "error.maximum": "Nhập số từ {bound} trở xuống.",
   "error.range": "Nhập số trong phạm vi cho phép.",
   "error.number": "Nhập một số.",
+  "error.missing_ui_font": "Chưa cài {family}. Đang dùng {fallback}.",
   "error.unavailable": "Cài đặt này không khả dụng.",
   "error.non_object": "Mục này trong settings.json phải là một đối tượng.",
   "error.invalid_value": "Giá trị này không hợp lệ.",

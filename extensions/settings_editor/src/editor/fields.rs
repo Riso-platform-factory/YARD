@@ -22,14 +22,15 @@ pub fn field_kind(root: &Value, schema: &Value) -> FieldKind {
 pub(super) struct FieldControl {
     pub kind: FieldKind,
     pub nullable: bool,
-    pub picker: Option<Picker>,
+    pub text_control: Option<TextControl>,
 }
 
-/// A picker that a text field declares with `x-yard-control`.
+/// A control that a text field declares with `x-yard-control`.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Picker {
+pub(super) enum TextControl {
     Language,
     Theme(yard_ui::ThemeAppearance),
+    UiFont,
 }
 
 pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {
@@ -38,16 +39,17 @@ pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {
     // The theme fields suggest names with `anyOf`, which classifies them as file-only.
     let text =
         kind == FieldKind::Text || (kind == FieldKind::FileOnly && schema["type"] == "string");
-    let picker = match schema["x-yard-control"].as_str().filter(|_| text) {
-        Some("language") => Some(Picker::Language),
-        Some("theme-light") => Some(Picker::Theme(yard_ui::ThemeAppearance::Light)),
-        Some("theme-dark") => Some(Picker::Theme(yard_ui::ThemeAppearance::Dark)),
+    let text_control = match schema["x-yard-control"].as_str().filter(|_| text) {
+        Some("language") => Some(TextControl::Language),
+        Some("theme-light") => Some(TextControl::Theme(yard_ui::ThemeAppearance::Light)),
+        Some("theme-dark") => Some(TextControl::Theme(yard_ui::ThemeAppearance::Dark)),
+        Some("ui-font") => Some(TextControl::UiFont),
         _ => None,
     };
     FieldControl {
         kind,
         nullable,
-        picker,
+        text_control,
     }
 }
 

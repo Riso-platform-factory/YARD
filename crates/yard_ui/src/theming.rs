@@ -20,7 +20,8 @@ use gpui::{App, Font, Global, Hsla, Pixels, font, px};
 use std::borrow::Cow;
 use theme::ActiveTheme;
 
-pub(crate) const DEFAULT_UI_FONT_FAMILY: &str = "IBM Plex Sans";
+/// The family used when the configured one is missing.
+pub const DEFAULT_UI_FONT_FAMILY: &str = "IBM Plex Sans";
 const CODE_FONT_FAMILY: &str = "Lilex";
 pub(crate) const DEFAULT_UI_FONT_SIZE: f32 = 16.;
 
@@ -77,14 +78,7 @@ pub fn init(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/lilex/Lilex-BoldItalic.ttf")),
     ];
     match cx.text_system().add_fonts(fonts) {
-        Ok(()) => tracing::debug!(
-            ibm_plex_sans = cx
-                .text_system()
-                .all_font_names()
-                .iter()
-                .any(|name| name == DEFAULT_UI_FONT_FAMILY),
-            "bundled fonts loaded"
-        ),
+        Ok(()) => tracing::debug!("bundled fonts loaded"),
         Err(error) => log::error!("could not load the bundled fonts: {error}"),
     }
     theme::init(theme::LoadThemes::JustBase, cx);

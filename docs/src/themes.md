@@ -25,7 +25,7 @@ YARD's theme engine controls colors, the UI font, and spacing density across eve
 | `mode` | `"system"`, `"dark"`, `"light"` | `"system"` |
 | `dark` | Name of a registered theme used in dark mode | `"One Dark"` |
 | `light` | Name of a registered theme used in light mode | `"One Light"` |
-| `ui_font_family` | Installed or bundled font family name | `"IBM Plex Sans"` |
+| `ui_font_family` | Installed or bundled font family name, or `".SystemUIFont"` for the system's own | `"IBM Plex Sans"` |
 | `ui_font_size` | Number in pixels, clamped to `6.0..=100.0` | `16` |
 | `ui_density` | `"compact"`, `"default"`, `"comfortable"` | `"default"` |
 | `product_icon_theme` | `"Default"`, or the name of a product icon theme an extension registered (see [Buttons, Icons, and Dividers](./building/ui-kit/buttons-and-icons.md#product-icon-themes)) | `"Default"` |
@@ -66,7 +66,7 @@ To add your own, put theme files directly inside `<config>/themes/` (see [Produc
 
 YARD bundles **IBM Plex Sans** (Regular, Italic, SemiBold, and SemiBoldItalic) as the default UI font at `16px`.
 
-- Changing `ui_font_family` switches all UI text to the requested font family. If the family is not available, YARD logs a `WARN` and keeps `"IBM Plex Sans"`.
+- Changing `ui_font_family` switches all UI text to the requested font family at once. YARD then looks for the family in the background; when it is not installed, the text goes to `"IBM Plex Sans"`, a `WARN` is logged, and the Settings page says so at the field. The setting stays as written. `yard_ui::missing_ui_font(cx)` gives the name to code.
 - Changing `ui_font_size` scales both text and every layout size defined in `rem` units (including title bar height, component minimums, and preferred sizes). Values outside `6.0..=100.0` are clamped with a `WARN`.
 
 ## UI Density
@@ -89,6 +89,7 @@ YARD bundles **IBM Plex Sans** (Regular, Italic, SemiBold, and SemiBoldItalic) a
 | `theme-apply` | `mode`, `theme` | Applying the active theme on startup or change |
 | `appearance-change` | `appearance` | Responding to an operating system light/dark appearance change, or to a different appearance found when a window opens |
 | `ui-font-apply` | `family`, `size` | Applying UI font family and size |
+| `ui-font-check` | `family` | Looking for the configured UI font in the background: `installed` or `missing` |
 | `density-apply` | `density` | Applying UI density |
 | `theme-choose` | `name` | Selecting a theme via `yard_ui::choose_theme` |
 | `interface-scale` | `percent` | Changing the interface size |

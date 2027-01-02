@@ -66,12 +66,11 @@ fn init_logs_fonts_and_themes_inside_ui_init(cx: &mut gpui::TestAppContext) {
         })
         .collect();
     assert_eq!(init_lines.len(), 3, "{init_lines:?}");
-    // The test text system knows no font names, so whether the font was found is seen in the running application, not here.
     assert!(
         init_lines.iter().any(|line| {
             line.level == tracing::Level::DEBUG
                 && line.message == "bundled fonts loaded"
-                && line.fields.contains_key("ibm_plex_sans")
+                && !line.fields.contains_key("ibm_plex_sans")
         }),
         "{init_lines:?}"
     );

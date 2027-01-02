@@ -535,12 +535,13 @@ fn font_fallback_and_size_clamp_warn_once_and_stay_silent_on_unrelated_change(
                 false,
             );
         });
+        cx.run_until_parked();
         let warnings = warnings_since(trace, m);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
             warnings
                 .iter()
-                .any(|(g, msg)| g.as_deref() == Some("ui-font-apply")
+                .any(|(g, msg)| g.as_deref() == Some("ui-font-check")
                     && msg.contains("Nope Sans")
                     && msg.contains("not installed")),
             "{warnings:?}"

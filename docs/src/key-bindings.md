@@ -19,6 +19,11 @@ Every visible layout node can take keyboard focus, and actions run against the f
 | `yard::FocusRight` | `cmd-k cmd-right` | `ctrl-k ctrl-right` | `Shell` | Move focus to the visible leaf node to the right |
 | `yard::FocusUp` | `cmd-k cmd-up` | `ctrl-k ctrl-up` | `Shell` | Move focus to the visible leaf node above |
 | `yard::FocusDown` | `cmd-k cmd-down` | `ctrl-k ctrl-down` | `Shell` | Move focus to the visible leaf node below |
+| `yard::SplitLeft`, `SplitRight`, `SplitUp`, `SplitDown` | `cmd-k left`, `right`, `up`, `down` | `ctrl-k left`, `right`, `up`, `down` | `Shell` | Split the selected tab out of its tabs container, on that side |
+| `yard::MoveTabLeft`, `MoveTabRight`, `MoveTabUp`, `MoveTabDown` | `cmd-k shift-left`, `shift-right`, `shift-up`, `shift-down` | `ctrl-k shift-left`, `shift-right`, `shift-up`, `shift-down` | `Shell` | Move the selected tab to the tabs container on that side, or split it out when there is none |
+| `yard::GrowPaneWidth`, `ShrinkPaneWidth` | `ctrl-alt-=`, `ctrl-alt--` | `ctrl-alt-=`, `ctrl-alt--` | `Shell` | Make the pane around the focus wider or narrower |
+| `yard::GrowPaneHeight`, `ShrinkPaneHeight` | `ctrl-alt-+`, `ctrl-alt-_` | `ctrl-alt-+`, `ctrl-alt-_` | `Shell` | Make the pane around the focus taller or shorter |
+| `yard::ResetPaneSizes` | `ctrl-alt-0` | `ctrl-alt-0` | `Shell` | Give the rows and columns around the focus their even shares again |
 | `yard::IncreaseInterfaceSize` | `cmd-=`, `cmd-+` | `ctrl-=`, `ctrl-+` | `Shell` | Make the whole interface larger, in steps of 10% up to 300% ([Interface size](./themes.md#interface-size)) |
 | `yard::DecreaseInterfaceSize` | `cmd--` | `ctrl--` | `Shell` | Make the whole interface smaller, down to 50% |
 | `yard::ResetInterfaceSize` | `cmd-0` | `ctrl-0` | `Shell` | Return to 100% |
@@ -46,6 +51,8 @@ Every visible layout node can take keyboard focus, and actions run against the f
 
 Directional focus chords (`cmd-k cmd-left`, etc.) wait for the second keystroke until another key is pressed or the focus moves. The status bar, when it is visible, shows the keys pressed so far. Focus moves by `4px` probes from the midpoint of the focused node's edge, crossing container chrome such as tab bars, and stops without wrapping when no leaf node lies in that direction.
 
+The split, move, and size keys do what the mouse does with a tab or a divider, under the same [rules](./layout.md#from-the-keyboard).
+
 The page and tab actions of this table do nothing while a modal is open. `yard::SelectNextTab` and `yard::SelectPreviousTab` are not page actions: they target the nearest ancestor `yard.tabs` container of the focused node, wrap around past the first or last tab, exit zoom if a zoomed node lives inside that container, and move the keyboard focus into the content of the new tab ([Focus in tabs](./layout.md#tab-bar-behavior)).
 
 ### Text Input
@@ -72,6 +79,9 @@ Expected refusals inside `layout-action` log at `INFO` without changing focus or
 - The focused node has no drawn bounds (`no bounds for the focused node`).
 - Directional focus finds no visible leaf node in that direction (`no node on the left`, `no node on the right`, `no node above`, or `no node below`).
 - Tab switching finds no enclosing `yard.tabs` container (`no tabs container holds it`), or the container has zero or one shown tab (`no tabs`, `one tab`).
+- A split or a move would leave the tabs container with no shown tab (`no other shown tab would remain`), or the layout rules refuse it (`the layout rules refused the drop`).
+- A size change finds no row or column to resize, no room left, or nothing to reset (`no row to resize`, `no column to resize`, `no room to resize`, `no changed sizes`).
+- A split, move, or size key is pressed while a node is zoomed (`a node is zoomed`).
 
 ## User Keymap File
 

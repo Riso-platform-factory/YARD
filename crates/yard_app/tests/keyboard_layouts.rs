@@ -43,6 +43,14 @@ fn shell_keys() -> Vec<Key> {
         ("cmd-k cmd-right", "FocusRight"),
         ("cmd-k cmd-up", "FocusUp"),
         ("cmd-k cmd-down", "FocusDown"),
+        ("cmd-k left", "SplitLeft"),
+        ("cmd-k right", "SplitRight"),
+        ("cmd-k up", "SplitUp"),
+        ("cmd-k down", "SplitDown"),
+        ("cmd-k shift-left", "MoveTabLeft"),
+        ("cmd-k shift-right", "MoveTabRight"),
+        ("cmd-k shift-up", "MoveTabUp"),
+        ("cmd-k shift-down", "MoveTabDown"),
     ];
     #[cfg(not(target_os = "macos"))]
     let layout = [
@@ -53,10 +61,26 @@ fn shell_keys() -> Vec<Key> {
         ("ctrl-k ctrl-right", "FocusRight"),
         ("ctrl-k ctrl-up", "FocusUp"),
         ("ctrl-k ctrl-down", "FocusDown"),
+        ("ctrl-k left", "SplitLeft"),
+        ("ctrl-k right", "SplitRight"),
+        ("ctrl-k up", "SplitUp"),
+        ("ctrl-k down", "SplitDown"),
+        ("ctrl-k shift-left", "MoveTabLeft"),
+        ("ctrl-k shift-right", "MoveTabRight"),
+        ("ctrl-k shift-up", "MoveTabUp"),
+        ("ctrl-k shift-down", "MoveTabDown"),
+    ];
+    let pane_sizes = [
+        ("ctrl-alt-=", "GrowPaneWidth"),
+        ("ctrl-alt--", "ShrinkPaneWidth"),
+        ("ctrl-alt-+", "GrowPaneHeight"),
+        ("ctrl-alt-_", "ShrinkPaneHeight"),
+        ("ctrl-alt-0", "ResetPaneSizes"),
     ];
 
     let mut keys: Vec<_> = layout
         .into_iter()
+        .chain(pane_sizes)
         .map(|(key, action)| (key, action, Some("Shell")))
         .collect();
     #[cfg(target_os = "macos")]

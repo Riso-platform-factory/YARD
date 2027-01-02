@@ -205,6 +205,19 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         for (name, expected) in [
             ("yard::CloseTab", &["cmd-w"][..]),
             ("yard::ReopenClosedTab", &["cmd-shift-t"][..]),
+            ("yard::SplitLeft", &["cmd-k left"][..]),
+            ("yard::SplitRight", &["cmd-k right"][..]),
+            ("yard::SplitUp", &["cmd-k up"][..]),
+            ("yard::SplitDown", &["cmd-k down"][..]),
+            ("yard::MoveTabLeft", &["cmd-k shift-left"][..]),
+            ("yard::MoveTabRight", &["cmd-k shift-right"][..]),
+            ("yard::MoveTabUp", &["cmd-k shift-up"][..]),
+            ("yard::MoveTabDown", &["cmd-k shift-down"][..]),
+            ("yard::GrowPaneWidth", &["ctrl-alt-="][..]),
+            ("yard::ShrinkPaneWidth", &["ctrl-alt--"][..]),
+            ("yard::GrowPaneHeight", &["ctrl-alt-+"][..]),
+            ("yard::ShrinkPaneHeight", &["ctrl-alt-_"][..]),
+            ("yard::ResetPaneSizes", &["ctrl-alt-0"][..]),
         ] {
             let action = cx
                 .build_action(name, None)
@@ -236,6 +249,6 @@ fn bind_default_keys_binds_the_macos_keys_of_each_action_in_the_shell_context(
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].keystrokes()[0].unparse(os), "escape");
         assert_eq!(bindings[0].predicate().as_deref(), Some(&modal_layer));
-        assert_eq!(keymap.bindings().len(), 29, "every bound key");
+        assert_eq!(keymap.bindings().len(), 42, "every bound key");
     });
 }

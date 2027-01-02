@@ -515,6 +515,18 @@ The case `actions` with keys instead of its buttons:
 | Then `cmd-k cmd-left` again | Refused: `no node on the left`, with `a`'s bounds and the probe point. |
 | Click `a`, then `cmd-k cmd-right` | `b` or `c`, whichever holds the middle of `a`'s right edge. |
 
+## Splits, tabs and sizes from the keyboard
+
+`LAYOUT_TOUR=actions`: the controls, the card `a`, and the tabs `b`, `c`, `d` side by side. Linux and Windows use `ctrl-k` instead of `cmd-k`.
+
+| Action | What to look for |
+|---|---|
+| Click card `b`, then `cmd-k right` | `b` stands alone on the right and keeps the focus. `layout-action{action=SplitRight, node=b}` holds `split-on-drop`. |
+| Then `cmd-k right` again | Nothing changes: refused, `no other shown tab would remain`. |
+| Then `ctrl-alt-=` twice and `ctrl-alt--` once | `b` grows by 2 rem twice, then shrinks by 2 rem. |
+| Then `ctrl-alt-0` | The two sides are even again. |
+| Then `cmd-k shift-left` | `b` is a tab beside the others again, selected and with the focus, and the right side is gone. |
+
 ## Removing it
 
 Remove it from the list of extensions in `app/yard/src/dev/review.rs` and from the dependencies and the `dev` feature in `app/yard/Cargo.toml`, and the app runs as it should without it.

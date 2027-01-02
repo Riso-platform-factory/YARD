@@ -20,6 +20,7 @@ pub(super) mod items;
 pub use items::{Bar, Click, End, Item, PopupView, Side};
 pub(super) mod pages;
 mod pane_cleanup;
+mod pane_keys;
 pub use pages::{
     Page, PageBars, PageClose, Tab, Tabs, Zone, open_pages, page_is_visible, set_startup_pages,
 };
@@ -32,17 +33,70 @@ pub use system_info::set_product;
 use tab_history::TabHistory;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
 
+macro_rules! layout_actions {
+    ($($action:ident),+ $(,)?) => {
+        gpui::actions!(yard, [$($action),+]);
+
+        #[derive(Clone, Copy)]
+        enum LayoutAction {
+            $($action),+
+        }
+
+        impl LayoutAction {
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$action => stringify!($action)),+
+                }
+            }
+
+            fn boxed(self) -> Box<dyn Action> {
+                match self {
+                    $(Self::$action => Box::new($action)),+
+                }
+            }
+        }
+
+        fn node_layout_actions(node: Stateful<Div>, cx: &Context<NodeView>) -> Stateful<Div> {
+            node$(.on_action(cx.listener(|view, _: &$action, window, cx| {
+                layout_action(LayoutAction::$action, Some(&view.node), window, cx);
+            })))+
+        }
+
+        fn root_layout_actions(root: Stateful<Div>) -> Stateful<Div> {
+            root$(.on_action(|_: &$action, window, cx| {
+                layout_action(LayoutAction::$action, None, window, cx);
+            }))+
+        }
+    };
+}
+
+layout_actions!(
+    ToggleZoom,
+    Hide,
+    SelectNextTab,
+    SelectPreviousTab,
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
+    SplitLeft,
+    SplitRight,
+    SplitUp,
+    SplitDown,
+    MoveTabLeft,
+    MoveTabRight,
+    MoveTabUp,
+    MoveTabDown,
+    GrowPaneWidth,
+    ShrinkPaneWidth,
+    GrowPaneHeight,
+    ShrinkPaneHeight,
+    ResetPaneSizes,
+);
+
 gpui::actions!(
     yard,
     [
-        ToggleZoom,
-        Hide,
-        SelectNextTab,
-        SelectPreviousTab,
-        FocusLeft,
-        FocusRight,
-        FocusUp,
-        FocusDown,
         FocusNext,
         FocusPrevious,
         FocusToast,
@@ -1503,45 +1557,10 @@ impl Render for NodeView {
         }
         .id(SharedString::from(format!("drop:{}", self.node)));
         let container = if self.focus.is_some() && !is_frame_node(&self.node) {
-            container
-                .when(content_tab_group, |container| container.tab_group())
-                .on_action(cx.listener(|view, _: &ToggleZoom, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::ToggleZoom, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &Hide, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::Hide, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &SelectNextTab, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::SelectNextTab, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &FocusLeft, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::FocusLeft, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &FocusRight, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::FocusRight, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &FocusUp, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::FocusUp, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &FocusDown, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(LayoutAction::FocusDown, Some(&view.node), window, cx);
-                }))
-                .on_action(cx.listener(|view, _: &SelectPreviousTab, window, cx| {
-                    let _window_scope = window_scope(window, cx);
-                    layout_action(
-                        LayoutAction::SelectPreviousTab,
-                        Some(&view.node),
-                        window,
-                        cx,
-                    );
-                }))
+            node_layout_actions(
+                container.when(content_tab_group, |container| container.tab_group()),
+                cx,
+            )
         } else {
             container
         };
@@ -2805,7 +2824,7 @@ fn split_on_drop(cx: &mut App, window: &mut Window, node: &NodeId, shown: &NodeI
             at: Position::Last,
         },
     ];
-    apply_tab_change(cx, Some(window), operations, &span);
+    apply_layout_batch(cx, Some(window), operations, &span);
 }
 
 fn refresh_after_drop(window: &mut Window) {
@@ -2880,6 +2899,10 @@ fn read_sizes(
     (shares, sizes)
 }
 
+fn reset_shares() -> Props {
+    Props::from_iter([("shares".into(), serde_json::Value::Null)])
+}
+
 /// Records the end of a resize as one set-props on the split, as the shell.
 fn record_resize(
     split: &NodeId,
@@ -2933,7 +2956,7 @@ fn record_resize(
         yard_ui::Resized::Reset => (Vec::new(), Vec::new()),
     };
     let props = match resized {
-        yard_ui::Resized::Reset => serde_json::json!({"shares": null}),
+        yard_ui::Resized::Reset => reset_shares(),
         yard_ui::Resized::Dragged { sizes, .. } => {
             let current = {
                 let state_handle = window_state(cx);
@@ -2980,16 +3003,12 @@ fn record_resize(
                     patch.insert(key.into(), serde_json::Value::Object(entries));
                 }
             }
-            serde_json::Value::Object(patch)
+            patch
         }
     };
-    if props.as_object().is_some_and(|props| !props.is_empty()) {
-        let props = encode_props(props);
+    if !props.is_empty() {
         run_op("yard", None, cx, "props", split.as_str(), |_, node| {
-            Ok(Operation::SetProps {
-                node,
-                props: props?,
-            })
+            Ok(Operation::SetProps { node, props })
         });
     }
     for (indices, hidden, op) in [
@@ -3229,6 +3248,16 @@ impl Split {
         )
     }
 
+    fn preferred_sizes(&self) -> Vec<Option<Pixels>> {
+        self.shown_given
+            .iter()
+            .map(|given| match given {
+                Some(yard_ui::AxisSize::Fixed(preferred)) => Some(*preferred),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn set_sizes(&mut self, shares: BTreeMap<String, f32>, sizes: BTreeMap<String, f32>, cx: &App) {
         self.shares = shares;
         self.sizes = sizes;
@@ -3264,14 +3293,7 @@ impl Render for Split {
             .collect();
         let split = self.node.clone();
         let shown = self.shown_nodes.clone();
-        let preferred: Vec<Option<Pixels>> = self
-            .shown_given
-            .iter()
-            .map(|given| match given {
-                Some(yard_ui::AxisSize::Fixed(preferred)) => Some(*preferred),
-                _ => None,
-            })
-            .collect();
+        let preferred = self.preferred_sizes();
         yard_ui::axis(
             SharedString::from(self.node.to_string()),
             self.axis,
@@ -4140,10 +4162,10 @@ fn tab_operation(cx: &mut App, window: Option<&mut Window>, operation: Operation
     let (op, node) = layout_operation(&operation);
     let span = tracing::info_span!("layout-op", op, node = node.as_str(), extension = "yard");
     let _group = span.enter();
-    apply_tab_change(cx, window, vec![operation], &span);
+    apply_layout_batch(cx, window, vec![operation], &span);
 }
 
-fn apply_tab_change(
+fn apply_layout_batch(
     cx: &mut App,
     window: Option<&mut Window>,
     operations: Vec<Operation>,
@@ -4390,6 +4412,14 @@ pub fn bind_default_keys(cx: &mut App) {
         ("cmd-k cmd-right", LayoutAction::FocusRight),
         ("cmd-k cmd-up", LayoutAction::FocusUp),
         ("cmd-k cmd-down", LayoutAction::FocusDown),
+        ("cmd-k left", LayoutAction::SplitLeft),
+        ("cmd-k right", LayoutAction::SplitRight),
+        ("cmd-k up", LayoutAction::SplitUp),
+        ("cmd-k down", LayoutAction::SplitDown),
+        ("cmd-k shift-left", LayoutAction::MoveTabLeft),
+        ("cmd-k shift-right", LayoutAction::MoveTabRight),
+        ("cmd-k shift-up", LayoutAction::MoveTabUp),
+        ("cmd-k shift-down", LayoutAction::MoveTabDown),
     ];
     #[cfg(not(target_os = "macos"))]
     const DEFAULT_KEYS: &[(&str, LayoutAction)] = &[
@@ -4400,6 +4430,14 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl-k ctrl-right", LayoutAction::FocusRight),
         ("ctrl-k ctrl-up", LayoutAction::FocusUp),
         ("ctrl-k ctrl-down", LayoutAction::FocusDown),
+        ("ctrl-k left", LayoutAction::SplitLeft),
+        ("ctrl-k right", LayoutAction::SplitRight),
+        ("ctrl-k up", LayoutAction::SplitUp),
+        ("ctrl-k down", LayoutAction::SplitDown),
+        ("ctrl-k shift-left", LayoutAction::MoveTabLeft),
+        ("ctrl-k shift-right", LayoutAction::MoveTabRight),
+        ("ctrl-k shift-up", LayoutAction::MoveTabUp),
+        ("ctrl-k shift-down", LayoutAction::MoveTabDown),
     ];
     #[cfg(target_os = "macos")]
     let standard_menu_keys: [(&str, Box<dyn Action>, Option<&str>); 5] = [
@@ -4439,7 +4477,15 @@ pub fn bind_default_keys(cx: &mut App) {
         ("ctrl--", Box::new(DecreaseInterfaceSize), Some("Shell")),
         ("ctrl-0", Box::new(ResetInterfaceSize), Some("Shell")),
     ];
+    const PANE_SIZE_KEYS: &[(&str, LayoutAction)] = &[
+        ("ctrl-alt-=", LayoutAction::GrowPaneWidth),
+        ("ctrl-alt--", LayoutAction::ShrinkPaneWidth),
+        ("ctrl-alt-+", LayoutAction::GrowPaneHeight),
+        ("ctrl-alt-_", LayoutAction::ShrinkPaneHeight),
+        ("ctrl-alt-0", LayoutAction::ResetPaneSizes),
+    ];
     let count = DEFAULT_KEYS.len()
+        + PANE_SIZE_KEYS.len()
         + size_keys.len()
         + 5
         + standard_menu_keys.len()
@@ -4448,19 +4494,8 @@ pub fn bind_default_keys(cx: &mut App) {
     let _group = tracing::info_span!("keys-bind", count).entered();
     let mut keys: Vec<(&str, Box<dyn Action>, Option<&str>)> = DEFAULT_KEYS
         .iter()
-        .map(|&(keys, action)| {
-            let action: Box<dyn Action> = match action {
-                LayoutAction::ToggleZoom => Box::new(ToggleZoom),
-                LayoutAction::Hide => Box::new(Hide),
-                LayoutAction::FocusLeft => Box::new(FocusLeft),
-                LayoutAction::FocusRight => Box::new(FocusRight),
-                LayoutAction::FocusUp => Box::new(FocusUp),
-                LayoutAction::FocusDown => Box::new(FocusDown),
-                LayoutAction::SelectNextTab => Box::new(SelectNextTab),
-                LayoutAction::SelectPreviousTab => Box::new(SelectPreviousTab),
-            };
-            (keys, action, Some("Shell"))
-        })
+        .chain(PANE_SIZE_KEYS)
+        .map(|&(keys, action)| (keys, action.boxed(), Some("Shell")))
         .collect();
     keys.extend(size_keys);
     keys.push(("tab", Box::new(FocusNext), Some("Shell")));
@@ -4534,34 +4569,8 @@ pub fn selected_tab(cx: &App, tabs: &str) -> Option<NodeId> {
         })
 }
 
-#[derive(Clone, Copy)]
-enum LayoutAction {
-    ToggleZoom,
-    Hide,
-    SelectNextTab,
-    SelectPreviousTab,
-    FocusLeft,
-    FocusRight,
-    FocusUp,
-    FocusDown,
-}
-
-impl LayoutAction {
-    fn name(self) -> &'static str {
-        match self {
-            Self::ToggleZoom => "ToggleZoom",
-            Self::Hide => "Hide",
-            Self::SelectNextTab => "SelectNextTab",
-            Self::SelectPreviousTab => "SelectPreviousTab",
-            Self::FocusLeft => "FocusLeft",
-            Self::FocusRight => "FocusRight",
-            Self::FocusUp => "FocusUp",
-            Self::FocusDown => "FocusDown",
-        }
-    }
-}
-
 fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Window, cx: &mut App) {
+    use pane_keys::PaneAction;
     let _window_scope = window_scope(window, cx);
     let _group = tracing::info_span!(
         "layout-action",
@@ -4578,6 +4587,14 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
         return;
     };
     let shell = Extension::shell();
+    let step = window.rem_size() * 2.;
+    let mut pane = |action| match pane_keys::run(action, node, window, cx) {
+        Ok(()) => true,
+        Err(reason) => {
+            tracing::info!(reason, "refused");
+            false
+        }
+    };
     let applied = match action {
         LayoutAction::ToggleZoom => {
             let previous = zoomed(cx);
@@ -4608,6 +4625,19 @@ fn layout_action(action: LayoutAction, node: Option<&NodeId>, window: &mut Windo
             node,
             matches!(action, LayoutAction::SelectNextTab),
         ),
+        LayoutAction::SplitLeft => pane(PaneAction::Split(DropZone::Left)),
+        LayoutAction::SplitRight => pane(PaneAction::Split(DropZone::Right)),
+        LayoutAction::SplitUp => pane(PaneAction::Split(DropZone::Top)),
+        LayoutAction::SplitDown => pane(PaneAction::Split(DropZone::Bottom)),
+        LayoutAction::MoveTabLeft => pane(PaneAction::MoveTab(DropZone::Left)),
+        LayoutAction::MoveTabRight => pane(PaneAction::MoveTab(DropZone::Right)),
+        LayoutAction::MoveTabUp => pane(PaneAction::MoveTab(DropZone::Top)),
+        LayoutAction::MoveTabDown => pane(PaneAction::MoveTab(DropZone::Bottom)),
+        LayoutAction::GrowPaneWidth => pane(PaneAction::Resize(Axis::Horizontal, step)),
+        LayoutAction::ShrinkPaneWidth => pane(PaneAction::Resize(Axis::Horizontal, -step)),
+        LayoutAction::GrowPaneHeight => pane(PaneAction::Resize(Axis::Vertical, step)),
+        LayoutAction::ShrinkPaneHeight => pane(PaneAction::Resize(Axis::Vertical, -step)),
+        LayoutAction::ResetPaneSizes => pane(PaneAction::Reset),
     };
     if applied {
         tracing::debug!("done");
@@ -4632,24 +4662,54 @@ fn focus_from_bounds(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (edge, reason) = match action {
+        LayoutAction::FocusLeft => (DropZone::Left, "no node on the left"),
+        LayoutAction::FocusRight => (DropZone::Right, "no node on the right"),
+        LayoutAction::FocusUp => (DropZone::Top, "no node above"),
+        LayoutAction::FocusDown => (DropZone::Bottom, "no node below"),
+        _ => unreachable!(),
+    };
+    let (target, point) = neighbour(edge, bounds, window, cx);
+    match target {
+        Some(Neighbour::Node(target)) => {
+            if let Some(focus) = window_state(cx).borrow().nodes.focus(&target) {
+                focus.handle.focus(window, cx);
+                tracing::debug!(target = %target, "done");
+                return;
+            }
+        }
+        Some(Neighbour::Item(item)) => {
+            item.focus(window, cx);
+            tracing::debug!(target = "item", "done");
+            return;
+        }
+        None => {}
+    }
+    tracing::info!(reason, bounds = ?bounds, point = ?point, "refused");
+}
+
+enum Neighbour {
+    Node(NodeId),
+    Item(FocusHandle),
+}
+
+fn neighbour(
+    edge: DropZone,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> (Option<Neighbour>, Point<Pixels>) {
     let state_handle = window_state(cx);
     let layout_state = state_handle.borrow();
     let registry = cx.global::<Registry>();
-    let reason = match action {
-        LayoutAction::FocusLeft => "no node on the left",
-        LayoutAction::FocusRight => "no node on the right",
-        LayoutAction::FocusUp => "no node above",
-        LayoutAction::FocusDown => "no node below",
-        _ => unreachable!(),
-    };
     let center = bounds.center();
     let distance = gpui::px(4.);
-    let mut point = match action {
-        LayoutAction::FocusLeft => Point::new(bounds.left() - distance, center.y),
-        LayoutAction::FocusRight => Point::new(bounds.right() + distance, center.y),
-        LayoutAction::FocusUp => Point::new(center.x, bounds.top() - distance),
-        LayoutAction::FocusDown => Point::new(center.x, bounds.bottom() + distance),
-        _ => unreachable!(),
+    let mut point = match edge {
+        DropZone::Left => Point::new(bounds.left() - distance, center.y),
+        DropZone::Right => Point::new(bounds.right() + distance, center.y),
+        DropZone::Top => Point::new(center.x, bounds.top() - distance),
+        DropZone::Bottom => Point::new(center.x, bounds.bottom() + distance),
+        DropZone::Center => unreachable!(),
     };
     let mut shown = BTreeSet::new();
     find_in_drawn::<()>(registry, &layout_state, cx, |node| {
@@ -4695,32 +4755,17 @@ fn focus_from_bounds(
             None
         };
         if target.is_some() || item.is_some() || !inside_shown {
-            break target.map(Ok).or(item.map(Err));
+            break target.map(Neighbour::Node).or(item.map(Neighbour::Item));
         }
-        match action {
-            LayoutAction::FocusLeft => point.x -= distance,
-            LayoutAction::FocusRight => point.x += distance,
-            LayoutAction::FocusUp => point.y -= distance,
-            LayoutAction::FocusDown => point.y += distance,
-            _ => unreachable!(),
+        match edge {
+            DropZone::Left => point.x -= distance,
+            DropZone::Right => point.x += distance,
+            DropZone::Top => point.y -= distance,
+            DropZone::Bottom => point.y += distance,
+            DropZone::Center => unreachable!(),
         }
     };
-    match target {
-        Some(Ok(target)) => {
-            if let Some(focus) = layout_state.nodes.focus(&target) {
-                focus.handle.focus(window, cx);
-                tracing::debug!(target = %target, "done");
-                return;
-            }
-        }
-        Some(Err(item)) => {
-            item.focus(window, cx);
-            tracing::debug!(target = "item", "done");
-            return;
-        }
-        None => {}
-    }
-    tracing::info!(reason, bounds = ?bounds, point = ?point, "refused");
+    (target, point)
 }
 
 fn tabs_around(node: &NodeId, cx: &App) -> Option<Entity<TabsView>> {
@@ -10048,43 +10093,12 @@ impl Render for Shell {
                     window.zoom_window();
                 }
             })
-            .on_action(|_: &ToggleZoom, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::ToggleZoom, None, window, cx);
-            })
-            .on_action(|_: &Hide, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::Hide, None, window, cx);
-            })
+            .map(root_layout_actions)
             .on_action(|_: &SelectNextPage, window, cx| pages::adjacent(window, cx, true))
             .on_action(|_: &SelectPreviousPage, window, cx| pages::adjacent(window, cx, false))
             .on_action(|_: &ClosePage, window, cx| pages::close_selected(window, cx))
             .on_action(|_: &CloseTab, window, cx| tab_close::close_selected(window, cx))
             .on_action(|_: &ReopenClosedTab, window, cx| tab_close::reopen(window, cx))
-            .on_action(|_: &SelectNextTab, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::SelectNextTab, None, window, cx);
-            })
-            .on_action(|_: &FocusLeft, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::FocusLeft, None, window, cx);
-            })
-            .on_action(|_: &FocusRight, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::FocusRight, None, window, cx);
-            })
-            .on_action(|_: &FocusUp, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::FocusUp, None, window, cx);
-            })
-            .on_action(|_: &FocusDown, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::FocusDown, None, window, cx);
-            })
-            .on_action(|_: &SelectPreviousTab, window, cx| {
-                let _window_scope = window_scope(window, cx);
-                layout_action(LayoutAction::SelectPreviousTab, None, window, cx);
-            })
             .relative()
             .size_full()
             .grid()

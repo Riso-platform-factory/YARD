@@ -1,7 +1,7 @@
 {
   "command_palette/palette": {
     "files": {
-      "extensions/command_palette/src/palette.rs": "f734ced81ad40bf3",
+      "extensions/command_palette/src/palette.rs": "bf6920effce3b935",
       "extensions/command_palette/src/palette/matching.rs": "1f5e278ac32a70a2"
     },
     "promoted": "2027-01-02"
@@ -545,12 +545,13 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "3777854bf7442204",
+      "crates/yard_shell/src/shell.rs": "31fac98ebd63be5f",
       "crates/yard_shell/src/shell/debug.rs": "3e0eb6b5eada6486",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "87cb7250bbd6f78b",
       "crates/yard_shell/src/shell/pages.rs": "5a1df3fcb805fc5e",
       "crates/yard_shell/src/shell/pane_cleanup.rs": "81af43e853919b6d",
+      "crates/yard_shell/src/shell/pane_keys.rs": "3f762483efbdd56d",
       "crates/yard_shell/src/shell/side_bars.rs": "2cf14fac16146e5d",
       "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6",
       "crates/yard_shell/src/shell/tab_close.rs": "2ddac9b577b38c0b",
@@ -654,9 +655,9 @@
   },
   "yard_ui/axis": {
     "files": {
-      "crates/yard_ui/src/axis.rs": "2333884a27e9f4ff"
+      "crates/yard_ui/src/axis.rs": "81b3cb76468878cf"
     },
-    "promoted": "2026-12-26"
+    "promoted": "2027-01-02"
   },
   "yard_ui/button": {
     "files": {

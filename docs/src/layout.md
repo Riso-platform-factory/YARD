@@ -60,6 +60,17 @@ Children in a row or column can be either **flexible** (sharing remaining space 
 - **Snap-hide:** Dragging a divider so a child would become smaller than half its minimum snaps that child shut. Releasing hides the child (`hide` operation) while keeping its previous share or fixed size. Dragging back past half the minimum before releasing cancels the snap. Required nodes cannot be snapped shut and stop at their minimum.
 - **Snap-open:** Any hidden child in a split (whether hidden by snapping or by an action) leaves a thin grab line at its position. Dragging that line out past half the child's minimum shows the child again (`show` operation).
 
+## From the Keyboard
+
+The [default keys](./key-bindings.md#shell-and-command-palette) do the same work as the mouse, and the result is the same layout:
+
+- **Split** (`cmd-k` or `ctrl-k`, then an arrow) takes the selected tab of the focused node's `yard.tabs` container out on that side, like a drop on that edge. At least one shown tab must stay behind.
+- **Move tab** (the same with `shift`) puts it in the tabs container on that side, like a drop on its middle. A container around the tab's own one does not count as one on that side. With none there, the tab is split out.
+- **Grow** and **shrink** move the divider of the nearest row or column around the focus by 2 rem. They stop at the minimum sizes, and never hide a child.
+- **Reset** gives every row and column around the focus its even shares again.
+
+The focus stays on the tab that moved. While a node is zoomed, these keys do nothing.
+
 ## Zoom
 
 Focusing any node inside the window body and running `yard::ToggleZoom` (`shift-escape` or **View > Zoom**) expands that node over the entire body while keeping the title bar and status bar visible. The zoomed node is drawn as a card with a margin, a border, and a shadow, so it is clear that other nodes are hidden. A **Zoom Out** button is at the end of its tab bar, or, for a node without a tab bar, in a strip above it with the node's title. The button, or running `yard::ToggleZoom` again, restores the full layout; the focus stays in the node.

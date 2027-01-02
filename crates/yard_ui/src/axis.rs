@@ -498,37 +498,71 @@ impl Element for Axis {
                     tracing::debug!(id, shares = ?sizes, "resize ended");
                     let start = drag_start.take();
                     if let Some(on_resized) = &on_resized
-                        && children != start
+                        && let Some(resized) = drag_result(&start, &children, sizes)
                     {
-                        on_resized(
-                            Resized::Dragged {
-                                sizes,
-                                snapped_shut: children
-                                    .iter()
-                                    .zip(&start)
-                                    .enumerate()
-                                    .filter_map(|(i, (now, was))| {
-                                        (now.collapsed && !was.collapsed).then_some(i)
-                                    })
-                                    .collect(),
-                                snapped_open: children
-                                    .iter()
-                                    .zip(&start)
-                                    .enumerate()
-                                    .filter_map(|(i, (now, was))| {
-                                        (!now.collapsed && was.collapsed).then_some(i)
-                                    })
-                                    .collect(),
-                            },
-                            window,
-                            cx,
-                        );
+                        on_resized(resized, window, cx);
                     }
                     window.refresh();
                 }
             }
         });
     }
+}
+
+/// Grows a child by moving its following handle, or its preceding handle
+/// for the last visible child. A negative amount shrinks it. No child snaps.
+/// The drawn bounds include pixel rounding at each preceding divider.
+pub fn resize_axis_child(
+    children: &[AxisChild],
+    index: usize,
+    axis: Direction,
+    bounds: Bounds<Pixels>,
+    child_bounds: Bounds<Pixels>,
+    amount: Pixels,
+) -> Option<Resized> {
+    if children.get(index)?.collapsed || amount == Pixels::ZERO {
+        return None;
+    }
+    let start = (child_bounds.origin - bounds.origin).along(axis);
+    let (handle, target) = if children[index + 1..].iter().any(|child| !child.collapsed) {
+        (index, start + child_bounds.size.along(axis) + amount)
+    } else {
+        (
+            children[..index]
+                .iter()
+                .rposition(|child| !child.collapsed)?,
+            start - amount,
+        )
+    };
+    let length = bounds.size.along(axis).into();
+    let next = preview_resize(children, handle, None, length, target.into(), |_| false);
+    drag_result(children, &next, split_children(&next).0)
+}
+
+fn drag_result(
+    start: &[AxisChild],
+    children: &[AxisChild],
+    sizes: Vec<AxisSize>,
+) -> Option<Resized> {
+    if children == start {
+        return None;
+    }
+    let mut snapped_shut = Vec::new();
+    let mut snapped_open = Vec::new();
+    for (index, (now, was)) in children.iter().zip(start).enumerate() {
+        if now.collapsed != was.collapsed {
+            if now.collapsed {
+                snapped_shut.push(index);
+            } else {
+                snapped_open.push(index);
+            }
+        }
+    }
+    Some(Resized::Dragged {
+        sizes,
+        snapped_shut,
+        snapped_open,
+    })
 }
 
 // Collapsed children take no layout space; their lines overlay the boundary.

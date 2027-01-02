@@ -152,9 +152,9 @@ fn split_actions_match_mouse_edge_drops_keep_focus_and_restart(cx: &mut TestAppC
             let window = open_window(&mut app, size(px(1200.), px(800.)));
             select_and_focus_tab(window, &mut app, "nested", "b");
             drag_tab_to_node(window, &mut app, "b", "b", zone);
-            assert_eq!(selected(&mut app, "nested").as_deref(), Some("a"));
-            assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
-            snapshot(&mut app)
+            assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("a"));
+            assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
+            snapshot(window, &mut app)
         };
 
         // Keyboard half: dispatching the split action must match the mouse drop.
@@ -173,8 +173,11 @@ fn split_actions_match_mouse_edge_drops_keep_focus_and_restart(cx: &mut TestAppC
 
             let calls = Rc::new(Cell::new(0usize));
             let counter = calls.clone();
-            let _sub =
-                app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+            let _sub = gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+                })
+                .unwrap();
 
             dispatch_action(window, &mut app, action);
 
@@ -184,12 +187,12 @@ fn split_actions_match_mouse_edge_drops_keep_focus_and_restart(cx: &mut TestAppC
                 "{zone}: split emits one layout notification"
             );
             assert_eq!(
-                snapshot(&mut app),
+                snapshot(window, &mut app),
                 mouse_tree,
                 "{zone}: matches mouse edge drop"
             );
-            assert_eq!(selected(&mut app, "nested").as_deref(), Some("a"));
-            assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
+            assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("a"));
+            assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
             assert_eq!(
                 focused(window, &mut app).as_deref(),
                 Some("b"),
@@ -200,15 +203,22 @@ fn split_actions_match_mouse_edge_drops_keep_focus_and_restart(cx: &mut TestAppC
 
             // A second key press acts on the moved tab again: splitting the sole tab
             // in `tabs-1` is refused because focus stayed in `b`.
-            let split_tree = snapshot(&mut app);
-            let split_len = app.update(|cx| shell::user_layer_len(cx));
+            let split_tree = snapshot(window, &mut app);
+            let split_len = gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap();
             dispatch_action(window, &mut app, action);
             assert_eq!(
-                snapshot(&mut app),
+                snapshot(window, &mut app),
                 split_tree,
                 "{zone}: second split is refused"
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), split_len);
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                split_len
+            );
             assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 
             flush_state_saves(&mut app);
@@ -221,14 +231,20 @@ fn split_actions_match_mouse_edge_drops_keep_focus_and_restart(cx: &mut TestAppC
         let mut restart = cx.new_app();
         let (_ext, _cards) = setup_nested(&mut restart, &file, &["a", "b"]);
         restart.update(|cx| shell::set_state_file(cx, state_file.clone()));
-        let _window = open_window(&mut restart, size(px(1200.), px(800.)));
+        let window = open_window(&mut restart, size(px(1200.), px(800.)));
         assert_eq!(
-            snapshot(&mut restart),
+            snapshot(window, &mut restart),
             after_split,
             "{zone}: restart restores the split layout"
         );
-        assert_eq!(selected(&mut restart, "nested").as_deref(), Some("a"));
-        assert_eq!(selected(&mut restart, "tabs-1").as_deref(), Some("b"));
+        assert_eq!(
+            selected(window, &mut restart, "nested").as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            selected(window, &mut restart, "tabs-1").as_deref(),
+            Some("b")
+        );
     }
 }
 
@@ -246,7 +262,7 @@ fn split_refuses_single_tab_hidden_or_empty_siblings_and_no_tabs_container(
         save_baseline_file(window, &mut app, &ext, &file, "other");
         select_and_focus_tab(window, &mut app, "nested", "b");
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
 
         for action in [
             "yard::SplitLeft",
@@ -270,7 +286,11 @@ fn split_refuses_single_tab_hidden_or_empty_siblings_and_no_tabs_container(
         select_and_focus_tab(window, &mut app, "nested", "b");
 
         if hidden {
-            app.update(|cx| ext.set_hidden(cx, "a", true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    ext.set_hidden(window, cx, "a", true)
+                })
+                .unwrap();
         }
         if empty {
             let a = cards.borrow()["a"].clone();
@@ -283,7 +303,7 @@ fn split_refuses_single_tab_hidden_or_empty_siblings_and_no_tabs_container(
         }
         draw(window, &mut app);
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
         dispatch_action(window, &mut app, "yard::SplitRight");
         before.assert_unchanged(&mut app, &format!("hidden={hidden} empty={empty}"));
     }
@@ -298,7 +318,7 @@ fn split_refuses_single_tab_hidden_or_empty_siblings_and_no_tabs_container(
         save_baseline_file(window, &mut app, &ext, &file, "other");
         focus_card(window, &mut app, "other");
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
         dispatch_action(window, &mut app, "yard::SplitRight");
         before.assert_unchanged(&mut app, "no tabs container");
     }
@@ -323,9 +343,9 @@ fn move_tab_to_container_in_each_direction_matches_mouse_keeps_focus_and_restart
             let window = open_window(&mut app, size(px(1200.), px(900.)));
             select_and_focus_tab(window, &mut app, "center", "b");
             drag_tab_to_node(window, &mut app, "b", initial_tab, "center");
-            assert_eq!(selected(&mut app, "center").as_deref(), Some("a"));
-            assert_eq!(selected(&mut app, target).as_deref(), Some("b"));
-            snapshot(&mut app)
+            assert_eq!(selected(window, &mut app, "center").as_deref(), Some("a"));
+            assert_eq!(selected(window, &mut app, target).as_deref(), Some("b"));
+            snapshot(window, &mut app)
         };
 
         // Keyboard half.
@@ -340,12 +360,12 @@ fn move_tab_to_container_in_each_direction_matches_mouse_keeps_focus_and_restart
             dispatch_action(window, &mut app, action);
 
             assert_eq!(
-                snapshot(&mut app),
+                snapshot(window, &mut app),
                 mouse_tree,
                 "{target}: matches mouse center drop"
             );
-            assert_eq!(selected(&mut app, "center").as_deref(), Some("a"));
-            assert_eq!(selected(&mut app, target).as_deref(), Some("b"));
+            assert_eq!(selected(window, &mut app, "center").as_deref(), Some("a"));
+            assert_eq!(selected(window, &mut app, target).as_deref(), Some("b"));
             assert_eq!(
                 focused(window, &mut app).as_deref(),
                 Some("b"),
@@ -353,7 +373,7 @@ fn move_tab_to_container_in_each_direction_matches_mouse_keeps_focus_and_restart
             );
 
             // `b` is last in `target`'s children.
-            let target_children: Vec<_> = snapshot(&mut app)
+            let target_children: Vec<_> = snapshot(window, &mut app)
                 .into_iter()
                 .filter(|node| node.component == "tour.card")
                 .map(|node| node.id)
@@ -365,13 +385,16 @@ fn move_tab_to_container_in_each_direction_matches_mouse_keeps_focus_and_restart
             let b_pos = target_children.iter().position(|id| id == "b").unwrap();
             assert_eq!(b_pos, initial_pos + 1, "{target}: moved tab is last");
 
-            let saved = snapshot(&mut app);
+            let saved = snapshot(window, &mut app);
             flush_saves(&mut app);
 
             // Second key press immediately acts on `b` again and moves it back to `center`.
             dispatch_action(window, &mut app, reverse_action);
-            assert_eq!(selected(&mut app, "center").as_deref(), Some("b"));
-            assert_eq!(selected(&mut app, target).as_deref(), Some(initial_tab));
+            assert_eq!(selected(window, &mut app, "center").as_deref(), Some("b"));
+            assert_eq!(
+                selected(window, &mut app, target).as_deref(),
+                Some(initial_tab)
+            );
             assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 
             saved
@@ -395,13 +418,13 @@ fn move_tab_to_container_in_each_direction_matches_mouse_keeps_focus_and_restart
         let mut restart = cx.new_app();
         let (_ext, _cards) = setup_cross(&mut restart, &file2);
         restart.update(|cx| shell::set_state_file(cx, state_file2.clone()));
-        let _window = open_window(&mut restart, size(px(1200.), px(900.)));
+        let window = open_window(&mut restart, size(px(1200.), px(900.)));
         assert_eq!(
-            snapshot(&mut restart),
+            snapshot(window, &mut restart),
             after_move,
             "{target}: restart restores moved tab"
         );
-        assert_eq!(selected(&mut restart, target).as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut restart, target).as_deref(), Some("b"));
     }
 }
 
@@ -412,24 +435,24 @@ fn move_tab_back_prunes_split_container_and_restores_first_layout(cx: &mut TestA
     let mut app = cx.new_app();
     let (_ext, _cards) = setup_nested(&mut app, &file, &["a", "b"]);
     let window = open_window(&mut app, size(px(1200.), px(800.)));
-    let initial_structure = tree_structure(&snapshot(&mut app));
+    let initial_structure = tree_structure(&snapshot(window, &mut app));
 
     select_and_focus_tab(window, &mut app, "nested", "b");
     dispatch_action(window, &mut app, "yard::SplitRight");
-    assert!(node_bounds(&mut app, "tabs-1").is_some());
-    assert!(node_bounds(&mut app, "split-1").is_some());
+    assert!(node_bounds(window, &mut app, "tabs-1").is_some());
+    assert!(node_bounds(window, &mut app, "split-1").is_some());
     assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 
     // Move `b` back left: `tabs-1` empties and both generated containers are pruned.
     dispatch_action(window, &mut app, "yard::MoveTabLeft");
-    assert!(node_bounds(&mut app, "tabs-1").is_none());
-    assert!(node_bounds(&mut app, "split-1").is_none());
+    assert!(node_bounds(window, &mut app, "tabs-1").is_none());
+    assert!(node_bounds(window, &mut app, "split-1").is_none());
     assert_eq!(
-        tree_structure(&snapshot(&mut app)),
+        tree_structure(&snapshot(window, &mut app)),
         initial_structure,
         "first layout structure is restored when generated container empties"
     );
-    assert_eq!(selected(&mut app, "nested").as_deref(), Some("b"));
+    assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("b"));
     assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 }
 
@@ -445,7 +468,7 @@ fn move_tab_with_no_tabs_neighbour_splits_or_refuses_sole_tab(cx: &mut TestAppCo
             let window = open_window(&mut app, size(px(1200.), px(800.)));
             select_and_focus_tab(window, &mut app, "nested", "b");
             drag_tab_to_node(window, &mut app, "b", "b", "right");
-            snapshot(&mut app)
+            snapshot(window, &mut app)
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -456,11 +479,11 @@ fn move_tab_with_no_tabs_neighbour_splits_or_refuses_sole_tab(cx: &mut TestAppCo
         select_and_focus_tab(window, &mut app, "nested", "b");
         dispatch_action(window, &mut app, "yard::MoveTabRight");
         assert_eq!(
-            snapshot(&mut app),
+            snapshot(window, &mut app),
             mouse_tree,
             "bare card on the right counts as nothing there, so MoveTabRight splits"
         );
-        assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
         assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
     }
 
@@ -474,7 +497,7 @@ fn move_tab_with_no_tabs_neighbour_splits_or_refuses_sole_tab(cx: &mut TestAppCo
             let window = open_window(&mut app, size(px(1200.), px(800.)));
             select_and_focus_tab(window, &mut app, "nested", "b");
             drag_tab_to_node(window, &mut app, "b", "b", "left");
-            snapshot(&mut app)
+            snapshot(window, &mut app)
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -484,7 +507,7 @@ fn move_tab_with_no_tabs_neighbour_splits_or_refuses_sole_tab(cx: &mut TestAppCo
         let window = open_window(&mut app, size(px(1200.), px(800.)));
         select_and_focus_tab(window, &mut app, "nested", "b");
         dispatch_action(window, &mut app, "yard::MoveTabLeft");
-        assert_eq!(snapshot(&mut app), mouse_tree);
+        assert_eq!(snapshot(window, &mut app), mouse_tree);
         assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
     }
 
@@ -498,7 +521,7 @@ fn move_tab_with_no_tabs_neighbour_splits_or_refuses_sole_tab(cx: &mut TestAppCo
         save_baseline_file(window, &mut app, &ext, &file, "other");
         select_and_focus_tab(window, &mut app, "nested", "b");
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
 
         for action in [
             "yard::MoveTabLeft",
@@ -550,10 +573,10 @@ fn move_tab_right_inside_nested_row_does_not_escape_into_enclosing_tabs(cx: &mut
             let window = open_window(&mut app, size(px(1200.), px(800.)));
             select_and_focus_tab(window, &mut app, "inner", "b");
             dispatch_action(window, &mut app, "yard::SplitRight");
-            assert_eq!(selected(&mut app, "inner").as_deref(), Some("a"));
-            assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
-            assert_eq!(selected(&mut app, "outer").as_deref(), Some("row"));
-            snapshot(&mut app)
+            assert_eq!(selected(window, &mut app, "inner").as_deref(), Some("a"));
+            assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
+            assert_eq!(selected(window, &mut app, "outer").as_deref(), Some("row"));
+            snapshot(window, &mut app)
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -564,13 +587,13 @@ fn move_tab_right_inside_nested_row_does_not_escape_into_enclosing_tabs(cx: &mut
         select_and_focus_tab(window, &mut app, "inner", "b");
         dispatch_action(window, &mut app, "yard::MoveTabRight");
         assert_eq!(
-            snapshot(&mut app),
+            snapshot(window, &mut app),
             split_tree,
             "MoveTabRight must split inside row, matching SplitRight, without entering outer"
         );
-        assert_eq!(selected(&mut app, "inner").as_deref(), Some("a"));
-        assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
-        assert_eq!(selected(&mut app, "outer").as_deref(), Some("row"));
+        assert_eq!(selected(window, &mut app, "inner").as_deref(), Some("a"));
+        assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut app, "outer").as_deref(), Some("row"));
         assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
     }
 
@@ -584,7 +607,7 @@ fn move_tab_right_inside_nested_row_does_not_escape_into_enclosing_tabs(cx: &mut
         save_baseline_file(window, &mut app, &ext, &file, "bare");
         select_and_focus_tab(window, &mut app, "inner", "b");
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
         dispatch_action(window, &mut app, "yard::MoveTabRight");
         before.assert_unchanged(
             &mut app,
@@ -637,13 +660,13 @@ fn focused_tabs_bar_splits_and_moves_its_selected_tab_and_focuses_it(cx: &mut Te
         let window = open_window(&mut app, size(px(1200.), px(800.)));
 
         click_selector(window, &mut app, "TAB-b");
-        assert_eq!(selected(&mut app, "nested").as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("b"));
         click_selector(window, &mut app, "TABBAR-nested");
         assert_eq!(focused(window, &mut app).as_deref(), Some("nested"));
 
         dispatch_action(window, &mut app, "yard::SplitRight");
-        assert_eq!(selected(&mut app, "nested").as_deref(), Some("a"));
-        assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("a"));
+        assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
         assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
     }
 
@@ -674,13 +697,13 @@ fn focused_tabs_bar_splits_and_moves_its_selected_tab_and_focuses_it(cx: &mut Te
         let window = open_window(&mut app, size(px(1200.), px(900.)));
 
         click_selector(window, &mut app, "TAB-b");
-        assert_eq!(selected(&mut app, "center").as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut app, "center").as_deref(), Some("b"));
         click_selector(window, &mut app, "TABBAR-center");
         assert_eq!(focused(window, &mut app).as_deref(), Some("center"));
 
         dispatch_action(window, &mut app, "yard::MoveTabLeft");
-        assert_eq!(selected(&mut app, "center").as_deref(), Some("a"));
-        assert_eq!(selected(&mut app, "left").as_deref(), Some("b"));
+        assert_eq!(selected(window, &mut app, "center").as_deref(), Some("a"));
+        assert_eq!(selected(window, &mut app, "left").as_deref(), Some("b"));
         assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
     }
 }
@@ -738,24 +761,29 @@ fn required_context_and_item_copy_rules_match_mouse_drops(cx: &mut TestAppContex
         let mut app = cx.new_app();
         let _ext = setup_rules(&mut app, &file);
         let window = open_window(&mut app, size(px(1200.), px(800.)));
-        let before = snapshot(&mut app);
+        let before = snapshot(window, &mut app);
 
         select_and_focus_tab(window, &mut app, "items", "name@ada");
         drag_tab_to_node(window, &mut app, "name@ada", "name@ada", "right");
-        let after_item_split = snapshot(&mut app);
+        let after_item_split = snapshot(window, &mut app);
         assert_eq!(after_item_split, before);
 
         select_and_focus_tab(window, &mut app, "ctx_tabs", "ctx_needs");
         drag_tab_to_node(window, &mut app, "ctx_needs", "other_a", "center");
-        let after_context_move = snapshot(&mut app);
+        let after_context_move = snapshot(window, &mut app);
         assert_eq!(after_context_move, before);
 
         select_and_focus_tab(window, &mut app, "inside", "plain");
         drag_tab_to_node(window, &mut app, "plain", "plain", "right");
-        let after_required_split = snapshot(&mut app);
+        let after_required_split = snapshot(window, &mut app);
         assert_eq!(after_required_split, before);
 
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         (after_item_split, after_context_move, after_required_split)
     };
 
@@ -768,18 +796,33 @@ fn required_context_and_item_copy_rules_match_mouse_drops(cx: &mut TestAppContex
 
     select_and_focus_tab(window, &mut app, "items", "name@ada");
     dispatch_action(window, &mut app, "yard::SplitRight");
-    assert_eq!(snapshot(&mut app), mouse_results.0);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(snapshot(window, &mut app), mouse_results.0);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 
     select_and_focus_tab(window, &mut app, "ctx_tabs", "ctx_needs");
     dispatch_action(window, &mut app, "yard::MoveTabRight");
-    assert_eq!(snapshot(&mut app), mouse_results.1);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(snapshot(window, &mut app), mouse_results.1);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 
     select_and_focus_tab(window, &mut app, "inside", "plain");
     dispatch_action(window, &mut app, "yard::SplitRight");
-    assert_eq!(snapshot(&mut app), mouse_results.2);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(snapshot(window, &mut app), mouse_results.2);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 }
 
 #[gpui::test]
@@ -804,7 +847,7 @@ fn tab_actions_are_refused_when_zoomed_under_a_page_or_unfocused(cx: &mut TestAp
         let window = open_window(&mut app, size(px(1200.), px(800.)));
         save_baseline_file(window, &mut app, &ext, &file, "r1");
         assert_eq!(focused(window, &mut app), None);
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
 
         for &action in ALL_TAB_ACTIONS {
             dispatch_action(window, &mut app, action);
@@ -820,11 +863,13 @@ fn tab_actions_are_refused_when_zoomed_under_a_page_or_unfocused(cx: &mut TestAp
         let (ext, _cards) = setup_two_tabs(&mut app, &file, &["a", "b"]);
         let window = open_window(&mut app, size(px(1200.), px(800.)));
         select_and_focus_tab(window, &mut app, "left", "b");
-        app.update(|cx| ext.set_zoomed(cx, "left"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| ext.set_zoomed(window, cx, "left"))
+            .unwrap();
         draw(window, &mut app);
         save_baseline_file(window, &mut app, &ext, &file, "r1");
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
 
         for &action in ALL_TAB_ACTIONS {
             dispatch_action(window, &mut app, action);
@@ -843,7 +888,7 @@ fn tab_actions_are_refused_when_zoomed_under_a_page_or_unfocused(cx: &mut TestAp
         select_and_focus_tab(window, &mut app, "nested", "b");
         open_page(window, &mut app, &ext, "p1");
 
-        let before = Baseline::capture(&mut app, &file);
+        let before = Baseline::capture(window, &mut app, &file);
 
         for &action in ALL_TAB_ACTIONS {
             dispatch_action(window, &mut app, action);
@@ -877,12 +922,12 @@ fn default_split_and_move_keys_match_macos_table_and_act(cx: &mut TestAppContext
     select_and_focus_tab(window, &mut app, "nested", "b");
 
     press_keys(window, &mut app, "cmd-k right");
-    assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
+    assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
     assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 
     press_keys(window, &mut app, "cmd-k shift-left");
-    assert!(node_bounds(&mut app, "tabs-1").is_none());
-    assert_eq!(selected(&mut app, "nested").as_deref(), Some("b"));
+    assert!(node_bounds(window, &mut app, "tabs-1").is_none());
+    assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("b"));
     assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 }
 
@@ -911,11 +956,11 @@ fn default_split_and_move_keys_match_non_macos_table_and_act(cx: &mut TestAppCon
     select_and_focus_tab(window, &mut app, "nested", "b");
 
     press_keys(window, &mut app, "ctrl-k right");
-    assert_eq!(selected(&mut app, "tabs-1").as_deref(), Some("b"));
+    assert_eq!(selected(window, &mut app, "tabs-1").as_deref(), Some("b"));
     assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 
     press_keys(window, &mut app, "ctrl-k shift-left");
-    assert!(node_bounds(&mut app, "tabs-1").is_none());
-    assert_eq!(selected(&mut app, "nested").as_deref(), Some("b"));
+    assert!(node_bounds(window, &mut app, "tabs-1").is_none());
+    assert_eq!(selected(window, &mut app, "nested").as_deref(), Some("b"));
     assert_eq!(focused(window, &mut app).as_deref(), Some("b"));
 }

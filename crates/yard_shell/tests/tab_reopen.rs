@@ -236,7 +236,7 @@ fn register_card(cx: &mut App, ext: &Extension, views: &Views) {
         &[],
         move |props, node, _, window, cx| {
             let wid = window.window_handle().window_id().as_u64();
-            let focus = shell::focus_handle(cx, node.as_str())
+            let focus = shell::focus_handle(window, cx, node.as_str())
                 .unwrap_or_else(|| cx.focus_handle())
                 .tab_index(0)
                 .tab_stop(true);
@@ -291,7 +291,9 @@ fn node_info(
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
             window.activate_window();
-            inspect(cx).into_iter().find(|n| n.id.as_str() == target)
+            inspect(window, cx)
+                .into_iter()
+                .find(|n| n.id.as_str() == target)
         })
         .unwrap()
 }
@@ -304,7 +306,7 @@ fn direct_children(
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
             window.activate_window();
-            let tree = inspect(cx);
+            let tree = inspect(window, cx);
             let Some(parent_depth) = tree
                 .iter()
                 .find(|n| n.id.as_str() == parent)
@@ -365,7 +367,7 @@ fn reopen_restores_place_props_hidden_owner_and_three_level_subtree_and_selects_
             "children",
             json!({"label": "Two"}),
         );
-        ext.set_hidden(cx, "leaf-one", true);
+        ext.hide_at_start(cx, "leaf-one");
         ext.place_with_props(
             cx,
             "omega",
@@ -394,7 +396,7 @@ fn reopen_restores_place_props_hidden_owner_and_three_level_subtree_and_selects_
     assert_eq!(direct_children(window, cx, "mid"), ["leaf-one", "leaf-two"]);
     assert_eq!(
         AnyWindowHandle::from(window)
-            .update(cx, |_, _, cx| selected_tab(cx, "tabs"))
+            .update(cx, |_, window, cx| selected_tab(window, cx, "tabs"))
             .unwrap(),
         Some(id("panel"))
     );
@@ -420,7 +422,7 @@ fn reopen_restores_place_props_hidden_owner_and_three_level_subtree_and_selects_
     );
     assert_eq!(
         AnyWindowHandle::from(window)
-            .update(cx, |_, _, cx| selected_tab(cx, "tabs"))
+            .update(cx, |_, window, cx| selected_tab(window, cx, "tabs"))
             .unwrap(),
         Some(id("panel"))
     );
@@ -448,21 +450,43 @@ fn close_three_reopen_three_in_reverse_order_and_fourth_does_nothing(cx: &mut Te
     reopen_key(window, cx);
     assert!(node_info(window, cx, "c").is_some());
     assert!(node_info(window, cx, "b").is_none());
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("c")));
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| selected_tab(window, cx, "tabs"))
+            .unwrap(),
+        Some(id("c"))
+    );
 
     reopen_action(window, cx);
     assert!(node_info(window, cx, "b").is_some());
     assert!(node_info(window, cx, "a").is_none());
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("b")));
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| selected_tab(window, cx, "tabs"))
+            .unwrap(),
+        Some(id("b"))
+    );
 
     reopen_key(window, cx);
     assert_eq!(direct_children(window, cx, "tabs"), ["a", "b", "c", "d"]);
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("a")));
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| selected_tab(window, cx, "tabs"))
+            .unwrap(),
+        Some(id("a"))
+    );
 
-    let len_before = cx.update(|cx| user_layer_len(cx));
+    let len_before = AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| user_layer_len(window, cx))
+        .unwrap();
     reopen_key(window, cx);
     assert_eq!(direct_children(window, cx, "tabs"), ["a", "b", "c", "d"]);
-    assert_eq!(cx.update(|cx| user_layer_len(cx)), len_before);
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| user_layer_len(window, cx))
+            .unwrap(),
+        len_before
+    );
 }
 
 #[gpui::test]
@@ -486,10 +510,12 @@ fn missing_place_appends_to_end_and_pruned_drop_pane_falls_back_to_focused_then_
         });
         let window = open_window(&mut app);
         middle_close(window, &mut app, "d");
-        app.update(|cx| {
-            ext.remove(cx, "b");
-            ext.remove(cx, "c");
-        });
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.remove(window, cx, "b");
+                ext.remove(window, cx, "c");
+            })
+            .unwrap();
         draw(window, &mut app);
         reopen_key(window, &mut app);
         assert_eq!(direct_children(window, &mut app, "tabs"), ["a", "d"]);
@@ -532,9 +558,9 @@ fn missing_place_appends_to_end_and_pruned_drop_pane_falls_back_to_focused_then_
         visual.simulate_mouse_up(bottom_edge, MouseButton::Left, Default::default());
         draw(window, &mut app);
 
-        let drop_pane = app
-            .update(|cx| {
-                inspect(cx)
+        let drop_pane = visual
+            .update(|window, cx| {
+                inspect(window, cx)
                     .into_iter()
                     .find(|n| n.id.as_str().starts_with("tabs-"))
                     .map(|n| n.id.to_string())
@@ -556,7 +582,7 @@ fn missing_place_appends_to_end_and_pruned_drop_pane_falls_back_to_focused_then_
 
         // Remove the old parent and blur focus to exercise the first shown fallback.
         middle_close(window, &mut app, "b");
-        app.update(|cx| ext.remove(cx, "second-tabs"));
+        visual.update(|window, cx| ext.remove(window, cx, "second-tabs"));
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| window.blur(cx))
             .unwrap();
@@ -736,7 +762,9 @@ fn non_user_removes_item_tabs_and_pages_are_not_kept_and_reset_or_switch_clears_
     let window = open_window(cx);
 
     // Extension::remove, item tab close, and page close are not kept.
-    cx.update(|cx| ext.remove(cx, "alpha"));
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| ext.remove(window, cx, "alpha"))
+        .unwrap();
     draw(window, cx);
     middle_close(window, cx, "tpl@doc");
     AnyWindowHandle::from(window)
@@ -749,7 +777,12 @@ fn non_user_removes_item_tabs_and_pages_are_not_kept_and_reset_or_switch_clears_
     reopen_key(window, cx);
     assert!(node_info(window, cx, "alpha").is_none());
     assert!(node_info(window, cx, "tpl@doc").is_none());
-    assert!(cx.read(open_pages).is_empty());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| open_pages(window, cx))
+            .unwrap()
+            .is_empty()
+    );
 
     // Reset Layout empties history.
     middle_close(window, cx, "beta");
@@ -911,7 +944,12 @@ fn reopened_tab_persists_across_restart_once_and_reset_gives_default(cx: &mut Te
             direct_children(window, &mut app, "tabs"),
             ["alpha", "beta", "gamma"]
         );
-        assert_eq!(app.update(|cx| user_layer_len(cx)), 0);
+        assert_eq!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
     }
 }
 
@@ -936,7 +974,11 @@ fn reopen_treats_hidden_parent_or_hidden_ancestor_as_gone(cx: &mut TestAppContex
 
     // Hidden parent itself counts as gone: reopen goes to the focused container.
     middle_close(window, cx, "b");
-    cx.update(|cx| ext.set_hidden(cx, "second-tabs", true));
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, "second-tabs", true)
+        })
+        .unwrap();
     draw(window, cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let card_a = bounds(&mut visual, "CARD-a").center();
@@ -951,10 +993,10 @@ fn reopen_treats_hidden_parent_or_hidden_ancestor_as_gone(cx: &mut TestAppContex
     assert_eq!(direct_children(window, cx, "second-tabs"), ["c"]);
 
     // Hidden ancestor of the parent counts as gone: with focus blurred, reopen goes to first shown.
-    cx.update(|cx| ext.set_hidden(cx, "second-tabs", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "second-tabs", false));
     draw(window, cx);
     middle_close(window, cx, "c");
-    cx.update(|cx| ext.set_hidden(cx, "group", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "group", true));
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| window.blur(cx))
         .unwrap();
@@ -980,8 +1022,8 @@ fn reopen_shows_tab_hidden_while_close_guard_waited_and_keeps_hidden_children(
         bind_default_keys(cx);
         let ext = Extension::new(cx, "tour").unwrap();
         register_card(cx, &ext, &views);
-        ext.register(cx, "tour.guarded", &[], |node, _, _, cx| {
-            let focus = shell::focus_handle(cx, node.as_str())
+        ext.register(cx, "tour.guarded", &[], |node, _, window, cx| {
+            let focus = shell::focus_handle(window, cx, node.as_str())
                 .unwrap_or_else(|| cx.focus_handle())
                 .tab_index(0)
                 .tab_stop(true);
@@ -1004,7 +1046,7 @@ fn reopen_shows_tab_hidden_while_close_guard_waited_and_keeps_hidden_children(
         ext.place(cx, "panel", "yard.row", "tabs", "children");
         ext.place(cx, "child", "tour.card", "panel", "children");
         ext.place(cx, "guard", "tour.guarded", "panel", "children");
-        ext.set_hidden(cx, "child", true);
+        ext.hide_at_start(cx, "child");
         ext
     });
     let window = open_window(cx);
@@ -1013,7 +1055,11 @@ fn reopen_shows_tab_hidden_while_close_guard_waited_and_keeps_hidden_children(
     assert!(node_info(window, cx, "panel").is_some());
 
     // Hide the closing tab while its guard waits, then let the close proceed.
-    cx.update(|cx| ext.set_hidden(cx, "panel", true));
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, "panel", true)
+        })
+        .unwrap();
     draw(window, cx);
     sender.borrow_mut().take().unwrap().send(true).unwrap();
     draw(window, cx);
@@ -1027,7 +1073,7 @@ fn reopen_shows_tab_hidden_while_close_guard_waited_and_keeps_hidden_children(
     );
     assert_eq!(
         AnyWindowHandle::from(window)
-            .update(cx, |_, _, cx| selected_tab(cx, "tabs"))
+            .update(cx, |_, window, cx| selected_tab(window, cx, "tabs"))
             .unwrap(),
         Some(id("panel"))
     );

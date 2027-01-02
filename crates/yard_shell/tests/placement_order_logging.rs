@@ -117,16 +117,39 @@ fn placement_order_logs_the_resolved_index_and_each_refusal(cx: &mut TestAppCont
             );
             host
         });
-        let _window = open_and_draw(&mut app);
-        app.update(|cx| {
-            // The slot is now [a, d, b, c]: `a` moves right after `b`,
-            // resolved to index 2.
-            host.move_to(cx, "a", "root", "children", Position::After(id("b")));
-            // A move beside a node that is not in the slot, and beside
-            // itself, are refused inside layout-op.
-            host.move_to(cx, "d", "root", "children", Position::Before(id("ghost")));
-            host.move_to(cx, "d", "root", "children", Position::After(id("d")));
-        });
+        let window = open_and_draw(&mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                // The slot is now [a, d, b, c]: `a` moves right after `b`,
+                // resolved to index 2.
+                host.move_to(
+                    window,
+                    cx,
+                    "a",
+                    "root",
+                    "children",
+                    Position::After(id("b")),
+                );
+                // A move beside a node that is not in the slot, and beside
+                // itself, are refused inside layout-op.
+                host.move_to(
+                    window,
+                    cx,
+                    "d",
+                    "root",
+                    "children",
+                    Position::Before(id("ghost")),
+                );
+                host.move_to(
+                    window,
+                    cx,
+                    "d",
+                    "root",
+                    "children",
+                    Position::After(id("d")),
+                );
+            })
+            .unwrap();
         collect_lines(trace)
     });
     // The model logs the resolved index at debug inside the change's group.

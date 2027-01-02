@@ -379,11 +379,14 @@ async fn set_props_notifies_only_the_given_windows_view(cx: &mut TestAppContext)
     assert_eq!(recorded.get(&(second_id, "a".to_owned())), None);
 }
 
+// The labels each card was given, by window ID and node.
+type Delivered = Rc<RefCell<BTreeMap<(u64, String), Vec<Option<String>>>>>;
+
 struct ReportingCard {
     window_id: u64,
     node: String,
     props: CardProps,
-    delivered: Rc<RefCell<BTreeMap<(u64, String), Vec<Option<String>>>>>,
+    delivered: Delivered,
 }
 
 impl Render for ReportingCard {

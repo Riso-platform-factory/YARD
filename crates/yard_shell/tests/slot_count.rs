@@ -241,12 +241,21 @@ fn add_and_move_into_a_full_slot_for_one_are_refused_and_the_tree_is_unchanged(
                 host.add(window, cx, "added", "tour.card", "frame", "content");
             })
             .unwrap();
-        app.update(|cx| guest.move_node(cx, "loose", "frame", "content", 0));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                guest.move_node(window, cx, "loose", "frame", "content", 0)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         // Both are refused: `first` still fills frame.content alone, `added`
         // is not in the tree, and `loose` stayed at the root.
         assert_eq!(*shown.borrow(), ["frame", "first", "loose", "pocket"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         let lines = collect_lines(trace);
         for (op, node, extension) in [("add", "added", "tour"), ("move", "loose", "guest")] {
             let group = format!("layout-op extension={extension} node={node} op={op}: INFO");
@@ -278,16 +287,23 @@ fn an_empty_slot_for_one_takes_a_node_by_add_and_by_move(cx: &mut TestAppContext
             ["frame", "first", "loose", "pocket", "added"]
         );
         // `frame.content` empties when `first` moves out; a `move` fills it.
-        app.update(|cx| {
-            host.move_node(cx, "first", "root", "children", 0);
-            guest.move_node(cx, "loose", "frame", "content", 0);
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.move_node(window, cx, "first", "root", "children", 0);
+                guest.move_node(window, cx, "loose", "frame", "content", 0);
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(
             *shown.borrow(),
             ["first", "frame", "loose", "pocket", "added"]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            3
+        );
         let lines = collect_lines(trace);
         assert!(
             !lines.iter().any(|line| line.contains("holds one node")),
@@ -303,11 +319,20 @@ fn moving_the_slots_own_node_to_index_0_of_the_same_slot_is_allowed(cx: &mut Tes
         let mut app = cx.new_app();
         let (host, _guest, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| host.move_node(cx, "first", "frame", "content", 0));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.move_node(window, cx, "first", "frame", "content", 0)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), ["frame", "first", "loose", "pocket"]);
         // The move was applied and recorded, not refused.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         let lines = collect_lines(trace);
         assert!(
             !lines.iter().any(|line| line.contains("holds one node")),
@@ -323,18 +348,37 @@ fn a_slot_for_one_whose_node_is_hidden_still_refuses_another(cx: &mut TestAppCon
         let mut app = cx.new_app();
         let (host, guest, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| host.set_hidden(cx, "first", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "first", true)
+            })
+            .unwrap();
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 host.add(window, cx, "second", "tour.card", "frame", "content");
             })
             .unwrap();
-        app.update(|cx| guest.move_node(cx, "loose", "frame", "content", 0));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                guest.move_node(window, cx, "loose", "frame", "content", 0)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         // The hidden `first` still holds the slot: both changes are refused.
         assert_eq!(*shown.borrow(), ["frame", "loose", "pocket"]);
-        assert!(app.update(|cx| shell::is_hidden(cx, "first")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "first"
+                ))
+                .unwrap()
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         let lines = collect_lines(trace);
         for (op, node, extension) in [("add", "second", "tour"), ("move", "loose", "guest")] {
             let group = format!("layout-op extension={extension} node={node} op={op}: INFO");
@@ -367,13 +411,22 @@ fn a_slot_not_declared_for_one_takes_many_as_before(cx: &mut TestAppContext) {
             ["frame", "first", "aux-one", "aux-two", "loose", "pocket"]
         );
         // `root.children`, never declared at all, still takes nodes by move.
-        app.update(|cx| guest.move_node(cx, "loose", "root", "children", 0));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                guest.move_node(window, cx, "loose", "root", "children", 0)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(
             *shown.borrow(),
             ["loose", "frame", "first", "aux-one", "aux-two", "pocket"]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            3
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -396,13 +449,24 @@ fn a_saved_move_into_a_full_slot_for_one_is_skipped_at_restore(cx: &mut TestAppC
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         // The move and the add into the full slot are skipped; the next
         // operations still apply: `saved` fills the empty slot for one, and
         // `loose` is hidden where it stayed.
         assert_eq!(*shown.borrow(), ["frame", "first", "pocket", "saved"]);
-        assert!(app.update(|cx| shell::is_hidden(cx, "loose")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "loose"
+                ))
+                .unwrap()
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            2
+        );
         let lines = collect_lines(trace);
         for skipped in [
             "node=loose op=move reason=frame.content holds one node, and already holds first",

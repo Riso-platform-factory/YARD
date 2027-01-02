@@ -141,19 +141,21 @@ fn debounced_session_change_is_written_before_finish_runs(cx: &mut TestAppContex
     let finished_in_cb = finished.clone();
     let seen_hide_in_cb = seen_hide.clone();
     let check_file = session_file.clone();
-    app.update(|cx| {
-        host.set_hidden(cx, "b", true);
-        assert!(
-            !check_file.exists(),
-            "debounced session change must still be waiting before prepare_to_quit"
-        );
-        shell::prepare_to_quit(cx, move |_| {
-            let saved = read_json(&check_file);
-            let ops = saved["windows"][0]["layers"]["yard.default"].clone();
-            seen_hide_in_cb.set(ops == json!([{ "op": "hide", "node": "b" }]));
-            finished_in_cb.set(true);
-        });
-    });
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "b", true);
+            assert!(
+                !check_file.exists(),
+                "debounced session change must still be waiting before prepare_to_quit"
+            );
+            shell::prepare_to_quit(cx, move |_| {
+                let saved = read_json(&check_file);
+                let ops = saved["windows"][0]["layers"]["yard.default"].clone();
+                seen_hide_in_cb.set(ops == json!([{ "op": "hide", "node": "b" }]));
+                finished_in_cb.set(true);
+            });
+        })
+        .unwrap();
     app.run_until_parked();
 
     assert!(

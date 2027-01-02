@@ -125,7 +125,6 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
     yard_log_capture::capture_trace(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
         let shown = Shown::default();
         let views = Rc::new(RefCell::new(BTreeMap::new()));
         let created = Rc::new(RefCell::new(Vec::new()));
@@ -159,8 +158,7 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
                 host.place(cx, node, "tour.card", parent, "children");
             }
             // The default is fixed at window open, including init-time operations.
-            host.set_hidden(cx, "e", true);
-            assert_eq!(shell::user_layer_len(cx), 1);
+            host.hide_at_start(cx, "e");
             (host, guest)
         });
         let window = {
@@ -189,7 +187,12 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
             .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         let original: BTreeMap<_, _> = views
             .borrow()
             .iter()
@@ -213,21 +216,30 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         );
         draw(window, &mut app, &shown);
         assert_eq!(shown.borrow()[0].1.size.width, px(400.));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         click(&mut visual, "TAB-c");
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "inner", "c", "d"]);
-        app.update(|cx| host.set_zoomed(cx, "c"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "c"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["c"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         let creates = created.borrow().len();
         let before_reset = collect_lines(trace).len();
         any_window
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
             .unwrap();
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert_eq!(created.borrow().len(), creates);
         let reset_lines = collect_lines(trace)[before_reset..].to_vec();
         for line in [
@@ -272,16 +284,19 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         draw(window, &mut app, &shown);
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
         draw(window, &mut app, &shown);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         assert!(visual.debug_bounds("TAB-b").unwrap().origin.x > px(600.));
         // Refused model and shell operations never enter the layer.
         let before_refusals = collect_lines(trace).len();
         any_window
             .update(&mut app, |_, window, cx| {
-                guest.remove(cx, "root");
+                guest.remove(window, cx, "root");
                 host.add(window, cx, "bad-slot", "tour.card", "a", "side");
-                host.set_hidden(cx, "missing", true);
-                assert_eq!(shell::user_layer_len(cx), 1);
+                host.set_hidden(window, cx, "missing", true);
+                assert_eq!(shell::user_layer_len(window, cx), 1);
             })
             .unwrap();
         assert!(
@@ -294,11 +309,11 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
             .update(&mut app, |_, window, cx| {
                 host.add(window, cx, "added", "tour.card", "root", "children");
                 host.add(window, cx, "sub", "tour.card", "added", "body");
-                guest.remove(cx, "a");
-                guest.set_hidden(cx, "d", true);
-                guest.set_hidden(cx, "e", false);
-                assert_eq!(shell::user_layer_len(cx), 6);
-                guest.set_zoomed(cx, "c");
+                guest.remove(window, cx, "a");
+                guest.set_hidden(window, cx, "d", true);
+                guest.set_hidden(window, cx, "e", false);
+                assert_eq!(shell::user_layer_len(window, cx), 6);
+                guest.set_zoomed(window, cx, "c");
             })
             .unwrap();
         draw(window, &mut app, &shown);
@@ -315,10 +330,13 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         // No explicit refresh: reset must invalidate the window.
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
-        assert!(app.update(|cx| shell::is_hidden(cx, "e")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "d")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
+        assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "e")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "d")));
         for node in ["a", "b", "d"] {
             assert_eq!(
                 shown
@@ -406,7 +424,7 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         }
         // A missing descendant under a kept component must also be recreated.
         let restored_a = views.borrow()["a"].upgrade().unwrap().entity_id();
-        app.update(|cx| guest.remove(cx, "inner"));
+        visual.update(|window, cx| guest.remove(window, cx, "inner"));
         created.borrow_mut().clear();
         any_window
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
@@ -418,16 +436,16 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         );
 
         // Startup placement cannot mutate the fixed default or bypass the layer.
-        app.update(|cx| {
+        visual.update(|window, cx| {
             host.place(cx, "late", "tour.card", "root", "children");
             host.place_root(cx, "late-root", "tour.card");
-            assert_eq!(shell::user_layer_len(cx), 0);
+            assert_eq!(shell::user_layer_len(window, cx), 0);
         });
         any_window
             .update(&mut app, |_, window, cx| {
                 host.add(window, cx, "late", "tour.card", "root", "children");
                 assert_eq!(
-                    shell::user_layer_len(cx),
+                    shell::user_layer_len(window, cx),
                     1,
                     "refused startup placement consumes no ID"
                 );
@@ -449,21 +467,21 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
 
         // Reusing a removed default ID must not keep its user-added replacement view.
         let replacements = Rc::new(RefCell::new(Vec::new()));
-        app.update(|cx| {
+        visual.update(|window, cx| {
             let replacements = replacements.clone();
             host.register(cx, "tour.replacement", &[], move |_, _, _, cx| {
                 let view: gpui::AnyView = cx.new(|_| gpui::Empty).into();
                 replacements.borrow_mut().push(view.downgrade());
                 view
             });
-            guest.remove(cx, "a");
+            guest.remove(window, cx, "a");
             // Move a kept child into the removed node's original default slot.
-            guest.move_node(cx, "b", "root", "children", 0);
+            guest.move_node(window, cx, "b", "root", "children", 0);
         });
         let replacement = any_window
             .update(&mut app, |_, window, cx| {
                 host.add(window, cx, "a", "tour.replacement", "root", "children");
-                assert_eq!(shell::user_layer_len(cx), 3);
+                assert_eq!(shell::user_layer_len(window, cx), 3);
                 let replacement = replacements.borrow_mut().remove(0);
                 host.reset_layout(window, cx);
                 replacement
@@ -482,9 +500,9 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         );
         // Recreating a parent must preserve a child that survived elsewhere.
         let inner = views.borrow()["inner"].upgrade().unwrap().entity_id();
-        app.update(|cx| {
-            guest.move_node(cx, "inner", "root", "children", 0);
-            guest.remove(cx, "a");
+        visual.update(|window, cx| {
+            guest.move_node(window, cx, "inner", "root", "children", 0);
+            guest.remove(window, cx, "a");
         });
         any_window
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
@@ -497,8 +515,11 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
 
         // Reset with no layout change still clears zoom and logs one `zoom cleared`.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        app.update(|cx| guest.set_zoomed(cx, "c"));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
+        visual.update(|window, cx| guest.set_zoomed(window, cx, "c"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["c"]);
         let before_zoom_reset = collect_lines(trace).len();
@@ -522,8 +543,11 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
 
         // Opening another shell must preserve the first startup default and layer.
-        app.update(|cx| guest.set_hidden(cx, "b", true));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        visual.update(|window, cx| guest.set_hidden(window, cx, "b", true));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         let second = {
             let __yard_open =
                 app.update(|cx| cx.open_window(gpui::WindowOptions::default(), shell::new_shell));
@@ -543,11 +567,21 @@ fn user_layer_records_and_reset_reconciles_every_contract_row(cx: &mut TestAppCo
                 .expect("window open task completed")
                 .unwrap()
         };
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(second)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         second
             .update(&mut app, |_, window, cx| guest.reset_layout(window, cx))
             .unwrap();
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(second)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         draw(second, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "inner", "b", "d"]);
     });

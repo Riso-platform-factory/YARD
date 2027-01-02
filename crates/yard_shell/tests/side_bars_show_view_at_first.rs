@@ -83,7 +83,7 @@ fn show_view_at_first_applies_only_to_fresh_windows_and_refuses_unowned_views(
         existing_visual.update(|window, _| window.activate_window());
         assert!(
             existing_visual
-                .update(|_, cx| side_bar_state(cx, SideBar::Left))
+                .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
                 .is_none(),
             "existing window starts with no left side bar view"
         );
@@ -104,7 +104,7 @@ fn show_view_at_first_applies_only_to_fresh_windows_and_refuses_unowned_views(
         // 3. The existing window's left side bar stays closed.
         existing_visual.update(|window, _| window.activate_window());
         let existing_state = existing_visual
-            .update(|_, cx| side_bar_state(cx, SideBar::Left))
+            .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
             .expect("left side bar exists once a left view is registered");
         assert!(
             !existing_state.open,
@@ -129,7 +129,7 @@ fn show_view_at_first_applies_only_to_fresh_windows_and_refuses_unowned_views(
         let (fresh, mut fresh_visual) = open_window(cx);
         fresh_visual.update(|window, _| window.activate_window());
         let fresh_state = fresh_visual
-            .update(|_, cx| side_bar_state(cx, SideBar::Left))
+            .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
             .expect("fresh window left side bar state");
         assert!(
             fresh_state.open,
@@ -149,7 +149,7 @@ fn show_view_at_first_applies_only_to_fresh_windows_and_refuses_unowned_views(
         existing_visual.update(|window, _| window.activate_window());
         assert!(
             !existing_visual
-                .update(|_, cx| side_bar_state(cx, SideBar::Left))
+                .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
                 .expect("existing left side bar state")
                 .open
         );
@@ -205,7 +205,7 @@ fn show_view_at_first_applies_only_to_fresh_windows_and_refuses_unowned_views(
         let (_, mut after_refusal_visual) = open_window(cx);
         after_refusal_visual.update(|window, _| window.activate_window());
         let after_refusal = after_refusal_visual
-            .update(|_, cx| side_bar_state(cx, SideBar::Left))
+            .update(|window, cx| side_bar_state(window, cx, SideBar::Left))
             .expect("fresh window left side bar state after refusal");
         assert!(after_refusal.open);
         assert_eq!(after_refusal.view.as_deref(), Some("explorer"));

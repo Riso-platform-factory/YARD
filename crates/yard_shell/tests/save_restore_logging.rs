@@ -202,7 +202,7 @@ fn setup_default(
         host.place(cx, "c", "tour.card", "root", "children");
         host.place(cx, "d", "tour.card", "root", "children");
         // Init-time visibility is part of the default layout, not saved before window-open.
-        host.set_hidden(cx, "d", true);
+        host.hide_at_start(cx, "d");
         (host, guest)
     });
     (host, guest, shown, views)
@@ -287,10 +287,10 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
                 .update(&mut app, |_, window, cx| {
                     host.add(window, cx, "extra", "tour.card", "root", "children");
                     host.add(window, cx, "nested", "tour.card", "extra", "body");
-                    guest.remove(cx, "b");
-                    guest.move_node(cx, "c", "root", "children", 0);
-                    guest.set_hidden(cx, "a", true);
-                    guest.set_hidden(cx, "d", false);
+                    guest.remove(window, cx, "b");
+                    guest.move_node(window, cx, "c", "root", "children", 0);
+                    guest.set_hidden(window, cx, "a", true);
+                    guest.set_hidden(window, cx, "d", false);
                 })
                 .unwrap();
             draw(window, &mut app, &shown);
@@ -330,7 +330,12 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let lines_before = collect_lines(trace).len();
             let window = open_and_draw(&mut app, &shown);
 
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 6);
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                6
+            );
             assert_eq!(*shown.borrow(), ["c", "d", "extra", "nested"]);
             for present in ["a", "inner", "c", "d", "extra", "nested"] {
                 assert!(
@@ -438,7 +443,12 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let lines_before = collect_lines(trace).len();
             let window = open_and_draw(&mut app, &shown);
 
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                2
+            );
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c", "d", "kept_card"]);
             assert!(
                 views
@@ -494,7 +504,11 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             );
 
             // Next recorded operation rewrites the file without any skipped operation.
-            app.update(|cx| guest.set_hidden(cx, "b", true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    guest.set_hidden(window, cx, "b", true)
+                })
+                .unwrap();
             draw(window, &mut app, &shown);
             settle(&app);
             let rewritten = fs::read_to_string(&layout_path).unwrap();
@@ -515,8 +529,13 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             let mut app = cx.new_app();
             app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
             let (_, _, shown, _) = setup_default(&mut app);
-            let _window = open_and_draw(&mut app, &shown);
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+            let window = open_and_draw(&mut app, &shown);
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                0
+            );
             assert_eq!(*shown.borrow(), ["a", "inner", "b", "c"]);
             if bad_contents.contains("\"version\": 2") {
                 assert_eq!(fs::read_to_string(&layout_path).unwrap(), bad_contents);
@@ -546,7 +565,11 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             assert_one_migration_warning(trace, warnings_before);
             // Protected unreadable path skips the write, while the layout in memory still updates.
             let warnings_after_restore = diag_records(trace).len();
-            app.update(|cx| guest.set_hidden(cx, "b", true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    guest.set_hidden(window, cx, "b", true)
+                })
+                .unwrap();
             draw(window, &mut app, &shown);
             settle(&app);
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);
@@ -570,7 +593,11 @@ fn save_and_restore_cover_every_contract_row(cx: &mut TestAppContext) {
             );
 
             fs::create_dir_all(&blocked_path).unwrap();
-            app.update(|cx| guest.set_hidden(cx, "b", true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    guest.set_hidden(window, cx, "b", true)
+                })
+                .unwrap();
             draw(window, &mut app, &shown);
             settle(&app);
             assert_eq!(*shown.borrow(), ["a", "inner", "c"]);

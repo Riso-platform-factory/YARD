@@ -65,24 +65,30 @@ fn bounds(visual: &mut VisualTestContext, sel: &'static str) -> Bounds<Pixels> {
         .unwrap_or_else(|| panic!("missing debug bounds for {sel}"))
 }
 
-fn direct_children(cx: &mut TestAppContext, parent: &str) -> Vec<String> {
-    cx.update(|cx| {
-        let tree = inspect(cx);
-        let Some(start) = tree.iter().position(|n| n.id.as_str() == parent) else {
-            return Vec::new();
-        };
-        let parent_depth = tree[start].depth;
-        let mut children = Vec::new();
-        for node in &tree[start + 1..] {
-            if node.depth <= parent_depth {
-                break;
+fn direct_children(
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+    parent: &str,
+) -> Vec<String> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            let tree = inspect(window, cx);
+            let Some(start) = tree.iter().position(|n| n.id.as_str() == parent) else {
+                return Vec::new();
+            };
+            let parent_depth = tree[start].depth;
+            let mut children = Vec::new();
+            for node in &tree[start + 1..] {
+                if node.depth <= parent_depth {
+                    break;
+                }
+                if node.depth == parent_depth + 1 {
+                    children.push(node.id.to_string());
+                }
             }
-            if node.depth == parent_depth + 1 {
-                children.push(node.id.to_string());
-            }
-        }
-        children
-    })
+            children
+        })
+        .unwrap()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +247,7 @@ fn line_shows_on_right_from_left_keeps_bounds_and_background_and_drops_there(
     );
 
     drop_on(window, cx, &mut visual, "c");
-    assert_eq!(direct_children(cx, "left"), ["b", "c", "a"]);
+    assert_eq!(direct_children(window, cx, "left"), ["b", "c", "a"]);
 }
 
 #[gpui::test]
@@ -262,7 +268,7 @@ fn line_shows_on_left_from_right_keeps_bounds_and_drops_there(cx: &mut TestAppCo
     );
 
     drop_on(window, cx, &mut visual, "a");
-    assert_eq!(direct_children(cx, "left"), ["c", "a", "b"]);
+    assert_eq!(direct_children(window, cx, "left"), ["c", "a", "b"]);
 }
 
 #[gpui::test]
@@ -283,8 +289,8 @@ fn line_shows_on_left_from_another_container_and_drops_there(cx: &mut TestAppCon
     );
 
     drop_on(window, cx, &mut visual, "y");
-    assert_eq!(direct_children(cx, "left"), ["b", "c"]);
-    assert_eq!(direct_children(cx, "right"), ["x", "a", "y"]);
+    assert_eq!(direct_children(window, cx, "left"), ["b", "c"]);
+    assert_eq!(direct_children(window, cx, "right"), ["x", "a", "y"]);
 }
 
 #[gpui::test]
@@ -307,7 +313,7 @@ fn no_line_shows_over_the_dragged_tab_itself(cx: &mut TestAppContext) {
         "no landing-side line may show over the dragged tab itself"
     );
     drop_on(window, cx, &mut visual, "a");
-    assert_eq!(direct_children(cx, "left"), ["a", "b", "c"]);
+    assert_eq!(direct_children(window, cx, "left"), ["a", "b", "c"]);
 }
 
 #[gpui::test]

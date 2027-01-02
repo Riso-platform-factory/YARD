@@ -247,8 +247,8 @@ fn a_component_sets_its_own_props_from_its_own_listener(cx: &mut TestAppContext)
     let fixture = Fixture::new(&mut app);
     let entity = fixture.view("alpha").entity_id();
     let host = fixture.host.clone();
-    fixture.on_click(move |node, _, cx| {
-        host.set_props(cx, node, json!({"title": "Clicked", "count": 1}));
+    fixture.on_click(move |node, window, cx| {
+        host.set_props(window, cx, node, json!({"title": "Clicked", "count": 1}));
     });
     fixture.click(&mut app, "alpha");
     // `PropsView::set_props` ran exactly once, with the new merged props.
@@ -266,7 +266,12 @@ fn a_component_sets_its_own_props_from_its_own_listener(cx: &mut TestAppContext)
     assert_eq!(fixture.notified("beta"), 0);
     assert_eq!(*fixture.created.borrow(), ["alpha", "beta"]);
     assert_eq!(fixture.view("alpha").entity_id(), entity);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(fixture.window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        1
+    );
     // The listener still works afterwards: each applied change arrives once.
     fixture.click(&mut app, "alpha");
     assert_eq!(fixture.told("alpha"), [clicked.clone(), clicked]);
@@ -281,9 +286,9 @@ fn a_listener_sets_its_own_and_another_nodes_props(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let fixture = Fixture::new(&mut app);
     let host = fixture.host.clone();
-    fixture.on_click(move |node, _, cx| {
-        host.set_props(cx, "beta", json!({"title": "Beta"}));
-        host.set_props(cx, node, json!({"count": 5}));
+    fixture.on_click(move |node, window, cx| {
+        host.set_props(window, cx, "beta", json!({"title": "Beta"}));
+        host.set_props(window, cx, node, json!({"count": 5}));
     });
     fixture.click(&mut app, "alpha");
     assert_eq!(
@@ -306,27 +311,37 @@ fn a_listener_sets_its_own_and_another_nodes_props(cx: &mut TestAppContext) {
 fn two_set_props_in_one_update_deliver_the_latest_props(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let fixture = Fixture::new(&mut app);
-    app.update(|cx| {
-        fixture
-            .host
-            .set_props(cx, "alpha", json!({"title": "One", "tint": "warning"}));
-        fixture
-            .host
-            .set_props(cx, "alpha", json!({"title": "Two", "count": 2}));
-        // Nothing is delivered while the update still runs.
-        assert!(
-            fixture.told.borrow().is_empty(),
-            "props were delivered before the update ended: {:?}",
-            fixture.told.borrow()
-        );
-    });
+    gpui::AnyWindowHandle::from(fixture.window)
+        .update(&mut app, |_, window, cx| {
+            fixture.host.set_props(
+                window,
+                cx,
+                "alpha",
+                json!({"title": "One", "tint": "warning"}),
+            );
+            fixture
+                .host
+                .set_props(window, cx, "alpha", json!({"title": "Two", "count": 2}));
+            // Nothing is delivered while the update still runs.
+            assert!(
+                fixture.told.borrow().is_empty(),
+                "props were delivered before the update ended: {:?}",
+                fixture.told.borrow()
+            );
+        })
+        .unwrap();
     let latest = CardProps::new("Two", "warning", 2);
     assert_eq!(fixture.told("alpha").last(), Some(&latest));
     assert_eq!(fixture.told("alpha"), [latest.clone(), latest.clone()]);
     assert_eq!(fixture.props_of(&mut app, "alpha"), latest);
     assert!(fixture.notified("alpha") >= 1);
     assert_eq!(*fixture.created.borrow(), ["alpha", "beta"]);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(fixture.window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        2
+    );
 }
 
 // The same from the component's own listener.
@@ -336,9 +351,9 @@ fn two_own_set_props_in_one_listener_deliver_the_latest_props(cx: &mut TestAppCo
     let mut app = cx.new_app();
     let fixture = Fixture::new(&mut app);
     let host = fixture.host.clone();
-    fixture.on_click(move |node, _, cx| {
-        host.set_props(cx, node, json!({"title": "One", "tint": "warning"}));
-        host.set_props(cx, node, json!({"title": "Two", "count": 2}));
+    fixture.on_click(move |node, window, cx| {
+        host.set_props(window, cx, node, json!({"title": "One", "tint": "warning"}));
+        host.set_props(window, cx, node, json!({"title": "Two", "count": 2}));
     });
     fixture.click(&mut app, "alpha");
     let latest = CardProps::new("Two", "warning", 2);
@@ -353,12 +368,14 @@ fn two_own_set_props_in_one_listener_deliver_the_latest_props(cx: &mut TestAppCo
 fn set_props_then_remove_in_one_update_delivers_nothing(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let fixture = Fixture::new(&mut app);
-    app.update(|cx| {
-        fixture
-            .host
-            .set_props(cx, "alpha", json!({"title": "Gone"}));
-        fixture.host.remove(cx, "alpha");
-    });
+    gpui::AnyWindowHandle::from(fixture.window)
+        .update(&mut app, |_, window, cx| {
+            fixture
+                .host
+                .set_props(window, cx, "alpha", json!({"title": "Gone"}));
+            fixture.host.remove(window, cx, "alpha");
+        })
+        .unwrap();
     assert!(
         fixture.told.borrow().is_empty(),
         "a removed node was told its props: {:?}",
@@ -370,7 +387,13 @@ fn set_props_then_remove_in_one_update_delivers_nothing(cx: &mut TestAppContext)
     assert!(fixture.drawn(&mut app, "beta"));
     assert_eq!(*fixture.created.borrow(), ["alpha", "beta"]);
     // The node left behind still gets its own changes.
-    app.update(|cx| fixture.host.set_props(cx, "beta", json!({"count": 3})));
+    gpui::AnyWindowHandle::from(fixture.window)
+        .update(&mut app, |_, window, cx| {
+            fixture
+                .host
+                .set_props(window, cx, "beta", json!({"count": 3}))
+        })
+        .unwrap();
     assert_eq!(
         *fixture.told.borrow(),
         [("beta".to_string(), CardProps::new("", "", 3))]
@@ -385,9 +408,9 @@ fn own_set_props_then_own_remove_in_one_listener_delivers_nothing(cx: &mut TestA
     let mut app = cx.new_app();
     let fixture = Fixture::new(&mut app);
     let host = fixture.host.clone();
-    fixture.on_click(move |node, _, cx| {
-        host.set_props(cx, node, json!({"title": "Gone"}));
-        host.remove(cx, node);
+    fixture.on_click(move |node, window, cx| {
+        host.set_props(window, cx, node, json!({"title": "Gone"}));
+        host.remove(window, cx, node);
     });
     fixture.click(&mut app, "alpha");
     assert!(
@@ -443,11 +466,13 @@ fn a_component_resets_the_layout_from_its_own_listener(cx: &mut TestAppContext) 
     let mut app = cx.new_app();
     let fixture = Fixture::new(&mut app);
     let entity = fixture.view("alpha").entity_id();
-    app.update(|cx| {
-        fixture
-            .host
-            .set_props(cx, "alpha", json!({"tint": "warning", "count": 4}));
-    });
+    gpui::AnyWindowHandle::from(fixture.window)
+        .update(&mut app, |_, window, cx| {
+            fixture
+                .host
+                .set_props(window, cx, "alpha", json!({"tint": "warning", "count": 4}));
+        })
+        .unwrap();
     assert_eq!(
         fixture.told("alpha"),
         [CardProps::new("Alpha", "warning", 4)]
@@ -465,7 +490,12 @@ fn a_component_resets_the_layout_from_its_own_listener(cx: &mut TestAppContext) 
     assert_eq!(fixture.props_of(&mut app, "alpha"), default);
     assert_eq!(*fixture.created.borrow(), ["alpha", "beta"]);
     assert_eq!(fixture.view("alpha").entity_id(), entity);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(fixture.window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 }
 
 // A reset right after an own `set_props`, in one listener: the node's latest
@@ -477,7 +507,7 @@ fn own_set_props_then_reset_in_one_listener_delivers_the_latest_props(cx: &mut T
     let fixture = Fixture::new(&mut app);
     let host = fixture.host.clone();
     fixture.on_click(move |node, window, cx| {
-        host.set_props(cx, node, json!({"title": "Dropped"}));
+        host.set_props(window, cx, node, json!({"title": "Dropped"}));
         host.reset_layout(window, cx);
     });
     fixture.click(&mut app, "alpha");
@@ -489,5 +519,10 @@ fn own_set_props_then_reset_in_one_listener_delivers_the_latest_props(cx: &mut T
     );
     assert_eq!(fixture.props_of(&mut app, "alpha"), default);
     assert_eq!(*fixture.created.borrow(), ["alpha", "beta"]);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(fixture.window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 }

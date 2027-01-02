@@ -159,7 +159,7 @@ fn a_toggle_click_groups_its_operations_and_a_disabled_toggle_warns_once(cx: &mu
                 "children",
                 json!({"node": "toggle_self", "icon": "check"}),
             );
-            host.set_hidden(cx, "extra", true);
+            host.hide_at_start(cx, "extra");
         });
         let window = {
             let __yard_open =

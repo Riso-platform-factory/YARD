@@ -108,7 +108,10 @@ async fn closing_a_window_releases_its_tree_page_and_side_bars(cx: &mut TestAppC
     settle_bars(&mut visual);
     assert!(visual.debug_bounds("yard-left-side-bar").is_some());
     assert!(visual.debug_bounds("yard-right-side-bar").is_some());
-    assert_eq!(cx.read(shell::open_pages), ["page"]);
+    assert_eq!(
+        visual.update(|window, cx| shell::open_pages(window, cx)),
+        ["page"]
+    );
     for name in ["root", "beside", "first", "second", "left", "right", "page"] {
         assert!(
             panels
@@ -131,7 +134,7 @@ async fn closing_a_window_releases_its_tree_page_and_side_bars(cx: &mut TestAppC
     visual.update(|window, _| window.activate_window());
     cx.run_until_parked();
     assert!(visual.debug_bounds("TAB-second").is_some());
-    cx.update(|cx| ext.set_hidden(cx, "second", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "second", true));
     cx.run_until_parked();
     assert!(visual.debug_bounds("TAB-second").is_none());
     assert!(visual.debug_bounds("TAB-first").is_some());

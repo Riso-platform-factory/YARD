@@ -218,11 +218,11 @@ fn a_side_card_dragged_shut_is_hidden_with_one_hide_and_keeps_its_size(cx: &mut 
         visual.simulate_mouse_move(back, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(back, gpui::MouseButton::Left, Default::default());
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "a snap taken back before the mouse up records nothing"
         );
-        assert!(!app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-side", "CARD-main"]),
@@ -235,12 +235,12 @@ fn a_side_card_dragged_shut_is_hidden_with_one_hide_and_keeps_its_size(cx: &mut 
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "nothing is recorded while the mouse is down"
         );
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
         draw(window, &mut app);
         // Only a thin line stays at the left edge; `main` has the room.
         assert!(
@@ -281,7 +281,7 @@ fn a_side_card_dragged_shut_is_hidden_with_one_hide_and_keeps_its_size(cx: &mut 
             }
         }
         // Its entry is kept: shown again, `side` comes back at 240 px.
-        app.update(|cx| host.set_hidden(cx, "side", false));
+        visual.update(|window, cx| host.set_hidden(window, cx, "side", false));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-side", "CARD-main"]),
@@ -311,7 +311,7 @@ fn the_collapsed_line_dragged_out_shows_the_child_with_one_show(cx: &mut TestApp
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
         draw(window, &mut app);
         // A drag of the line that stays under half the minimum leaves it hidden.
         let at = collapsed_line(&mut visual, "CARD-main");
@@ -320,8 +320,8 @@ fn the_collapsed_line_dragged_out_shows_the_child_with_one_show(cx: &mut TestApp
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(app.update(|cx| shell::is_hidden(cx, "side")));
-        let before = app.update(|cx| shell::user_layer_len(cx));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
+        let before = visual.update(|window, cx| shell::user_layer_len(window, cx));
         // Dragged out past half the minimum, `side` is shown again.
         let at = collapsed_line(&mut visual, "CARD-main");
         let target = gpui::point(px(300.), at.y);
@@ -329,12 +329,12 @@ fn the_collapsed_line_dragged_out_shows_the_child_with_one_show(cx: &mut TestApp
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             before,
             "nothing is recorded while the mouse is down"
         );
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(!app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
         draw(window, &mut app);
         // It comes back at its kept size or the size dragged to.
         let side = shown_len(&mut visual, "CARD-side");
@@ -384,7 +384,7 @@ fn a_required_node_is_never_snapped_shut(cx: &mut TestAppContext) {
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(!app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-side", "CARD-main"]),
@@ -433,7 +433,7 @@ fn a_child_hidden_by_set_hidden_shows_a_collapsed_line_that_brings_it_back(
         place_default(&mut app, &host);
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        app.update(|cx| host.set_hidden(cx, "side", true));
+        visual.update(|window, cx| host.set_hidden(window, cx, "side", true));
         draw(window, &mut app);
         assert!(
             shown_len(&mut visual, "CARD-side") <= 4.,
@@ -447,7 +447,7 @@ fn a_child_hidden_by_set_hidden_shows_a_collapsed_line_that_brings_it_back(
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(!app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
         draw(window, &mut app);
         let side = shown_len(&mut visual, "CARD-side");
         assert!(
@@ -496,7 +496,7 @@ fn a_snap_is_saved_and_restored_and_a_reset_shows_the_child_again(cx: &mut TestA
             visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-            assert!(app.update(|cx| shell::is_hidden(cx, "side")));
+            assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
             let ops = saved_ops(&app, &layout_path);
             assert_eq!(
                 ops.iter().filter(|op| is_hide(op, "side")).count(),
@@ -513,7 +513,7 @@ fn a_snap_is_saved_and_restored_and_a_reset_shows_the_child_again(cx: &mut TestA
             let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
             // The saved `hide` is restored: `side` is still hidden, behind its
             // line at the left edge.
-            assert!(app.update(|cx| shell::is_hidden(cx, "side")));
+            assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
             assert!(shown_len(&mut visual, "CARD-side") <= 4.);
             assert!(shown_len(&mut visual, "CARD-main") > 890.);
             // The line drags it out at 240 px.
@@ -523,7 +523,7 @@ fn a_snap_is_saved_and_restored_and_a_reset_shows_the_child_again(cx: &mut TestA
             visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
             visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-            assert!(!app.update(|cx| shell::is_hidden(cx, "side")));
+            assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
             draw(window, &mut app);
             assert_eq!(
                 widths(&mut visual, &["CARD-side", "CARD-main"]),
@@ -534,8 +534,11 @@ fn a_snap_is_saved_and_restored_and_a_reset_shows_the_child_again(cx: &mut TestA
                 .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
                 .unwrap();
             draw(window, &mut app);
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-            assert!(!app.update(|cx| shell::is_hidden(cx, "side")));
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                0
+            );
+            assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "side")));
             assert_eq!(
                 widths(&mut visual, &["CARD-side", "CARD-main"]),
                 [px(240.), px(660.)]

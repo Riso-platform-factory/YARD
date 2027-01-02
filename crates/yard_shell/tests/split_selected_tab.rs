@@ -177,7 +177,12 @@ fn drag_checking_overlay(
     zone: &str,
     expect_highlight: bool,
 ) {
-    let target = cx.update(|cx| shell::node_bounds(cx, target_node)).unwrap();
+    let target = AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            shell::node_bounds(window, cx, target_node)
+        })
+        .unwrap()
+        .unwrap();
     let end = edge_point(target, zone);
     let mut visual = VisualTestContext::from_window(window.into(), &*cx);
     let start = visual.debug_bounds(from).unwrap().center();
@@ -215,8 +220,10 @@ fn drag_checking_overlay(
     }
 }
 
-fn snapshot(cx: &mut TestAppContext) -> Vec<NodeInfo> {
-    cx.update(|cx| shell::inspect(cx))
+fn snapshot(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Vec<NodeInfo> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::inspect(window, cx))
+        .unwrap()
 }
 
 #[gpui::test]
@@ -232,7 +239,7 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
             let mut app = cx.new_app();
             let (ext, cards) = setup_nested(&mut app, &file, &["a", "b"]);
             let window = open_window(&mut app);
-            before_reset = snapshot(&mut app);
+            before_reset = snapshot(window, &mut app);
             let mut visual = VisualTestContext::from_window(window.into(), &app);
 
             // Select b and set state on its view.
@@ -240,7 +247,7 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
             visual.simulate_click(tab_b, Default::default());
             draw(window, &mut app);
             assert_eq!(
-                app.update(|cx| shell::selected_tab(cx, "nested")),
+                visual.update(|window, cx| shell::selected_tab(window, cx, "nested")),
                 Some(id("b"))
             );
             let b_entity = cards.borrow()["b"].clone();
@@ -249,8 +256,9 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
 
             let calls = Rc::new(Cell::new(0usize));
             let counter = calls.clone();
-            let _sub =
-                app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+            let _sub = visual.update(|window, cx| {
+                shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+            });
 
             drag_checking_overlay(window, &mut app, "TAB-b", "b", zone, true);
 
@@ -260,12 +268,12 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
                 "{zone}: split must emit one layout notification"
             );
             assert_eq!(
-                app.update(|cx| shell::selected_tab(cx, "nested")),
+                visual.update(|window, cx| shell::selected_tab(window, cx, "nested")),
                 Some(id("a")),
                 "{zone}: a stays selected in nested"
             );
             assert_eq!(
-                app.update(|cx| shell::selected_tab(cx, "tabs-1")),
+                visual.update(|window, cx| shell::selected_tab(window, cx, "tabs-1")),
                 Some(id("b")),
                 "{zone}: b is selected in new pane tabs-1"
             );
@@ -280,8 +288,12 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
                 "{zone}: b keeps its state"
             );
 
-            let nested_bounds = app.update(|cx| shell::node_bounds(cx, "nested")).unwrap();
-            let new_bounds = app.update(|cx| shell::node_bounds(cx, "tabs-1")).unwrap();
+            let nested_bounds = visual
+                .update(|window, cx| shell::node_bounds(window, cx, "nested"))
+                .unwrap();
+            let new_bounds = visual
+                .update(|window, cx| shell::node_bounds(window, cx, "tabs-1"))
+                .unwrap();
             match zone {
                 "left" => assert!(new_bounds.center().x < nested_bounds.center().x),
                 "right" => assert!(new_bounds.center().x > nested_bounds.center().x),
@@ -292,18 +304,21 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
 
             flush_saves(&mut app);
             assert!(file.exists(), "{zone}: layout file must be saved");
-            after_split = snapshot(&mut app);
+            after_split = snapshot(window, &mut app);
 
             AnyWindowHandle::from(window)
                 .update(&mut app, |_, window, cx| ext.reset_layout(window, cx))
                 .unwrap();
             draw(window, &mut app);
             assert_eq!(
-                snapshot(&mut app),
+                snapshot(window, &mut app),
                 before_reset,
                 "{zone}: reset restores the first layout"
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                0
+            );
         }
 
         // Write back the split layout and verify restart produces the same tree.
@@ -324,18 +339,26 @@ fn dragging_selected_tab_to_each_edge_splits_it_out_keeps_state_restarts_and_res
         {
             let mut restart = cx.new_app();
             let (_ext, _cards) = setup_nested(&mut restart, &file2, &["a", "b"]);
-            let _window = open_window(&mut restart);
+            let window = open_window(&mut restart);
             assert_eq!(
-                snapshot(&mut restart),
+                snapshot(window, &mut restart),
                 after_split,
                 "{zone}: restart restores the same tree"
             );
             assert_eq!(
-                restart.update(|cx| shell::selected_tab(cx, "tabs-1")),
+                AnyWindowHandle::from(window)
+                    .update(&mut restart, |_, window, cx| shell::selected_tab(
+                        window, cx, "tabs-1"
+                    ))
+                    .unwrap(),
                 Some(id("b"))
             );
             assert_eq!(
-                restart.update(|cx| shell::selected_tab(cx, "nested")),
+                AnyWindowHandle::from(window)
+                    .update(&mut restart, |_, window, cx| shell::selected_tab(
+                        window, cx, "nested"
+                    ))
+                    .unwrap(),
                 Some(id("a"))
             );
         }
@@ -351,24 +374,39 @@ fn only_tab_edge_drop_is_refused_with_no_highlight_or_change(cx: &mut TestAppCon
     let window = open_window(&mut app);
 
     // Ensure a saved file exists so we can assert it is byte-identical.
-    app.update(|cx| ext.set_hidden(cx, "other", true));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            ext.set_hidden(window, cx, "other", true)
+        })
+        .unwrap();
     draw(window, &mut app);
     flush_saves(&mut app);
     let saved_before = fs::read(&file).unwrap();
-    let tree_before = snapshot(&mut app);
-    let len_before = app.update(|cx| shell::user_layer_len(cx));
+    let tree_before = snapshot(window, &mut app);
+    let len_before = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+        .unwrap();
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     for zone in ["left", "right", "top", "bottom"] {
         drag_checking_overlay(window, &mut app, "TAB-b", "b", zone, false);
     }
     flush_saves(&mut app);
     assert_eq!(calls.get(), 0, "refused only-tab drops must not notify");
-    assert_eq!(snapshot(&mut app), tree_before);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), len_before);
+    assert_eq!(snapshot(window, &mut app), tree_before);
+    assert_eq!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        len_before
+    );
     assert_eq!(fs::read(&file).unwrap(), saved_before);
 }
 
@@ -382,7 +420,11 @@ fn other_tabs_all_hidden_or_empty_refuse_edge_drop(cx: &mut TestAppContext) {
         let window = open_window(&mut app);
 
         if hidden {
-            app.update(|cx| ext.set_hidden(cx, "a", true));
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    ext.set_hidden(window, cx, "a", true)
+                })
+                .unwrap();
         }
         if empty {
             let a = cards.borrow()["a"].clone();
@@ -396,13 +438,18 @@ fn other_tabs_all_hidden_or_empty_refuse_edge_drop(cx: &mut TestAppContext) {
         draw(window, &mut app);
         flush_saves(&mut app);
         let saved_before = fs::read(&file).ok();
-        let tree_before = snapshot(&mut app);
-        let len_before = app.update(|cx| shell::user_layer_len(cx));
+        let tree_before = snapshot(window, &mut app);
+        let len_before = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap();
 
         let calls = Rc::new(Cell::new(0usize));
         let counter = calls.clone();
-        let _sub =
-            app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+        let _sub = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+            })
+            .unwrap();
 
         drag_checking_overlay(window, &mut app, "TAB-b", "b", "right", false);
         flush_saves(&mut app);
@@ -412,8 +459,13 @@ fn other_tabs_all_hidden_or_empty_refuse_edge_drop(cx: &mut TestAppContext) {
             0,
             "hidden={hidden} empty={empty}: must not notify"
         );
-        assert_eq!(snapshot(&mut app), tree_before);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), len_before);
+        assert_eq!(snapshot(window, &mut app), tree_before);
+        assert_eq!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            len_before
+        );
         assert_eq!(fs::read(&file).ok(), saved_before);
     }
 }
@@ -430,24 +482,29 @@ fn center_drop_of_selected_tab_is_refused_with_no_highlight_or_change(cx: &mut T
     let tab_b = visual.debug_bounds("TAB-b").unwrap().center();
     visual.simulate_click(tab_b, Default::default());
     draw(window, &mut app);
-    app.update(|cx| ext.set_hidden(cx, "other", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "other", true));
     draw(window, &mut app);
     flush_saves(&mut app);
 
     let saved_before = fs::read(&file).unwrap();
-    let tree_before = snapshot(&mut app);
-    let len_before = app.update(|cx| shell::user_layer_len(cx));
+    let tree_before = snapshot(window, &mut app);
+    let len_before = visual.update(|window, cx| shell::user_layer_len(window, cx));
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = visual.update(|window, cx| {
+        shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+    });
 
     drag_checking_overlay(window, &mut app, "TAB-b", "b", "center", false);
     flush_saves(&mut app);
 
     assert_eq!(calls.get(), 0);
-    assert_eq!(snapshot(&mut app), tree_before);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), len_before);
+    assert_eq!(snapshot(window, &mut app), tree_before);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        len_before
+    );
     assert_eq!(fs::read(&file).unwrap(), saved_before);
 }
 
@@ -511,10 +568,15 @@ fn required_node_slot_context_and_item_copy_keep_todays_result(cx: &mut TestAppC
         ext.place(cx, "plain", "tour.card", "inside", "children");
     });
     let window = open_window(&mut app);
-    let before = snapshot(&mut app);
+    let before = snapshot(window, &mut app);
 
     // Item copy dragged to its own edge is refused.
-    let target = app.update(|cx| shell::node_bounds(cx, "name@ada")).unwrap();
+    let target = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            shell::node_bounds(window, cx, "name@ada")
+        })
+        .unwrap()
+        .unwrap();
     let end = edge_point(target, "right");
     let mut visual = VisualTestContext::from_window(window.into(), &app);
     let start = visual.debug_bounds("TAB-name@ada").unwrap().center();
@@ -530,11 +592,16 @@ fn required_node_slot_context_and_item_copy_keep_todays_result(cx: &mut TestAppC
     draw(window, &mut app);
     visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
     draw(window, &mut app);
-    assert_eq!(snapshot(&mut app), before);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(snapshot(window, &mut app), before);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
 
     // Dragging `plain` onto `req`'s right edge inside `frame.body` (slot_for_one) is refused.
-    let target = app.update(|cx| shell::node_bounds(cx, "req")).unwrap();
+    let target = visual
+        .update(|window, cx| shell::node_bounds(window, cx, "req"))
+        .unwrap();
     let end = edge_point(target, "right");
     let start = visual.debug_bounds("TAB-plain").unwrap().center();
     visual.simulate_mouse_move(start, None, Default::default());
@@ -549,6 +616,9 @@ fn required_node_slot_context_and_item_copy_keep_todays_result(cx: &mut TestAppC
     draw(window, &mut app);
     visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
     draw(window, &mut app);
-    assert_eq!(snapshot(&mut app), before);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(snapshot(window, &mut app), before);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
 }

@@ -189,18 +189,38 @@ fn open_and_draw(app: &mut TestAppContext) -> gpui::WindowHandle<shell::Shell> {
     window
 }
 
-// An operation that needs the window runs inside it.
-fn window_update(
-    window: gpui::WindowHandle<shell::Shell>,
-    app: &mut TestAppContext,
-    f: impl FnOnce(&mut gpui::Window, &mut gpui::App),
-) {
-    gpui::AnyWindowHandle::from(window)
-        .update(app, |_, window, cx| f(window, cx))
-        .unwrap();
+// A GPUI window without a shell.
+fn open_plain(app: &mut TestAppContext) -> gpui::WindowHandle<gpui::Empty> {
+    let __yard_open =
+        app.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)));
+    let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let __yard_out = __yard_slot.clone();
+    app.update(|__yard_cx| {
+        __yard_cx
+            .spawn(async move |_| {
+                *__yard_out.borrow_mut() = Some(__yard_open.await);
+            })
+            .detach();
+    });
+    app.run_until_parked();
+    __yard_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
 }
 
-// The window with the keyboard focus is the one calls act on.
+// An operation that needs the window runs inside it.
+fn window_update<R>(
+    window: gpui::WindowHandle<shell::Shell>,
+    app: &mut TestAppContext,
+    f: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> R,
+) -> R {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| f(window, cx))
+        .unwrap()
+}
+
 fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
     window
         .update(app, |_, window, _| window.activate_window())
@@ -216,18 +236,22 @@ fn window_id(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext)
         .unwrap()
 }
 
-// The ids `inspect` lists for the window the calls act on.
-fn inspected(app: &mut TestAppContext) -> Vec<String> {
-    app.update(|cx| {
-        shell::inspect(cx)
-            .iter()
-            .map(|info| info.id.to_string())
-            .collect()
-    })
+// The ids `inspect` lists for `window`.
+fn inspected(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> Vec<String> {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| {
+            shell::inspect(window, cx)
+                .iter()
+                .map(|info| info.id.to_string())
+                .collect()
+        })
+        .unwrap()
 }
 
-fn hidden(app: &mut TestAppContext, node: &str) -> bool {
-    app.update(|cx| shell::is_hidden(cx, node))
+fn hidden(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, node: &str) -> bool {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| shell::is_hidden(window, cx, node))
+        .unwrap()
 }
 
 fn view(views: &Views, window: u64, node: &str) -> Option<gpui::Entity<Card>> {
@@ -279,14 +303,16 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
                 layout.add("extra", "tour.card", "root", "children");
             });
         });
-        // `observe_layout` is called after a change of any window's tree.
-        let calls = Rc::new(RefCell::new(0usize));
-        let _subscription = {
-            let calls = calls.clone();
-            app.update(|cx| shell::observe_layout(cx, move |_cx| *calls.borrow_mut() += 1))
-        };
         let first = open_and_draw(&mut app);
         let second = open_and_draw(&mut app);
+        // `calls` counts the completed changes of both windows' trees.
+        let calls = Rc::new(RefCell::new(0usize));
+        let _subscriptions = [first, second].map(|window| {
+            let calls = calls.clone();
+            window_update(window, &mut app, |window, cx| {
+                shell::observe_layout(window, cx, move |_, _| *calls.borrow_mut() += 1)
+            })
+        });
         let (first_id, second_id) = (window_id(first, &mut app), window_id(second, &mut app));
         assert_ne!(first_id, second_id);
         let default: Vec<String> = ["root", "a", "b", "c", "row", "name", "name@ada", "name@bob"]
@@ -296,9 +322,9 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
 
         // Each window starts from the default layout.
         activate(first, &mut app);
-        assert_eq!(inspected(&mut app), default);
+        assert_eq!(inspected(first, &mut app), default);
         activate(second, &mut app);
-        assert_eq!(inspected(&mut app), default);
+        assert_eq!(inspected(second, &mut app), default);
 
         // The same node has a different view entity in each window.
         let first_a = view(&views, first_id, "a").expect("a has a view in the first window");
@@ -306,14 +332,18 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
         assert_ne!(first_a.entity_id(), second_a.entity_id());
         let observed = *calls.borrow();
 
-        // A call without a window acts on the window with the focus.
+        // A call given the active window acts on that window.
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         assert_eq!(*calls.borrow(), observed + 1);
-        assert!(hidden(&mut app, "a"));
+        assert!(hidden(first, &mut app, "a"));
         activate(second, &mut app);
         assert!(
-            !hidden(&mut app, "a"),
+            !hidden(second, &mut app, "a"),
             "a hide in the first window reached the second"
         );
 
@@ -324,14 +354,14 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
         });
         assert_eq!(*calls.borrow(), observed + 2);
         assert_eq!(
-            inspected(&mut app),
+            inspected(second, &mut app),
             default,
             "an add in the first window reached the second"
         );
         activate(first, &mut app);
-        assert!(inspected(&mut app).contains(&"added".to_string()));
+        assert!(inspected(first, &mut app).contains(&"added".to_string()));
         assert!(
-            hidden(&mut app, "a"),
+            hidden(first, &mut app, "a"),
             "the first window's layer lost the hide"
         );
 
@@ -339,26 +369,44 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
         // given the window while the second is active; the second window
         // keeps its own layer.
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         assert_eq!(*calls.borrow(), observed + 3);
-        assert!(hidden(&mut app, "b"));
+        assert!(hidden(second, &mut app, "b"));
         window_update(first, &mut app, |window, cx| host.reset_layout(window, cx));
         activate(first, &mut app);
-        assert_eq!(inspected(&mut app), default, "the reset kept `added`");
+        assert_eq!(
+            inspected(first, &mut app),
+            default,
+            "the reset kept `added`"
+        );
         activate(second, &mut app);
         assert!(
-            hidden(&mut app, "b"),
+            hidden(second, &mut app, "b"),
             "the first window's reset dropped the second's layer"
         );
-        assert_eq!(inspected(&mut app), default);
+        assert_eq!(inspected(second, &mut app), default);
 
         // Zoom is each window's own.
         activate(first, &mut app);
-        app.update(|cx| host.set_zoomed(cx, "a"));
-        assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, "a"))
+            .unwrap();
+        assert_eq!(
+            gpui::AnyWindowHandle::from(first)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
         activate(second, &mut app);
         assert_eq!(
-            app.update(|cx| shell::zoomed(cx)),
+            gpui::AnyWindowHandle::from(second)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap(),
             None,
             "the second window zoomed with the first"
         );
@@ -375,87 +423,48 @@ fn two_windows_start_from_the_default_and_change_independently(cx: &mut TestAppC
         .into_iter()
         .map(|id| id.to_string())
         .collect();
-        assert_eq!(inspected(&mut app), swap);
+        assert_eq!(inspected(first, &mut app), swap);
         activate(second, &mut app);
         assert_eq!(shown(second, &mut app), "yard.default");
         assert_eq!(
-            inspected(&mut app),
+            inspected(second, &mut app),
             default,
             "the switch changed the second window's layout"
         );
         assert!(
-            hidden(&mut app, "b"),
+            hidden(second, &mut app, "b"),
             "the second window's own layer did not survive the first's switch"
         );
 
         // An item change fills one window's item slot only.
         activate(first, &mut app);
-        let first_names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+        let first_names = gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "name").unwrap()
+            })
+            .unwrap();
         app.update(|cx| {
             first_names.update(cx, |model, cx| {
                 model.0.push("dee".into());
                 cx.notify();
             });
         });
-        assert!(inspected(&mut app).contains(&"name@dee".to_string()));
+        assert!(inspected(first, &mut app).contains(&"name@dee".to_string()));
         activate(second, &mut app);
-        let second_names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+        let second_names = gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "name").unwrap()
+            })
+            .unwrap();
         assert_ne!(
             first_names.entity_id(),
             second_names.entity_id(),
             "the windows share one items model"
         );
         assert!(
-            !inspected(&mut app).contains(&"name@dee".to_string()),
+            !inspected(second, &mut app).contains(&"name@dee".to_string()),
             "the item change reached the second window"
         );
-        assert!(errors(trace).is_empty(), "{:?}", errors(trace));
-    });
-}
-
-// A call that changes or reads a layout acts on the window with the keyboard
-// focus: `set_hidden` while the first window is active hides in the first
-// window only, and once the second window takes the focus the same call acts
-// on it. `inspect` reads each active window's own tree.
-#[gpui::test]
-fn a_call_acts_on_the_window_with_the_focus(cx: &mut TestAppContext) {
-    captured(cx, |cx, trace| {
-        let mut app = cx.new_app();
-        let (host, _views) = extension(&mut app);
-        app.update(|cx| {
-            host.place_root(cx, "root", "yard.row");
-            for node in ["a", "b"] {
-                host.place(cx, node, "tour.card", "root", "children");
-            }
-        });
-        let first = open_and_draw(&mut app);
-        let second = open_and_draw(&mut app);
-
-        activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
-        assert!(hidden(&mut app, "a"));
-        activate(second, &mut app);
-        assert!(
-            !hidden(&mut app, "a"),
-            "the first window's hide reached the second window"
-        );
-        // The focus moved to the second window: calls now act on it.
-        app.update(|cx| host.set_hidden(cx, "b", true));
-        assert!(hidden(&mut app, "b"));
-        assert!(!hidden(&mut app, "a"));
-
-        activate(first, &mut app);
-        assert!(hidden(&mut app, "a"));
-        assert!(
-            !hidden(&mut app, "b"),
-            "the second window's hide reached the first"
-        );
-
-        // `inspect` reads the active window's tree.
-        activate(second, &mut app);
-        let nodes = app.update(|cx| shell::inspect(cx));
-        let flagged = |id: &str| nodes.iter().find(|node| node.id == id).unwrap().hidden;
-        assert!(!flagged("a") && flagged("b"));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -500,19 +509,23 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         // the second window starts from the default without it.
         activate(first, &mut app);
         assert!(
-            hidden(&mut app, "a"),
+            hidden(first, &mut app, "a"),
             "the main window did not restore the saved layer"
         );
         activate(second, &mut app);
         assert!(
-            !hidden(&mut app, "a"),
+            !hidden(second, &mut app, "a"),
             "the second window restored the main window's layer"
         );
 
         // The second window's operations never reach layout.json.
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         assert!(
-            hidden(&mut app, "b"),
+            hidden(second, &mut app, "b"),
             "the second window's own operation did not apply"
         );
         let ops = saved_ops(&app, &layout_path);
@@ -525,7 +538,11 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
 
         // The first window's operations are saved.
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true)
+            })
+            .unwrap();
         let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
@@ -534,8 +551,12 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         // Another operation in the second window: the file still holds only
         // the first window's layer.
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
-        assert!(hidden(&mut app, "a"));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
+        assert!(hidden(second, &mut app, "a"));
         let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "the second window's hide was saved: {ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
@@ -546,7 +567,11 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         window_update(first, &mut app, |window, cx| {
             host.show_layout(window, cx, "tour.swap")
         });
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true)
+            })
+            .unwrap();
         let ops = saved_ops(&app, &swap_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "c"), "{ops:?}");
@@ -555,7 +580,11 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
         window_update(second, &mut app, |window, cx| {
             host.show_layout(window, cx, "tour.swap")
         });
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let ops = saved_ops(&app, &swap_path);
         assert_eq!(
             ops.len(),
@@ -566,7 +595,7 @@ fn only_the_main_windows_user_layers_are_saved(cx: &mut TestAppContext) {
 
         // The second window's own layer is still kept, in memory.
         assert!(
-            hidden(&mut app, "a"),
+            hidden(second, &mut app, "a"),
             "the second window's in-memory layer lost the hide"
         );
         let ops = saved_ops(&app, &layout_path);
@@ -601,7 +630,11 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
 
         // The main window's operation is saved.
         activate(main, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(main)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 1, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
@@ -614,13 +647,17 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
         // A later operation in the other window applies in memory and
         // writes nothing: the file keeps the main window's last state.
         activate(other, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(other)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         assert!(
-            hidden(&mut app, "b"),
+            hidden(other, &mut app, "b"),
             "the operation did not reach the surviving window"
         );
         assert!(
-            !hidden(&mut app, "a"),
+            !hidden(other, &mut app, "a"),
             "the surviving window took the main window's layer"
         );
         let ops = saved_ops(&app, &layout_path);
@@ -636,11 +673,15 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
         let third = open_and_draw(&mut app);
         activate(third, &mut app);
         assert!(
-            !hidden(&mut app, "a"),
+            !hidden(third, &mut app, "a"),
             "a window opened later restored the main window's layer"
         );
-        app.update(|cx| host.set_hidden(cx, "b", true));
-        assert!(hidden(&mut app, "b"));
+        gpui::AnyWindowHandle::from(third)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
+        assert!(hidden(third, &mut app, "b"));
         let ops = saved_ops(&app, &layout_path);
         assert_eq!(
             ops.len(),
@@ -655,9 +696,8 @@ fn closing_the_main_window_keeps_its_files_and_writes_nothing_more(cx: &mut Test
 // Closing a window drops its views and the observers its item copies held:
 // the closed window's card views and its shell are gone, a change to the
 // model its copies observed syncs nothing, and the surviving window's own
-// sync still reacts to its own model. The other window keeps working — with
-// the active window gone, calls act on it as the window that was active
-// last. With no window left, a call is refused with an INFO `no window`.
+// sync still reacts to its own model. The other window keeps working. A call
+// given a window without a shell is refused with an INFO `no window`.
 #[gpui::test]
 fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
     cx: &mut TestAppContext,
@@ -684,10 +724,22 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
 
         // The first window hides `a`; the second window is the active one.
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
-        let first_names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
+        let first_names = gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "name").unwrap()
+            })
+            .unwrap();
         activate(second, &mut app);
-        let second_names = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+        let second_names = gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "name").unwrap()
+            })
+            .unwrap();
         assert_ne!(
             first_names.entity_id(),
             second_names.entity_id(),
@@ -699,10 +751,12 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
             .update(&mut app, |_, _, cx| cx.entity().downgrade())
             .unwrap();
         let calls = Rc::new(RefCell::new(0usize));
-        let _subscription = {
+        let _subscriptions = [first, second].map(|window| {
             let calls = calls.clone();
-            app.update(|cx| shell::observe_layout(cx, move |_cx| *calls.borrow_mut() += 1))
-        };
+            window_update(window, &mut app, |window, cx| {
+                shell::observe_layout(window, cx, move |_, _| *calls.borrow_mut() += 1)
+            })
+        });
 
         second
             .update(&mut app, |_, window, _| window.remove_window())
@@ -734,7 +788,7 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
         });
         app.run_until_parked();
         assert_eq!(
-            inspected(&mut app),
+            inspected(first, &mut app),
             default,
             "the dead window's items sync ran"
         );
@@ -752,32 +806,36 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
         });
         app.run_until_parked();
         assert!(
-            inspected(&mut app).contains(&"name@zed".to_string()),
+            inspected(first, &mut app).contains(&"name@zed".to_string()),
             "the surviving window's items sync did not run"
         );
         assert_eq!(*calls.borrow(), 1);
 
-        // The other window keeps working: with the active window gone, calls
-        // act on it as the window that was active last.
+        // The other window keeps working.
         assert!(
-            hidden(&mut app, "a"),
+            hidden(first, &mut app, "a"),
             "the call did not reach the surviving window"
         );
-        assert!(!hidden(&mut app, "b"));
-        app.update(|cx| host.set_hidden(cx, "b", true));
-        assert!(hidden(&mut app, "b"));
+        assert!(!hidden(first, &mut app, "b"));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
+        assert!(hidden(first, &mut app, "b"));
         window_update(first, &mut app, |window, cx| {
             host.add(window, cx, "still", "tour.card", "root", "children")
         });
         draw(first, &mut app);
-        assert!(inspected(&mut app).contains(&"still".to_string()));
+        assert!(inspected(first, &mut app).contains(&"still".to_string()));
         let mut visual = gpui::VisualTestContext::from_window(first.into(), &app);
         assert!(
             visual.debug_bounds("CARD-still").is_some(),
             "the surviving window stopped drawing"
         );
 
-        // With no window left, a call is refused with an INFO `no window`.
+        // A call given a window without a shell is refused with an INFO
+        // `no window`.
         first
             .update(&mut app, |_, window, _| window.remove_window())
             .unwrap();
@@ -788,8 +846,13 @@ fn closing_a_window_drops_what_it_holds_and_the_other_window_keeps_working(
                 "{node}'s view outlived its window"
             );
         }
+        let plain = open_plain(&mut app);
         let mark = collect_lines(trace).len();
-        app.update(|cx| host.set_hidden(cx, "a", false));
+        gpui::AnyWindowHandle::from(plain)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", false)
+            })
+            .unwrap();
         let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {
@@ -820,14 +883,22 @@ fn a_model_given_to_the_window_level_is_found_by_every_window(cx: &mut TestAppCo
         activate(first, &mut app);
         let shared = app.update(|cx| cx.new(|_| Names(vec!["ada".into()])));
         app.update(|cx| host.provide_window(cx, shared.clone()));
-        let found = app.update(|cx| shell::context::<Names>(cx, "a"));
+        let found = gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "a")
+            })
+            .unwrap();
         assert_eq!(
             found.as_ref().map(|model| model.entity_id()),
             Some(shared.entity_id()),
             "the window the model was given to cannot find it"
         );
         activate(second, &mut app);
-        let found = app.update(|cx| shell::context::<Names>(cx, "a"));
+        let found = gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "a")
+            })
+            .unwrap();
         assert_eq!(
             found.as_ref().map(|model| model.entity_id()),
             Some(shared.entity_id()),
@@ -835,7 +906,11 @@ fn a_model_given_to_the_window_level_is_found_by_every_window(cx: &mut TestAppCo
         );
         let third = open_and_draw(&mut app);
         activate(third, &mut app);
-        let found = app.update(|cx| shell::context::<Names>(cx, "a"));
+        let found = gpui::AnyWindowHandle::from(third)
+            .update(&mut app, |_, window, cx| {
+                shell::context::<Names>(window, cx, "a")
+            })
+            .unwrap();
         assert_eq!(
             found.as_ref().map(|model| model.entity_id()),
             Some(shared.entity_id()),

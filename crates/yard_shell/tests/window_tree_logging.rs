@@ -156,7 +156,27 @@ fn window_update(
         .unwrap();
 }
 
-// The window with the keyboard focus is the one calls act on.
+// A GPUI window without a shell.
+fn open_plain(app: &mut TestAppContext) -> gpui::WindowHandle<gpui::Empty> {
+    let __yard_open =
+        app.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)));
+    let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let __yard_out = __yard_slot.clone();
+    app.update(|__yard_cx| {
+        __yard_cx
+            .spawn(async move |_| {
+                *__yard_out.borrow_mut() = Some(__yard_open.await);
+            })
+            .detach();
+    });
+    app.run_until_parked();
+    __yard_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
+}
+
 fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
     window
         .update(app, |_, window, _| window.activate_window())
@@ -239,11 +259,15 @@ fn every_windows_layout_work_runs_inside_its_own_window_group(cx: &mut TestAppCo
             );
         }
 
-        // A call without a window acts on the active window: its
-        // `layout-op` runs inside `window{id}` with the active window's ID.
+        // A call given the active window runs its `layout-op` inside
+        // `window{id}` with that window's ID.
         activate(first, &mut app);
         let mark = collect_stacks(trace).len();
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         assert!(
             inside_window(trace, mark, "layout-op", first_id),
             "the hide's layout-op is not inside the first window's group"
@@ -263,7 +287,11 @@ fn every_windows_layout_work_runs_inside_its_own_window_group(cx: &mut TestAppCo
 
         // The active route with the second window.
         let mark = collect_stacks(trace).len();
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         assert!(
             inside_window(trace, mark, "layout-op", second_id),
             "the hide's layout-op is not inside the second window's group"
@@ -321,10 +349,15 @@ fn every_windows_layout_work_runs_inside_its_own_window_group(cx: &mut TestAppCo
             "the first window's close did not log `view dropped` for `added`: {dropped:#?}"
         );
 
-        // With no window left, a call is refused with `no window` in the
-        // call's group.
+        // A call given a window without a shell is refused with `no window` in
+        // the call's group.
+        let plain = open_plain(&mut app);
         let mark = collect_lines(trace).len();
-        app.update(|cx| host.set_hidden(cx, "a", false));
+        gpui::AnyWindowHandle::from(plain)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", false)
+            })
+            .unwrap();
         let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines.iter().any(|line| {

@@ -112,7 +112,7 @@ fn setup(app: &mut TestAppContext) -> shell::Extension {
 }
 
 fn selected(visual: &mut gpui::VisualTestContext) -> Option<String> {
-    visual.update(|_, cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+    visual.update(|window, cx| shell::selected_tab(window, cx, "tabs").map(|node| node.to_string()))
 }
 
 fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {

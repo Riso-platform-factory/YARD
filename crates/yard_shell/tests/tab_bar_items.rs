@@ -175,9 +175,9 @@ fn open_shell(
     });
     let ext = cx.update(|cx| {
         let ext = Extension::new(cx, "probe").unwrap();
-        ext.register(cx, "probe.card", &[], |node, _, _, cx| {
+        ext.register(cx, "probe.card", &[], |node, _, window, cx| {
             let id = node.to_string();
-            let focus = yard_shell::focus_handle(cx, &id)
+            let focus = yard_shell::focus_handle(window, cx, &id)
                 .unwrap()
                 .tab_index(0)
                 .tab_stop(true);
@@ -248,8 +248,8 @@ fn near(actual: Pixels, expected: Pixels, label: &str) {
 }
 
 fn tab_bar_rect(visual: &mut VisualTestContext, node: &str) -> Bounds<Pixels> {
-    visual.update(|_, cx| {
-        let tabs = yard_shell::node_bounds(cx, node)
+    visual.update(|window, cx| {
+        let tabs = yard_shell::node_bounds(window, cx, node)
             .unwrap_or_else(|| panic!("missing node bounds for {node}"));
         let height = yard_ui::tab_bar_height(cx);
         Bounds::new(tabs.origin, size(tabs.size.width, height))
@@ -633,7 +633,11 @@ fn missing_and_non_tabs_nodes_show_nothing_until_added_and_hide_or_remove_closes
     bounds(&mut visual, "yard-popup-on-missing");
     assert_eq!(popup_counts(cx), (1, 0));
 
-    cx.update(|cx| ext.set_hidden(cx, "future", true));
+    window
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, "future", true)
+        })
+        .unwrap();
     draw(window, cx);
     absent(
         &mut visual,
@@ -646,7 +650,11 @@ fn missing_and_non_tabs_nodes_show_nothing_until_added_and_hide_or_remove_closes
     );
 
     // Showing the tabs node brings the item back.
-    cx.update(|cx| ext.set_hidden(cx, "future", false));
+    window
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, "future", false)
+        })
+        .unwrap();
     draw(window, cx);
     bounds(&mut visual, "yard-item-on-missing");
 
@@ -656,7 +664,9 @@ fn missing_and_non_tabs_nodes_show_nothing_until_added_and_hide_or_remove_closes
     bounds(&mut visual, "yard-popup-on-missing");
     assert_eq!(popup_counts(cx), (2, 1));
 
-    cx.update(|cx| ext.remove(cx, "future"));
+    window
+        .update(cx, |_, window, cx| ext.remove(window, cx, "future"))
+        .unwrap();
     draw(window, cx);
     absent(
         &mut visual,
@@ -714,7 +724,11 @@ fn item_slot_copy_and_zoomed_tabs_node_keep_their_items(cx: &mut TestAppContext)
             Item::new("zoom-act").at(Bar::tabs("tabs")).text("Action"),
         );
     });
-    zoom_app.update(|cx| ext.set_zoomed(cx, "tabs"));
+    window
+        .update(&mut zoom_app, |_, window, cx| {
+            ext.set_zoomed(window, cx, "tabs")
+        })
+        .unwrap();
     draw(window, &mut zoom_app);
     let bar = tab_bar_rect(&mut visual, "tabs");
     let item = bounds(&mut visual, "yard-item-zoom-act");
@@ -723,7 +737,9 @@ fn item_slot_copy_and_zoomed_tabs_node_keep_their_items(cx: &mut TestAppContext)
     let expected_width = px(960.) - (margin + px(1.)) * 2.;
     assert_eq!(bar.size.width, expected_width);
 
-    zoom_app.update(|cx| ext.zoom_out(cx));
+    window
+        .update(&mut zoom_app, |_, window, cx| ext.zoom_out(window, cx))
+        .unwrap();
     draw(window, &mut zoom_app);
     let bar = tab_bar_rect(&mut visual, "tabs");
     let item = bounds(&mut visual, "yard-item-zoom-act");
@@ -1000,7 +1016,8 @@ fn click_popup_aligns_right_edge_under_item_shares_one_popup_and_escape_returns_
     assert_eq!(popup_counts(cx), (1, 1));
     assert!(entity.upgrade().is_none());
     let item_focus = focused(&mut visual).expect("focus returned to tab bar item");
-    let card_focus = visual.update(|_, cx| yard_shell::node_focus_handle(cx, "a").unwrap());
+    let card_focus =
+        visual.update(|window, cx| yard_shell::node_focus_handle(window, cx, "a").unwrap());
     assert_ne!(item_focus, card_focus);
 
     // Reopening from the focused item with Enter and closing with Escape returns to the same handle.
@@ -1359,13 +1376,15 @@ fn dragging_a_tab_onto_the_items_area_drops_it_at_the_end_of_the_bar(cx: &mut Te
         tab_a.right() <= act.left(),
         "trailing item remains right of dropped tab: a={tab_a:?}, act={act:?}"
     );
-    let children: Vec<String> = cx.read(|cx| {
-        yard_shell::inspect(cx)
-            .into_iter()
-            .filter(|node| node.depth == 1)
-            .map(|node| node.id.to_string())
-            .collect()
-    });
+    let children: Vec<String> = window
+        .update(cx, |_, window, cx| {
+            yard_shell::inspect(window, cx)
+                .into_iter()
+                .filter(|node| node.depth == 1)
+                .map(|node| node.id.to_string())
+                .collect()
+        })
+        .unwrap();
     assert_eq!(children, ["b", "c", "a"]);
 }
 
@@ -1391,14 +1410,16 @@ fn drag_tab(
     draw(window, cx);
 }
 
-fn tabs_children(cx: &TestAppContext) -> Vec<String> {
-    cx.read(|cx| {
-        yard_shell::inspect(cx)
-            .into_iter()
-            .filter(|node| node.depth == 1)
-            .map(|node| node.id.to_string())
-            .collect()
-    })
+fn tabs_children(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    window
+        .update(cx, |_, window, cx| {
+            yard_shell::inspect(window, cx)
+                .into_iter()
+                .filter(|node| node.depth == 1)
+                .map(|node| node.id.to_string())
+                .collect()
+        })
+        .unwrap()
 }
 
 #[gpui::test]
@@ -1581,23 +1602,30 @@ fn register_two_tabs_items(cx: &mut App, ext: &Extension, node: &str) {
     );
 }
 
-fn direct_children(cx: &TestAppContext, parent: &str, copies: bool) -> Vec<String> {
-    cx.read(|cx| {
-        let nodes = yard_shell::inspect(cx);
-        let Some(pos) = nodes.iter().position(|node| node.id.as_str() == parent) else {
-            return Vec::new();
-        };
-        let parent_depth = nodes[pos].depth;
-        nodes[pos + 1..]
-            .iter()
-            .take_while(|node| node.depth > parent_depth)
-            .filter(|node| {
-                node.depth == parent_depth + 1
-                    && matches!(node.origin, yard_shell::Origin::Copy(_)) == copies
-            })
-            .map(|node| node.id.to_string())
-            .collect()
-    })
+fn direct_children(
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+    parent: &str,
+    copies: bool,
+) -> Vec<String> {
+    window
+        .update(cx, |_, window, cx| {
+            let nodes = yard_shell::inspect(window, cx);
+            let Some(pos) = nodes.iter().position(|node| node.id.as_str() == parent) else {
+                return Vec::new();
+            };
+            let parent_depth = nodes[pos].depth;
+            nodes[pos + 1..]
+                .iter()
+                .take_while(|node| node.depth > parent_depth)
+                .filter(|node| {
+                    node.depth == parent_depth + 1
+                        && matches!(node.origin, yard_shell::Origin::Copy(_)) == copies
+                })
+                .map(|node| node.id.to_string())
+                .collect()
+        })
+        .unwrap()
 }
 
 fn open_source_and_item_tabs(
@@ -1662,7 +1690,7 @@ fn dragging_a_tab_onto_items_gap_and_trailing_padding_drops_it_at_end_of_bar(
         "gap drop point {gap_target:?} must lie strictly between {first:?} and {second:?} inside {gap_bar:?}"
     );
     drag_tab(&mut gap_visual, window, cx, "TAB-a", gap_target);
-    let gap_children = tabs_children(cx);
+    let gap_children = tabs_children(window, cx);
 
     // Case 2: drop at a point in the padding right of the last item (inside the bar).
     let mut pad_app = cx.new_app();
@@ -1687,7 +1715,7 @@ fn dragging_a_tab_onto_items_gap_and_trailing_padding_drops_it_at_end_of_bar(
         "TAB-a",
         pad_target,
     );
-    let pad_children = tabs_children(&pad_app);
+    let pad_children = tabs_children(pad_window, &mut pad_app);
 
     let expected = vec!["b".to_string(), "c".to_string(), "a".to_string()];
     assert_eq!(
@@ -1734,29 +1762,35 @@ fn assert_drop_over_new_button_leaves_tabs_unchanged(cx: &mut TestAppContext, wi
         );
     }
 
-    assert_eq!(direct_children(cx, "source", false), ["a", "b", "c"]);
-    assert_eq!(direct_children(cx, "item_tabs", false), ["x", "y"]);
-    assert_eq!(direct_children(cx, "item_tabs", true), ["x@one", "y@one"]);
+    assert_eq!(
+        direct_children(window, cx, "source", false),
+        ["a", "b", "c"]
+    );
+    assert_eq!(direct_children(window, cx, "item_tabs", false), ["x", "y"]);
+    assert_eq!(
+        direct_children(window, cx, "item_tabs", true),
+        ["x@one", "y@one"]
+    );
 
     drag_tab(&mut visual, window, cx, "TAB-a", plus.center());
 
     assert_eq!(
-        direct_children(cx, "source", false),
+        direct_children(window, cx, "source", false),
         ["a", "b", "c"],
         "releasing tab `a` over NEW-item_tabs (with_items={with_items}) must not move `a`"
     );
     assert_eq!(
-        direct_children(cx, "item_tabs", false),
+        direct_children(window, cx, "item_tabs", false),
         ["x", "y"],
         "releasing tab `a` over NEW-item_tabs (with_items={with_items}) must not append `a` to item_tabs"
     );
     assert_eq!(
-        direct_children(cx, "item_tabs", true),
+        direct_children(window, cx, "item_tabs", true),
         ["x@one", "y@one"],
         "item_tabs copies must remain unchanged after drop on NEW-item_tabs (with_items={with_items})"
     );
     assert_eq!(
-        cx.read(yard_shell::user_layer_len),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
         0,
         "releasing tab `a` over NEW-item_tabs must record no layout move"
     );
@@ -1807,10 +1841,13 @@ fn dragging_a_tab_onto_items_gap_and_trailing_padding_on_item_tabs_bar_appends_i
         "gap drop point {gap_target:?} must lie strictly between {first:?} and {second:?} inside {gap_bar:?}"
     );
     drag_tab(&mut gap_visual, gap_window, cx, "TAB-a", gap_target);
-    assert_eq!(direct_children(cx, "source", false), ["b", "c"]);
-    assert_eq!(direct_children(cx, "item_tabs", false), ["x", "y", "a"]);
+    assert_eq!(direct_children(gap_window, cx, "source", false), ["b", "c"]);
     assert_eq!(
-        direct_children(cx, "item_tabs", true),
+        direct_children(gap_window, cx, "item_tabs", false),
+        ["x", "y", "a"]
+    );
+    assert_eq!(
+        direct_children(gap_window, cx, "item_tabs", true),
         ["x@one", "y@one", "a@one"]
     );
     assert_eq!(gap_new_calls.get(), 0);
@@ -1838,13 +1875,16 @@ fn dragging_a_tab_onto_items_gap_and_trailing_padding_on_item_tabs_bar_appends_i
         "TAB-a",
         pad_target,
     );
-    assert_eq!(direct_children(&pad_app, "source", false), ["b", "c"]);
     assert_eq!(
-        direct_children(&pad_app, "item_tabs", false),
+        direct_children(pad_window, &mut pad_app, "source", false),
+        ["b", "c"]
+    );
+    assert_eq!(
+        direct_children(pad_window, &mut pad_app, "item_tabs", false),
         ["x", "y", "a"]
     );
     assert_eq!(
-        direct_children(&pad_app, "item_tabs", true),
+        direct_children(pad_window, &mut pad_app, "item_tabs", true),
         ["x@one", "y@one", "a@one"]
     );
     assert_eq!(pad_new_calls.get(), 0);
@@ -1884,14 +1924,14 @@ fn releasing_a_tab_over_another_tab_keeps_drop_on_tab_order_with_and_without_ite
                 register_two_tabs_items(cx, ext, "tabs");
             }
         });
-        assert_eq!(tabs_children(&app), ["a", "b", "c"]);
+        assert_eq!(tabs_children(window, &mut app), ["a", "b", "c"]);
 
         // `drop_on_tab` passes `slot_index_of("c") == 2` to `Operation::Move` at
         // `Position::Index(2)`: removing `a` leaves `[b, c]` and inserting at 2 yields `[b, c, a]`.
         let target_c = bounds(&mut visual, "TAB-c").center();
         drag_tab(&mut visual, window, &mut app, "TAB-a", target_c);
         assert_eq!(
-            tabs_children(&app),
+            tabs_children(window, &mut app),
             ["b", "c", "a"],
             "with_items={with_items}: dropping `a` over `c` must keep pre-#82 `drop_on_tab` order"
         );
@@ -1911,7 +1951,7 @@ fn releasing_a_tab_over_another_tab_keeps_drop_on_tab_order_with_and_without_ite
         let target_b = bounds(&mut visual, "TAB-b").center();
         drag_tab(&mut visual, window, &mut app, "TAB-a", target_b);
         assert_eq!(
-            tabs_children(&app),
+            tabs_children(window, &mut app),
             ["a", "b", "c"],
             "with_items={with_items}: dropping `a` over `b` must insert at index 0, not append"
         );
@@ -1941,7 +1981,7 @@ fn releasing_a_tab_over_blank_tab_bar_area_appends_with_and_without_items(cx: &m
                 register_two_tabs_items(cx, ext, "tabs");
             }
         });
-        assert_eq!(tabs_children(&app), ["a", "b", "c"]);
+        assert_eq!(tabs_children(window, &mut app), ["a", "b", "c"]);
 
         let tab_c = bounds(&mut visual, "TAB-c");
         let blank = bounds(&mut visual, "TABBAR-tabs");
@@ -1959,7 +1999,7 @@ fn releasing_a_tab_over_blank_tab_bar_area_appends_with_and_without_items(cx: &m
 
         drag_tab(&mut visual, window, &mut app, "TAB-a", blank.center());
         assert_eq!(
-            tabs_children(&app),
+            tabs_children(window, &mut app),
             ["b", "c", "a"],
             "with_items={with_items}: releasing `a` over TABBAR-tabs must append `a`"
         );

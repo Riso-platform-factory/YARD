@@ -185,7 +185,10 @@ fn hints_declared_after_the_shell_exists_apply(cx: &mut TestAppContext) {
         widths(&mut visual, &["CARD-panel", "CARD-main"]),
         [px(240.), px(660.)]
     );
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
 }
 
 // A drag that ends where it started leaves the preferred size a preferred
@@ -228,7 +231,10 @@ fn a_drag_back_to_the_start_keeps_the_preferred_size(cx: &mut TestAppContext) {
         widths(&mut visual, &["CARD-panel", "CARD-main"]),
         [px(240.), px(660.)]
     );
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        0
+    );
     // Still a preferred size: 15 rems of 20 px.
     set_font_size(&mut app, &settings, 20.);
     draw(window, &mut app);

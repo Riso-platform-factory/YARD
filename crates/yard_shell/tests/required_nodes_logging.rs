@@ -135,7 +135,11 @@ fn required_nodes_log_the_require_group_and_each_refusal(cx: &mut TestAppContext
             host.require(cx, "tour.late");
         });
         let window = open_and_draw(&mut app);
-        app.update(|cx| host.set_hidden(cx, "editor", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "editor", true)
+            })
+            .unwrap();
         draw(window, &mut app);
 
         // A saved `hide` the rule refuses is skipped at the next start.

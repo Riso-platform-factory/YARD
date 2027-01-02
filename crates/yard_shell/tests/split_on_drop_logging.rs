@@ -295,7 +295,10 @@ fn a_split_on_drop_groups_its_four_operations(cx: &mut TestAppContext, trace: &T
     visual.simulate_mouse_up(hovers[0], gpui::MouseButton::Left, Default::default());
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["a", "b", "c"]);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
+    assert_eq!(
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
+        4
+    );
     let groups = trace.groups();
     // The group names the dropped node, the split target and the edge.
     let split_group = groups
@@ -382,7 +385,7 @@ fn a_refused_split_on_drop_is_undone_and_logged(cx: &mut TestAppContext, trace: 
     );
     assert_eq!(shown_nodes(&shown), ["branch", "pad", "leaf"]);
     assert_eq!(
-        app.update(|cx| shell::user_layer_len(cx)),
+        visual.update(|window, cx| shell::user_layer_len(window, cx)),
         0,
         "nothing is recorded"
     );

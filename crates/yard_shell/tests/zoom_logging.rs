@@ -63,9 +63,15 @@ fn nodes(shown: &Shown) -> Vec<String> {
         .collect()
 }
 
-fn assert_zoomed(app: &TestAppContext, expected: Option<&str>) {
+fn assert_zoomed(
+    window: gpui::WindowHandle<yard_shell::Shell>,
+    app: &mut TestAppContext,
+    expected: Option<&str>,
+) {
     assert_eq!(
-        app.update(|cx| yard_shell::zoomed(cx)),
+        gpui::AnyWindowHandle::from(window)
+            .update(app, |_, window, cx| yard_shell::zoomed(window, cx))
+            .unwrap(),
         expected.map(str::to_owned)
     );
 }
@@ -75,7 +81,11 @@ fn zoomed_card_content_bounds(
     app: &mut TestAppContext,
     with_strip: bool,
 ) -> gpui::Bounds<gpui::Pixels> {
-    let body = app.update(|cx| yard_shell::node_bounds(cx, "body").unwrap());
+    let body = gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| {
+            yard_shell::node_bounds(window, cx, "body").unwrap()
+        })
+        .unwrap();
     let (margin, strip) = gpui::AnyWindowHandle::from(window)
         .update(app, |_, window, cx| {
             (
@@ -103,7 +113,6 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
     let lines = yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         app.update(yard_ui::init);
-        assert_zoomed(&app, None);
         let shown = Shown::default();
         let views = Rc::new(RefCell::new(BTreeMap::new()));
         let (host, guest) = app.update(|cx| {
@@ -128,13 +137,11 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             for node in ["b", "c"] {
                 host.place(cx, node, "tour.card", "right", "children");
             }
-            guest.zoom_out(cx);
-            guest.set_zoomed(cx, "missing");
-            guest.set_zoomed(cx, "root");
-            guest.set_zoomed(cx, "a");
+            guest.zoom_at_start(cx, "missing");
+            guest.zoom_at_start(cx, "root");
+            guest.zoom_at_start(cx, "a");
             (host, guest)
         });
-        assert_zoomed(&app, Some("a"));
         let window = {
             let __yard_open = app
                 .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
@@ -154,6 +161,7 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
                 .expect("window open task completed")
                 .unwrap()
         };
+        assert_zoomed(window, &mut app, Some("a"));
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
         window
             .update(&mut app, |_, window, _| window.refresh())
@@ -176,8 +184,10 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
                 .unwrap()
                 .update(cx, |card, _| card.marker = 2)
         });
-        app.update(|cx| guest.zoom_out(cx));
-        assert_zoomed(&app, None);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| guest.zoom_out(window, cx))
+            .unwrap();
+        assert_zoomed(window, &mut app, None);
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a", "b"]);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
@@ -197,7 +207,7 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             .iter()
             .filter(|line| line.contains("tab selected"))
             .count();
-        app.update(|cx| guest.set_zoomed(cx, "c"));
+        visual.update(|window, cx| guest.set_zoomed(window, cx, "c"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["c"]);
         assert_eq!(
@@ -208,24 +218,24 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             visual.debug_bounds("TAB-c").is_none(),
             "only the zoomed view is drawn"
         );
-        app.update(|cx| host.set_zoomed(cx, "a"));
-        assert_zoomed(&app, Some("a"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "a"));
+        assert_zoomed(window, &mut app, Some("a"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["a"]);
-        app.update(|cx| {
+        visual.update(|window, cx| {
             for node in ["missing", "root", "Bad", "", "0bad", "bad.id"] {
-                guest.set_zoomed(cx, node);
-                assert_eq!(yard_shell::zoomed(cx).as_deref(), Some("a"));
+                guest.set_zoomed(window, cx, node);
+                assert_eq!(yard_shell::zoomed(window, cx).as_deref(), Some("a"));
             }
-            host.set_hidden(cx, "b", true);
-            guest.set_zoomed(cx, "b");
-            assert_eq!(yard_shell::zoomed(cx).as_deref(), Some("a"));
-            host.set_hidden(cx, "b", false);
-            host.set_hidden(cx, "right", true);
-            guest.set_zoomed(cx, "c");
-            assert_eq!(yard_shell::zoomed(cx).as_deref(), Some("a"));
-            host.set_hidden(cx, "right", false);
-            guest.zoom_out(cx);
+            host.set_hidden(window, cx, "b", true);
+            guest.set_zoomed(window, cx, "b");
+            assert_eq!(yard_shell::zoomed(window, cx).as_deref(), Some("a"));
+            host.set_hidden(window, cx, "b", false);
+            host.set_hidden(window, cx, "right", true);
+            guest.set_zoomed(window, cx, "c");
+            assert_eq!(yard_shell::zoomed(window, cx).as_deref(), Some("a"));
+            host.set_hidden(window, cx, "right", false);
+            guest.zoom_out(window, cx);
         });
         draw(window, &mut app, &shown);
         assert_eq!(
@@ -248,14 +258,14 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
             2
         );
         // Zooming an unselected tab does not select it upon restoration.
-        app.update(|cx| guest.set_zoomed(cx, "b"));
+        visual.update(|window, cx| guest.set_zoomed(window, cx, "b"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["b"]);
-        app.update(|cx| guest.zoom_out(cx));
+        visual.update(|window, cx| guest.zoom_out(window, cx));
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), before);
         // Containers are valid zoom targets too.
-        app.update(|cx| guest.set_zoomed(cx, "right"));
+        visual.update(|window, cx| guest.set_zoomed(window, cx, "right"));
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["c"]);
         assert_eq!(
@@ -264,68 +274,67 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
                 .size
                 .width
         );
-        app.update(|cx| guest.zoom_out(cx));
+        visual.update(|window, cx| guest.zoom_out(window, cx));
         // Both direct and ancestor hide clear zoom, without automatically restoring it.
         for hidden in ["c", "right"] {
-            app.update(|cx| {
-                guest.set_zoomed(cx, "c");
-                host.set_hidden(cx, hidden, true);
+            visual.update(|window, cx| {
+                guest.set_zoomed(window, cx, "c");
+                host.set_hidden(window, cx, hidden, true);
             });
-            assert_zoomed(&app, None);
+            assert_zoomed(window, &mut app, None);
             draw(window, &mut app, &shown);
             assert!(!nodes(&shown).contains(&"c".to_owned()));
-            app.update(|cx| host.set_hidden(cx, hidden, false));
-            assert_zoomed(&app, None);
+            visual.update(|window, cx| host.set_hidden(window, cx, hidden, false));
+            assert_zoomed(window, &mut app, None);
         }
-        app.update(|cx| {
-            host.set_hidden(cx, "right", true);
-            guest.set_zoomed(cx, "a");
-            host.move_node(cx, "a", "right", "children", 0);
+        visual.update(|window, cx| {
+            host.set_hidden(window, cx, "right", true);
+            guest.set_zoomed(window, cx, "a");
+            host.move_node(window, cx, "a", "right", "children", 0);
         });
-        assert_zoomed(&app, None);
+        assert_zoomed(window, &mut app, None);
         draw(window, &mut app, &shown);
         assert!(shown.borrow().is_empty());
-        app.update(|cx| {
-            host.move_node(cx, "a", "root", "children", 0);
-            host.set_hidden(cx, "right", false);
+        visual.update(|window, cx| {
+            host.move_node(window, cx, "a", "root", "children", 0);
+            host.set_hidden(window, cx, "right", false);
         });
         // Refused operations and removing a sibling leave the zoom in place.
-        app.update(|cx| {
-            guest.set_zoomed(cx, "c");
-            host.remove(cx, "root");
-            host.set_hidden(cx, "root", true);
-            host.remove(cx, "missing");
-            host.remove(cx, "a");
+        visual.update(|window, cx| {
+            guest.set_zoomed(window, cx, "c");
+            host.remove(window, cx, "root");
+            host.set_hidden(window, cx, "root", true);
+            host.remove(window, cx, "missing");
+            host.remove(window, cx, "a");
         });
-        assert_zoomed(&app, Some("c"));
-        app.update(|cx| host.remove(cx, "c"));
-        assert_zoomed(&app, None);
+        assert_zoomed(window, &mut app, Some("c"));
+        visual.update(|window, cx| host.remove(window, cx, "c"));
+        assert_zoomed(window, &mut app, None);
         draw(window, &mut app, &shown);
         assert_eq!(nodes(&shown), ["b"]);
         assert!(views.borrow()["c"].upgrade().is_none());
-        app.update(|cx| {
-            guest.set_zoomed(cx, "b");
-            host.remove(cx, "right");
+        visual.update(|window, cx| {
+            guest.set_zoomed(window, cx, "b");
+            host.remove(window, cx, "right");
         });
-        assert_zoomed(&app, None);
+        assert_zoomed(window, &mut app, None);
         draw(window, &mut app, &shown);
         assert!(shown.borrow().is_empty());
         assert!(views.borrow()["b"].upgrade().is_none());
-        app.update(|cx| guest.zoom_out(cx));
+        visual.update(|window, cx| guest.zoom_out(window, cx));
         for (node, component, slot) in [
             ("no-component", "tour.missing", "children"),
             ("no-slot", "yard.row", "missing"),
         ] {
-            let app = cx.new_app();
+            let mut app = cx.new_app();
             app.update(yard_ui::init);
             let host = app.update(|cx| {
                 let host = yard_shell::Extension::new(cx, "tour").unwrap();
                 host.place_root(cx, "root", "yard.row");
                 host.place(cx, node, component, "root", slot);
-                host.set_zoomed(cx, node);
+                host.zoom_at_start(cx, node);
                 host
             });
-            assert_zoomed(&app, Some(node));
             let task = app
                 .update(|cx| cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell));
             let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -337,14 +346,16 @@ fn zoom_keeps_views_layout_and_logs_every_rule(cx: &mut TestAppContext) {
                 .detach();
             });
             app.run_until_parked();
-            let _ = slot
+            let window = slot
                 .borrow_mut()
                 .take()
                 .expect("window open task completed")
                 .unwrap();
-            assert_zoomed(&app, None);
-            app.update(|cx| host.set_zoomed(cx, node));
-            assert_zoomed(&app, None);
+            assert_zoomed(window, &mut app, None);
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, node))
+                .unwrap();
+            assert_zoomed(window, &mut app, None);
         }
         collect_lines(trace)
     });

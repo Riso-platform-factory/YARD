@@ -136,8 +136,8 @@ fn tab_close_and_reopen_log_groups_fields_nesting_and_refusals_without_private_d
                     cx,
                     component,
                     &[],
-                    |_, node, _, _, cx| {
-                        let focus = shell::focus_handle(cx, node.as_str())
+                    |_, node, _, window, cx| {
+                        let focus = shell::focus_handle(window, cx, node.as_str())
                             .unwrap_or_else(|| cx.focus_handle())
                             .tab_index(0)
                             .tab_stop(true);

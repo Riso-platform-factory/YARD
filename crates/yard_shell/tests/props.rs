@@ -287,7 +287,7 @@ fn a_bad_value_keeps_its_default_warns_and_costs_no_other_key(cx: &mut TestAppCo
     yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let (host, _guest, created, told, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         assert_eq!(
             created_props(&created, "bad"),
             Some(CardProps::new("", "accent", 0))
@@ -314,7 +314,11 @@ fn a_bad_value_keeps_its_default_warns_and_costs_no_other_key(cx: &mut TestAppCo
             bad_reads[0]
         );
         // The props are read again each time they change, with the same rule.
-        app.update(|cx| host.set_props(cx, "bad", json!({"title": 9})));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "bad", json!({"title": 9}))
+            })
+            .unwrap();
         assert_eq!(read_warnings().len(), 2);
         assert_eq!(told_props(&told, "bad"), [CardProps::new("", "accent", 0)]);
     });
@@ -325,7 +329,7 @@ fn an_unknown_prop_is_ignored_with_a_warn(cx: &mut TestAppContext) {
     yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let (host, _guest, created, told, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         assert_eq!(
             created_props(&created, "odd"),
             Some(CardProps::new("Odd", "", 0))
@@ -344,7 +348,11 @@ fn an_unknown_prop_is_ignored_with_a_warn(cx: &mut TestAppContext) {
             ["node odd has an unknown prop mystery".to_string()]
         );
         // A set_props is read key by key too: each unknown key warns once.
-        app.update(|cx| host.set_props(cx, "odd", json!({"title": "O2", "extra": true})));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "odd", json!({"title": "O2", "extra": true}))
+            })
+            .unwrap();
         assert_eq!(told_props(&told, "odd"), [CardProps::new("O2", "", 0)]);
         let warns = unknown_warnings();
         assert_eq!(warns.len(), 3, "{warns:?}");
@@ -363,26 +371,32 @@ fn an_unknown_prop_is_ignored_with_a_warn(cx: &mut TestAppContext) {
 fn set_props_tells_the_view_the_merged_props(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let (host, guest, _created, told, shown) = setup(&mut app);
-    let _window = open_and_draw(&mut app, &shown);
+    let window = open_and_draw(&mut app, &shown);
     assert!(told.borrow().is_empty());
     // In its own update: a view is told when the update ends, with the node's
     // latest props, so each props value to see is set in an update of its own.
-    app.update(|cx| host.set_props(cx, "alpha", json!({"tint": "warning", "count": 3})));
-    app.update(|cx| {
-        // Props stay with the node when it is moved, hidden, or shown.
-        guest.move_node(cx, "alpha", "root", "children", 0);
-        guest.set_hidden(cx, "alpha", true);
-        guest.set_hidden(cx, "alpha", false);
-        // A key set to null is removed: its default is used again.
-        host.set_props(cx, "alpha", json!({"tint": null}));
-        // Any extension may set the props of any node.
-        guest.set_props(cx, "beta", json!({"title": "Beta"}));
-        // A component registered without props keeps them in the model; its view is not told.
-        host.set_props(cx, "plain", json!({"title": "P"}));
-        // A node not in the tree is refused.
-        host.set_props(cx, "ghost", json!({"title": "G"}));
-        assert_eq!(shell::user_layer_len(cx), 7);
-    });
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_props(window, cx, "alpha", json!({"tint": "warning", "count": 3}))
+        })
+        .unwrap();
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            // Props stay with the node when it is moved, hidden, or shown.
+            guest.move_node(window, cx, "alpha", "root", "children", 0);
+            guest.set_hidden(window, cx, "alpha", true);
+            guest.set_hidden(window, cx, "alpha", false);
+            // A key set to null is removed: its default is used again.
+            host.set_props(window, cx, "alpha", json!({"tint": null}));
+            // Any extension may set the props of any node.
+            guest.set_props(window, cx, "beta", json!({"title": "Beta"}));
+            // A component registered without props keeps them in the model; its view is not told.
+            host.set_props(window, cx, "plain", json!({"title": "P"}));
+            // A node not in the tree is refused.
+            host.set_props(window, cx, "ghost", json!({"title": "G"}));
+            assert_eq!(shell::user_layer_len(window, cx), 7);
+        })
+        .unwrap();
     assert_eq!(
         *told.borrow(),
         [
@@ -398,10 +412,12 @@ fn a_reset_tells_each_changed_view_its_default_props(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let (host, guest, _created, told, shown) = setup(&mut app);
     let window = open_and_draw(&mut app, &shown);
-    app.update(|cx| {
-        host.set_props(cx, "alpha", json!({"tint": "warning"}));
-        guest.set_props(cx, "beta", json!({"title": "Beta"}));
-    });
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_props(window, cx, "alpha", json!({"tint": "warning"}));
+            guest.set_props(window, cx, "beta", json!({"title": "Beta"}));
+        })
+        .unwrap();
     gpui::AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
         .unwrap();
@@ -422,7 +438,12 @@ fn a_reset_tells_each_changed_view_its_default_props(cx: &mut TestAppContext) {
     assert!(told_props(&told, "odd").is_empty());
     assert!(told_props(&told, "plain").is_empty());
     assert_eq!(told.borrow().len(), 4);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 }
 
 #[gpui::test]
@@ -482,13 +503,26 @@ fn props_that_do_not_encode_as_an_object_are_an_error(cx: &mut TestAppContext) {
                 );
             })
             .unwrap();
-        app.update(|cx| host.set_props(cx, "alpha", json!(7)));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "alpha", json!(7))
+            })
+            .unwrap();
         assert_eq!(*shown.borrow(), ["alpha"]);
         assert_eq!(created_props(&created, "badadd"), None);
         assert!(told.borrow().is_empty());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         // Nothing changed: a good set_props still works afterwards.
-        app.update(|cx| host.set_props(cx, "alpha", json!({"count": 9})));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "alpha", json!({"count": 9}))
+            })
+            .unwrap();
         assert_eq!(told_props(&told, "alpha"), [CardProps::new("Alpha", "", 9)]);
         let errors: Vec<String> = shell_records(trace)
             .into_iter()
@@ -510,7 +544,7 @@ fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
         let window = open_and_draw(&mut app, &shown);
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                host.set_props(cx, "beta", json!({"title": "Beta", "count": 4}));
+                host.set_props(window, cx, "beta", json!({"title": "Beta", "count": 4}));
                 host.add_with_props(
                     window,
                     cx,
@@ -570,8 +604,13 @@ fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, created, _told, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+        let window = open_and_draw(&mut app, &shown);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            3
+        );
         assert_eq!(
             created_props(&created, "beta"),
             Some(CardProps::new("Beta", "", 4))
@@ -607,15 +646,24 @@ fn a_saved_set_props_is_restored_at_the_next_start(cx: &mut TestAppContext) {
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (host, _guest, created, _told, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         // The ghost's operation is skipped, not recorded.
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            2
+        );
         assert_eq!(
             created_props(&created, "beta"),
             Some(CardProps::new("Back", "", 0))
         );
         // The next save drops the skipped operation.
-        app.update(|cx| host.set_hidden(cx, "alpha", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "alpha", true)
+            })
+            .unwrap();
         app.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();

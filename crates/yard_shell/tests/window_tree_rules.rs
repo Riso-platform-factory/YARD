@@ -105,6 +105,26 @@ fn open(app: &mut TestAppContext) -> Handle {
     draw(window, app);
     window
 }
+// A GPUI window without a shell.
+fn open_plain(app: &mut TestAppContext) -> gpui::WindowHandle<gpui::Empty> {
+    let __yard_open =
+        app.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)));
+    let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let __yard_out = __yard_slot.clone();
+    app.update(|__yard_cx| {
+        __yard_cx
+            .spawn(async move |_| {
+                *__yard_out.borrow_mut() = Some(__yard_open.await);
+            })
+            .detach();
+    });
+    app.run_until_parked();
+    __yard_slot
+        .borrow_mut()
+        .take()
+        .expect("window open task completed")
+        .unwrap()
+}
 fn activate(window: Handle, app: &mut TestAppContext) {
     window
         .update(app, |_, window, _| window.activate_window())
@@ -121,30 +141,35 @@ fn click(window: Handle, app: &mut TestAppContext, selector: &'static str) {
     app.run_until_parked();
     draw(window, app);
 }
-fn ids(app: &mut TestAppContext) -> Vec<String> {
-    app.update(|cx| {
-        shell::inspect(cx)
-            .into_iter()
-            .map(|node| node.id.to_string())
-            .collect()
-    })
+fn ids(window: Handle, app: &mut TestAppContext) -> Vec<String> {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| {
+            shell::inspect(window, cx)
+                .into_iter()
+                .map(|node| node.id.to_string())
+                .collect()
+        })
+        .unwrap()
 }
 
 #[gpui::test]
 fn cold_reads_are_empty_and_closing_does_not_reopen_startup_placement(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
-    app.update(|cx| {
-        assert!(shell::inspect(cx).is_empty());
-        assert_eq!(shell::user_layer_len(cx), 0);
-        assert!(!shell::is_hidden(cx, "a"));
-        assert!(!shell::is_empty(cx, "a"));
-        assert!(shell::zoomed(cx).is_none());
-        assert!(shell::selected_tab(cx, "tabs").is_none());
-        assert!(shell::node_bounds(cx, "a").is_none());
-        assert!(shell::focus_handle(cx, "a").is_none());
-        assert!(shell::context::<Names>(cx, "a").is_none());
-        assert!(shell::item(cx, "a@ada").is_none());
-    });
+    let probe = open_plain(&mut app);
+    probe
+        .update(&mut app, |_, window, cx| {
+            assert!(shell::inspect(window, cx).is_empty());
+            assert_eq!(shell::user_layer_len(window, cx), 0);
+            assert!(!shell::is_hidden(window, cx, "a"));
+            assert!(!shell::is_empty(window, cx, "a"));
+            assert!(shell::zoomed(window, cx).is_none());
+            assert!(shell::selected_tab(window, cx, "tabs").is_none());
+            assert!(shell::node_bounds(window, cx, "a").is_none());
+            assert!(shell::focus_handle(window, cx, "a").is_none());
+            assert!(shell::context::<Names>(window, cx, "a").is_none());
+            assert!(shell::item(window, cx, "a@ada").is_none());
+        })
+        .unwrap();
     let extension = setup(&mut app);
     app.update(|cx| extension.place(cx, "a", "tour.card", "root", "children"));
     let window = open(&mut app);
@@ -152,16 +177,18 @@ fn cold_reads_are_empty_and_closing_does_not_reopen_startup_placement(cx: &mut T
         .update(&mut app, |_, window, _| window.remove_window())
         .unwrap();
     app.run_until_parked();
-    app.update(|cx| {
-        extension.set_zoomed(cx, "a");
-        extension.zoom_out(cx);
-        extension.place(cx, "late", "tour.card", "root", "children");
-        assert!(shell::inspect(cx).is_empty());
-        assert!(shell::zoomed(cx).is_none());
-    });
+    probe
+        .update(&mut app, |_, window, cx| {
+            extension.set_zoomed(window, cx, "a");
+            extension.zoom_out(window, cx);
+            extension.place(cx, "late", "tour.card", "root", "children");
+            assert!(shell::inspect(window, cx).is_empty());
+            assert!(shell::zoomed(window, cx).is_none());
+        })
+        .unwrap();
     let window = open(&mut app);
     activate(window, &mut app);
-    assert!(!ids(&mut app).contains(&"late".to_string()));
+    assert!(!ids(window, &mut app).contains(&"late".to_string()));
 }
 
 #[gpui::test]
@@ -180,13 +207,17 @@ fn dragging_in_the_second_window_keeps_the_first_tree_and_focus(cx: &mut TestApp
     activate(first, &mut app);
     first
         .update(&mut app, |_, window, cx| {
-            shell::node_focus_handle(cx, "a").unwrap().focus(window, cx)
+            shell::node_focus_handle(window, cx, "a")
+                .unwrap()
+                .focus(window, cx)
         })
         .unwrap();
     activate(second, &mut app);
     second
         .update(&mut app, |_, window, cx| {
-            shell::node_focus_handle(cx, "b").unwrap().focus(window, cx)
+            shell::node_focus_handle(window, cx, "b")
+                .unwrap()
+                .focus(window, cx)
         })
         .unwrap();
     assert_eq!(
@@ -212,11 +243,21 @@ fn dragging_in_the_second_window_keeps_the_first_tree_and_focus(cx: &mut TestApp
     draw(second, &mut app);
     visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
     app.run_until_parked();
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
-    assert_eq!(ids(&mut app), ["root", "left", "right", "b", "a"]);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        1
+    );
+    assert_eq!(ids(second, &mut app), ["root", "left", "right", "b", "a"]);
     activate(first, &mut app);
-    assert_eq!(ids(&mut app), ["root", "left", "a", "right", "b"]);
-    assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+    assert_eq!(ids(first, &mut app), ["root", "left", "a", "right", "b"]);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
     assert_eq!(
         first
             .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
@@ -261,9 +302,17 @@ fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &m
     let first = open(&mut app);
     let second = open(&mut app);
     activate(first, &mut app);
-    let first_model = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+    let first_model = gpui::AnyWindowHandle::from(first)
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
     activate(second, &mut app);
-    let second_model = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+    let second_model = gpui::AnyWindowHandle::from(second)
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
     assert_ne!(first_model.entity_id(), second_model.entity_id());
     activate(first, &mut app);
     draw(second, &mut app);
@@ -272,11 +321,15 @@ fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &m
         assert_eq!(first_model.read(cx).0.len(), 2);
         assert_eq!(second_model.read(cx).0.len(), 3);
     });
-    assert!(!ids(&mut app).contains(&"name@new".into()));
+    assert!(!ids(first, &mut app).contains(&"name@new".into()));
     activate(second, &mut app);
-    assert!(ids(&mut app).contains(&"name@new".into()));
+    assert!(ids(second, &mut app).contains(&"name@new".into()));
     assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs"))
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| shell::selected_tab(
+                window, cx, "tabs"
+            ))
+            .unwrap()
             .unwrap()
             .as_str(),
         "name@new"
@@ -290,14 +343,36 @@ fn toggles_and_item_tabs_use_their_own_window_even_when_another_is_active(cx: &m
     );
     app.run_until_parked();
     app.run_until_parked();
-    assert!(!app.update(|cx| shell::is_hidden(cx, "card")));
+    assert!(
+        !gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| shell::is_hidden(
+                window, cx, "card"
+            ))
+            .unwrap()
+    );
     activate(second, &mut app);
-    assert!(app.update(|cx| shell::is_hidden(cx, "card")));
+    assert!(
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| shell::is_hidden(
+                window, cx, "card"
+            ))
+            .unwrap()
+    );
     activate(first, &mut app);
-    assert!(!ids(&mut app).contains(&"name@new".into()));
-    assert!(!app.update(|cx| shell::is_hidden(cx, "card")));
+    assert!(!ids(first, &mut app).contains(&"name@new".into()));
+    assert!(
+        !gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| shell::is_hidden(
+                window, cx, "card"
+            ))
+            .unwrap()
+    );
     assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs"))
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| shell::selected_tab(
+                window, cx, "tabs"
+            ))
+            .unwrap()
             .unwrap()
             .as_str(),
         "name@ada"
@@ -334,23 +409,34 @@ fn secondary_named_layers_stay_in_memory_and_pending_model_work_dies_on_close(
             extension.show_layout(window, cx, "tour.other")
         })
         .unwrap();
-    app.update(|cx| extension.set_hidden(cx, "a", true));
+    gpui::AnyWindowHandle::from(second)
+        .update(&mut app, |_, window, cx| {
+            extension.set_hidden(window, cx, "a", true)
+        })
+        .unwrap();
     second
         .update(&mut app, |_, window, cx| {
             extension.show_layout(window, cx, "yard.default");
-            assert!(!shell::is_hidden(cx, "a"));
+            assert!(!shell::is_hidden(window, cx, "a"));
             extension.show_layout(window, cx, "tour.other");
-            assert!(shell::is_hidden(cx, "a"));
+            assert!(shell::is_hidden(window, cx, "a"));
         })
         .unwrap();
-    let model = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+    let model = gpui::AnyWindowHandle::from(second)
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
     let calls = Rc::new(RefCell::new(0));
     let observed = calls.clone();
-    let _subscription =
-        app.update(|cx| shell::observe_layout(cx, move |_| *observed.borrow_mut() += 1));
+    let _subscription = gpui::AnyWindowHandle::from(second)
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| *observed.borrow_mut() += 1)
+        })
+        .unwrap();
     second
         .update(&mut app, |_, window, cx| {
-            extension.set_hidden(cx, "a", false);
+            extension.set_hidden(window, cx, "a", false);
             model.update(cx, |model, cx| {
                 model.0.push("pending".into());
                 cx.notify();
@@ -364,13 +450,11 @@ fn secondary_named_layers_stay_in_memory_and_pending_model_work_dies_on_close(
     app.run_until_parked();
     assert_eq!(*calls.borrow(), before);
     activate(first, &mut app);
-    assert!(!ids(&mut app).contains(&"name@pending".into()));
+    assert!(!ids(first, &mut app).contains(&"name@pending".into()));
 }
 
 #[gpui::test]
-fn background_model_observers_inspect_the_active_window_and_calls_keep_last_active(
-    cx: &mut TestAppContext,
-) {
+fn an_inactive_windows_items_and_commands_reach_only_that_window(cx: &mut TestAppContext) {
     let mut app = cx.new_app();
     let extension = setup(&mut app);
     app.update(|cx| {
@@ -384,40 +468,56 @@ fn background_model_observers_inspect_the_active_window_and_calls_keep_last_acti
     });
     let first = open(&mut app);
     let second = open(&mut app);
-    activate(second, &mut app);
-    let model = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
-    activate(first, &mut app);
-    let snapshots = Rc::new(RefCell::new(Vec::new()));
-    let captured = snapshots.clone();
-    let _subscription = app.update(|cx| {
-        shell::observe_layout(cx, move |cx| {
-            captured.borrow_mut().push(shell::inspect(cx));
+    let model = gpui::AnyWindowHandle::from(second)
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
         })
-    });
+        .unwrap();
+    activate(first, &mut app);
+    let [first_snapshots, second_snapshots] =
+        [(); 2].map(|_| Rc::new(RefCell::new(Vec::<Vec<shell::NodeInfo>>::new())));
+    let _subscriptions =
+        [(first, &first_snapshots), (second, &second_snapshots)].map(|(window, snapshots)| {
+            let captured = snapshots.clone();
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::observe_layout(window, cx, move |window, cx| {
+                        captured.borrow_mut().push(shell::inspect(window, cx));
+                    })
+                })
+                .unwrap()
+        });
     app.update(|cx| {
         model.update(cx, |model, cx| {
             model.0.push("background".into());
             cx.notify();
         })
     });
-    assert_eq!(snapshots.borrow().len(), 1);
+    app.run_until_parked();
+    assert!(first_snapshots.borrow().is_empty());
+    assert_eq!(second_snapshots.borrow().len(), 1);
     assert!(
-        !snapshots.borrow()[0]
+        second_snapshots.borrow()[0]
             .iter()
             .any(|node| node.id == "name@background")
     );
-    activate(second, &mut app);
-    assert!(ids(&mut app).contains(&"name@background".into()));
-    let mut visual = gpui::VisualTestContext::from_window(second.into(), &app);
+    assert!(!ids(first, &mut app).contains(&"name@background".into()));
+
+    let mut visual = gpui::VisualTestContext::from_window(first.into(), &app);
     visual.deactivate_window();
     app.run_until_parked();
-    app.update(|cx| {
-        assert!(cx.active_window().is_none());
-        extension.set_hidden(cx, "a", true);
-        assert!(shell::is_hidden(cx, "a"));
-    });
-    activate(first, &mut app);
-    assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
+    assert!(app.update(|cx| cx.active_window().is_none()));
+    gpui::AnyWindowHandle::from(second)
+        .update(&mut app, |_, window, cx| {
+            extension.set_hidden(window, cx, "a", true);
+            assert!(shell::is_hidden(window, cx, "a"));
+        })
+        .unwrap();
+    gpui::AnyWindowHandle::from(first)
+        .update(&mut app, |_, window, cx| {
+            assert!(!shell::is_hidden(window, cx, "a"));
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -454,9 +554,13 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
     let main = open(&mut app);
     let survivor = open(&mut app);
     activate(main, &mut app);
-    let model = app.update(|cx| shell::context::<Names>(cx, "name").unwrap());
+    let model = gpui::AnyWindowHandle::from(main)
+        .update(&mut app, |_, window, cx| {
+            shell::context::<Names>(window, cx, "name").unwrap()
+        })
+        .unwrap();
     main.update(&mut app, |_, window, cx| {
-        extension.set_hidden(cx, "a", true);
+        extension.set_hidden(window, cx, "a", true);
         assert!(!file.exists(), "the main window's save is still pending");
         model.update(cx, |model, cx| {
             model.0.push("pending".into());
@@ -467,8 +571,12 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
     .unwrap();
     app.run_until_parked();
     activate(survivor, &mut app);
-    assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
-    assert!(!ids(&mut app).contains(&"name@pending".into()));
+    assert!(
+        !gpui::AnyWindowHandle::from(survivor)
+            .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "a"))
+            .unwrap()
+    );
+    assert!(!ids(survivor, &mut app).contains(&"name@pending".into()));
     app.executor()
         .advance_clock(std::time::Duration::from_millis(150));
     let operations = yard_layout::decode(&std::fs::read_to_string(file).unwrap()).unwrap();
@@ -476,33 +584,6 @@ fn closing_main_after_a_save_discards_deferred_model_sync(cx: &mut TestAppContex
     assert!(
         matches!(&operations[0], yard_layout::Operation::SetHidden { node, hidden: true } if node.as_str() == "a")
     );
-}
-
-#[gpui::test]
-fn closing_active_uses_the_last_active_survivor_among_three_windows(cx: &mut TestAppContext) {
-    let mut app = cx.new_app();
-    let extension = setup(&mut app);
-    app.update(|cx| extension.place(cx, "a", "tour.card", "root", "children"));
-    let first = open(&mut app);
-    let second = open(&mut app);
-    let third = open(&mut app);
-    activate(second, &mut app);
-    activate(third, &mut app);
-    app.update(|cx| extension.set_hidden(cx, "a", true));
-    activate(first, &mut app);
-    first
-        .update(&mut app, |_, window, _| window.remove_window())
-        .unwrap();
-    app.run_until_parked();
-    assert!(
-        app.update(|cx| shell::is_hidden(cx, "a")),
-        "third was active more recently than second"
-    );
-    third
-        .update(&mut app, |_, window, _| window.remove_window())
-        .unwrap();
-    app.run_until_parked();
-    assert!(!app.update(|cx| shell::is_hidden(cx, "a")));
 }
 
 #[gpui::test]
@@ -522,7 +603,7 @@ fn late_item_declarations_and_component_registration_reach_both_windows(cx: &mut
     app.update(|cx| extension.item_slot::<Names>(cx, "root", "children"));
     for window in [first, second] {
         activate(window, &mut app);
-        assert!(ids(&mut app).contains(&"a@ada".into()));
+        assert!(ids(window, &mut app).contains(&"a@ada".into()));
         draw(window, &mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         assert!(visual.debug_bounds("CARD-a@ada").is_some());
@@ -559,7 +640,11 @@ fn window_models_registered_after_open_reach_existing_and_later_windows(cx: &mut
     for window in [first, second, later] {
         activate(window, &mut app);
         assert_eq!(
-            app.update(|cx| shell::context::<Names>(cx, "a"))
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::context::<Names>(
+                    window, cx, "a"
+                ))
+                .unwrap()
                 .unwrap()
                 .entity_id(),
             model.entity_id()
@@ -605,19 +690,25 @@ fn observer_work_on_another_window_has_one_group_with_that_windows_id(cx: &mut T
         activate(first, &mut app);
         let once = Rc::new(Cell::new(false));
         let observer_extension = extension.clone();
-        let _subscription = app.update(|cx| {
-            shell::observe_layout(cx, move |cx| {
-                if !once.replace(true) {
-                    second
-                        .update(cx, |_, window, cx| {
-                            observer_extension.reset_layout(window, cx)
-                        })
-                        .unwrap();
-                }
+        let _subscription = gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                shell::observe_layout(window, cx, move |_, cx| {
+                    if !once.replace(true) {
+                        second
+                            .update(cx, |_, window, cx| {
+                                observer_extension.reset_layout(window, cx)
+                            })
+                            .unwrap();
+                    }
+                })
             })
-        });
+            .unwrap();
         let mark = collect_stacks(trace).len();
-        app.update(|cx| extension.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                extension.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let stacks = collect_stacks(trace);
         let stack = stacks[mark..]
             .iter()
@@ -651,28 +742,12 @@ fn every_read_and_layout_entry_point_logs_no_window_after_the_last_close(cx: &mu
             .update(&mut app, |_, window, _| window.remove_window())
             .unwrap();
         app.run_until_parked();
-        let probe = {
-            let __yard_open = app
-                .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)));
-            let __yard_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
-            let __yard_out = __yard_slot.clone();
-            app.update(|__yard_cx| {
-                __yard_cx
-                    .spawn(async move |_| {
-                        *__yard_out.borrow_mut() = Some(__yard_open.await);
-                    })
-                    .detach();
-            });
-            app.run_until_parked();
-            __yard_slot
-                .borrow_mut()
-                .take()
-                .expect("window open task completed")
-                .unwrap()
-        };
-        let check = |call: &mut dyn FnMut(&mut gpui::App)| {
+        let probe = open_plain(&mut app);
+        let mut check = |call: &mut dyn FnMut(&mut gpui::Window, &mut gpui::App)| {
             let before = trace.lines().len();
-            app.update(|cx| call(cx));
+            probe
+                .update(&mut app, |_, window, cx| call(window, cx))
+                .unwrap();
             let lines = trace.lines();
             assert!(
                 lines[before..].iter().any(|line| {
@@ -683,64 +758,46 @@ fn every_read_and_layout_entry_point_logs_no_window_after_the_last_close(cx: &mu
                 "missing no window INFO"
             );
         };
-        check(&mut |cx| {
-            assert!(shell::inspect(cx).is_empty());
+        check(&mut |window, cx| {
+            assert!(shell::inspect(window, cx).is_empty());
         });
-        check(&mut |cx| {
-            assert_eq!(shell::user_layer_len(cx), 0);
+        check(&mut |window, cx| {
+            assert_eq!(shell::user_layer_len(window, cx), 0);
         });
-        check(&mut |cx| {
-            assert!(!shell::is_hidden(cx, "a"));
+        check(&mut |window, cx| {
+            assert!(!shell::is_hidden(window, cx, "a"));
         });
-        check(&mut |cx| {
-            assert!(!shell::is_empty(cx, "a"));
+        check(&mut |window, cx| {
+            assert!(!shell::is_empty(window, cx, "a"));
         });
-        check(&mut |cx| {
-            assert!(shell::zoomed(cx).is_none());
+        check(&mut |window, cx| {
+            assert!(shell::zoomed(window, cx).is_none());
         });
-        check(&mut |cx| {
-            assert!(shell::selected_tab(cx, "tabs").is_none());
+        check(&mut |window, cx| {
+            assert!(shell::selected_tab(window, cx, "tabs").is_none());
         });
-        check(&mut |cx| {
-            assert!(shell::node_bounds(cx, "a").is_none());
+        check(&mut |window, cx| {
+            assert!(shell::node_bounds(window, cx, "a").is_none());
         });
-        check(&mut |cx| {
-            assert!(shell::focus_handle(cx, "a").is_none());
+        check(&mut |window, cx| {
+            assert!(shell::focus_handle(window, cx, "a").is_none());
         });
-        check(&mut |cx| {
-            assert!(shell::context::<Names>(cx, "a").is_none());
+        check(&mut |window, cx| {
+            assert!(shell::context::<Names>(window, cx, "a").is_none());
         });
-        check(&mut |cx| {
-            assert!(shell::item(cx, "a@ada").is_none());
+        check(&mut |window, cx| {
+            assert!(shell::item(window, cx, "a@ada").is_none());
         });
-        check(&mut |cx| extension.set_zoomed(cx, "a"));
-        check(&mut |cx| extension.place(cx, "late", "tour.card", "root", "children"));
-        check(&mut |cx| {
-            probe
-                .update(cx, |_, window, cx| {
-                    assert_eq!(shell::shown_layout(cx, window).as_str(), "yard.default");
-                })
-                .unwrap();
+        check(&mut |window, cx| extension.set_zoomed(window, cx, "a"));
+        check(&mut |_, cx| extension.place(cx, "late", "tour.card", "root", "children"));
+        check(&mut |window, cx| {
+            assert_eq!(shell::shown_layout(cx, window).as_str(), "yard.default");
         });
-        check(&mut |cx| {
-            probe
-                .update(cx, |_, window, cx| {
-                    assert!(shell::focused_node(window, cx).is_none());
-                })
-                .unwrap();
+        check(&mut |window, cx| {
+            assert!(shell::focused_node(window, cx).is_none());
         });
-        check(&mut |cx| {
-            probe
-                .update(cx, |_, window, cx| {
-                    extension.show_layout(window, cx, "tour.other")
-                })
-                .unwrap();
-        });
-        check(&mut |cx| {
-            probe
-                .update(cx, |_, window, cx| extension.reset_layout(window, cx))
-                .unwrap();
-        });
+        check(&mut |window, cx| extension.show_layout(window, cx, "tour.other"));
+        check(&mut |window, cx| extension.reset_layout(window, cx));
     });
 }
 
@@ -778,12 +835,18 @@ fn close_releases_focus_typed_views_and_node_contexts(cx: &mut TestAppContext) {
     });
     let window = open(&mut app);
     activate(window, &mut app);
-    let (focus, context) = app.update(|cx| {
-        (
-            shell::focus_handle(cx, "typed").unwrap().downgrade(),
-            shell::context::<Names>(cx, "typed").unwrap().downgrade(),
-        )
-    });
+    let (focus, context) = gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            (
+                shell::focus_handle(window, cx, "typed")
+                    .unwrap()
+                    .downgrade(),
+                shell::context::<Names>(window, cx, "typed")
+                    .unwrap()
+                    .downgrade(),
+            )
+        })
+        .unwrap();
     assert!(focus.upgrade().is_some());
     assert!(context.upgrade().is_some());
     assert!(views.borrow()[0].upgrade().is_some());

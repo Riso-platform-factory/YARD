@@ -204,16 +204,29 @@ fn hiding_and_removing_a_required_node_are_refused_and_change_nothing(cx: &mut T
         let (host, _guest, _told, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
         assert_eq!(*shown.borrow(), ["side", "editor", "notes"]);
-        app.update(|cx| {
-            host.set_hidden(cx, "editor", true);
-            host.remove(cx, "editor");
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "editor", true);
+                host.remove(window, cx, "editor");
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         // Both are refused with an INFO: the tree is unchanged and nothing was
         // recorded in the user layer.
         assert_eq!(*shown.borrow(), ["side", "editor", "notes"]);
-        assert!(!app.update(|cx| shell::is_hidden(cx, "editor")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "editor"
+                ))
+                .unwrap()
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         let lines = collect_lines(trace);
         for (op, words) in [
             ("hide", "editor cannot be hidden: it is required"),
@@ -237,18 +250,30 @@ fn hiding_and_removing_ancestors_of_a_required_node_are_refused_naming_it(cx: &m
         let mut app = cx.new_app();
         let (host, _guest, _told, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| {
-            host.set_hidden(cx, "main", true);
-            host.remove(cx, "main");
-            host.set_hidden(cx, "wrap", true);
-            host.remove(cx, "wrap");
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "main", true);
+                host.remove(window, cx, "main");
+                host.set_hidden(window, cx, "wrap", true);
+                host.remove(window, cx, "wrap");
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), ["side", "editor", "notes"]);
         for node in ["main", "wrap"] {
-            assert!(!app.update(|cx| shell::is_hidden(cx, node)), "{node}");
+            assert!(
+                !gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, node))
+                    .unwrap(),
+                "{node}"
+            );
         }
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         let lines = collect_lines(trace);
         for (node, op, words) in [
             (
@@ -290,20 +315,47 @@ fn a_sibling_of_the_required_node_can_be_hidden_and_removed(cx: &mut TestAppCont
         let mut app = cx.new_app();
         let (host, _guest, _told, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| host.set_hidden(cx, "notes", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "notes", true)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
-        assert!(app.update(|cx| shell::is_hidden(cx, "notes")));
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "notes"
+                ))
+                .unwrap()
+        );
         assert_eq!(*shown.borrow(), ["side", "editor"]);
-        app.update(|cx| host.remove(cx, "notes"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.remove(window, cx, "notes"))
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), ["side", "editor"]);
         // The sibling is removed, not just hidden: a show is refused and nothing
         // comes back.
-        app.update(|cx| host.set_hidden(cx, "notes", false));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "notes", false)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), ["side", "editor"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
-        assert!(!app.update(|cx| shell::is_hidden(cx, "editor")));
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            2
+        );
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "editor"
+                ))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -314,10 +366,12 @@ fn the_required_node_can_be_moved_zoomed_and_have_its_props_set(cx: &mut TestApp
         let mut app = cx.new_app();
         let (host, _guest, told, shown) = setup(&mut app);
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| {
-            host.move_node(cx, "editor", "root", "children", 0);
-            host.set_props(cx, "editor", json!({"tint": "warning"}));
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.move_node(window, cx, "editor", "root", "children", 0);
+                host.set_props(window, cx, "editor", json!({"tint": "warning"}));
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), ["editor", "side", "notes"]);
         assert_eq!(
@@ -330,14 +384,26 @@ fn the_required_node_can_be_moved_zoomed_and_have_its_props_set(cx: &mut TestApp
             )]
         );
         // The required node can also be zoomed: it fills the body alone.
-        app.update(|cx| host.set_zoomed(cx, "editor"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_zoomed(window, cx, "editor")
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(
-            app.update(|cx| shell::zoomed(cx)).as_deref(),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .as_deref(),
             Some("editor")
         );
         assert_eq!(*shown.borrow(), ["editor"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            2
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -359,9 +425,12 @@ fn the_hide_action_on_the_focused_required_node_is_refused(cx: &mut TestAppConte
         visual.dispatch_action(Hide);
         draw(window, &mut app, &shown);
         assert_eq!(*shown.borrow(), ["side", "editor", "notes"]);
-        assert!(!app.update(|cx| shell::is_hidden(cx, "editor")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "editor")));
         assert_eq!(focused(&mut visual).as_deref(), Some("editor"));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         let lines = collect_lines(trace);
         assert!(
             lines.iter().any(|line| line
@@ -390,13 +459,30 @@ fn a_saved_hide_of_a_required_node_is_skipped_at_restore(cx: &mut TestAppContext
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, _told, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         // The required node's hide and its ancestor's remove are skipped; the
         // next operation is still applied.
-        assert!(!app.update(|cx| shell::is_hidden(cx, "editor")));
-        assert!(app.update(|cx| shell::is_hidden(cx, "side")));
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "editor"
+                ))
+                .unwrap()
+        );
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "side"
+                ))
+                .unwrap()
+        );
         assert_eq!(*shown.borrow(), ["editor", "notes"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         let lines = collect_lines(trace);
         for skipped in [
             "node=editor op=hide reason=editor cannot be hidden: it is required",
@@ -449,17 +535,24 @@ fn require_before_and_after_register_both_work(cx: &mut TestAppContext) {
             host.place(cx, "late", "tour.late", "root", "children");
         });
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| {
-            host.set_hidden(cx, "early", true);
-            host.set_hidden(cx, "late", true);
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "early", true);
+                host.set_hidden(window, cx, "late", true);
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
         assert_eq!(
             *shown.borrow(),
             ["side", "editor", "notes", "early", "late"]
         );
         for node in ["early", "late"] {
-            assert!(!app.update(|cx| shell::is_hidden(cx, node)), "{node}");
+            assert!(
+                !gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, node))
+                    .unwrap(),
+                "{node}"
+            );
         }
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -488,9 +581,19 @@ fn require_is_refused_for_another_extensions_component_an_invalid_id_and_a_secon
         }
         // The declaration that stands still protects its nodes.
         let window = open_and_draw(&mut app, &shown);
-        app.update(|cx| host.set_hidden(cx, "editor", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "editor", true)
+            })
+            .unwrap();
         draw(window, &mut app, &shown);
-        assert!(!app.update(|cx| shell::is_hidden(cx, "editor")));
+        assert!(
+            !gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(
+                    window, cx, "editor"
+                ))
+                .unwrap()
+        );
         assert_eq!(*shown.borrow(), ["side", "editor", "notes"]);
     });
 }

@@ -82,7 +82,7 @@ fn clicking_tabs_focuses_first_then_remembered_field(cx: &mut TestAppContext) {
     assert_eq!(cards.text(window, "a", 1, cx), "1");
 
     click(&mut visual, window, cx, "TAB-b");
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "hello");
     assert_eq!(
         cards.text(window, "b", 0, cx),
@@ -93,7 +93,7 @@ fn clicking_tabs_focuses_first_then_remembered_field(cx: &mut TestAppContext) {
     assert_eq!(cards.text(window, "a", 1, cx), "1");
 
     click(&mut visual, window, cx, "TAB-a");
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "2");
     assert_eq!(
         cards.text(window, "a", 1, cx),
@@ -114,7 +114,7 @@ fn next_and_previous_tab_from_field_focus_first_then_remembered_field(cx: &mut T
 
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "B");
     assert_eq!(
         cards.text(window, "b", 0, cx),
@@ -127,7 +127,7 @@ fn next_and_previous_tab_from_field_focus_first_then_remembered_field(cx: &mut T
 
     visual.dispatch_action(SelectPreviousTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),
@@ -137,7 +137,7 @@ fn next_and_previous_tab_from_field_focus_first_then_remembered_field(cx: &mut T
 
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "?");
     assert_eq!(
         cards.text(window, "b", 1, cx),
@@ -159,7 +159,7 @@ fn next_and_previous_tab_from_focused_container_focus_target_field(cx: &mut Test
     focus_container(window, cx, "tabs");
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "b0");
     assert_eq!(
         cards.text(window, "b", 0, cx),
@@ -170,7 +170,7 @@ fn next_and_previous_tab_from_focused_container_focus_target_field(cx: &mut Test
     focus_container(window, cx, "tabs");
     visual.dispatch_action(SelectPreviousTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),
@@ -259,8 +259,8 @@ fn clicking_empty_tab_bar_passes_focus_to_selected_tabs_control(cx: &mut TestApp
     // Consequence: Hide after clicking the empty tab bar hides tab `a`, not the `tabs` container.
     visual.dispatch_action(Hide);
     draw(window, cx);
-    assert!(cx.read(|cx| shell::is_hidden(cx, "a")));
-    assert!(!cx.read(|cx| shell::is_hidden(cx, "tabs")));
+    assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "a")));
+    assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "tabs")));
 }
 
 // Rule 1 protection: a tab whose content has no focusable control leaves focus on the container.
@@ -283,10 +283,10 @@ fn tab_without_control_keeps_focus_on_container_and_next_tab_works(cx: &mut Test
 
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("fields"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("fields"));
 
     click(&mut visual, window, cx, "TAB-plain");
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("plain"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("plain"));
     assert_eq!(
         focused_node_id(&mut visual).as_deref(),
         Some("tabs"),
@@ -295,7 +295,7 @@ fn tab_without_control_keeps_focus_on_container_and_next_tab_works(cx: &mut Test
 
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("fields"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("fields"));
 }
 
 // Rule 2: a new item added by its model after clicking `+` (or pressing Space on `+`) gets typing.
@@ -307,7 +307,7 @@ fn new_item_after_new_button_focuses_its_field(cx: &mut TestAppContext) {
     // Focus in old tab's content, then click `+`.
     click(&mut visual, window, cx, "FIELD-name@a-0");
     click(&mut visual, window, cx, "NEW-tabs");
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
     type_text(&mut visual, window, cx, "first");
     assert_eq!(
         cards.text(window, "name@new-1", 0, cx),
@@ -328,7 +328,7 @@ fn new_item_after_new_button_focuses_its_field(cx: &mut TestAppContext) {
     assert!(on_new_button, "Tab must reach the new-item button");
     press_key(&mut visual, "space");
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-2"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-2"));
     type_text(&mut visual, window, cx, "second");
     assert_eq!(
         cards.text(window, "name@new-2", 0, cx),
@@ -345,11 +345,11 @@ fn delayed_new_item_while_focus_is_in_container_focuses_its_field(cx: &mut TestA
 
     click(&mut visual, window, cx, "FIELD-name@a-1");
     click(&mut visual, window, cx, "NEW-tabs");
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@a"));
 
     cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
     type_text(&mut visual, window, cx, "later");
     assert_eq!(
         cards.text(window, "name@new-1", 0, cx),
@@ -371,7 +371,7 @@ fn closing_selected_tab_focuses_takeover_tabs_remembered_field(cx: &mut TestAppC
     click(&mut visual, window, cx, "FIELD-c-0");
 
     click_close_tab(&mut visual, window, cx, "c");
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "b", 1, cx),
@@ -391,9 +391,9 @@ fn hiding_selected_tab_focuses_takeover_tabs_remembered_field(cx: &mut TestAppCo
     click(&mut visual, window, cx, "TAB-c");
     click(&mut visual, window, cx, "FIELD-c-0");
 
-    cx.update(|cx| ext.set_hidden(cx, "c", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "c", true));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "h");
     assert_eq!(
         cards.text(window, "b", 1, cx),
@@ -413,9 +413,9 @@ fn removing_selected_tab_focuses_takeover_tabs_remembered_field(cx: &mut TestApp
     click(&mut visual, window, cx, "TAB-c");
     click(&mut visual, window, cx, "FIELD-c-0");
 
-    cx.update(|cx| ext.remove(cx, "c"));
+    visual.update(|window, cx| ext.remove(window, cx, "c"));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "r");
     assert_eq!(
         cards.text(window, "b", 1, cx),
@@ -435,9 +435,9 @@ fn moving_selected_tab_away_focuses_takeover_tabs_remembered_field(cx: &mut Test
     click(&mut visual, window, cx, "TAB-c");
     click(&mut visual, window, cx, "FIELD-c-0");
 
-    cx.update(|cx| ext.move_node(cx, "c", "park", "children", usize::MAX));
+    visual.update(|window, cx| ext.move_node(window, cx, "c", "park", "children", usize::MAX));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "m");
     assert_eq!(
         cards.text(window, "b", 1, cx),
@@ -460,7 +460,7 @@ fn emptying_selected_tab_focuses_takeover_tabs_remembered_field(cx: &mut TestApp
     let card_c = cards.get(window, "c");
     cx.update(|cx| card_c.update(cx, |card, cx| card.set_empty(true, cx)));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "e");
     assert_eq!(
         cards.text(window, "b", 1, cx),
@@ -489,12 +489,17 @@ fn zoomed_node_inside_tabs_zooms_out_and_focuses_new_tabs_field(cx: &mut TestApp
     type_text(&mut visual, window, cx, "n");
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
-    assert_eq!(cx.read(shell::zoomed).as_deref(), Some("nested"));
+    assert_eq!(
+        visual
+            .update(|window, cx| shell::zoomed(window, cx))
+            .as_deref(),
+        Some("nested")
+    );
 
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
-    assert_eq!(cx.read(shell::zoomed), None);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("other"));
+    assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("other"));
     type_text(&mut visual, window, cx, "next");
     assert_eq!(
         cards.text(window, "other", 0, cx),
@@ -505,12 +510,17 @@ fn zoomed_node_inside_tabs_zooms_out_and_focuses_new_tabs_field(cx: &mut TestApp
     click(&mut visual, window, cx, "FIELD-other-1");
     visual.dispatch_action(ToggleZoom);
     draw(window, cx);
-    assert_eq!(cx.read(shell::zoomed).as_deref(), Some("other"));
+    assert_eq!(
+        visual
+            .update(|window, cx| shell::zoomed(window, cx))
+            .as_deref(),
+        Some("other")
+    );
 
     visual.dispatch_action(SelectPreviousTab);
     draw(window, cx);
-    assert_eq!(cx.read(shell::zoomed), None);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("row"));
+    assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("row"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "nested", 1, cx),
@@ -586,7 +596,7 @@ fn closing_unselected_tab_with_close_button_keeps_focus_in_selected_field(cx: &m
     draw(window, cx);
     press_and_draw_mouse(&mut visual, window, cx, "CLOSE-b", gpui::MouseButton::Left);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     assert!(visual.debug_bounds("TAB-b").is_none());
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -607,7 +617,7 @@ fn closing_unselected_tab_with_middle_click_keeps_focus_in_selected_field(cx: &m
 
     press_and_draw_mouse(&mut visual, window, cx, "TAB-b", gpui::MouseButton::Middle);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     assert!(visual.debug_bounds("TAB-b").is_none());
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -653,7 +663,7 @@ fn middle_clicking_required_tab_keeps_focus_in_selected_field(cx: &mut TestAppCo
         gpui::MouseButton::Middle,
     );
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     assert!(visual.debug_bounds("TAB-req").is_some());
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -679,7 +689,7 @@ fn right_clicking_tab_header_keeps_focus_in_selected_field(cx: &mut TestAppConte
         visual.update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx).is_some()),
         "right-clicking tab header b must open its context menu"
     );
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     press_key(&mut visual, "escape");
     draw(window, cx);
     type_text(&mut visual, window, cx, "!");
@@ -706,7 +716,7 @@ fn right_clicking_empty_tab_bar_keeps_focus_in_selected_field(cx: &mut TestAppCo
         gpui::MouseButton::Right,
     );
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),
@@ -727,7 +737,7 @@ fn drag_drop_on_tab_header_keeps_focus_in_selected_field(cx: &mut TestAppContext
     let target = visual.debug_bounds("TAB-a").expect("TAB-a bounds").center();
     drag_tab_with_draws(&mut visual, window, cx, "TAB-b", target, false);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),
@@ -750,7 +760,7 @@ fn drag_drop_on_empty_tab_bar_keeps_focus_in_selected_field(cx: &mut TestAppCont
         .center();
     drag_tab_with_draws(&mut visual, window, cx, "TAB-b", target, false);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),
@@ -770,7 +780,7 @@ fn drag_drop_outside_targets_keeps_focus_in_selected_field(cx: &mut TestAppConte
     let outside = gpui::point(gpui::px(2000.), gpui::px(2000.));
     drag_tab_with_draws(&mut visual, window, cx, "TAB-b", outside, false);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     assert!(visual.debug_bounds("TAB-b").is_some());
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -791,7 +801,7 @@ fn drag_cancelled_with_escape_keeps_focus_in_selected_field(cx: &mut TestAppCont
     let outside = gpui::point(gpui::px(500.), gpui::px(500.));
     drag_tab_with_draws(&mut visual, window, cx, "TAB-b", outside, true);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     assert!(visual.debug_bounds("TAB-b").is_some());
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -821,7 +831,7 @@ fn press_tab_released_outside_bar_without_drag_keeps_focus_in_selected_field(
     visual.simulate_mouse_up(outside, gpui::MouseButton::Left, gpui::Modifiers::default());
     draw(window, cx);
 
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     assert!(visual.debug_bounds("TAB-b").is_some());
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -841,7 +851,7 @@ fn press_and_draw_click_switches_to_b_first_and_back_to_a_second(cx: &mut TestAp
     type_text(&mut visual, window, cx, "a");
 
     press_and_draw_mouse(&mut visual, window, cx, "TAB-b", gpui::MouseButton::Left);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("b"));
     type_text(&mut visual, window, cx, "b0");
     assert_eq!(
         cards.text(window, "b", 0, cx),
@@ -851,7 +861,7 @@ fn press_and_draw_click_switches_to_b_first_and_back_to_a_second(cx: &mut TestAp
     assert_eq!(cards.text(window, "b", 1, cx), "");
 
     press_and_draw_mouse(&mut visual, window, cx, "TAB-a", gpui::MouseButton::Left);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("a"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),

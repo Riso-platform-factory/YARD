@@ -153,7 +153,7 @@ fn slots_contract(cx: &mut TestAppContext) {
         for (node, parent) in [("a", "root"), ("b", "root"), ("inner", "b")] {
             host.place(cx, node, "tour.card", parent, "body");
         }
-        guest.set_hidden(cx, "b", true);
+        guest.hide_at_start(cx, "b");
         (host, guest)
     });
     let window = {
@@ -192,22 +192,32 @@ fn slots_contract(cx: &mut TestAppContext) {
     let b = created.borrow()["b"].upgrade().unwrap().entity_id();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["root", "a"]);
-    app.update(|cx| host.set_hidden(cx, "inner", true));
-    app.update(|cx| guest.set_hidden(cx, "b", false));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            host.set_hidden(window, cx, "inner", true)
+        })
+        .unwrap();
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            guest.set_hidden(window, cx, "b", false)
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["root", "a", "b"]);
     assert_eq!(created.borrow()["b"].upgrade().unwrap().entity_id(), b);
     let b_view = root.views("body")[1].entity_id();
-    app.update(|cx| {
-        assert!(yard_shell::is_hidden(cx, "inner"));
-        guest.set_hidden(cx, "inner", false);
-        guest.set_hidden(cx, "b", false);
-        for hidden in [true, false] {
-            guest.set_hidden(cx, "root", hidden);
-            guest.set_hidden(cx, "missing", hidden);
-        }
-        guest.set_hidden(cx, "Bad", true);
-    });
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            assert!(yard_shell::is_hidden(window, cx, "inner"));
+            guest.set_hidden(window, cx, "inner", false);
+            guest.set_hidden(window, cx, "b", false);
+            for hidden in [true, false] {
+                guest.set_hidden(window, cx, "root", hidden);
+                guest.set_hidden(window, cx, "missing", hidden);
+            }
+            guest.set_hidden(window, cx, "Bad", true);
+        })
+        .unwrap();
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["root", "a", "b", "inner"]);
     assert_eq!(root.views("body")[1].entity_id(), b_view);
@@ -267,32 +277,32 @@ fn splits_contract(cx: &mut TestAppContext) {
     let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
     drag(&mut visual, 200., 300.);
     // No explicit render between changing the vector and hiding its middle ID.
-    app.update(|cx| ext.set_hidden(cx, "b", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", true));
     draw(window, &mut app, &shown);
     widths(&shown, &[("a", 360.), ("c", 240.)]);
-    app.update(|cx| ext.set_hidden(cx, "b", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", false));
     draw(window, &mut app, &shown);
     widths(&shown, &[("a", 300.), ("b", 100.), ("c", 200.)]);
-    app.update(|cx| ext.set_hidden(cx, "a", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "a", true));
     draw(window, &mut app, &shown);
     widths(&shown, &[("b", 200.), ("c", 400.)]);
     drag(&mut visual, 200., 300.);
-    app.update(|cx| ext.set_hidden(cx, "a", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "a", false));
     draw(window, &mut app, &shown);
     widths(&shown, &[("a", 300.), ("b", 150.), ("c", 150.)]);
-    app.update(|cx| {
+    visual.update(|window, cx| {
         for node in ["a", "b", "c"] {
-            ext.set_hidden(cx, node, true);
+            ext.set_hidden(window, cx, node, true);
         }
     });
     draw(window, &mut app, &shown);
     widths(&shown, &[]);
-    app.update(|cx| ext.set_hidden(cx, "b", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "b", false));
     draw(window, &mut app, &shown);
     widths(&shown, &[("b", 600.)]);
-    app.update(|cx| {
+    visual.update(|window, cx| {
         for node in ["a", "c"] {
-            ext.set_hidden(cx, node, false);
+            ext.set_hidden(window, cx, node, false);
         }
     });
     draw(window, &mut app, &shown);
@@ -339,7 +349,7 @@ fn tabs_contract(cx: &mut TestAppContext, trace: &Trace) {
     visual.simulate_click(bounds.center(), Default::default());
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["c"]);
-    app.update(|cx| ext.set_hidden(cx, "a", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "a", true));
     draw(window, &mut app, &shown);
     assert_eq!(
         shown_nodes(&shown),
@@ -347,10 +357,10 @@ fn tabs_contract(cx: &mut TestAppContext, trace: &Trace) {
         "selection follows ID after earlier tab disappears"
     );
     assert!(visual.debug_bounds("TAB-a").is_none());
-    app.update(|cx| ext.set_hidden(cx, "c", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "c", true));
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["b"]);
-    app.update(|cx| ext.set_hidden(cx, "c", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "c", false));
     draw(window, &mut app, &shown);
     assert_eq!(
         shown_nodes(&shown),
@@ -361,14 +371,14 @@ fn tabs_contract(cx: &mut TestAppContext, trace: &Trace) {
     visual.simulate_click(bounds.center(), Default::default());
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["c"]);
-    app.update(|cx| {
+    visual.update(|window, cx| {
         for node in ["b", "c"] {
-            ext.set_hidden(cx, node, true);
+            ext.set_hidden(window, cx, node, true);
         }
     });
     draw(window, &mut app, &shown);
     assert!(shown.borrow().is_empty());
-    app.update(|cx| ext.set_hidden(cx, "a", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "a", false));
     draw(window, &mut app, &shown);
     assert_eq!(shown_nodes(&shown), ["a"]);
     let selected: Vec<_> = collect_lines(trace)

@@ -306,10 +306,20 @@ fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             "no `zoom given {{node}}` inside shell-create: {events:#?}"
         );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
             Some(id("d"))
         );
-        assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
 
         // Frames that lay the container out again do not log `tab given`
         // again.
@@ -355,17 +365,24 @@ fn view_state_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
             let _host = extension(&mut broken);
             broken.update(|cx| shell::set_state_file(cx, file.clone()));
             let warnings_before = diag_messages(trace, log::Level::Warn).len();
-            let _window = open_and_draw(&mut broken);
+            let opened = open_and_draw(&mut broken);
             assert!(
                 diag_messages(trace, log::Level::Warn).len() > warnings_before,
                 "an unreadable view state did not warn: {right} / {window}"
             );
             assert_eq!(
-                broken.update(|cx| shell::selected_tab(cx, "right")),
+                gpui::AnyWindowHandle::from(opened)
+                    .update(&mut broken, |_, window, cx| shell::selected_tab(
+                        window, cx, "right"
+                    ))
+                    .unwrap(),
                 Some(id(expected_tab))
             );
             assert_eq!(
-                broken.update(|cx| shell::zoomed(cx)).as_deref(),
+                gpui::AnyWindowHandle::from(opened)
+                    .update(&mut broken, |_, window, cx| shell::zoomed(window, cx))
+                    .unwrap()
+                    .as_deref(),
                 expected_zoom
             );
         }

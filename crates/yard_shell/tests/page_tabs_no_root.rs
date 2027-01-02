@@ -169,9 +169,9 @@ fn open_shell(
     });
     let ext = cx.update(|cx| {
         let ext = Extension::new(cx, "probe").unwrap();
-        ext.register(cx, "probe.pane", &[], |node, _, _, cx| {
+        ext.register(cx, "probe.pane", &[], |node, _, window, cx| {
             let selector = node.to_string();
-            let focus = yard_shell::focus_handle(cx, &selector)
+            let focus = yard_shell::focus_handle(window, cx, &selector)
                 .unwrap()
                 .tab_index(0)
                 .tab_stop(true);
@@ -230,7 +230,11 @@ fn root_alone_shows_centered_window_title_and_no_tab_list(cx: &mut TestAppContex
         register_pages(cx, ext);
     });
 
-    assert!(cx.read(open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
     assert!(
         visual.debug_bounds("page-tabs").is_none(),
         "no tab list while no page is open"
@@ -260,7 +264,11 @@ fn root_alone_shows_centered_window_title_and_no_tab_list(cx: &mut TestAppContex
     assert!(visual.debug_bounds("page-one").is_some());
 
     close_page(&ext, window, cx, "one");
-    assert!(cx.read(open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
     assert!(
         visual.debug_bounds("page-tabs").is_none(),
         "closing the last page removes the tab list"
@@ -295,10 +303,10 @@ fn closing_the_last_page_restores_root_title_and_focus_rules(cx: &mut TestAppCon
     );
 
     let left = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
         .expect("left-pane focus");
     let right = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "right-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "right-pane"))
         .expect("right-pane focus");
 
     // 1. Focus remembered root control -> open page -> close last page -> focus returns to right.
@@ -340,7 +348,7 @@ fn closing_the_last_page_restores_root_title_and_focus_rules(cx: &mut TestAppCon
     visual.update(|window, cx| right.focus(window, cx));
     draw(window, cx);
     open_page(&ext, window, cx, "one");
-    visual.update(|_, cx| ext.remove(cx, "right-pane"));
+    visual.update(|window, cx| ext.remove(window, cx, "right-pane"));
     draw(window, cx);
     close_page(&ext, window, cx, "one");
     assert!(
@@ -359,10 +367,10 @@ fn remembered_root_control_survives_window_blur_and_draw_before_page_open(cx: &m
     });
 
     let left = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "left-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "left-pane"))
         .expect("left-pane focus");
     let right = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "right-pane"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "right-pane"))
         .expect("right-pane focus");
 
     // 1. Focus the second root control.
@@ -419,12 +427,15 @@ fn closing_order_follows_previous_then_left_then_right_then_root(cx: &mut TestAp
 
     // Closing unselected page keeps selection.
     close_page(&ext, window, cx, "two");
-    assert_eq!(cx.read(open_pages), ["one", "three"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        ["one", "three"]
+    );
     assert!(visual.debug_bounds("page-three").is_some());
 
     // Closing selected page selects its previous selection ("one").
     close_page(&ext, window, cx, "three");
-    assert_eq!(cx.read(open_pages), ["one"]);
+    assert_eq!(visual.update(|window, cx| open_pages(window, cx)), ["one"]);
     assert!(visual.debug_bounds("page-one").is_some());
 
     // Reopen two and three (order: [one, two, three]).
@@ -433,7 +444,7 @@ fn closing_order_follows_previous_then_left_then_right_then_root(cx: &mut TestAp
     open_page(&ext, window, cx, "three");
     close_page(&ext, window, cx, "two");
     close_page(&ext, window, cx, "three");
-    assert_eq!(cx.read(open_pages), ["one"]);
+    assert_eq!(visual.update(|window, cx| open_pages(window, cx)), ["one"]);
     assert!(visual.debug_bounds("page-one").is_some());
 
     // Right neighbour fallback: open two, three; select one (previous = three),
@@ -443,10 +454,13 @@ fn closing_order_follows_previous_then_left_then_right_then_root(cx: &mut TestAp
     click(&mut visual, "page-tab:one");
     draw(window, cx);
     close_page(&ext, window, cx, "three");
-    assert_eq!(cx.read(open_pages), ["one", "two"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        ["one", "two"]
+    );
     assert!(visual.debug_bounds("page-one").is_some());
     close_page(&ext, window, cx, "one");
-    assert_eq!(cx.read(open_pages), ["two"]);
+    assert_eq!(visual.update(|window, cx| open_pages(window, cx)), ["two"]);
     assert!(
         visual.debug_bounds("page-two").is_some(),
         "closing the first page with no live previous selection must select its right neighbour"
@@ -454,7 +468,11 @@ fn closing_order_follows_previous_then_left_then_right_then_root(cx: &mut TestAp
 
     // Closing the last page shows the root again.
     close_page(&ext, window, cx, "two");
-    assert!(cx.read(open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
     assert!(visual.debug_bounds("root").is_some());
     assert!(visual.debug_bounds("page-tabs").is_none());
     assert!(visual.debug_bounds("window-title").is_some());
@@ -471,7 +489,11 @@ fn page_cycle_keys_cycle_through_pages_only_and_do_nothing_with_no_page(cx: &mut
     for key in ["ctrl-tab", "ctrl-shift-tab"] {
         press_key(&mut visual, key);
         draw(window, cx);
-        assert!(cx.read(open_pages).is_empty());
+        assert!(
+            visual
+                .update(|window, cx| open_pages(window, cx))
+                .is_empty()
+        );
         assert!(visual.debug_bounds("root").is_some());
         assert!(visual.debug_bounds("page-tabs").is_none());
     }
@@ -520,7 +542,11 @@ fn page_cycle_keys_cycle_through_pages_only_and_do_nothing_with_no_page(cx: &mut
         press_key(&mut visual, CLOSE_KEY);
         draw(window, cx);
     }
-    assert!(cx.read(open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
     assert!(visual.debug_bounds("root").is_some());
     assert!(visual.debug_bounds("window-title").is_some());
     visual.dispatch_action(ClosePage);

@@ -285,7 +285,6 @@ fn reopen(app: &mut TestAppContext, saved: &SessionWindow) -> gpui::WindowHandle
     }
 }
 
-// The window with the keyboard focus is the one calls act on.
 fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
     window
         .update(app, |_, window, _| window.activate_window())
@@ -304,8 +303,10 @@ fn show_layout(
         .unwrap();
 }
 
-fn hidden(app: &mut TestAppContext, node: &str) -> bool {
-    app.update(|cx| shell::is_hidden(cx, node))
+fn hidden(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, node: &str) -> bool {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| shell::is_hidden(window, cx, node))
+        .unwrap()
 }
 
 fn shown(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> String {
@@ -325,8 +326,10 @@ fn inner_bounds(
         .unwrap()
 }
 
-fn layer_len(app: &mut TestAppContext) -> usize {
-    app.update(|cx| shell::user_layer_len(cx))
+fn layer_len(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> usize {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| shell::user_layer_len(window, cx))
+        .unwrap()
 }
 
 fn saved_ops(layout_path: &Path) -> Vec<Operation> {
@@ -421,12 +424,24 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
         let second_saved = gpui::Bounds::new(second_bounds.origin, second_resized);
         let first = open_at(&mut app, first_bounds);
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let second = open_at(&mut app, second_bounds);
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true)
+            })
+            .unwrap();
         show_layout(second, &mut app, &host, "tour.swap");
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         // A resize keeps the window's place and changes its size; the
         // bounds change saves the session like any change does.
         app.simulate_window_resize(gpui::AnyWindowHandle::from(second), second_resized);
@@ -562,34 +577,42 @@ fn windows_with_bounds_display_layouts_and_layers_are_written_and_read_back_the_
             gpui::WindowBounds::Windowed(second_saved)
         );
         activate(first, &mut restart);
-        assert!(hidden(&mut restart, "a"));
+        assert!(hidden(first, &mut restart, "a"));
         assert!(
-            !hidden(&mut restart, "b"),
+            !hidden(first, &mut restart, "b"),
             "layout.json's hide reached the session's window"
         );
-        assert_eq!(layer_len(&mut restart), 1);
+        assert_eq!(layer_len(first, &mut restart), 1);
         activate(second, &mut restart);
-        assert!(hidden(&mut restart, "b"));
-        assert!(!hidden(&mut restart, "a"));
-        assert_eq!(layer_len(&mut restart), 1);
+        assert!(hidden(second, &mut restart, "b"));
+        assert!(!hidden(second, &mut restart, "a"));
+        assert_eq!(layer_len(second, &mut restart), 1);
         // The second window's `yard.default` layer was saved with it too.
         show_layout(second, &mut restart, &host, "yard.default");
-        assert!(hidden(&mut restart, "c"));
-        assert!(!hidden(&mut restart, "b"));
-        assert_eq!(layer_len(&mut restart), 1);
+        assert!(hidden(second, &mut restart, "c"));
+        assert!(!hidden(second, &mut restart, "b"));
+        assert_eq!(layer_len(second, &mut restart), 1);
 
         // The first recreated window is the main window: its operations
         // reach `layout.json`; the second window's stay in the session.
         activate(first, &mut restart);
-        restart.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut restart, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut restart);
         let ops = saved_ops(&layout);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "a"), "{ops:?}");
         assert!(is_hide(&ops[1], "b"), "{ops:?}");
         activate(second, &mut restart);
-        restart.update(|cx| host.set_hidden(cx, "a", true));
-        assert!(hidden(&mut restart, "a"));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut restart, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
+        assert!(hidden(second, &mut restart, "a"));
         settle(&mut restart);
         let ops = saved_ops(&layout);
         assert_eq!(
@@ -713,11 +736,19 @@ fn a_refused_operation_in_a_saved_layer_is_skipped_with_the_info(cx: &mut TestAp
 
         let first = open(&mut app);
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let second = open(&mut app);
         activate(second, &mut app);
         show_layout(second, &mut app, &host, "tour.swap");
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut app);
 
         // The second window's one `tour.swap` operation now names a node
@@ -749,11 +780,11 @@ fn a_refused_operation_in_a_saved_layer_is_skipped_with_the_info(cx: &mut TestAp
         );
         activate(second, &mut app);
         assert_eq!(shown(second, &mut app), "tour.swap");
-        assert!(!hidden(&mut app, "b"), "the refused hide applied");
-        assert_eq!(layer_len(&mut app), 0);
+        assert!(!hidden(second, &mut app, "b"), "the refused hide applied");
+        assert_eq!(layer_len(second, &mut app), 0);
         activate(first, &mut app);
-        assert!(hidden(&mut app, "a"));
-        assert_eq!(layer_len(&mut app), 1);
+        assert!(hidden(first, &mut app, "a"));
+        assert_eq!(layer_len(first, &mut app), 1);
         assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -772,10 +803,18 @@ fn a_window_closed_during_the_run_is_not_in_the_next_save(cx: &mut TestAppContex
 
         let first = open(&mut app);
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let second = open(&mut app);
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
 
         second
             .update(&mut app, |_, window, _| window.remove_window())
@@ -793,8 +832,11 @@ fn a_window_closed_during_the_run_is_not_in_the_next_save(cx: &mut TestAppContex
         assert_eq!(saved.len(), 1);
         let recreated = reopen(&mut app, &saved[0]);
         activate(recreated, &mut app);
-        assert!(hidden(&mut app, "a"));
-        assert!(!hidden(&mut app, "b"), "the closed window's layer survived");
+        assert!(hidden(recreated, &mut app, "a"));
+        assert!(
+            !hidden(recreated, &mut app, "b"),
+            "the closed window's layer survived"
+        );
         assert!(warnings(trace).is_empty(), "{:?}", warnings(trace));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
@@ -812,10 +854,18 @@ fn quitting_saves_every_open_window_once(cx: &mut TestAppContext) {
 
         let first = open(&mut app);
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let second = open(&mut app);
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut app);
         if file.exists() {
             fs::remove_file(&file).unwrap();
@@ -956,7 +1006,11 @@ fn an_inactive_windows_size_stays_through_a_layout_save(cx: &mut TestAppContext)
         fs::remove_file(&windows.file).ok();
 
         let host = windows.host.clone();
-        windows.app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(windows.first)
+            .update(&mut windows.app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         settle(&mut windows.app);
 
         assert!(!is_active(windows.second, &mut windows.app));

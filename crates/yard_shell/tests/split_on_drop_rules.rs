@@ -99,7 +99,10 @@ fn drag(
     target: &str,
     zone: &str,
 ) {
-    let bounds = cx.update(|cx| shell::node_bounds(cx, target)).unwrap();
+    let bounds = gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::node_bounds(window, cx, target))
+        .unwrap()
+        .unwrap();
     let end = match zone {
         "top" => gpui::point(bounds.center().x, bounds.top() + px(8.)),
         "right" => gpui::point(bounds.right() - px(8.), bounds.center().y),
@@ -171,10 +174,12 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         cx.simulate_window_resize(window.into(), gpui::size(px(1200.), px(800.)));
         draw(window, cx);
         // Preserve an existing recorded layer and a selected requiring tab.
-        cx.update(|cx| {
-            extension.set_hidden(cx, "d", true);
-            cards.borrow()["b"].update(cx, |card, _| card.count = 7);
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                extension.set_hidden(window, cx, "d", true);
+                cards.borrow()["b"].update(cx, |card, _| card.count = 7);
+            })
+            .unwrap();
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &*cx);
         let tab = visual.debug_bounds("TAB-b").unwrap().center();
         visual.simulate_click(tab, Default::default());
@@ -183,26 +188,58 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
             .advance_clock(std::time::Duration::from_millis(150));
         let before = std::fs::read(path).unwrap();
         let b = cards.borrow()["b"].clone();
-        let source = cx.update(|cx| shell::node_bounds(cx, "b")).unwrap();
-        let target = cx.update(|cx| shell::node_bounds(cx, "c")).unwrap();
+        let source = gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::node_bounds(window, cx, "b"))
+            .unwrap()
+            .unwrap();
+        let target = gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::node_bounds(window, cx, "c"))
+            .unwrap()
+            .unwrap();
         // The fourth operation lacks the model supplied only by provider.
         let mark = collect_lines(trace).len();
         drag(window, cx, "TAB-b", "c", "top");
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(path).unwrap(), before);
         assert_eq!(
-            cx.update(|cx| shell::selected_tab(cx, "left"))
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::selected_tab(window, cx, "left"))
+                .unwrap()
                 .unwrap()
                 .as_str(),
             "b"
         );
-        assert_eq!(cx.update(|cx| shell::node_bounds(cx, "b")).unwrap(), source);
-        assert_eq!(cx.update(|cx| shell::node_bounds(cx, "c")).unwrap(), target);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::node_bounds(window, cx, "b"))
+                .unwrap()
+                .unwrap(),
+            source
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::node_bounds(window, cx, "c"))
+                .unwrap()
+                .unwrap(),
+            target
+        );
         assert_eq!(cx.update(|cx| b.read(cx).count), 7);
         assert_eq!(cards.borrow()["b"].entity_id(), b.entity_id());
-        assert!(cx.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+        assert!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
         assert_split_refused(
             &collect_lines(trace)[mark..],
             "b requires a Project model, and none is above tabs-1",
@@ -210,12 +247,21 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         let mark = collect_lines(trace).len();
         // The very first add is refused in frame's slot for one.
         drag(window, cx, "TAB-a", "e", "bottom");
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(path).unwrap(), before);
         assert_eq!(
-            cx.update(|cx| shell::selected_tab(cx, "inside"))
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::selected_tab(
+                    window, cx, "inside"
+                ))
+                .unwrap()
                 .unwrap()
                 .as_str(),
             "e"
@@ -228,7 +274,12 @@ fn refusals_preserve_prior_layer_file_selection_and_views(cx: &mut TestAppContex
         // refused; splitting it onto an edge is accepted when another shown
         // tab remains (covered by `split_selected_tab.rs`).
         drag(window, cx, "TAB-b", "b", "center");
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(path).unwrap(), before);
@@ -274,21 +325,44 @@ fn required_target_splits_with_equal_shares_despite_preferred_size(cx: &mut Test
     draw(window, cx);
     // An inner split-child center blocks an outer tabs-center drop.
     drag(window, cx, "TAB-b", "pad", "center");
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 0);
     assert_eq!(
-        cx.update(|cx| shell::selected_tab(cx, "left"))
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::selected_tab(window, cx, "left"))
+            .unwrap()
             .unwrap()
             .as_str(),
         "a"
     );
     drag(window, cx, "TAB-a", "plain", "bottom");
-    let split = cx.update(|cx| shell::node_bounds(cx, "split-1")).unwrap();
-    let plain = cx.update(|cx| shell::node_bounds(cx, "plain")).unwrap();
-    let tabs = cx.update(|cx| shell::node_bounds(cx, "tabs-1")).unwrap();
+    let split = gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            shell::node_bounds(window, cx, "split-1")
+        })
+        .unwrap()
+        .unwrap();
+    let plain = gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::node_bounds(window, cx, "plain"))
+        .unwrap()
+        .unwrap();
+    let tabs = gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::node_bounds(window, cx, "tabs-1"))
+        .unwrap()
+        .unwrap();
     assert!((f32::from(plain.size.height - split.size.height / 2.)).abs() <= 1.);
     assert!((f32::from(tabs.size.height - split.size.height / 2.)).abs() <= 1.);
     assert!(tabs.center().y > plain.center().y);
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 4);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        4
+    );
 }
 
 fn assert_split_refused(lines: &[String], reason: &str) {
@@ -345,33 +419,51 @@ fn center_context_refusal_records_nothing(cx: &mut TestAppContext) {
     };
     cx.simulate_window_resize(window.into(), gpui::size(px(1200.), px(800.)));
     draw(window, cx);
-    cx.update(|cx| extension.set_hidden(cx, "d", true));
+    gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            extension.set_hidden(window, cx, "d", true)
+        })
+        .unwrap();
     draw(window, cx);
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(150));
     let before = std::fs::read(&saved.path).unwrap();
-    let bounds =
-        ["a", "c", "left", "right"].map(|node| cx.update(|cx| shell::node_bounds(cx, node)));
+    let bounds = ["a", "c", "left", "right"].map(|node| {
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::node_bounds(window, cx, node))
+            .unwrap()
+    });
     drag(window, cx, "TAB-b", "c", "center");
-    assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        1
+    );
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(std::fs::read(&saved.path).unwrap(), before);
     assert_eq!(
-        cx.update(|cx| shell::selected_tab(cx, "left"))
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::selected_tab(window, cx, "left"))
+            .unwrap()
             .unwrap()
             .as_str(),
         "a"
     );
     assert_eq!(
-        cx.update(|cx| shell::selected_tab(cx, "right"))
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::selected_tab(window, cx, "right"))
+            .unwrap()
             .unwrap()
             .as_str(),
         "c"
     );
     assert_eq!(
         bounds,
-        ["a", "c", "left", "right"].map(|node| cx.update(|cx| shell::node_bounds(cx, node)))
+        ["a", "c", "left", "right"].map(|node| gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::node_bounds(window, cx, node))
+            .unwrap())
     );
 }
 
@@ -405,7 +497,11 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         };
         cx.simulate_window_resize(window.into(), gpui::size(px(1200.), px(800.)));
         draw(window, cx);
-        cx.update(|cx| extension.set_hidden(cx, "d", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                extension.set_hidden(window, cx, "d", true)
+            })
+            .unwrap();
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &*cx);
         let tab = visual.debug_bounds("TAB-nested").unwrap().center();
         visual.simulate_click(tab, Default::default());
@@ -416,26 +512,43 @@ fn tabs_on_own_child_edge_is_refused_before_operations(cx: &mut TestAppContext) 
         let nodes = [
             "root", "provider", "left", "a", "right", "nested", "leaf", "frame", "inside", "e",
         ];
-        let bounds = nodes.map(|node| cx.update(|cx| shell::node_bounds(cx, node)));
+        let bounds = nodes.map(|node| {
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::node_bounds(window, cx, node))
+                .unwrap()
+        });
         let lines_mark = collect_lines(trace).len();
         let groups_mark = trace.groups().len();
         drag(window, cx, "TAB-nested", "leaf", "top");
-        assert_eq!(cx.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            1
+        );
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         assert_eq!(std::fs::read(&saved.path).unwrap(), before);
         assert_eq!(
             bounds,
-            nodes.map(|node| cx.update(|cx| shell::node_bounds(cx, node)))
+            nodes.map(|node| gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::node_bounds(window, cx, node))
+                .unwrap())
         );
         assert_eq!(
-            cx.update(|cx| shell::selected_tab(cx, "right"))
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::selected_tab(window, cx, "right"))
+                .unwrap()
                 .unwrap()
                 .as_str(),
             "nested"
         );
         assert_eq!(
-            cx.update(|cx| shell::selected_tab(cx, "nested"))
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| shell::selected_tab(
+                    window, cx, "nested"
+                ))
+                .unwrap()
                 .unwrap()
                 .as_str(),
             "leaf"

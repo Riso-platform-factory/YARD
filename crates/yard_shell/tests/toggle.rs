@@ -272,8 +272,11 @@ fn a_toggle_shows_and_hides_its_node_with_one_operation_and_is_toggled_while_sho
 
         // A click hides it, with one `hide` operation, and the button follows.
         click_toggle(&mut visual, "toggle_left");
-        assert!(app.update(|cx| shell::is_hidden(cx, "left")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-left").is_none());
@@ -282,8 +285,11 @@ fn a_toggle_shows_and_hides_its_node_with_one_operation_and_is_toggled_while_sho
 
         // A click shows it again, with one `show` operation.
         click_toggle(&mut visual, "toggle_left");
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            2
+        );
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-left").is_some());
@@ -295,18 +301,21 @@ fn a_toggle_shows_and_hides_its_node_with_one_operation_and_is_toggled_while_sho
         set_empty(&mut app, &views, "left", true);
         let before = ui_lines(trace).len();
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::is_empty(cx, "left")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
+        assert!(visual.update(|window, cx| shell::is_empty(window, cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         let button = last_button(trace, before).expect("the toggle's button is drawn");
         assert!(button.contains("toggled=false"), "{button}");
 
         // And a click on the shown-but-empty node still hides it.
         click_toggle(&mut visual, "toggle_left");
-        assert!(app.update(|cx| shell::is_hidden(cx, "left")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         set_empty(&mut app, &views, "left", false);
         click_toggle(&mut visual, "toggle_left");
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            4
+        );
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         let button = last_button(trace, before).expect("the toggle's button is drawn");
@@ -342,24 +351,27 @@ fn with_alone_showing_a_node_hides_the_other_shown_nodes_of_its_slot_first(
                 "children",
                 json!({"node": "extra", "icon": "plus", "alone": true}),
             );
-            host.set_hidden(cx, "extra", true);
+            host.hide_at_start(cx, "extra");
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        assert!(app.update(|cx| shell::is_hidden(cx, "extra")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "extra")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         // `left` and `extra` share the slot of `side`: showing `extra` hides
         // `left` first, then shows `extra` — a `hide` and a `show`, in that
         // order.
         click_toggle(&mut visual, "toggle_extra");
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            2
+        );
         // The `hide` of `left` is recorded before the `show` of `extra`.
         let ops = saved_ops(&app, &layout_path);
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(is_hide(&ops[0], "left"), "{ops:?}");
         assert!(is_show(&ops[1], "extra"), "{ops:?}");
-        assert!(app.update(|cx| shell::is_hidden(cx, "left")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "extra")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "extra")));
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-left").is_none());
@@ -369,9 +381,12 @@ fn with_alone_showing_a_node_hides_the_other_shown_nodes_of_its_slot_first(
 
         // A click on the now-shown node hides it again, one `hide` operation.
         click_toggle(&mut visual, "toggle_extra");
-        assert!(app.update(|cx| shell::is_hidden(cx, "extra")));
-        assert!(app.update(|cx| shell::is_hidden(cx, "left")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "extra")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            3
+        );
         let errs = diag_messages(trace, log::Level::Error);
         assert!(errs.is_empty(), "{errs:?}");
     });
@@ -408,8 +423,11 @@ fn a_toggle_of_a_required_node_cannot_hide_it(cx: &mut TestAppContext) {
                 && line.contains("cannot be hidden: it is required")),
             "missing the refused hide of pinned in {lines:#?}"
         );
-        assert!(!app.update(|cx| shell::is_hidden(cx, "pinned")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "pinned")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         // The toggle follows the real tree: `pinned` is still shown, so the
         // button is still toggled.
         let before = ui_lines(trace).len();
@@ -465,7 +483,7 @@ fn a_toggle_naming_a_missing_node_itself_or_an_ancestor_is_disabled(cx: &mut Tes
         for toggle in ["toggle_ghost", "toggle_self", "toggle_up"] {
             assert!(
                 visual
-                    .update(|_, cx| shell::node_bounds(cx, toggle))
+                    .update(|window, cx| shell::node_bounds(window, cx, toggle))
                     .is_some(),
                 "{toggle} is drawn"
             );
@@ -498,9 +516,12 @@ fn a_toggle_naming_a_missing_node_itself_or_an_ancestor_is_disabled(cx: &mut Tes
         for toggle in ["toggle_ghost", "toggle_self", "toggle_up"] {
             click_toggle(&mut visual, toggle);
         }
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "root")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "root")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         let errs = diag_messages(trace, log::Level::Error);
         assert!(errs.is_empty(), "{errs:?}");
     });
@@ -530,12 +551,12 @@ fn a_toggles_state_follows_hides_and_shows_made_by_other_paths(cx: &mut TestAppC
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
         // An extension's call hides and shows `left`; the button follows.
-        app.update(|cx| host.set_hidden(cx, "left", true));
+        visual.update(|window, cx| host.set_hidden(window, cx, "left", true));
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         let button = last_button(trace, before).expect("the toggle's button is drawn");
         assert!(button.contains("toggled=false"), "{button}");
-        app.update(|cx| host.set_hidden(cx, "left", false));
+        visual.update(|window, cx| host.set_hidden(window, cx, "left", false));
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         let button = last_button(trace, before).expect("the toggle's button is drawn");
@@ -552,7 +573,7 @@ fn a_toggles_state_follows_hides_and_shows_made_by_other_paths(cx: &mut TestAppC
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(app.update(|cx| shell::is_hidden(cx, "left")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         let button = last_button(trace, before).expect("the toggle's button is drawn");
@@ -566,7 +587,7 @@ fn a_toggles_state_follows_hides_and_shows_made_by_other_paths(cx: &mut TestAppC
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         let button = last_button(trace, before).expect("the toggle's button is drawn");
@@ -575,12 +596,15 @@ fn a_toggles_state_follows_hides_and_shows_made_by_other_paths(cx: &mut TestAppC
         // A reset drops the toggle's own hide with the user layer, and the
         // button follows the default back.
         click_toggle(&mut visual, "toggle_left");
-        assert!(app.update(|cx| shell::is_hidden(cx, "left")));
+        assert!(visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "left")));
         let before = ui_lines(trace).len();
         draw(window, &mut app);
         let button = last_button(trace, before).expect("the toggle's button is drawn");
@@ -622,7 +646,7 @@ fn the_toggles_operations_are_saved_and_restored(cx: &mut TestAppContext) {
                     "children",
                     json!({"node": "extra", "icon": "plus", "alone": true}),
                 );
-                host.set_hidden(cx, "extra", true);
+                host.hide_at_start(cx, "extra");
             });
         };
         {
@@ -633,7 +657,10 @@ fn the_toggles_operations_are_saved_and_restored(cx: &mut TestAppContext) {
             let window = open_and_draw(&mut app);
             let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
             click_toggle(&mut visual, "toggle_extra");
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                2
+            );
             // The `hide` of `left` is saved before the `show` of `extra`.
             let ops = saved_ops(&app, &layout_path);
             assert_eq!(ops.len(), 2, "{ops:?}");
@@ -648,9 +675,26 @@ fn the_toggles_operations_are_saved_and_restored(cx: &mut TestAppContext) {
             let window = open_and_draw(&mut app);
             // The layer is restored: `extra` shown and `left` hidden, and the
             // toggles follow — exactly one of them is toggled.
-            assert!(app.update(|cx| shell::is_hidden(cx, "left")));
-            assert!(!app.update(|cx| shell::is_hidden(cx, "extra")));
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+            assert!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::is_hidden(
+                        window, cx, "left"
+                    ))
+                    .unwrap()
+            );
+            assert!(
+                !gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::is_hidden(
+                        window, cx, "extra"
+                    ))
+                    .unwrap()
+            );
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                2
+            );
             let before = ui_lines(trace).len();
             draw(window, &mut app);
             let buttons = icon_buttons(&ui_lines(trace)[before..]);
@@ -666,9 +710,26 @@ fn the_toggles_operations_are_saved_and_restored(cx: &mut TestAppContext) {
             gpui::AnyWindowHandle::from(window)
                 .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
                 .unwrap();
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-            assert!(!app.update(|cx| shell::is_hidden(cx, "left")));
-            assert!(app.update(|cx| shell::is_hidden(cx, "extra")));
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                0
+            );
+            assert!(
+                !gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::is_hidden(
+                        window, cx, "left"
+                    ))
+                    .unwrap()
+            );
+            assert!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::is_hidden(
+                        window, cx, "extra"
+                    ))
+                    .unwrap()
+            );
             let before = ui_lines(trace).len();
             draw(window, &mut app);
             let buttons = icon_buttons(&ui_lines(trace)[before..]);

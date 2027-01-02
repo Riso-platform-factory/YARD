@@ -168,8 +168,10 @@ fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) 
     app.run_until_parked();
 }
 
-fn hidden(app: &mut TestAppContext, node: &str) -> bool {
-    app.update(|cx| shell::is_hidden(cx, node))
+fn hidden(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext, node: &str) -> bool {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| shell::is_hidden(window, cx, node))
+        .unwrap()
 }
 
 fn shown(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> String {
@@ -255,7 +257,7 @@ fn a_window_on_a_screen_that_is_gone_keeps_its_bounds(cx: &mut TestAppContext) {
             gpui::WindowBounds::Windowed(saved_bounds)
         );
         activate(window, &mut app);
-        assert!(hidden(&mut app, "b"));
+        assert!(hidden(window, &mut app, "b"));
         assert!(problems(trace).is_empty(), "{:?}", problems(trace));
     });
 }
@@ -289,8 +291,8 @@ fn a_named_layout_no_longer_registered_opens_with_the_default(cx: &mut TestAppCo
         let window = reopen(&mut app, &saved[0]);
         assert_eq!(shown(window, &mut app), "yard.default");
         activate(window, &mut app);
-        assert!(hidden(&mut app, "c"));
-        assert!(!hidden(&mut app, "a"));
+        assert!(hidden(window, &mut app, "c"));
+        assert!(!hidden(window, &mut app, "a"));
         let lines = collect_lines(trace);
         assert!(
             lines.iter().any(|line| line.contains(": INFO")
@@ -320,7 +322,11 @@ fn three_windows_are_saved_and_restored_in_order(cx: &mut TestAppContext) {
         for node in ["a", "b", "c"] {
             let window = open(&mut app);
             activate(window, &mut app);
-            app.update(|cx| host.set_hidden(cx, node, true));
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    host.set_hidden(window, cx, node, true)
+                })
+                .unwrap();
             windows.push(window);
         }
         gpui::AnyWindowHandle::from(windows[1])
@@ -358,7 +364,7 @@ fn three_windows_are_saved_and_restored_in_order(cx: &mut TestAppContext) {
             activate(window, &mut restart);
             for other in ["a", "b", "c"] {
                 assert_eq!(
-                    hidden(&mut restart, other),
+                    hidden(window, &mut restart, other),
                     other == node,
                     "{layout} {other}"
                 );
@@ -392,7 +398,11 @@ fn a_session_written_while_a_save_waits_matches_the_main_window_files(cx: &mut T
         .unwrap();
         settle(&mut app);
 
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(main)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         app.simulate_window_resize(
             gpui::AnyWindowHandle::from(main),
             gpui::size(px(700.), px(500.)),
@@ -461,10 +471,18 @@ fn closing_the_last_window_keeps_it_in_the_session(cx: &mut TestAppContext) {
         };
         let first = open_at(&mut app, 100.);
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let second = open_at(&mut app, 300.);
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut app);
         assert_eq!(session_json(&file)["windows"].as_array().unwrap().len(), 2);
 
@@ -544,8 +562,11 @@ fn a_switch_uses_the_session_layer_not_the_file(cx: &mut TestAppContext) {
             })
             .unwrap();
         assert_eq!(shown(window, &mut app), "tour.swap");
-        assert!(hidden(&mut app, "b"), "the session's layer did not apply");
-        assert!(!hidden(&mut app, "a"), "the file's layer applied");
+        assert!(
+            hidden(window, &mut app, "b"),
+            "the session's layer did not apply"
+        );
+        assert!(!hidden(window, &mut app, "a"), "the file's layer applied");
         let lines = collect_lines(trace)[mark..].to_vec();
         assert!(
             lines
@@ -610,7 +631,11 @@ fn a_window_the_session_cannot_read_is_left_out_with_a_warning(cx: &mut TestAppC
         );
 
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         settle(&mut app);
         assert_eq!(problems(trace).len(), 1, "{:?}", problems(trace));
         let lines = collect_lines(trace);
@@ -645,14 +670,22 @@ fn a_failed_session_save_is_written_at_the_next_change(cx: &mut TestAppContext) 
         fs::create_dir(&file).unwrap();
         let before = problems(trace).len();
 
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut app);
         assert!(file.is_dir(), "obstruction should still be in place");
         let warnings = problems(trace)[before..].to_vec();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
 
         fs::remove_dir(&file).unwrap();
-        app.update(|cx| host.set_hidden(cx, "c", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "c", true)
+            })
+            .unwrap();
         settle(&mut app);
         assert!(
             file.is_file(),
@@ -690,7 +723,11 @@ fn a_failed_session_save_is_written_by_the_flush_on_quit(cx: &mut TestAppContext
         fs::create_dir(&file).unwrap();
         let before = problems(trace).len();
 
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut app);
         assert!(file.is_dir(), "obstruction should still be in place");
         let warnings = problems(trace)[before..].to_vec();
@@ -729,7 +766,11 @@ fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
         }
         let saves_before = span_count(trace, "session-save");
 
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         app.run_until_parked();
         let executor = app.executor();
         for _ in 0..50 {
@@ -753,7 +794,11 @@ fn a_change_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
             "the first background save has already written before the second change"
         );
 
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         settle(&mut app);
         assert!(file.is_file(), "the follow-up session save did not write");
         assert_eq!(span_count(trace, "session-save"), saves_before + 2);

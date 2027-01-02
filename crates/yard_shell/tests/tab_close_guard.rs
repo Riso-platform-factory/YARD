@@ -259,15 +259,15 @@ fn capture_state(
         .expect("guarded view still alive");
     let (tree, selected, focused, layer_len, counter) = AnyWindowHandle::from(window)
         .update(app, |_, window, cx| {
-            let tree: Vec<(String, String, bool)> = inspect(cx)
+            let tree: Vec<(String, String, bool)> = inspect(window, cx)
                 .into_iter()
                 .map(|n: NodeInfo| (n.id.to_string(), n.component.to_string(), n.hidden))
                 .collect();
             (
                 tree,
-                selected_tab(cx, "tabs"),
+                selected_tab(window, cx, "tabs"),
                 focused_node(window, cx),
-                user_layer_len(cx),
+                user_layer_len(window, cx),
                 entity.read(cx).counter,
             )
         })
@@ -327,10 +327,19 @@ fn guard_allow_closes_in_the_same_event_for_button_middle_and_key(cx: &mut TestA
             trigger_close(window, &mut app, "alpha", by);
             assert_eq!(*asked.borrow(), vec!["alpha"]);
             assert!(
-                app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+                AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| !inspect(window, cx)
+                        .iter()
+                        .any(|n| n.id.as_str() == "alpha"))
+                    .unwrap(),
                 "Allow must close the tab in the same event"
             );
-            assert_eq!(app.update(|cx| selected_tab(cx, "tabs")), Some(id("beta")));
+            assert_eq!(
+                AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| selected_tab(window, cx, "tabs"))
+                    .unwrap(),
+                Some(id("beta"))
+            );
             let lines = collect_lines(trace)[mark..].to_vec();
             assert!(
                 lines
@@ -414,10 +423,22 @@ fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut Te
             let window = open_window(&mut app);
             trigger_close(window, &mut app, "alpha", by);
             assert!(app.has_pending_prompt());
-            assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+            assert!(
+                AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| inspect(window, cx)
+                        .iter()
+                        .any(|n| n.id.as_str() == "alpha"))
+                    .unwrap()
+            );
             app.simulate_prompt_answer("Don't Save");
             draw(window, &mut app);
-            assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+            assert!(
+                AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| !inspect(window, cx)
+                        .iter()
+                        .any(|n| n.id.as_str() == "alpha"))
+                    .unwrap()
+            );
             assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
 
@@ -452,7 +473,7 @@ fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut Te
             if matches!(by, CloseBy::Key) {
                 AnyWindowHandle::from(window)
                     .update(&mut app, |_, window, cx| {
-                        yard_shell::node_focus_handle(cx, "tabs")
+                        yard_shell::node_focus_handle(window, cx, "tabs")
                             .unwrap()
                             .focus(window, cx);
                     })
@@ -510,7 +531,13 @@ fn guard_prompt_answers_allow_cancel_and_dismiss_across_all_triggers(cx: &mut Te
                 })
                 .unwrap();
             draw(window, &mut app);
-            assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+            assert!(
+                AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| inspect(window, cx)
+                        .iter()
+                        .any(|n| n.id.as_str() == "alpha"))
+                    .unwrap()
+            );
             assert!(errors(trace).is_empty(), "{:?}", errors(trace));
         });
     }
@@ -557,7 +584,7 @@ fn guard_wait_true_closes_and_wait_false_keeps_state(cx: &mut TestAppContext) {
             if matches!(by, CloseBy::Key) {
                 AnyWindowHandle::from(window)
                     .update(&mut app, |_, window, cx| {
-                        yard_shell::node_focus_handle(cx, "tabs")
+                        yard_shell::node_focus_handle(window, cx, "tabs")
                             .unwrap()
                             .focus(window, cx);
                     })
@@ -579,7 +606,11 @@ fn guard_wait_true_closes_and_wait_false_keeps_state(cx: &mut TestAppContext) {
             app.executor().advance_clock(Duration::from_millis(200));
             app.run_until_parked();
 
-            let still_there = app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha"));
+            let still_there = AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha")
+                })
+                .unwrap();
             assert_eq!(still_there, !outcome);
             if !outcome {
                 assert_eq!(
@@ -632,7 +663,13 @@ fn subtree_asks_guards_in_tree_order_and_stops_after_first_refusal(cx: &mut Test
             vec!["first"],
             "the second guarded node must not be asked after the first refuses"
         );
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "panel"))
+                .unwrap()
+        );
 
         asked.borrow_mut().clear();
         refuse_first.set(false);
@@ -642,7 +679,13 @@ fn subtree_asks_guards_in_tree_order_and_stops_after_first_refusal(cx: &mut Test
             vec!["first", "second"],
             "guarded descendants must be asked in tree order"
         );
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "panel"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -681,11 +724,23 @@ fn required_node_in_subtree_refuses_before_any_guard_runs(cx: &mut TestAppContex
             0,
             "no guard may run when subtree has a required node"
         );
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "panel"))
+                .unwrap()
+        );
 
         trigger_close(window, &mut app, "panel", CloseBy::Key);
         assert_eq!(calls.get(), 0);
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "panel"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -732,12 +787,30 @@ fn second_request_while_waiting_does_nothing_while_another_tab_closes(cx: &mut T
 
         // Another tab can still be closed meanwhile.
         trigger_close(window, &mut app, "beta", CloseBy::Middle);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "beta")));
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "beta"))
+                .unwrap()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         sender.borrow_mut().take().unwrap().send(true).unwrap();
         draw(window, &mut app);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -777,7 +850,7 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
-                ext.remove(cx, "alpha");
+                ext.remove(window, cx, "alpha");
                 ext.add(window, cx, "alpha", "tour.guarded", "tabs", "children");
             })
             .unwrap();
@@ -790,7 +863,11 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
         sender.borrow_mut().take().unwrap().send(true).unwrap();
         draw(window, &mut app);
         assert!(
-            app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap(),
             "a node removed and re-added under its id must stay"
         );
         assert_eq!(
@@ -834,14 +911,28 @@ fn during_wait_replaced_node_stays_moved_node_closes_and_closed_window_does_not_
         let window = open_window(&mut app);
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
 
-        app.update(|cx| ext.move_node(cx, "alpha", "right", "children", 0));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.move_node(window, cx, "alpha", "right", "children", 0)
+            })
+            .unwrap();
         draw(window, &mut app);
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         sender.borrow_mut().take().unwrap().send(true).unwrap();
         draw(window, &mut app);
         assert!(
-            app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap(),
             "a node moved to another container during wait must close where it is"
         );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
@@ -930,13 +1021,13 @@ fn two_windows_with_same_layout_do_not_mix_pending_tab_closes(cx: &mut TestAppCo
         let w1_has = AnyWindowHandle::from(w1)
             .update(&mut app, |_, window, cx| {
                 window.activate_window();
-                inspect(cx).iter().any(|n| n.id.as_str() == "alpha")
+                inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha")
             })
             .unwrap();
         let w2_has = AnyWindowHandle::from(w2)
             .update(&mut app, |_, window, cx| {
                 window.activate_window();
-                inspect(cx).iter().any(|n| n.id.as_str() == "alpha")
+                inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha")
             })
             .unwrap();
         assert!(!w1_has, "window 1's alpha should close");
@@ -952,7 +1043,7 @@ fn two_windows_with_same_layout_do_not_mix_pending_tab_closes(cx: &mut TestAppCo
         let w2_has_after = AnyWindowHandle::from(w2)
             .update(&mut app, |_, window, cx| {
                 window.activate_window();
-                inspect(cx).iter().any(|n| n.id.as_str() == "alpha")
+                inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha")
             })
             .unwrap();
         assert!(w2_has_after, "window 2's alpha refused and stays");
@@ -1023,10 +1114,18 @@ fn non_user_closes_window_close_and_item_tabs_do_not_call_guard(cx: &mut TestApp
         let window = open_window(&mut app);
 
         // Extension::remove does not call guard.
-        app.update(|cx| ext.remove(cx, "alpha"));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| ext.remove(window, cx, "alpha"))
+            .unwrap();
         draw(window, &mut app);
         assert_eq!(calls.get(), 0);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         // Reset Layout does not call guard.
         AnyWindowHandle::from(window)
@@ -1124,7 +1223,11 @@ fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut Te
         trigger_close(window, &mut app, "plain", CloseBy::Middle);
         assert_eq!(foreign_calls.get(), 0);
         assert!(
-            app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "plain")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "plain"))
+                .unwrap(),
             "foreign guard must not have been registered"
         );
 
@@ -1132,7 +1235,11 @@ fn foreign_component_and_duplicate_guard_log_error_and_keep_original(cx: &mut Te
         assert_eq!(first_calls.get(), 1, "first guard must still run");
         assert_eq!(second_calls.get(), 0, "second guard must not replace first");
         assert!(
-            app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "guarded")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "guarded"))
+                .unwrap(),
             "first guard's Cancel must still hold"
         );
     });
@@ -1202,7 +1309,11 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
         first.send(true).unwrap();
         draw(window, &mut app);
         assert!(
-            app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap(),
             "an answer from before a layout switch must not close the tab for a later request"
         );
 
@@ -1210,7 +1321,11 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
         second.send(true).unwrap();
         draw(window, &mut app);
         assert!(
-            app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap(),
             "the later request must still close the tab when it resolves true"
         );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
@@ -1248,7 +1363,11 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
             .unwrap()
             .entity_id();
 
-        app.update(|cx| ext.set_hidden(cx, "beta", true));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.set_hidden(window, cx, "beta", true)
+            })
+            .unwrap();
         draw(window, &mut app);
 
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
@@ -1278,7 +1397,11 @@ fn layout_switch_and_reset_end_waiting_closes_without_affecting_later_requests(
         second.send(true).unwrap();
         draw(window, &mut app);
         assert!(
-            app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap(),
             "an answer from before reset layout must not clear a later request for the same view"
         );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
@@ -1306,11 +1429,15 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
             ext.on_tab_close(
                 cx,
                 "tour.guarded",
-                move |_: &str, _: &mut Window, cx: &mut App| {
+                move |_: &str, window: &mut Window, cx: &mut App| {
                     let count = calls_in_guard.get() + 1;
                     calls_in_guard.set(count);
                     if count == 1 {
-                        ext_in_guard.borrow().as_ref().unwrap().remove(cx, "alpha");
+                        ext_in_guard
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .remove(window, cx, "alpha");
                         CloseDecision::prompt(save_prompt(), |_, _, _| CloseOutcome::Allow)
                     } else {
                         CloseDecision::Allow
@@ -1329,7 +1456,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
             !app.has_pending_prompt(),
             "no prompt may open after the guard removes its own tab"
         );
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
@@ -1339,7 +1472,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         draw(window, &mut app);
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
         assert_eq!(calls.get(), 2);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
@@ -1362,11 +1501,15 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
             ext.on_tab_close(
                 cx,
                 "tour.guarded",
-                move |_: &str, _: &mut Window, cx: &mut App| {
+                move |_: &str, window: &mut Window, cx: &mut App| {
                     let count = calls_in_guard.get() + 1;
                     calls_in_guard.set(count);
                     if count == 1 {
-                        ext_in_guard.borrow().as_ref().unwrap().remove(cx, "alpha");
+                        ext_in_guard
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .remove(window, cx, "alpha");
                         let (tx, rx) = oneshot::channel::<bool>();
                         *tx_in_guard.borrow_mut() = Some(tx);
                         CloseDecision::Wait(cx.spawn(async move |_| rx.await.unwrap_or(false)))
@@ -1383,7 +1526,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         let window = open_window(&mut app);
 
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
@@ -1393,7 +1542,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         draw(window, &mut app);
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
         assert_eq!(calls.get(), 2);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
@@ -1443,11 +1598,23 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
             !app.has_pending_prompt(),
             "no prompt may open after the guard switches layouts"
         );
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
         assert_eq!(calls.get(), 2);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 
@@ -1497,7 +1664,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
         let window = open_window(&mut app);
 
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
 
         // While the discarded wait is unresolved, alpha must still be closable.
         trigger_close(window, &mut app, "alpha", CloseBy::Middle);
@@ -1506,7 +1679,13 @@ fn guard_that_removes_tab_or_switches_layout_leaves_no_prompt_or_pending_close(
             2,
             "switching layouts inside a guard before returning Wait must not block closing the tab"
         );
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "alpha"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -1533,13 +1712,13 @@ fn subtree_guards_follow_current_subtree_without_repeating_nodes(cx: &mut TestAp
             ext.on_tab_close(
                 cx,
                 "tour.guarded",
-                move |node: &str, _: &mut Window, cx: &mut App| {
+                move |node: &str, window: &mut Window, cx: &mut App| {
                     asked_in_guard.borrow_mut().push(node.to_owned());
                     if node == "first" && rearrange_in_guard.replace(false) {
                         let ext = ext_in_guard.borrow();
                         let ext = ext.as_ref().unwrap();
-                        ext.move_node(cx, "second", "other_tabs", "children", 0);
-                        ext.move_node(cx, "moved_in", "panel", "children", 0);
+                        ext.move_node(window, cx, "second", "other_tabs", "children", 0);
+                        ext.move_node(window, cx, "moved_in", "panel", "children", 0);
                         CloseDecision::Allow
                     } else if node == "moved_in" && refuse_in_guard.get() {
                         CloseDecision::Cancel
@@ -1566,18 +1745,46 @@ fn subtree_guards_follow_current_subtree_without_repeating_nodes(cx: &mut TestAp
             "a node moved out before its turn must not be asked, a node moved in must be asked, and none may be asked twice"
         );
         assert!(
-            app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "panel")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "panel"))
+                .unwrap(),
             "refusal from the node moved into the subtree must keep the tab open"
         );
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "second")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "second"))
+                .unwrap()
+        );
 
         asked.borrow_mut().clear();
         refuse_moved_in.set(false);
         trigger_close(window, &mut app, "panel", CloseBy::Middle);
         assert_eq!(*asked.borrow(), vec!["moved_in", "first"]);
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "panel")));
-        assert!(app.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "moved_in")));
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "second")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "panel"))
+                .unwrap()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| !inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "moved_in"))
+                .unwrap()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| inspect(window, cx)
+                    .iter()
+                    .any(|n| n.id.as_str() == "second"))
+                .unwrap()
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

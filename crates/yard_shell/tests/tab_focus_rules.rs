@@ -76,7 +76,7 @@ fn tab_header_arrows_home_and_end_keep_focus_on_header_with_fields(cx: &mut Test
         visual.simulate_keystrokes(key);
         draw(window, cx);
         assert_eq!(
-            selected(cx, "tabs").as_deref(),
+            selected(window, cx, "tabs").as_deref(),
             Some(expected_tab),
             "{key} must select {expected_tab}"
         );
@@ -117,7 +117,7 @@ fn new_item_while_focus_is_in_another_node_leaves_focus_there(cx: &mut TestAppCo
 
     cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
 
     type_text(&mut visual, window, cx, "ing");
     assert_eq!(
@@ -167,7 +167,7 @@ fn new_item_while_focus_is_in_side_bar_leaves_focus_there(cx: &mut TestAppContex
 
     cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
 
     type_text(&mut visual, window, cx, "bar");
     assert_eq!(
@@ -216,7 +216,7 @@ fn new_item_while_focus_is_in_page_over_root_leaves_focus_there(cx: &mut TestApp
 
     cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
 
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -268,7 +268,7 @@ fn new_item_while_modal_is_open_keeps_focus_in_modal(cx: &mut TestAppContext) {
 
     cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
 
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
@@ -307,9 +307,9 @@ fn closing_modal_when_container_gets_focus_back_applies_rule_one(cx: &mut TestAp
     draw(window, cx);
 
     // Hide `plain` behind the modal so `fields` becomes selected.
-    cx.update(|cx| ext.set_hidden(cx, "plain", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "plain", true));
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("fields"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("fields"));
 
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
@@ -337,7 +337,7 @@ fn focus_moved_on_purpose_after_selection_before_draw_stays_there(cx: &mut TestA
     click_no_draw(&mut visual, "TAB-name@b");
     focus_input(window, cx, &other_input);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@b"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@b"));
     type_text(&mut visual, window, cx, "stay1");
     assert_eq!(
         cards.text(window, "other", 0, cx),
@@ -351,7 +351,7 @@ fn focus_moved_on_purpose_after_selection_before_draw_stays_there(cx: &mut TestA
     visual.dispatch_action(SelectNextTab);
     focus_input(window, cx, &other_input);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@a"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@a"));
     type_text(&mut visual, window, cx, "stay2");
     assert_eq!(
         cards.text(window, "other", 0, cx),
@@ -366,7 +366,7 @@ fn focus_moved_on_purpose_after_selection_before_draw_stays_there(cx: &mut TestA
     cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
     focus_input(window, cx, &other_input);
     draw(window, cx);
-    assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+    assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
     type_text(&mut visual, window, cx, "stay3");
     assert_eq!(
         cards.text(window, "other", 0, cx),
@@ -473,9 +473,9 @@ fn tab_that_leaves_container_and_comes_back_starts_at_first_control(cx: &mut Tes
         click(&mut visual, window, &mut app, "FIELD-a-1");
         click(&mut visual, window, &mut app, "TAB-b");
 
-        app.update(|cx| ext.move_node(cx, "a", "park", "children", usize::MAX));
+        visual.update(|window, cx| ext.move_node(window, cx, "a", "park", "children", usize::MAX));
         draw(window, &mut app);
-        app.update(|cx| ext.move_node(cx, "a", "tabs", "children", usize::MAX));
+        visual.update(|window, cx| ext.move_node(window, cx, "a", "tabs", "children", usize::MAX));
         draw(window, &mut app);
 
         click(&mut visual, window, &mut app, "TAB-a");
@@ -507,9 +507,9 @@ fn tab_that_leaves_container_and_comes_back_starts_at_first_control(cx: &mut Tes
         click(&mut visual, window, &mut app, "FIELD-a-1");
         click(&mut visual, window, &mut app, "TAB-b");
 
-        app.update(|cx| ext.set_hidden(cx, "a", true));
+        visual.update(|window, cx| ext.set_hidden(window, cx, "a", true));
         draw(window, &mut app);
-        app.update(|cx| ext.set_hidden(cx, "a", false));
+        visual.update(|window, cx| ext.set_hidden(window, cx, "a", false));
         draw(window, &mut app);
 
         click(&mut visual, window, &mut app, "TAB-a");
@@ -586,8 +586,8 @@ fn nested_tabs_first_control_and_return_to_exact_inner_field(cx: &mut TestAppCon
 
     // First entry into `inner` focuses the first control of `inner`'s selected tab (`x`).
     click(&mut visual, window, cx, "TAB-inner");
-    assert_eq!(selected(cx, "outer").as_deref(), Some("inner"));
-    assert_eq!(selected(cx, "inner").as_deref(), Some("x"));
+    assert_eq!(selected(window, cx, "outer").as_deref(), Some("inner"));
+    assert_eq!(selected(window, cx, "inner").as_deref(), Some("x"));
     type_text(&mut visual, window, cx, "first");
     assert_eq!(
         cards.text(window, "x", 0, cx),
@@ -602,7 +602,7 @@ fn nested_tabs_first_control_and_return_to_exact_inner_field(cx: &mut TestAppCon
     type_text(&mut visual, window, cx, "2");
     click(&mut visual, window, cx, "TAB-other");
     click(&mut visual, window, cx, "TAB-inner");
-    assert_eq!(selected(cx, "inner").as_deref(), Some("y"));
+    assert_eq!(selected(window, cx, "inner").as_deref(), Some("y"));
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "y", 1, cx),
@@ -631,26 +631,26 @@ fn nested_tabs_with_plain_tab_keeps_focus_on_inner_container(cx: &mut TestAppCon
 
     click(&mut visual, window, cx, "TAB-inner");
     click(&mut visual, window, cx, "TABBAR-inner");
-    assert_eq!(selected(cx, "outer").as_deref(), Some("inner"));
-    assert_eq!(selected(cx, "inner").as_deref(), Some("plain"));
+    assert_eq!(selected(window, cx, "outer").as_deref(), Some("inner"));
+    assert_eq!(selected(window, cx, "inner").as_deref(), Some("plain"));
     assert_eq!(focused_node_id(&mut visual).as_deref(), Some("inner"));
 
     click(&mut visual, window, cx, "TAB-other");
-    assert_eq!(selected(cx, "outer").as_deref(), Some("other"));
+    assert_eq!(selected(window, cx, "outer").as_deref(), Some("other"));
 
     click(&mut visual, window, cx, "TAB-inner");
-    assert_eq!(selected(cx, "outer").as_deref(), Some("inner"));
-    assert_eq!(selected(cx, "inner").as_deref(), Some("plain"));
+    assert_eq!(selected(window, cx, "outer").as_deref(), Some("inner"));
+    assert_eq!(selected(window, cx, "inner").as_deref(), Some("plain"));
 
     visual.dispatch_action(SelectNextTab);
     draw(window, cx);
     assert_eq!(
-        selected(cx, "outer").as_deref(),
+        selected(window, cx, "outer").as_deref(),
         Some("inner"),
         "SelectNextTab must target inner, not switch outer away"
     );
     assert_eq!(
-        selected(cx, "inner").as_deref(),
+        selected(window, cx, "inner").as_deref(),
         Some("fields"),
         "SelectNextTab must switch inner from plain to fields"
     );

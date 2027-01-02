@@ -428,7 +428,9 @@ fn move_to_with_first_moves_a_tab_to_the_front_of_its_bar(cx: &mut TestAppContex
                 < visual.debug_bounds("TAB-c").unwrap().origin.x
         );
         // `c` moves to the front of its bar.
-        app.update(|cx| host.move_to(cx, "c", "tabs", "children", Position::First));
+        visual.update(|window, cx| {
+            host.move_to(window, cx, "c", "tabs", "children", Position::First)
+        });
         draw(window, &mut app, &shown);
         assert!(
             visual.debug_bounds("TAB-c").unwrap().origin.x
@@ -439,8 +441,15 @@ fn move_to_with_first_moves_a_tab_to_the_front_of_its_bar(cx: &mut TestAppContex
                 < visual.debug_bounds("TAB-b").unwrap().origin.x
         );
         // A named position works too: `b` right after `c`.
-        app.update(|cx| {
-            host.move_to(cx, "b", "tabs", "children", Position::After(id("c")));
+        visual.update(|window, cx| {
+            host.move_to(
+                window,
+                cx,
+                "b",
+                "tabs",
+                "children",
+                Position::After(id("c")),
+            );
         });
         draw(window, &mut app, &shown);
         assert!(
@@ -452,7 +461,7 @@ fn move_to_with_first_moves_a_tab_to_the_front_of_its_bar(cx: &mut TestAppContex
                 < visual.debug_bounds("TAB-a").unwrap().origin.x
         );
         // And move_node keeps its meaning: an index.
-        app.update(|cx| host.move_node(cx, "a", "tabs", "children", 0));
+        visual.update(|window, cx| host.move_node(window, cx, "a", "tabs", "children", 0));
         draw(window, &mut app, &shown);
         assert!(
             visual.debug_bounds("TAB-a").unwrap().origin.x
@@ -503,11 +512,16 @@ fn a_saved_move_with_after_is_restored_and_a_gone_anchor_is_skipped(cx: &mut Tes
         let mut app = cx.new_app();
         app.update(|cx| shell::set_layout_file(cx, layout_path.clone()));
         let (_host, _guest, _created, shown) = setup(&mut app);
-        let _window = open_and_draw(&mut app, &shown);
+        let window = open_and_draw(&mut app, &shown);
         // `c` is restored right after `a`; `b`'s move is skipped, its anchor
         // gone; the add before `b` still applies.
         assert_eq!(*shown.borrow(), ["a", "c", "extra", "b"]);
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            2
+        );
         let lines = collect_lines(trace);
         // The skipped operation logs its INFO inside layout-restore, and the
         // model's refusal names the anchor that is not in the slot.

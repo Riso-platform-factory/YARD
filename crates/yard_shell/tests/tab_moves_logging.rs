@@ -280,7 +280,11 @@ fn refused_only_and_hidden_empty_tab_split_logged_once_at_info(cx: &mut TestAppC
         });
         let window = open_window(&mut app);
         if sibling_hidden {
-            app.update(|cx| ext.set_hidden(cx, "a", true));
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    ext.set_hidden(window, cx, "a", true)
+                })
+                .unwrap();
         }
         if sibling_empty {
             let a = cards.borrow()["a"].clone();
@@ -292,7 +296,12 @@ fn refused_only_and_hidden_empty_tab_split_logged_once_at_info(cx: &mut TestAppC
             });
         }
         draw(window, &mut app);
-        let b = app.update(|cx| shell::node_bounds(cx, "b")).unwrap();
+        let b = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "b")
+            })
+            .unwrap()
+            .unwrap();
         let target = point(b.right() - px(8.), b.center().y);
 
         capture_trace(|trace| {
@@ -371,7 +380,12 @@ fn valid_split_saves_once(cx: &mut TestAppContext) {
         visual.simulate_click(tab_b, Default::default());
         draw(window, &mut app);
     }
-    let b = app.update(|cx| shell::node_bounds(cx, "b")).unwrap();
+    let b = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            shell::node_bounds(window, cx, "b")
+        })
+        .unwrap()
+        .unwrap();
     let target = point(b.right() - px(8.), b.center().y);
 
     capture_trace(|trace| {
@@ -421,7 +435,12 @@ fn removed_pane_logged_once_inside_user_change_and_saves_once(cx: &mut TestAppCo
         ext.place(cx, "c", "tour.card", "right", "children");
     });
     let window = open_window(&mut app);
-    let right = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+    let right = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            shell::node_bounds(window, cx, "right")
+        })
+        .unwrap()
+        .unwrap();
     drag_tab_to(
         window,
         &mut app,
@@ -429,8 +448,22 @@ fn removed_pane_logged_once_inside_user_change_and_saves_once(cx: &mut TestAppCo
         point(right.center().x, right.bottom() - px(8.)),
     );
     flush_saves(&mut app);
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_some());
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_some());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-1"
+            ))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_some()
+    );
 
     let close_b = {
         let mut visual = VisualTestContext::from_window(window.into(), &app);

@@ -139,7 +139,7 @@ fn node_bounds(
     visual: &mut gpui::VisualTestContext,
     node: &str,
 ) -> Option<gpui::Bounds<gpui::Pixels>> {
-    visual.update(|_, cx| yard_shell::node_bounds(cx, node))
+    visual.update(|window, cx| yard_shell::node_bounds(window, cx, node))
 }
 
 /// The bounds of every `nodes` item in the last draw.
@@ -163,7 +163,7 @@ fn assert_unchanged(
         assert_eq!(node_bounds(visual, node), *expected, "{op} changed {node}");
     }
     assert_eq!(
-        visual.update(|_, cx| yard_shell::zoomed(cx)),
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
         None,
         "{op} zoomed a node"
     );
@@ -400,11 +400,13 @@ fn a_zoomed_card_is_inset_in_the_body_and_the_bar_stays(cx: &mut TestAppContext)
         ext.place_root(cx, "root", "yard.row");
         ext.place(cx, "a", "tour.card", "root", "children");
         ext.place(cx, "b", "tour.card", "root", "children");
-        ext.set_zoomed(cx, "a");
+        ext.zoom_at_start(cx, "a");
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     assert_eq!(
-        visual.update(|_, cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("a")
     );
     assert_eq!(
@@ -450,35 +452,35 @@ fn the_frame_and_the_root_cannot_be_changed(cx: &mut TestAppContext) {
     let before = drawn_bounds(&mut visual, &["window", "title_bar", "body", "root", "a"]);
     assert!(before.values().all(Option::is_some));
     for node in ["window", "title_bar", "body"] {
-        cx.update(|cx| ext.remove(cx, node));
+        visual.update(|window, cx| ext.remove(window, cx, node));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("remove {node}"));
-        cx.update(|cx| ext.move_node(cx, node, "root", "children", 0));
+        visual.update(|window, cx| ext.move_node(window, cx, node, "root", "children", 0));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("move {node}"));
-        cx.update(|cx| ext.set_hidden(cx, node, true));
+        visual.update(|window, cx| ext.set_hidden(window, cx, node, true));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("hide {node}"));
-        cx.update(|cx| ext.set_hidden(cx, node, false));
+        visual.update(|window, cx| ext.set_hidden(window, cx, node, false));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("show {node}"));
-        cx.update(|cx| ext.set_zoomed(cx, node));
+        visual.update(|window, cx| ext.set_zoomed(window, cx, node));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("zoom {node}"));
     }
-    cx.update(|cx| ext.remove(cx, "root"));
+    visual.update(|window, cx| ext.remove(window, cx, "root"));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "remove root");
-    cx.update(|cx| ext.move_node(cx, "root", "title_bar", "left", 0));
+    visual.update(|window, cx| ext.move_node(window, cx, "root", "title_bar", "left", 0));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "move root");
-    cx.update(|cx| ext.set_hidden(cx, "root", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "root", true));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "hide root");
-    cx.update(|cx| ext.set_hidden(cx, "root", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "root", false));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "show root");
-    cx.update(|cx| ext.set_zoomed(cx, "root"));
+    visual.update(|window, cx| ext.set_zoomed(window, cx, "root"));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "zoom root");
 }
@@ -538,7 +540,7 @@ fn the_frames_slots_and_components_are_closed(cx: &mut TestAppContext) {
         ("window", "body"),
         ("body", "children"),
     ] {
-        cx.update(|cx| ext.move_node(cx, "a", parent, slot, 0));
+        visual.update(|window, cx| ext.move_node(window, cx, "a", parent, slot, 0));
         draw(window, cx);
         assert_unchanged(
             &mut visual,
@@ -566,18 +568,18 @@ fn the_root_stays_the_root(cx: &mut TestAppContext) {
         Some(body_frame()),
         "the root fills the body"
     );
-    cx.update(|cx| ext.move_node(cx, "a", "body", "children", 0));
+    visual.update(|window, cx| ext.move_node(window, cx, "a", "body", "children", 0));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "move a into body.children");
-    cx.update(|cx| ext.remove(cx, "root"));
+    visual.update(|window, cx| ext.remove(window, cx, "root"));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "remove root");
     assert_eq!(node_bounds(&mut visual, "root"), Some(body_frame()));
-    cx.update(|cx| ext.set_hidden(cx, "root", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "root", true));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "hide root");
     assert_eq!(node_bounds(&mut visual, "root"), Some(body_frame()));
-    cx.update(|cx| ext.move_node(cx, "root", "title_bar", "left", 0));
+    visual.update(|window, cx| ext.move_node(window, cx, "root", "title_bar", "left", 0));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "move root");
     assert_eq!(node_bounds(&mut visual, "root"), Some(body_frame()));
@@ -642,7 +644,7 @@ fn a_saved_layout_cannot_change_the_frame(cx: &mut TestAppContext) {
         "an add into the frame is skipped"
     );
     assert_eq!(
-        cx.update(|cx| yard_shell::user_layer_len(cx)),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
         0,
         "every frame change was skipped"
     );
@@ -672,12 +674,12 @@ fn a_saved_layout_of_extension_changes_restores(cx: &mut TestAppContext) {
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     assert_eq!(
-        cx.update(|cx| yard_shell::user_layer_len(cx)),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
         2,
         "the extension's changes are restored"
     );
     assert!(
-        cx.update(|cx| yard_shell::is_hidden(cx, "a")),
+        visual.update(|window, cx| yard_shell::is_hidden(window, cx, "a")),
         "the saved hide is applied"
     );
     assert_eq!(node_bounds(&mut visual, "a"), None, "a stays hidden");
@@ -703,11 +705,11 @@ fn the_frame_nodes_have_no_focus_handle(cx: &mut TestAppContext) {
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     for node in ["window", "title_bar", "body"] {
         assert!(
-            visual.update(|_, cx| yard_shell::focus_handle(cx, node).is_none()),
+            visual.update(|window, cx| yard_shell::focus_handle(window, cx, node).is_none()),
             "{node} has a focus handle"
         );
     }
-    assert!(visual.update(|_, cx| yard_shell::focus_handle(cx, "root").is_some()));
+    assert!(visual.update(|window, cx| yard_shell::focus_handle(window, cx, "root").is_some()));
     assert!(visual.debug_bounds("yard-item-item").is_some());
 }
 

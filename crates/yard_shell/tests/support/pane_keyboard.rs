@@ -130,12 +130,16 @@ pub fn flush_state_saves(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-pub fn snapshot(cx: &mut TestAppContext) -> Vec<NodeInfo> {
-    cx.update(|cx| shell::inspect(cx))
+pub fn snapshot(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Vec<NodeInfo> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::inspect(window, cx))
+        .unwrap()
 }
 
-pub fn user_layer_len(cx: &mut TestAppContext) -> usize {
-    cx.update(|cx| shell::user_layer_len(cx))
+pub fn user_layer_len(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> usize {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+        .unwrap()
 }
 
 pub fn focused(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Option<String> {
@@ -146,12 +150,26 @@ pub fn focused(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Option<S
         .unwrap()
 }
 
-pub fn selected(cx: &mut TestAppContext, tabs: &str) -> Option<String> {
-    cx.update(|cx| shell::selected_tab(cx, tabs).map(|node| node.to_string()))
+pub fn selected(
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+    tabs: &str,
+) -> Option<String> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            shell::selected_tab(window, cx, tabs).map(|node| node.to_string())
+        })
+        .unwrap()
 }
 
-pub fn node_bounds(cx: &mut TestAppContext, node: &str) -> Option<Bounds<Pixels>> {
-    cx.update(|cx| shell::node_bounds(cx, node))
+pub fn node_bounds(
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+    node: &str,
+) -> Option<Bounds<Pixels>> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::node_bounds(window, cx, node))
+        .unwrap()
 }
 
 fn selector(name: impl Into<String>) -> &'static str {
@@ -184,10 +202,10 @@ pub fn select_and_focus_tab(
     tabs: &str,
     node: &str,
 ) {
-    if selected(cx, tabs).as_deref() != Some(node) {
+    if selected(window, cx, tabs).as_deref() != Some(node) {
         click_selector(window, cx, &format!("TAB-{node}"));
         assert_eq!(
-            selected(cx, tabs).as_deref(),
+            selected(window, cx, tabs).as_deref(),
             Some(node),
             "expected tab {node} to be selected in {tabs}"
         );
@@ -229,7 +247,7 @@ pub fn drag_tab_to_node(
     target_node: &str,
     zone: &str,
 ) {
-    let target = node_bounds(cx, target_node)
+    let target = node_bounds(window, cx, target_node)
         .unwrap_or_else(|| panic!("missing bounds for drop target {target_node}"));
     let end = zone_point(target, zone);
     let mut visual = VisualTestContext::from_window(window.into(), &*cx);
@@ -281,15 +299,23 @@ pub fn save_baseline_file(
     file: &Path,
     toggle: &str,
 ) {
-    cx.update(|cx| ext.set_hidden(cx, toggle, true));
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| ext.set_hidden(window, cx, toggle, true))
+        .unwrap();
     draw(window, cx);
-    cx.update(|cx| ext.set_hidden(cx, toggle, false));
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, toggle, false)
+        })
+        .unwrap();
     draw(window, cx);
     flush_saves(cx);
     assert!(file.exists(), "expected baseline layout file to be saved");
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn assert_unchanged(
+    window: WindowHandle<Shell>,
     cx: &mut TestAppContext,
     file: &Path,
     saved_before: &[u8],
@@ -300,9 +326,13 @@ pub fn assert_unchanged(
 ) {
     flush_saves(cx);
     assert_eq!(calls.get(), 0, "{label}: must not notify layout observers");
-    assert_eq!(snapshot(cx), tree_before, "{label}: layout must not change");
     assert_eq!(
-        user_layer_len(cx),
+        snapshot(window, cx),
+        tree_before,
+        "{label}: layout must not change"
+    );
+    assert_eq!(
+        user_layer_len(window, cx),
         len_before,
         "{label}: user layer length must not change"
     );
@@ -314,6 +344,7 @@ pub fn assert_unchanged(
 }
 
 pub struct Baseline {
+    window: WindowHandle<Shell>,
     file: PathBuf,
     saved: Vec<u8>,
     tree: Vec<NodeInfo>,
@@ -323,16 +354,20 @@ pub struct Baseline {
 }
 
 impl Baseline {
-    pub fn capture(cx: &mut TestAppContext, file: &Path) -> Self {
+    pub fn capture(window: WindowHandle<Shell>, cx: &mut TestAppContext, file: &Path) -> Self {
         flush_saves(cx);
         let saved = fs::read(file).unwrap();
-        let tree = snapshot(cx);
-        let len = user_layer_len(cx);
+        let tree = snapshot(window, cx);
+        let len = user_layer_len(window, cx);
         let calls = Rc::new(Cell::new(0usize));
         let counter = calls.clone();
-        let sub =
-            cx.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+        let sub = AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+            })
+            .unwrap();
         Self {
+            window,
             file: file.to_path_buf(),
             saved,
             tree,
@@ -344,6 +379,7 @@ impl Baseline {
 
     pub fn assert_unchanged(&self, cx: &mut TestAppContext, label: &str) {
         assert_unchanged(
+            self.window,
             cx,
             &self.file,
             &self.saved,

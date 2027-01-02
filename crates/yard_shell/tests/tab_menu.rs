@@ -100,8 +100,8 @@ fn open_window(cx: &mut TestAppContext) -> WindowHandle<Shell> {
 
 fn register_cards(cx: &mut App, ext: &Extension) {
     for component in ["tour.card", "tour.guarded", "tour.required"] {
-        ext.register(cx, component, &[], |node, _, _, cx| {
-            let focus = shell::focus_handle(cx, node.as_str())
+        ext.register(cx, component, &[], |node, _, window, cx| {
+            let focus = shell::focus_handle(window, cx, node.as_str())
                 .unwrap_or_else(|| cx.focus_handle())
                 .tab_index(0)
                 .tab_stop(true);
@@ -121,24 +121,30 @@ fn bounds(visual: &mut VisualTestContext, sel: &'static str) -> Bounds<Pixels> {
         .unwrap_or_else(|| panic!("missing debug bounds for {sel}"))
 }
 
-fn direct_children(cx: &mut TestAppContext, parent: &str) -> Vec<String> {
-    cx.update(|cx| {
-        let tree = inspect(cx);
-        let Some(start) = tree.iter().position(|n| n.id.as_str() == parent) else {
-            return Vec::new();
-        };
-        let parent_depth = tree[start].depth;
-        let mut children = Vec::new();
-        for node in &tree[start + 1..] {
-            if node.depth <= parent_depth {
-                break;
+fn direct_children(
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+    parent: &str,
+) -> Vec<String> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            let tree = inspect(window, cx);
+            let Some(start) = tree.iter().position(|n| n.id.as_str() == parent) else {
+                return Vec::new();
+            };
+            let parent_depth = tree[start].depth;
+            let mut children = Vec::new();
+            for node in &tree[start + 1..] {
+                if node.depth <= parent_depth {
+                    break;
+                }
+                if node.depth == parent_depth + 1 {
+                    children.push(node.id.to_string());
+                }
             }
-            if node.depth == parent_depth + 1 {
-                children.push(node.id.to_string());
-            }
-        }
-        children
-    })
+            children
+        })
+        .unwrap()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,7 +279,10 @@ fn right_click_on_unselected_tab_opens_menu_without_selecting_and_shows_live_sho
 ) {
     let window = setup_five_tabs(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("t1")));
+    assert_eq!(
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
+        Some(id("t1"))
+    );
 
     let expected_shortcut = live_close_tab_shortcut(&mut visual);
     right_click_tab(window, cx, &mut visual, "t3");
@@ -286,7 +295,7 @@ fn right_click_on_unselected_tab_opens_menu_without_selecting_and_shows_live_sho
         "Close Tab must display the live shortcut of yard::CloseTab"
     );
     assert_eq!(
-        cx.update(|cx| selected_tab(cx, "tabs")),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
         Some(id("t1")),
         "right-clicking an unselected tab must not select it"
     );
@@ -361,19 +370,22 @@ fn five_entries_on_middle_tab_leave_expected_tabs_selection_and_reopen_order(
         let mut app = cx.new_app();
         let window = setup_five_tabs(&mut app);
         let mut visual = VisualTestContext::from_window(window.into(), &app);
-        assert_eq!(app.update(|cx| selected_tab(cx, "tabs")), Some(id("t1")));
+        assert_eq!(
+            visual.update(|window, cx| selected_tab(window, cx, "tabs")),
+            Some(id("t1"))
+        );
 
         right_click_tab(window, &mut app, &mut visual, "t3");
         click_menu_entry(window, &mut app, &mut visual, case.entry);
 
         assert_eq!(
-            direct_children(&mut app, "tabs"),
+            direct_children(window, &mut app, "tabs"),
             case.left,
             "{}: remaining tabs",
             case.entry
         );
         assert_eq!(
-            app.update(|cx| selected_tab(cx, "tabs")),
+            visual.update(|window, cx| selected_tab(window, cx, "tabs")),
             case.selected.map(id),
             "{}: selected tab",
             case.entry
@@ -382,14 +394,14 @@ fn five_entries_on_middle_tab_leave_expected_tabs_selection_and_reopen_order(
         for expected in case.reopen_order {
             reopen_tab(window, &mut app);
             assert_eq!(
-                app.update(|cx| selected_tab(cx, "tabs")),
+                visual.update(|window, cx| selected_tab(window, cx, "tabs")),
                 Some(id(expected)),
                 "{}: reopened tab must be last closed first",
                 case.entry
             );
         }
         assert_eq!(
-            direct_children(&mut app, "tabs"),
+            direct_children(window, &mut app, "tabs"),
             ["t1", "t2", "t3", "t4", "t5"],
             "{}: all closed tabs restored in place",
             case.entry
@@ -534,7 +546,7 @@ fn disabled_entries_match_position_and_required_tabs(cx: &mut TestAppContext) {
         );
         click_menu_entry(window, &mut app, &mut visual, "Close Others");
         assert_eq!(
-            direct_children(&mut app, "tabs"),
+            direct_children(window, &mut app, "tabs"),
             ["req-left", "req-right"],
             "Close Others must never close required tabs"
         );
@@ -573,7 +585,7 @@ fn disabled_entries_match_position_and_required_tabs(cx: &mut TestAppContext) {
         right_click_tab(window, &mut app, &mut visual, "a");
         click_menu_entry(window, &mut app, &mut visual, "Close All");
         assert_eq!(
-            direct_children(&mut app, "tabs"),
+            direct_children(window, &mut app, "tabs"),
             ["req-a", "req-b"],
             "Close All must never close required tabs"
         );
@@ -617,14 +629,14 @@ fn async_guards_run_sequentially_stop_on_refusal_and_skip_removed_tabs(cx: &mut 
         right_click_tab(window, &mut app, &mut visual, "a");
         click_menu_entry(window, &mut app, &mut visual, "Close All");
         assert_eq!(*asked.borrow(), ["a"], "only the first guard may be asked");
-        assert_eq!(direct_children(&mut app, "tabs"), ["a", "b", "c"]);
+        assert_eq!(direct_children(window, &mut app, "tabs"), ["a", "b", "c"]);
 
         let (node, tx_a) = senders.borrow_mut().remove(0);
         assert_eq!(node, "a");
         tx_a.send(true).unwrap();
         draw(window, &mut app);
         assert_eq!(
-            direct_children(&mut app, "tabs"),
+            direct_children(window, &mut app, "tabs"),
             ["b", "c"],
             "first tab must be closed before the second guard runs"
         );
@@ -640,7 +652,7 @@ fn async_guards_run_sequentially_stop_on_refusal_and_skip_removed_tabs(cx: &mut 
             "refusal of the second guard must stop before the third"
         );
         assert_eq!(
-            direct_children(&mut app, "tabs"),
+            direct_children(window, &mut app, "tabs"),
             ["b", "c"],
             "first stays closed while second and third stay open"
         );
@@ -681,9 +693,9 @@ fn async_guards_run_sequentially_stop_on_refusal_and_skip_removed_tabs(cx: &mut 
         click_menu_entry(window, &mut app, &mut visual, "Close All");
         assert_eq!(*asked.borrow(), ["a"]);
 
-        app.update(|cx| ext.remove(cx, "b"));
+        visual.update(|window, cx| ext.remove(window, cx, "b"));
         draw(window, &mut app);
-        assert_eq!(direct_children(&mut app, "tabs"), ["a", "c"]);
+        assert_eq!(direct_children(window, &mut app, "tabs"), ["a", "c"]);
 
         let (node, tx_a) = senders.borrow_mut().remove(0);
         assert_eq!(node, "a");
@@ -694,13 +706,13 @@ fn async_guards_run_sequentially_stop_on_refusal_and_skip_removed_tabs(cx: &mut 
             ["a", "c"],
             "removed tab must be skipped and the next one asked"
         );
-        assert_eq!(direct_children(&mut app, "tabs"), ["c"]);
+        assert_eq!(direct_children(window, &mut app, "tabs"), ["c"]);
 
         let (node, tx_c) = senders.borrow_mut().remove(0);
         assert_eq!(node, "c");
         tx_c.send(true).unwrap();
         draw(window, &mut app);
-        assert!(direct_children(&mut app, "tabs").is_empty());
+        assert!(direct_children(window, &mut app, "tabs").is_empty());
     }
 }
 
@@ -725,7 +737,7 @@ fn item_tabs_offer_only_close_tab_and_ask_model_with_clicked_key(cx: &mut TestAp
     let window = open_window(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     assert_eq!(
-        cx.update(|cx| selected_tab(cx, "tabs").map(|node| node.to_string())),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs").map(|node| node.to_string())),
         Some("tpl@ada".to_owned())
     );
 
@@ -745,7 +757,7 @@ fn item_tabs_offer_only_close_tab_and_ask_model_with_clicked_key(cx: &mut TestAp
         Some(expected_shortcut.as_str())
     );
     assert_eq!(
-        cx.update(|cx| selected_tab(cx, "tabs").map(|node| node.to_string())),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs").map(|node| node.to_string())),
         Some("tpl@ada".to_owned()),
         "right-clicking an item tab must not select it"
     );
@@ -754,7 +766,7 @@ fn item_tabs_offer_only_close_tab_and_ask_model_with_clicked_key(cx: &mut TestAp
     assert_eq!(*closed.borrow(), [SharedString::from("bob")]);
     assert!(visual.debug_bounds("TAB-tpl@bob").is_none());
     assert_eq!(
-        cx.update(|cx| selected_tab(cx, "tabs").map(|node| node.to_string())),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs").map(|node| node.to_string())),
         Some("tpl@ada".to_owned())
     );
 }
@@ -806,7 +818,7 @@ fn shift_f10_on_focused_tab_opens_menu_and_escape_restores_focus(cx: &mut TestAp
         .update(|window, cx| window.focused(cx))
         .expect("tab t2 focus handle");
     assert_eq!(
-        cx.update(|cx| selected_tab(cx, "tabs")),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
         Some(id("t2")),
         "Right arrow must select the tab it reaches"
     );
@@ -821,7 +833,7 @@ fn shift_f10_on_focused_tab_opens_menu_and_escape_restores_focus(cx: &mut TestAp
         Some(expected_shortcut.as_str())
     );
     assert_eq!(
-        cx.update(|cx| selected_tab(cx, "tabs")),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
         Some(id("t2")),
         "opening the menu leaves the selection as it was"
     );

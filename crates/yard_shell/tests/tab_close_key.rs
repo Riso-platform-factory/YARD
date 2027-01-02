@@ -157,8 +157,8 @@ fn dispatch_action(window: WindowHandle<Shell>, cx: &mut TestAppContext, name: &
 }
 
 fn register_base(cx: &mut App, ext: &Extension) {
-    ext.register(cx, "tour.card", &[], |node, _, _, cx| {
-        let focus = shell::focus_handle(cx, node.as_str())
+    ext.register(cx, "tour.card", &[], |node, _, window, cx| {
+        let focus = shell::focus_handle(window, cx, node.as_str())
             .unwrap()
             .tab_index(0)
             .tab_stop(true);
@@ -168,8 +168,8 @@ fn register_base(cx: &mut App, ext: &Extension) {
         })
         .into()
     });
-    ext.register(cx, "tour.required", &[], |node, _, _, cx| {
-        let focus = shell::focus_handle(cx, node.as_str())
+    ext.register(cx, "tour.required", &[], |node, _, window, cx| {
+        let focus = shell::focus_handle(window, cx, node.as_str())
             .unwrap()
             .tab_index(0)
             .tab_stop(true);
@@ -220,16 +220,34 @@ fn close_tab_action_closes_innermost_focused_tabs_container(cx: &mut TestAppCont
     // Key closes the inner selected tab, leaving outer intact.
     press_key(&mut visual, CLOSE_KEY);
     draw(window, cx);
-    assert!(cx.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "in-a")));
-    assert!(cx.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "inner")));
-    assert!(cx.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "outer-other")));
-    assert_eq!(cx.update(|cx| selected_tab(cx, "inner")), Some(id("in-b")));
+    assert!(
+        visual.update(|window, cx| !inspect(window, cx).iter().any(|n| n.id.as_str() == "in-a"))
+    );
+    assert!(
+        visual.update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "inner"))
+    );
+    assert!(visual.update(|window, cx| {
+        inspect(window, cx)
+            .iter()
+            .any(|n| n.id.as_str() == "outer-other")
+    }));
+    assert_eq!(
+        visual.update(|window, cx| selected_tab(window, cx, "inner")),
+        Some(id("in-b"))
+    );
 
     // Action by name closes the next inner selected tab.
     dispatch_action(window, cx, "yard::CloseTab");
-    assert!(cx.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "in-b")));
-    assert!(cx.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "inner")));
-    assert_eq!(cx.update(|cx| selected_tab(cx, "inner")), Some(id("in-c")));
+    assert!(
+        visual.update(|window, cx| !inspect(window, cx).iter().any(|n| n.id.as_str() == "in-b"))
+    );
+    assert!(
+        visual.update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "inner"))
+    );
+    assert_eq!(
+        visual.update(|window, cx| selected_tab(window, cx, "inner")),
+        Some(id("in-c"))
+    );
 }
 
 #[gpui::test]
@@ -259,12 +277,17 @@ fn close_tab_works_with_focus_in_text_field_and_on_tabs_container(cx: &mut TestA
     );
     press_key(&mut visual, CLOSE_KEY);
     draw(window, cx);
-    assert!(cx.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "field")));
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("second")));
+    assert!(
+        visual.update(|window, cx| !inspect(window, cx).iter().any(|n| n.id.as_str() == "field"))
+    );
+    assert_eq!(
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
+        Some(id("second"))
+    );
 
     // Focus directly on the `tabs` container itself.
-    let tabs_focus = cx
-        .update(|cx| shell::node_focus_handle(cx, "tabs"))
+    let tabs_focus = visual
+        .update(|window, cx| shell::node_focus_handle(window, cx, "tabs"))
         .expect("tabs container focus");
     // The next frame passes focus to the selected tab's control.
     AnyWindowHandle::from(window)
@@ -278,8 +301,15 @@ fn close_tab_works_with_focus_in_text_field_and_on_tabs_container(cx: &mut TestA
         })
         .unwrap();
     draw(window, cx);
-    assert!(cx.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "second")));
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("third")));
+    assert!(visual.update(|window, cx| {
+        !inspect(window, cx)
+            .iter()
+            .any(|n| n.id.as_str() == "second")
+    }));
+    assert_eq!(
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
+        Some(id("third"))
+    );
 }
 
 #[gpui::test]
@@ -309,21 +339,31 @@ fn with_a_page_open_close_tab_closes_only_the_page(cx: &mut TestAppContext) {
         .update(cx, |_, window, cx| ext.open_page(window, cx, "settings"))
         .unwrap();
     draw(window, cx);
-    assert_eq!(cx.read(open_pages), ["settings"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        ["settings"]
+    );
 
     press_key(&mut visual, CLOSE_KEY);
     draw(window, cx);
     assert!(
-        cx.read(open_pages).is_empty(),
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty(),
         "key must close the open page"
     );
     assert_eq!(
-        cx.update(|cx| user_layer_len(cx)),
+        visual.update(|window, cx| user_layer_len(window, cx)),
         0,
         "layout must not change"
     );
-    assert!(cx.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-    assert_eq!(cx.update(|cx| selected_tab(cx, "tabs")), Some(id("alpha")));
+    assert!(
+        visual.update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha"))
+    );
+    assert_eq!(
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
+        Some(id("alpha"))
+    );
 }
 
 #[gpui::test]
@@ -359,8 +399,10 @@ fn with_a_modal_open_close_tab_does_nothing(cx: &mut TestAppContext) {
     dispatch_action(window, cx, "yard::CloseTab");
 
     assert!(visual.debug_bounds("MODAL-TEST").is_some());
-    assert!(cx.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
-    assert_eq!(cx.update(|cx| user_layer_len(cx)), 0);
+    assert!(
+        visual.update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha"))
+    );
+    assert_eq!(visual.update(|window, cx| user_layer_len(window, cx)), 0);
 }
 
 #[gpui::test]
@@ -388,8 +430,13 @@ fn focus_outside_tabs_or_required_tab_closes_nothing_and_not_outer_or_window(
         press_key(&mut visual, CLOSE_KEY);
         draw(window, &mut app);
         assert_eq!(app.read(|cx| cx.windows().len()), 1);
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "side")));
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "alpha")));
+        assert!(
+            visual.update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "side"))
+        );
+        assert!(
+            visual
+                .update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "alpha"))
+        );
     }
 
     // 2. Required tab inside outer tabs: neither required nor outer nor window closes.
@@ -413,10 +460,21 @@ fn focus_outside_tabs_or_required_tab_closes_nothing_and_not_outer_or_window(
         press_key(&mut visual, CLOSE_KEY);
         draw(window, &mut app);
         assert_eq!(app.read(|cx| cx.windows().len()), 1);
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "pinned")));
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "inner")));
-        assert!(app.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "outer-other")));
-        assert_eq!(app.update(|cx| user_layer_len(cx)), 0);
+        assert!(visual.update(|window, cx| {
+            inspect(window, cx)
+                .iter()
+                .any(|n| n.id.as_str() == "pinned")
+        }));
+        assert!(
+            visual
+                .update(|window, cx| inspect(window, cx).iter().any(|n| n.id.as_str() == "inner"))
+        );
+        assert!(visual.update(|window, cx| {
+            inspect(window, cx)
+                .iter()
+                .any(|n| n.id.as_str() == "outer-other")
+        }));
+        assert_eq!(visual.update(|window, cx| user_layer_len(window, cx)), 0);
     }
 }
 
@@ -448,7 +506,11 @@ fn close_tab_on_item_tab_asks_model_which_may_refuse(cx: &mut TestAppContext) {
     press_key(&mut visual, CLOSE_KEY);
     draw(window, cx);
     assert_eq!(*closed.borrow(), vec![SharedString::from("ada")]);
-    assert!(cx.update(|cx| inspect(cx).iter().any(|n| n.id.as_str() == "doc@ada")));
+    assert!(visual.update(|window, cx| {
+        inspect(window, cx)
+            .iter()
+            .any(|n| n.id.as_str() == "doc@ada")
+    }));
 
     // `bob` is allowed by the model and closes.
     let bob_tab = bounds(&mut visual, "TAB-doc@bob").center();
@@ -463,7 +525,11 @@ fn close_tab_on_item_tab_asks_model_which_may_refuse(cx: &mut TestAppContext) {
         *closed.borrow(),
         vec![SharedString::from("ada"), SharedString::from("bob")]
     );
-    assert!(cx.update(|cx| !inspect(cx).iter().any(|n| n.id.as_str() == "doc@bob")));
+    assert!(visual.update(|window, cx| {
+        !inspect(window, cx)
+            .iter()
+            .any(|n| n.id.as_str() == "doc@bob")
+    }));
 }
 
 #[gpui::test]
@@ -505,7 +571,9 @@ fn close_page_stays_as_action_without_default_key_and_close_window_key_still_wor
     visual.dispatch_action(ClosePage);
     draw(window, cx);
     assert!(
-        cx.read(open_pages).is_empty(),
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty(),
         "ClosePage action still closes the page"
     );
     assert_eq!(cx.read(|cx| cx.windows().len()), 1);

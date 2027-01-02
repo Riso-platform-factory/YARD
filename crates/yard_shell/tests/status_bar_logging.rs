@@ -226,20 +226,22 @@ fn the_status_bar_logs_its_frame_refusals_and_draws(cx: &mut TestAppContext) {
         app.simulate_window_resize(window.into(), gpui::size(gpui::px(800.), gpui::px(600.)));
         let drawn = lines_of(trace, || draw(window, &mut app));
         assert_eq!(drawn_bar(&drawn), (1, 1), "one item shown in each slot");
-        app.update(|cx| {
-            for node in ["window", "title_bar", "body", "status_bar"] {
-                ext.remove(cx, node);
-                ext.move_node(cx, node, "root", "children", 0);
-                ext.set_hidden(cx, node, true);
-                ext.set_hidden(cx, node, false);
-                ext.set_zoomed(cx, node);
-            }
-            ext.set_zoomed(cx, "root");
-            ext.move_node(cx, "a", "body", "children", 0);
-            ext.move_node(cx, "a", "window", "title_bar", 0);
-            ext.move_node(cx, "a", "window", "body", 0);
-            ext.move_node(cx, "a", "window", "status_bar", 0);
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                for node in ["window", "title_bar", "body", "status_bar"] {
+                    ext.remove(window, cx, node);
+                    ext.move_node(window, cx, node, "root", "children", 0);
+                    ext.set_hidden(window, cx, node, true);
+                    ext.set_hidden(window, cx, node, false);
+                    ext.set_zoomed(window, cx, node);
+                }
+                ext.set_zoomed(window, cx, "root");
+                ext.move_node(window, cx, "a", "body", "children", 0);
+                ext.move_node(window, cx, "a", "window", "title_bar", 0);
+                ext.move_node(window, cx, "a", "window", "body", 0);
+                ext.move_node(window, cx, "a", "window", "status_bar", 0);
+            })
+            .unwrap();
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
                 ext.add(window, cx, "add_body", "tour.card", "body", "children");

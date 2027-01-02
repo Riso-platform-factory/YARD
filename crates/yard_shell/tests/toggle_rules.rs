@@ -334,8 +334,16 @@ fn a_toggle_warns_once_per_problem_across_props_updates(cx: &mut TestAppContext)
         );
 
         // Only the tooltip changes: the missing target is the same problem.
-        app.update(|cx| host.set_props(cx, "toggle_ghost", json!({"tooltip": "Ghost"})));
-        app.update(|cx| host.set_props(cx, "toggle_ghost", json!({"alone": true})));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "toggle_ghost", json!({"tooltip": "Ghost"}))
+            })
+            .unwrap();
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "toggle_ghost", json!({"alone": true}))
+            })
+            .unwrap();
         draw(window, &mut app);
         draw(window, &mut app);
         assert_eq!(
@@ -346,7 +354,11 @@ fn a_toggle_warns_once_per_problem_across_props_updates(cx: &mut TestAppContext)
         );
 
         // Naming itself, then a missing node: two problems, two WARNs.
-        app.update(|cx| host.set_props(cx, "toggle_self", json!({"node": "nowhere"})));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "toggle_self", json!({"node": "nowhere"}))
+            })
+            .unwrap();
         draw(window, &mut app);
         draw(window, &mut app);
         assert_eq!(
@@ -441,7 +453,7 @@ fn with_alone_a_required_sibling_stays_shown_and_the_node_is_still_shown(cx: &mu
                 "children",
                 json!({"node": "extra", "icon": "plus", "alone": true}),
             );
-            host.set_hidden(cx, "extra", true);
+            host.hide_at_start(cx, "extra");
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
@@ -454,9 +466,12 @@ fn with_alone_a_required_sibling_stays_shown_and_the_node_is_still_shown(cx: &mu
                 && line.contains("cannot be hidden: it is required")),
             "missing the refused hide of pinned in {lines:#?}"
         );
-        assert!(!app.update(|cx| shell::is_hidden(cx, "pinned")));
-        assert!(!app.update(|cx| shell::is_hidden(cx, "extra")));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "pinned")));
+        assert!(!visual.update(|window, cx| shell::is_hidden(window, cx, "extra")));
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         let before = ui_mark(trace);
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-pinned").is_some());
@@ -499,7 +514,12 @@ fn a_toggle_follows_emptiness_that_changes_without_an_operation(cx: &mut TestApp
         let before = ui_mark(trace);
         draw(window, &mut app);
         assert_eq!(toggled_of(trace, before, "toggle_left"), Some(true));
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                .unwrap(),
+            0
+        );
         assert!(
             diag_messages(trace, log::Level::Error).is_empty(),
             "{:?}",
@@ -537,7 +557,7 @@ fn each_toggle_follows_its_node_after_restore_and_reset(cx: &mut TestAppContext)
                         json!({"node": node, "icon": icon, "alone": alone}),
                     );
                 }
-                host.set_hidden(cx, "extra", true);
+                host.hide_at_start(cx, "extra");
             });
         };
         {
@@ -549,7 +569,10 @@ fn each_toggle_follows_its_node_after_restore_and_reset(cx: &mut TestAppContext)
             let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
             click_toggle(&mut visual, "toggle_extra");
             click_toggle(&mut visual, "toggle_right");
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 3);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                3
+            );
             app.executor()
                 .advance_clock(std::time::Duration::from_millis(150));
         }

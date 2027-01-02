@@ -216,10 +216,20 @@ fn a_named_layout_switch_clears_the_zoom_and_tabs_start_from_defaults(cx: &mut T
         app.update(|cx| host.named_layout(cx, "tour.other", |layout| layout.remove("right")));
         let window = open_and_draw(&mut app);
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
             Some(id("d"))
         );
-        assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
 
         window
             .update(&mut app, |_, window, cx| {
@@ -227,17 +237,38 @@ fn a_named_layout_switch_clears_the_zoom_and_tabs_start_from_defaults(cx: &mut T
             })
             .unwrap();
         draw(window, &mut app);
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
-        assert_eq!(app.update(|cx| shell::selected_tab(cx, "right")), None);
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
+            None
+        );
         window
             .update(&mut app, |_, window, cx| {
                 host.show_layout(window, cx, "yard.default")
             })
             .unwrap();
         draw(window, &mut app);
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
             Some(id("b")),
             "the recreated tabs container did not start from its default"
         );
@@ -274,7 +305,7 @@ fn a_removed_tabs_container_drops_its_saved_selection(cx: &mut TestAppContext) {
             json!({"selected": "d"})
         );
 
-        app.update(|cx| host.remove(cx, "right"));
+        visual.update(|window, cx| host.remove(window, cx, "right"));
         draw(window, &mut app);
         app.quit();
         app.run_until_parked();
@@ -342,7 +373,7 @@ fn clicking_the_selected_tab_does_not_save(cx: &mut TestAppContext) {
         draw(window, &mut app);
         settle(&mut app);
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "right")),
             Some(id("b"))
         );
         assert_eq!(state_saves(trace), saves, "the selected tab's click saved");
@@ -386,8 +417,12 @@ fn a_selected_item_tab_is_selected_again_at_the_next_run(cx: &mut TestAppContext
                 shell::set_state_file(cx, file.clone());
             })
         };
-        let selected = |app: &mut TestAppContext| {
-            app.update(|cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+        let selected = |window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext| {
+            gpui::AnyWindowHandle::from(window)
+                .update(app, |_, window, cx| {
+                    shell::selected_tab(window, cx, "tabs").map(|node| node.to_string())
+                })
+                .unwrap()
         };
 
         let mut app = cx.new_app();
@@ -396,7 +431,7 @@ fn a_selected_item_tab_is_selected_again_at_the_next_run(cx: &mut TestAppContext
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         click(&mut visual, "TAB-name@bob");
         draw(window, &mut app);
-        assert_eq!(selected(&mut app).as_deref(), Some("name@bob"));
+        assert_eq!(selected(window, &mut app).as_deref(), Some("name@bob"));
         app.quit();
         app.run_until_parked();
         assert_eq!(
@@ -407,7 +442,7 @@ fn a_selected_item_tab_is_selected_again_at_the_next_run(cx: &mut TestAppContext
         let mut restart = cx.new_app();
         items(&mut restart);
         let _window = open_and_draw(&mut restart);
-        assert_eq!(selected(&mut restart).as_deref(), Some("name@bob"));
+        assert_eq!(selected(window, &mut restart).as_deref(), Some("name@bob"));
         let lines = trace_lines(trace);
         assert!(
             lines
@@ -440,9 +475,19 @@ fn a_saved_tab_with_no_tab_at_start_waits_for_the_first_layout(cx: &mut TestAppC
         let mut app = cx.new_app();
         let host = extension(&mut app, "yard.tabs", &file);
         let window = open_and_draw(&mut app);
-        assert_eq!(app.update(|cx| shell::zoomed(cx)).as_deref(), Some("a"));
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::zoomed(window, cx))
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
             Some(id("b")),
             "the waiting tab is not what is selected"
         );
@@ -455,11 +500,17 @@ fn a_saved_tab_with_no_tab_at_start_waits_for_the_first_layout(cx: &mut TestAppC
         );
 
         set_empty("d", false);
-        app.update(|cx| host.zoom_out(cx));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.zoom_out(window, cx))
+            .unwrap();
         draw(window, &mut app);
         draw(window, &mut app);
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            gpui::AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
             Some(id("d"))
         );
         let lines = trace_lines(trace);
@@ -485,7 +536,9 @@ fn a_layout_switch_that_clears_the_zoom_saves(cx: &mut TestAppContext) {
         let host = extension(&mut app, "yard.tabs", &file);
         app.update(|cx| host.named_layout(cx, "tour.other", |_| ()));
         let window = open_and_draw(&mut app);
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, "a"))
+            .unwrap();
         settle(&mut app);
         assert_eq!(
             saved_view_state(&file)["window"]["state"],
@@ -514,14 +567,20 @@ fn zooming_the_zoomed_node_again_does_not_save(cx: &mut TestAppContext) {
         let file = temp.path().join("state.json");
         let mut app = cx.new_app();
         let host = extension(&mut app, "yard.tabs", &file);
-        let _window = open_and_draw(&mut app);
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        let window = open_and_draw(&mut app);
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, "a"))
+            .unwrap();
         settle(&mut app);
         let saves = state_saves(trace);
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, "a"))
+            .unwrap();
         settle(&mut app);
         assert_eq!(state_saves(trace), saves, "zooming the zoomed node saved");
-        app.update(|cx| host.set_zoomed(cx, "b"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, "b"))
+            .unwrap();
         settle(&mut app);
         assert_eq!(state_saves(trace), saves + 1, "a new zoom did not save");
     });
@@ -547,7 +606,7 @@ fn a_reset_with_no_layout_change_clears_the_zoom_and_saves_it(cx: &mut TestAppCo
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
 
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "a"));
         draw_without_refresh(window, &mut app);
         settle(&mut app);
         assert!(visual.debug_bounds("CARD-a").is_some());
@@ -556,12 +615,15 @@ fn a_reset_with_no_layout_change_clears_the_zoom_and_saves_it(cx: &mut TestAppCo
             saved_view_state(&file)["window"]["state"],
             json!({"zoomed": "a"})
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
 
         window
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+        assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
         draw_without_refresh(window, &mut app);
         assert!(visual.debug_bounds("CARD-a").is_some());
         assert!(
@@ -614,19 +676,22 @@ fn a_reset_with_no_layout_change_clears_the_zoom_on_a_named_layout(cx: &mut Test
             })
             .unwrap();
         draw_without_refresh(window, &mut app);
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "a"));
         draw_without_refresh(window, &mut app);
         settle(&mut app);
         assert_eq!(
             saved_view_state(&file)["window"]["state"],
             json!({"zoomed": "a"})
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
 
         window
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))
             .unwrap();
-        assert_eq!(app.update(|cx| shell::zoomed(cx)), None);
+        assert_eq!(visual.update(|window, cx| shell::zoomed(window, cx)), None);
         draw_without_refresh(window, &mut app);
         assert!(visual.debug_bounds("CARD-a").is_some());
         assert!(

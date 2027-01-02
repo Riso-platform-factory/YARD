@@ -127,8 +127,8 @@ fn init_app(cx: &mut TestAppContext, bars: Bars) -> Setup {
         cx.set_global(ViewRecords::default());
         let owner = Extension::new(cx, "owner").unwrap();
         let other = Extension::new(cx, "other").unwrap();
-        owner.register(cx, "owner.root", &[], |_, _, _, cx| {
-            let focus = yard_shell::focus_handle(cx, "root")
+        owner.register(cx, "owner.root", &[], |_, _, window, cx| {
+            let focus = yard_shell::focus_handle(window, cx, "root")
                 .expect("root node focus handle")
                 .tab_index(0)
                 .tab_stop(true);
@@ -238,7 +238,7 @@ fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) 
 fn state_of(visual: &mut VisualTestContext, side: SideBar) -> SideBarState {
     visual.update(|window, _| window.activate_window());
     visual
-        .update(|_, cx| side_bar_state(cx, side))
+        .update(|window, cx| side_bar_state(window, cx, side))
         .expect("side bar state")
 }
 
@@ -250,7 +250,7 @@ fn focused(visual: &mut VisualTestContext) -> FocusHandle {
 
 fn focus_root(visual: &mut VisualTestContext) -> FocusHandle {
     let handle = visual
-        .update(|_, cx| yard_shell::node_focus_handle(cx, "root"))
+        .update(|window, cx| yard_shell::node_focus_handle(window, cx, "root"))
         .expect("root focus handle");
     visual.update(|window, cx| handle.focus(window, cx));
     handle
@@ -766,7 +766,7 @@ fn unknown_unowned_and_excluded_side_bar_calls_are_refused_without_changes(
     let initial = state_of(&mut visual, SideBar::Left);
     assert!(
         visual
-            .update(|_, cx| side_bar_state(cx, SideBar::Right))
+            .update(|window, cx| side_bar_state(window, cx, SideBar::Right))
             .is_none()
     );
     clear_events(cx);
@@ -783,7 +783,7 @@ fn unknown_unowned_and_excluded_side_bar_calls_are_refused_without_changes(
         assert_eq!(state_of(&mut visual, SideBar::Left), initial, "{id}");
         assert!(
             visual
-                .update(|_, cx| side_bar_state(cx, SideBar::Right))
+                .update(|window, cx| side_bar_state(window, cx, SideBar::Right))
                 .is_none(),
             "{id}"
         );

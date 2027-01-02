@@ -71,13 +71,17 @@ fn moving_the_selected_tab_within_its_bar_scrolls_its_new_place_into_view(cx: &m
     draw(window, cx);
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     let selected = |cx: &mut TestAppContext| {
-        cx.update(|cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                shell::selected_tab(window, cx, "tabs").map(|node| node.to_string())
+            })
+            .unwrap()
     };
     assert_eq!(selected(cx).as_deref(), Some("t01"));
     assert!(in_view(visual.debug_bounds("TAB-t01").unwrap()));
 
     // To the bar's end, as a drop on the bar's end does.
-    cx.update(|cx| host.move_node(cx, "t01", "tabs", "children", usize::MAX));
+    visual.update(|window, cx| host.move_node(window, cx, "t01", "tabs", "children", usize::MAX));
     draw(window, cx);
     assert_eq!(selected(cx).as_deref(), Some("t01"));
     let moved = visual.debug_bounds("TAB-t01").expect("t01's tab draws");
@@ -91,7 +95,7 @@ fn moving_the_selected_tab_within_its_bar_scrolls_its_new_place_into_view(cx: &m
     );
 
     // And back to the start.
-    cx.update(|cx| host.move_node(cx, "t01", "tabs", "children", 0));
+    visual.update(|window, cx| host.move_node(window, cx, "t01", "tabs", "children", 0));
     draw(window, cx);
     assert_eq!(selected(cx).as_deref(), Some("t01"));
     let moved = visual.debug_bounds("TAB-t01").expect("t01's tab draws");

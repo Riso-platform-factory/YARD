@@ -219,8 +219,8 @@ fn props_changes_from_an_own_listener_log_in_their_documented_groups(cx: &mut Te
 
         // The component sets its own props.
         let set = host.clone();
-        *on_click.borrow_mut() = Some(Rc::new(move |node, _, cx| {
-            set.set_props(cx, node, json!({"tint": "warning", "count": 2}));
+        *on_click.borrow_mut() = Some(Rc::new(move |node, window, cx| {
+            set.set_props(window, cx, node, json!({"tint": "warning", "count": 2}));
         }));
         click(window, &mut app);
         let after_set = collect_lines(trace).len();

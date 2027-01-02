@@ -463,8 +463,16 @@ pub fn type_text(
     draw(window, cx);
 }
 
-pub fn selected(cx: &TestAppContext, tabs: &str) -> Option<String> {
-    cx.read(|cx| shell::selected_tab(cx, tabs).map(|id| id.to_string()))
+pub fn selected(
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+    tabs: &str,
+) -> Option<String> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            shell::selected_tab(window, cx, tabs).map(|id| id.to_string())
+        })
+        .unwrap()
 }
 
 pub fn focused_node_id(visual: &mut VisualTestContext) -> Option<String> {
@@ -474,7 +482,7 @@ pub fn focused_node_id(visual: &mut VisualTestContext) -> Option<String> {
 pub fn focus_container(window: WindowHandle<Shell>, cx: &mut TestAppContext, tabs: &str) {
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
-            let handle = shell::node_focus_handle(cx, tabs)
+            let handle = shell::node_focus_handle(window, cx, tabs)
                 .unwrap_or_else(|| panic!("missing focus handle for {tabs}"));
             handle.focus(window, cx);
         })

@@ -276,7 +276,7 @@ fn expected_card_content_bounds(
     with_strip: bool,
 ) -> (Bounds<gpui::Pixels>, Bounds<gpui::Pixels>, gpui::Pixels) {
     let body = visual
-        .update(|_, cx| yard_shell::node_bounds(cx, "body"))
+        .update(|window, cx| yard_shell::node_bounds(window, cx, "body"))
         .expect("body bounds");
     let (margin, strip) = visual.update(|window, cx| {
         (
@@ -356,7 +356,9 @@ fn a_zoomed_card_has_a_strip_with_its_title_and_a_zoom_out_button() {
     );
 
     recorder.clear();
-    cx.update(|cx| ext.set_zoomed(cx, "a"));
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut cx, |_, window, cx| ext.set_zoomed(window, cx, "a"))
+        .unwrap();
     draw(window, &mut cx);
 
     let lines = recorder.snapshot();
@@ -367,7 +369,7 @@ fn a_zoomed_card_has_a_strip_with_its_title_and_a_zoom_out_button() {
 
     let (body, expected_node, strip_h) = expected_card_content_bounds(&mut visual, true);
     let node_a = visual
-        .update(|_, cx| yard_shell::node_bounds(cx, "a"))
+        .update(|window, cx| yard_shell::node_bounds(window, cx, "a"))
         .expect("zoomed node bounds");
     assert_eq!(node_a, expected_node);
 
@@ -393,10 +395,15 @@ fn a_zoomed_card_has_a_strip_with_its_title_and_a_zoom_out_button() {
 
     visual.simulate_click(button.center(), Modifiers::default());
     draw(window, &mut cx);
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut cx, |_, window, cx| yard_shell::zoomed(window, cx))
+            .unwrap(),
+        None
+    );
     assert!(
         visual
-            .update(|_, cx| yard_shell::node_bounds(cx, "b"))
+            .update(|window, cx| yard_shell::node_bounds(window, cx, "b"))
             .is_some(),
         "clicking Zoom Out restores the full layout"
     );
@@ -417,12 +424,14 @@ fn a_zoomed_tabs_container_has_the_button_in_its_bar_and_no_strip(cx: &mut TestA
         ext.place(cx, "b", "tour.card", "tabs", "children");
     });
 
-    cx.update(|cx| ext.set_zoomed(cx, "tabs"));
+    gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| ext.set_zoomed(window, cx, "tabs"))
+        .unwrap();
     draw(window, cx);
 
     let (_, expected_tabs, _) = expected_card_content_bounds(&mut visual, false);
     let tabs_bounds = visual
-        .update(|_, cx| yard_shell::node_bounds(cx, "tabs"))
+        .update(|window, cx| yard_shell::node_bounds(window, cx, "tabs"))
         .expect("zoomed tabs bounds");
     assert_eq!(
         tabs_bounds, expected_tabs,
@@ -457,7 +466,10 @@ fn an_unzoomed_layout_has_no_zoom_out_button(cx: &mut TestAppContext) {
         ext.place(cx, "b", "tour.card", "tabs", "children");
     });
 
-    assert_eq!(cx.update(|cx| yard_shell::zoomed(cx)), None);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
+        None
+    );
     assert_eq!(find_zoom_out_button(&mut visual, "Zoom Out"), None);
     assert_eq!(visual.debug_bounds("ICON-Minimize"), None);
 }
@@ -490,7 +502,11 @@ fn a_restored_zoom_shows_the_card(cx: &mut TestAppContext) {
         ext.place(cx, "a", "tour.card", "root", "children");
         ext.place(cx, "b", "tour.card", "root", "children");
     });
-    first_app.update(|cx| ext.set_zoomed(cx, "a"));
+    gpui::AnyWindowHandle::from(first_window)
+        .update(&mut first_app, |_, window, cx| {
+            ext.set_zoomed(window, cx, "a")
+        })
+        .unwrap();
     draw(first_window, &mut first_app);
     first_app.run_until_parked();
     first_app
@@ -543,12 +559,14 @@ fn a_restored_zoom_shows_the_card(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(second_window.into(), &restart);
 
     assert_eq!(
-        restart.update(|cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("a")
     );
     let (_, expected_node, _) = expected_card_content_bounds(&mut visual, true);
     assert_eq!(
-        visual.update(|_, cx| yard_shell::node_bounds(cx, "a")),
+        visual.update(|window, cx| yard_shell::node_bounds(window, cx, "a")),
         Some(expected_node),
         "a restored zoom must draw the card inset inside the body"
     );
@@ -606,7 +624,7 @@ fn the_zoom_out_button_is_reached_by_tab_and_named_in_english_and_vietnamese(
         (ext, window, visual)
     };
 
-    cx.update(|cx| ext.set_zoomed(cx, "a"));
+    visual.update(|window, cx| ext.set_zoomed(window, cx, "a"));
     draw(window, cx);
 
     set_locale(cx, "en");
@@ -663,21 +681,23 @@ fn the_zoomed_card_has_a_margin_border_and_shadow() {
     let window = cx
         .open_window(size(px(800.), px(600.)), yard_shell::new_shell)
         .unwrap();
-    cx.update(|cx| {
-        Extension::new(cx, "zoom_probe")
-            .unwrap()
-            .set_zoomed(cx, "a");
-    });
+    gpui::AnyWindowHandle::from(window)
+        .update(&mut cx, |_, window, cx| {
+            Extension::new(cx, "zoom_probe")
+                .unwrap()
+                .set_zoomed(window, cx, "a");
+        })
+        .unwrap();
 
     let (body, margin, strip, node_a, quads, scale) = gpui::AnyWindowHandle::from(window)
         .update(&mut cx, |_, window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
             window.render_to_image().unwrap();
-            let body = yard_shell::node_bounds(cx, "body").expect("body bounds");
+            let body = yard_shell::node_bounds(window, cx, "body").expect("body bounds");
             let margin = yard_ui::Space::S8.px(window, cx);
             let strip = yard_ui::tab_bar_height(cx);
-            let node_a = yard_shell::node_bounds(cx, "a").expect("zoomed node bounds");
+            let node_a = yard_shell::node_bounds(window, cx, "a").expect("zoomed node bounds");
             let quads = window.painted_quads();
             let scale = window.scale_factor();
             (body, margin, strip, node_a, quads, scale)

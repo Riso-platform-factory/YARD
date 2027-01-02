@@ -177,7 +177,7 @@ fn logs_no_tab_focus_group_when_focus_is_elsewhere(cx: &mut TestAppContext) {
     capture_trace(|trace| {
         cx.update(|cx| model.update(cx, |names, cx| names.apply(cx)));
         draw(window, cx);
-        assert_eq!(selected(cx, "tabs").as_deref(), Some("name@new-1"));
+        assert_eq!(selected(window, cx, "tabs").as_deref(), Some("name@new-1"));
         assert!(trace.warnings().is_empty(), "{:?}", trace.warnings());
         assert!(trace.errors().is_empty(), "{:?}", trace.errors());
         let groups = tab_focus_groups(trace);

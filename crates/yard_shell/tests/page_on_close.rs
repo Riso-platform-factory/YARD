@@ -32,7 +32,7 @@ fn pages(cx: &mut App, ext: &Extension) {
             cx,
             Page::new(id).on_close(move |reason, window, cx| {
                 cx.default_global::<Reasons>().0.push(reason);
-                let remaining = yard_shell::open_pages(cx);
+                let remaining = yard_shell::open_pages(window, cx);
                 cx.default_global::<Closed>().0.push((id.into(), remaining));
                 cx.default_global::<ClosedWindows>()
                     .0

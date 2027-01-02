@@ -260,8 +260,10 @@ fn set_empty(cx: &mut TestAppContext, cards: &Cards, node: &str, empty: bool) {
     });
 }
 
-fn selected(cx: &mut TestAppContext, tabs: &str) -> Option<NodeId> {
-    cx.update(|cx| shell::selected_tab(cx, tabs))
+fn selected(window: WindowHandle<Shell>, cx: &mut TestAppContext, tabs: &str) -> Option<NodeId> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::selected_tab(window, cx, tabs))
+        .unwrap()
 }
 
 fn select_history_a_d_c(
@@ -269,10 +271,10 @@ fn select_history_a_d_c(
     window: WindowHandle<Shell>,
     cx: &mut TestAppContext,
 ) {
-    assert_eq!(selected(cx, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, cx, "tabs"), Some(id("a")));
     click(visual, window, cx, "TAB-d");
     click(visual, window, cx, "TAB-c");
-    assert_eq!(selected(cx, "tabs"), Some(id("c")));
+    assert_eq!(selected(window, cx, "tabs"), Some(id("c")));
 }
 
 fn shown_page(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Option<&'static str> {
@@ -322,12 +324,12 @@ fn close_selects_most_recently_selected_then_older(cx: &mut TestAppContext) {
     select_history_a_d_c(&mut visual, window, &mut app);
     click_close_tab(&mut visual, window, &mut app, "TAB-c", "CLOSE-c");
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("d")),
         "closing c must return to d, not first tab a"
     );
     middle_click(&mut visual, window, &mut app, "TAB-d");
-    assert_eq!(selected(&mut app, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("a")));
 }
 
 #[gpui::test]
@@ -338,16 +340,16 @@ fn hide_selects_most_recently_selected_then_older(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), &app);
 
     select_history_a_d_c(&mut visual, window, &mut app);
-    app.update(|cx| ext.set_hidden(cx, "c", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "c", true));
     draw(window, &mut app);
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("d")),
         "hiding c must return to d, not first tab a"
     );
-    app.update(|cx| ext.set_hidden(cx, "d", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "d", true));
     draw(window, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("a")));
 }
 
 #[gpui::test]
@@ -361,13 +363,13 @@ fn emptying_selects_most_recently_selected_then_older(cx: &mut TestAppContext) {
     set_empty(&mut app, &cards, "c", true);
     draw(window, &mut app);
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("d")),
         "emptying c must return to d, not first tab a"
     );
     set_empty(&mut app, &cards, "d", true);
     draw(window, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("a")));
 }
 
 #[gpui::test]
@@ -378,16 +380,16 @@ fn move_to_another_container_selects_most_recently_selected_then_older(cx: &mut 
     let mut visual = VisualTestContext::from_window(window.into(), &app);
 
     select_history_a_d_c(&mut visual, window, &mut app);
-    app.update(|cx| ext.move_node(cx, "c", "park", "children", usize::MAX));
+    visual.update(|window, cx| ext.move_node(window, cx, "c", "park", "children", usize::MAX));
     draw(window, &mut app);
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("d")),
         "moving c away must return to d, not first tab a"
     );
-    app.update(|cx| ext.move_node(cx, "d", "park", "children", usize::MAX));
+    visual.update(|window, cx| ext.move_node(window, cx, "d", "park", "children", usize::MAX));
     draw(window, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("a")));
 }
 
 #[gpui::test]
@@ -418,13 +420,13 @@ fn item_model_removal_selects_most_recently_selected_then_older(cx: &mut TestApp
     let mut visual = VisualTestContext::from_window(window.into(), &app);
 
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@a".to_string())
     );
     click(&mut visual, window, &mut app, "TAB-name@d");
     click(&mut visual, window, &mut app, "TAB-name@c");
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@c".to_string())
     );
 
@@ -436,7 +438,7 @@ fn item_model_removal_selects_most_recently_selected_then_older(cx: &mut TestApp
     });
     draw(window, &mut app);
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@d".to_string()),
         "removing item c must return to d, not first tab a"
     );
@@ -448,7 +450,7 @@ fn item_model_removal_selects_most_recently_selected_then_older(cx: &mut TestApp
     });
     draw(window, &mut app);
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@a".to_string())
     );
 }
@@ -510,12 +512,12 @@ fn unshown_new_item_is_not_remembered_when_it_later_gets_content(cx: &mut TestAp
 
     // Use `a`, then `b`, establishing history [name@a, name@b].
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@a".to_string())
     );
     click(&mut visual, window, &mut app, "TAB-name@b");
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@b".to_string())
     );
 
@@ -528,7 +530,7 @@ fn unshown_new_item_is_not_remembered_when_it_later_gets_content(cx: &mut TestAp
         "empty new item c must have no tab"
     );
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@b".to_string())
     );
 
@@ -537,13 +539,13 @@ fn unshown_new_item_is_not_remembered_when_it_later_gets_content(cx: &mut TestAp
     draw(window, &mut app);
     assert!(visual.debug_bounds("TAB-name@c").is_some());
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@b".to_string())
     );
 
     click_close_tab(&mut visual, window, &mut app, "TAB-name@b", "CLOSE-name@b");
     assert_eq!(
-        selected(&mut app, "tabs").map(|node| node.to_string()),
+        selected(window, &mut app, "tabs").map(|node| node.to_string()),
         Some("name@a".to_string()),
         "closing b must select a, not unshown empty item c"
     );
@@ -557,16 +559,16 @@ fn extension_remove_selects_most_recently_selected_then_older(cx: &mut TestAppCo
     let mut visual = VisualTestContext::from_window(window.into(), &app);
 
     select_history_a_d_c(&mut visual, window, &mut app);
-    app.update(|cx| ext.remove(cx, "c"));
+    visual.update(|window, cx| ext.remove(window, cx, "c"));
     draw(window, &mut app);
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("d")),
         "removing c via Extension::remove must return to d, not first tab a"
     );
-    app.update(|cx| ext.remove(cx, "d"));
+    visual.update(|window, cx| ext.remove(window, cx, "d"));
     draw(window, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("a")));
 }
 
 #[gpui::test]
@@ -579,13 +581,13 @@ fn next_key_press_before_new_frame_acts_on_next_selected_tab(cx: &mut TestAppCon
     // Clicking TAB-c selects c (with history [a, d, c]) and leaves focus on `tabs`.
     select_history_a_d_c(&mut visual, window, &mut app);
     // Remove c and dispatch SelectNextTab before any new frame draws.
-    app.update(|cx| ext.remove(cx, "c"));
+    visual.update(|window, cx| ext.remove(window, cx, "c"));
     visual.dispatch_action(SelectNextTab);
     draw(window, &mut app);
     // Next shown tab after removing c is d; SelectNextTab on [a, b, d] wraps from d to a.
     // If it acted on first tab a instead, it would have stepped to b.
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("a")),
         "SelectNextTab before draw must step from d to a, not from a to b"
     );
@@ -612,11 +614,11 @@ fn without_history_saved_selection_falls_back_left_then_right(cx: &mut TestAppCo
         app.update(|cx| shell::set_state_file(cx, state_file));
         let window = open_window(&mut app);
         let mut visual = VisualTestContext::from_window(window.into(), &app);
-        assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+        assert_eq!(selected(window, &mut app, "tabs"), Some(id("c")));
 
         click_close_tab(&mut visual, window, &mut app, "TAB-c", "CLOSE-c");
         assert_eq!(
-            selected(&mut app, "tabs"),
+            selected(window, &mut app, "tabs"),
             Some(id("b")),
             "with no history, closing c must select its left neighbour b, not a"
         );
@@ -639,16 +641,16 @@ fn without_history_saved_selection_falls_back_left_then_right(cx: &mut TestAppCo
         let mut app = cx.new_app();
         let (ext, _cards) = setup_tabs(&mut app, false);
         app.update(|cx| {
-            ext.set_hidden(cx, "a", true);
+            ext.hide_at_start(cx, "a");
             shell::set_state_file(cx, state_file);
         });
         let window = open_window(&mut app);
         let mut visual = VisualTestContext::from_window(window.into(), &app);
-        assert_eq!(selected(&mut app, "tabs"), Some(id("b")));
+        assert_eq!(selected(window, &mut app, "tabs"), Some(id("b")));
 
         click_close_tab(&mut visual, window, &mut app, "TAB-b", "CLOSE-b");
         assert_eq!(
-            selected(&mut app, "tabs"),
+            selected(window, &mut app, "tabs"),
             Some(id("c")),
             "with no history and no left neighbour, closing b must select right neighbour c"
         );
@@ -666,16 +668,16 @@ fn closing_unselected_tab_keeps_selection_and_drops_it_from_history(cx: &mut Tes
     click(&mut visual, window, &mut app, "TAB-b");
     click(&mut visual, window, &mut app, "TAB-d");
     click(&mut visual, window, &mut app, "TAB-c");
-    assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("c")));
 
     // Closing unselected d keeps c selected and removes d from history.
     middle_click(&mut visual, window, &mut app, "TAB-d");
-    assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("c")));
 
     // Closing c selects b (not first tab a).
     click_close_tab(&mut visual, window, &mut app, "TAB-c", "CLOSE-c");
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(window, &mut app, "tabs"),
         Some(id("b")),
         "after closing unselected d, closing c must return to b"
     );
@@ -693,9 +695,9 @@ fn removed_and_readded_tab_is_not_remembered_from_before(cx: &mut TestAppContext
         click(&mut visual, window, &mut app, "TAB-b");
         click(&mut visual, window, &mut app, "TAB-d");
         click(&mut visual, window, &mut app, "TAB-c");
-        app.update(|cx| ext.remove(cx, "d"));
+        visual.update(|window, cx| ext.remove(window, cx, "d"));
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+        assert_eq!(selected(window, &mut app, "tabs"), Some(id("c")));
 
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {
@@ -703,11 +705,11 @@ fn removed_and_readded_tab_is_not_remembered_from_before(cx: &mut TestAppContext
             })
             .unwrap();
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+        assert_eq!(selected(window, &mut app, "tabs"), Some(id("c")));
 
         click_close_tab(&mut visual, window, &mut app, "TAB-c", "CLOSE-c");
         assert_eq!(
-            selected(&mut app, "tabs"),
+            selected(window, &mut app, "tabs"),
             Some(id("b")),
             "re-added d must not be remembered from before its removal"
         );
@@ -723,14 +725,14 @@ fn removed_and_readded_tab_is_not_remembered_from_before(cx: &mut TestAppContext
         click(&mut visual, window, &mut app, "TAB-b");
         click(&mut visual, window, &mut app, "TAB-d");
         click(&mut visual, window, &mut app, "TAB-c");
-        app.update(|cx| ext.set_hidden(cx, "d", true));
+        visual.update(|window, cx| ext.set_hidden(window, cx, "d", true));
         draw(window, &mut app);
-        app.update(|cx| ext.set_hidden(cx, "d", false));
+        visual.update(|window, cx| ext.set_hidden(window, cx, "d", false));
         draw(window, &mut app);
 
         click_close_tab(&mut visual, window, &mut app, "TAB-c", "CLOSE-c");
         assert_eq!(
-            selected(&mut app, "tabs"),
+            selected(window, &mut app, "tabs"),
             Some(id("b")),
             "hidden and shown d must not be remembered from before it left the strip"
         );
@@ -768,11 +770,11 @@ fn startup_without_saved_selection_and_reset_select_first_with_content(cx: &mut 
     let window = open_window(&mut app);
     let mut visual = VisualTestContext::from_window(window.into(), &app);
 
-    assert_eq!(selected(&mut app, "tabs"), Some(id("b")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("b")));
     click(&mut visual, window, &mut app, "TAB-c");
-    assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("c")));
     // Make a user-layer change so reset_layout discards a non-empty user layer.
-    app.update(|cx| ext.set_hidden(cx, "d", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "d", true));
     draw(window, &mut app);
 
     set_empty(&mut app, &cards, "a", false);
@@ -780,7 +782,7 @@ fn startup_without_saved_selection_and_reset_select_first_with_content(cx: &mut 
         .update(&mut app, |_, window, cx| ext.reset_layout(window, cx))
         .unwrap();
     draw(window, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("a")));
+    assert_eq!(selected(window, &mut app, "tabs"), Some(id("a")));
 }
 
 fn activate(window: WindowHandle<Shell>, cx: &mut TestAppContext) {
@@ -804,29 +806,29 @@ fn two_windows_have_independent_tab_histories(cx: &mut TestAppContext) {
     click(&mut v1, w1, &mut app, "TAB-b");
     click(&mut v1, w1, &mut app, "TAB-d");
     click(&mut v1, w1, &mut app, "TAB-c");
-    assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+    assert_eq!(selected(w1, &mut app, "tabs"), Some(id("c")));
 
     // Window 2 history: [a, c, b, d] -> closing d should select b.
     activate(w2, &mut app);
     click(&mut v2, w2, &mut app, "TAB-c");
     click(&mut v2, w2, &mut app, "TAB-b");
     click(&mut v2, w2, &mut app, "TAB-d");
-    assert_eq!(selected(&mut app, "tabs"), Some(id("d")));
+    assert_eq!(selected(w2, &mut app, "tabs"), Some(id("d")));
 
     activate(w1, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("c")));
+    assert_eq!(selected(w1, &mut app, "tabs"), Some(id("c")));
     click_close_tab(&mut v1, w1, &mut app, "TAB-c", "CLOSE-c");
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(w1, &mut app, "tabs"),
         Some(id("d")),
         "window 1 must select d from its own history"
     );
 
     activate(w2, &mut app);
-    assert_eq!(selected(&mut app, "tabs"), Some(id("d")));
+    assert_eq!(selected(w2, &mut app, "tabs"), Some(id("d")));
     click_close_tab(&mut v2, w2, &mut app, "TAB-d", "CLOSE-d");
     assert_eq!(
-        selected(&mut app, "tabs"),
+        selected(w2, &mut app, "tabs"),
         Some(id("b")),
         "window 2 must select b from its own history"
     );
@@ -843,7 +845,10 @@ fn pages_history_across_multiple_closes_via_api_button_and_key(cx: &mut TestAppC
         for page in ["a", "x", "b", "c"] {
             open_page(&ext, window, &mut app, page);
         }
-        assert_eq!(app.read(open_pages), ["a", "x", "b", "c"]);
+        assert_eq!(
+            visual.update(|window, cx| open_pages(window, cx)),
+            ["a", "x", "b", "c"]
+        );
 
         click(&mut visual, window, &mut app, "page-tab:a");
         click(&mut visual, window, &mut app, "page-tab:b");

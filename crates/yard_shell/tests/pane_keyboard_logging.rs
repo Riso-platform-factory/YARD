@@ -214,7 +214,9 @@ fn refused_pane_keyboard_actions_log_info_with_reason_and_no_warn_or_error(
         }
 
         // Zoomed: split, move, grow, and reset refused.
-        app.update(|cx| ext.set_zoomed(cx, "tabs"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| ext.set_zoomed(window, cx, "tabs"))
+            .unwrap();
         draw(window, &mut app);
         for (name, short) in [
             ("yard::SplitRight", "SplitRight"),
@@ -225,7 +227,9 @@ fn refused_pane_keyboard_actions_log_info_with_reason_and_no_warn_or_error(
             dispatch_action(window, &mut app, name);
             dispatched.push(short);
         }
-        app.update(|cx| ext.zoom_out(cx));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| ext.zoom_out(window, cx))
+            .unwrap();
         draw(window, &mut app);
 
         // Under an open page: split, grow, and reset refused.

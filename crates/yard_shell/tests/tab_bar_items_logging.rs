@@ -246,7 +246,11 @@ fn tab_bar_item_operations_log_expected_groups_and_only_refusals_error(cx: &mut 
         click(&mut visual, "yard-item-pop");
         draw(window, cx);
         assert!(visual.debug_bounds("yard-popup-pop").is_some());
-        cx.update(|cx| ext.set_hidden(cx, "main_tabs", true));
+        window
+            .update(cx, |_, window, cx| {
+                ext.set_hidden(window, cx, "main_tabs", true)
+            })
+            .unwrap();
         draw(window, cx);
         assert!(visual.debug_bounds("yard-popup-pop").is_none());
 
@@ -411,8 +415,8 @@ fn drawing_tab_bar_items_and_open_popup_logs_nothing_above_trace(cx: &mut TestAp
 }
 
 fn tab_bar_rect(visual: &mut VisualTestContext, node: &str) -> Bounds<Pixels> {
-    visual.update(|_, cx| {
-        let tabs = yard_shell::node_bounds(cx, node)
+    visual.update(|window, cx| {
+        let tabs = yard_shell::node_bounds(window, cx, node)
             .unwrap_or_else(|| panic!("missing node bounds for {node}"));
         let height = yard_ui::tab_bar_height(cx);
         Bounds::new(tabs.origin, size(tabs.size.width, height))

@@ -237,7 +237,9 @@ async fn tree_state_queries_read_the_given_inactive_window(cx: &mut TestAppConte
     window_update(first, cx, |window, cx| {
         ext.add(window, cx, "extra_first", "tour.panel", "root", "children");
     });
-    cx.update(|cx| ext.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(first)
+        .update(cx, |_, window, cx| ext.set_hidden(window, cx, "a", true))
+        .unwrap();
     let first_b = cx.read(|cx| {
         cx.global::<Created>()
             .panels
@@ -317,7 +319,9 @@ async fn zoom_bounds_and_focus_queries_read_the_given_inactive_window(cx: &mut T
     let second = open(cx, size(px(1300.), px(700.))).await;
 
     activate(first, cx);
-    cx.update(|cx| ext.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(first)
+        .update(cx, |_, window, cx| ext.set_hidden(window, cx, "a", true))
+        .unwrap();
     draw(first, cx);
     draw(second, cx);
 
@@ -350,7 +354,9 @@ async fn zoom_bounds_and_focus_queries_read_the_given_inactive_window(cx: &mut T
 
     // Zoom `first` on `b` and leave `second` unzoomed.
     activate(first, cx);
-    cx.update(|cx| ext.set_zoomed(cx, "b"));
+    AnyWindowHandle::from(first)
+        .update(cx, |_, window, cx| ext.set_zoomed(window, cx, "b"))
+        .unwrap();
     draw(first, cx);
     activate(second, cx);
     assert_eq!(
@@ -363,7 +369,9 @@ async fn zoom_bounds_and_focus_queries_read_the_given_inactive_window(cx: &mut T
     );
 
     // Zoom `second` on `a` while `first` stays zoomed on `b`.
-    cx.update(|cx| ext.set_zoomed(cx, "a"));
+    AnyWindowHandle::from(second)
+        .update(cx, |_, window, cx| ext.set_zoomed(window, cx, "a"))
+        .unwrap();
     draw(second, cx);
     assert_eq!(
         window_update(first, cx, |window, cx| shell::zoomed(window, cx)),
@@ -567,10 +575,12 @@ async fn queries_inside_another_windows_click_read_the_given_window(cx: &mut Tes
         ext.add(window, cx, "only-first", "tour.panel", "root", "children");
         ext.open_page(window, cx, "page-one");
     });
-    cx.update(|cx| {
-        ext.set_hidden(cx, "a", true);
-        ext.set_zoomed(cx, "b");
-    });
+    AnyWindowHandle::from(first)
+        .update(cx, |_, window, cx| {
+            ext.set_hidden(window, cx, "a", true);
+            ext.set_zoomed(window, cx, "b");
+        })
+        .unwrap();
 
     activate(second, cx);
     window_update(second, cx, |window, cx| {
@@ -780,7 +790,9 @@ async fn default_layout_reflects_only_declared_nodes(cx: &mut TestAppContext) {
     window_update(window, cx, |window, cx| {
         ext.add(window, cx, "runtime", "tour.panel", "root", "children");
     });
-    cx.update(|cx| ext.set_hidden(cx, "a", true));
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| ext.set_hidden(window, cx, "a", true))
+        .unwrap();
     assert_eq!(cx.read(shell::default_layout), before_window);
 
     window_update(window, cx, |window, cx| {

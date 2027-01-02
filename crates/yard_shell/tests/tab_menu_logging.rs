@@ -180,8 +180,11 @@ fn close_others_logs_one_tab_close_group_per_tab_by_menu_and_refusal_at_info(
             &mut guarded_visual,
             "middle",
         );
-        assert!(guarded_app.update(|cx| {
-            let ids: Vec<_> = inspect(cx).into_iter().map(|n| n.id.to_string()).collect();
+        assert!(guarded_visual.update(|window, cx| {
+            let ids: Vec<_> = inspect(window, cx)
+                .into_iter()
+                .map(|n| n.id.to_string())
+                .collect();
             !ids.iter().any(|id| id == "first")
                 && ids.iter().any(|id| id == "middle")
                 && ids.iter().any(|id| id == "last")

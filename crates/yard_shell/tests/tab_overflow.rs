@@ -103,7 +103,7 @@ fn in_view(tab: gpui::Bounds<gpui::Pixels>) -> bool {
 }
 
 fn selected(visual: &mut gpui::VisualTestContext) -> Option<String> {
-    visual.update(|_, cx| shell::selected_tab(cx, "tabs").map(|node| node.to_string()))
+    visual.update(|window, cx| shell::selected_tab(window, cx, "tabs").map(|node| node.to_string()))
 }
 
 fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -296,7 +296,7 @@ fn closing_the_selected_last_tab_scrolls_the_newly_selected_tab_into_view(cx: &m
             "the newly selected {selected} is scrolled into view: {bounds:?}"
         );
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             1,
             "the close is the only thing recorded"
         );
@@ -333,7 +333,7 @@ fn the_scroll_position_is_view_state_and_is_not_recorded(cx: &mut TestAppContext
         draw(window, &mut app);
         assert_eq!(selected(&mut visual).as_deref(), Some("t20"));
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "scrolling and selecting record nothing"
         );

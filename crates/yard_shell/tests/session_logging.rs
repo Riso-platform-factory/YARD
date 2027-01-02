@@ -202,7 +202,6 @@ fn reopen(app: &mut TestAppContext, saved: &SessionWindow) -> gpui::WindowHandle
     }
 }
 
-// The window with the keyboard focus is the one calls act on.
 fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
     window
         .update(app, |_, window, _| window.activate_window())
@@ -298,10 +297,18 @@ fn session_logging_covers_the_contract_rows(cx: &mut TestAppContext) {
         app.update(|cx| track_session(cx, file.clone()));
         let first = open(&mut app);
         activate(first, &mut app);
-        app.update(|cx| host.set_hidden(cx, "a", true));
+        gpui::AnyWindowHandle::from(first)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "a", true)
+            })
+            .unwrap();
         let second = open(&mut app);
         activate(second, &mut app);
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        gpui::AnyWindowHandle::from(second)
+            .update(&mut app, |_, window, cx| {
+                host.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
 
         let stacks_mark = collect_stacks(trace).len();
         settle(&mut app);

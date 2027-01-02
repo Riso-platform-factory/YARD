@@ -174,7 +174,10 @@ fn session_round_trips_open_pages_order_and_selection(cx: &mut TestAppContext) {
 
     let mut run = cx.new_app();
     let (_window, mut visual) = restore_window(&mut run, &file, THREE);
-    assert_eq!(run.read(open_pages), ["one", "two", "three"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        ["one", "two", "three"]
+    );
     assert!(visual.debug_bounds("page-two").is_some());
     assert!(visual.debug_bounds("page-tabs").is_some());
     assert!(visual.debug_bounds("window-title").is_none());
@@ -206,7 +209,10 @@ fn pre_s47_session_with_root_selected_restores_pages_with_last_selected(cx: &mut
     // All three registered: restores with the last one in order ("three") selected.
     let mut run = cx.new_app();
     let (_window, mut visual) = restore_window(&mut run, &file, THREE);
-    assert_eq!(run.read(open_pages), ["one", "two", "three"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        ["one", "two", "three"]
+    );
     assert!(
         visual.debug_bounds("page-three").is_some(),
         "a pre-S47 session with selected_page=null must select the last page in order"
@@ -218,7 +224,10 @@ fn pre_s47_session_with_root_selected_restores_pages_with_last_selected(cx: &mut
     // If the last remembered page is no longer registered, the last surviving page is selected.
     let mut partial = cx.new_app();
     let (_window, mut visual) = restore_window(&mut partial, &file, &THREE[..2]);
-    assert_eq!(partial.read(open_pages), ["one", "two"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        ["one", "two"]
+    );
     assert!(
         visual.debug_bounds("page-two").is_some(),
         "when the last remembered page is unregistered, the last surviving page must be selected"
@@ -249,7 +258,11 @@ fn session_with_no_open_pages_restores_root_and_window_title(cx: &mut TestAppCon
 
     let mut run = cx.new_app();
     let (_window, mut visual) = restore_window(&mut run, &file, THREE);
-    assert!(run.read(open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
     assert!(visual.debug_bounds("root").is_some());
     assert!(visual.debug_bounds("page-tabs").is_none());
     assert!(visual.debug_bounds("window-title").is_some());

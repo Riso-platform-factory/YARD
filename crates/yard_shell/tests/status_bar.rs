@@ -171,7 +171,7 @@ fn node_bounds(
     if node == "yard-item-item" {
         visual.debug_bounds("yard-item-item")
     } else {
-        visual.update(|_, cx| yard_shell::node_bounds(cx, node))
+        visual.update(|window, cx| yard_shell::node_bounds(window, cx, node))
     }
 }
 
@@ -205,7 +205,7 @@ fn assert_unchanged(
         assert_eq!(node_bounds(visual, node), *expected, "{op} changed {node}");
     }
     assert_eq!(
-        visual.update(|_, cx| yard_shell::zoomed(cx)),
+        visual.update(|window, cx| yard_shell::zoomed(window, cx)),
         None,
         "{op} zoomed a node"
     );
@@ -589,11 +589,13 @@ fn a_zoomed_card_is_inset_in_the_body_and_the_status_bar_stays(cx: &mut TestAppC
             cx,
             Item::new("item").at(Bar::Status(Side::Left)).text("Item"),
         );
-        ext.set_zoomed(cx, "a");
+        ext.zoom_at_start(cx, "a");
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     assert_eq!(
-        visual.update(|_, cx| yard_shell::zoomed(cx)).as_deref(),
+        visual
+            .update(|window, cx| yard_shell::zoomed(window, cx))
+            .as_deref(),
         Some("a")
     );
     let bar = node_bounds(&mut visual, "status_bar").expect("the bar is still drawn");
@@ -659,35 +661,35 @@ fn the_frame_and_the_root_cannot_be_changed(cx: &mut TestAppContext) {
     );
     assert!(before.values().all(Option::is_some));
     for node in ["window", "title_bar", "body", "status_bar"] {
-        cx.update(|cx| ext.remove(cx, node));
+        visual.update(|window, cx| ext.remove(window, cx, node));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("remove {node}"));
-        cx.update(|cx| ext.move_node(cx, node, "root", "children", 0));
+        visual.update(|window, cx| ext.move_node(window, cx, node, "root", "children", 0));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("move {node}"));
-        cx.update(|cx| ext.set_hidden(cx, node, true));
+        visual.update(|window, cx| ext.set_hidden(window, cx, node, true));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("hide {node}"));
-        cx.update(|cx| ext.set_hidden(cx, node, false));
+        visual.update(|window, cx| ext.set_hidden(window, cx, node, false));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("show {node}"));
-        cx.update(|cx| ext.set_zoomed(cx, node));
+        visual.update(|window, cx| ext.set_zoomed(window, cx, node));
         draw(window, cx);
         assert_unchanged(&mut visual, &before, &format!("zoom {node}"));
     }
-    cx.update(|cx| ext.remove(cx, "root"));
+    visual.update(|window, cx| ext.remove(window, cx, "root"));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "remove root");
-    cx.update(|cx| ext.move_node(cx, "root", "status_bar", "left", 0));
+    visual.update(|window, cx| ext.move_node(window, cx, "root", "status_bar", "left", 0));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "move root");
-    cx.update(|cx| ext.set_hidden(cx, "root", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "root", true));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "hide root");
-    cx.update(|cx| ext.set_hidden(cx, "root", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "root", false));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "show root");
-    cx.update(|cx| ext.set_zoomed(cx, "root"));
+    visual.update(|window, cx| ext.set_zoomed(window, cx, "root"));
     draw(window, cx);
     assert_unchanged(&mut visual, &before, "zoom root");
 }
@@ -769,7 +771,7 @@ fn the_frames_slots_and_components_are_closed(cx: &mut TestAppContext) {
         ("window", "status_bar"),
         ("body", "children"),
     ] {
-        cx.update(|cx| ext.move_node(cx, "a", parent, slot, 0));
+        visual.update(|window, cx| ext.move_node(window, cx, "a", parent, slot, 0));
         draw(window, cx);
         assert_unchanged(
             &mut visual,
@@ -877,7 +879,7 @@ fn a_saved_layout_cannot_change_the_frame(cx: &mut TestAppContext) {
         "an add into the frame is skipped"
     );
     assert_eq!(
-        cx.update(|cx| yard_shell::user_layer_len(cx)),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
         0,
         "every frame change was skipped"
     );
@@ -935,7 +937,7 @@ fn a_saved_layout_cannot_move_show_or_recreate_the_status_bar(cx: &mut TestAppCo
         "an add of a frame component is skipped"
     );
     assert_eq!(
-        cx.update(|cx| yard_shell::user_layer_len(cx)),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
         0,
         "every frame change was skipped"
     );
@@ -963,12 +965,12 @@ fn a_saved_layout_of_extension_changes_restores(cx: &mut TestAppContext) {
     });
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     assert_eq!(
-        cx.update(|cx| yard_shell::user_layer_len(cx)),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
         1,
         "the extension's change is restored"
     );
     assert!(
-        cx.update(|cx| yard_shell::is_hidden(cx, "item")),
+        visual.update(|window, cx| yard_shell::is_hidden(window, cx, "item")),
         "the saved hide is applied"
     );
     assert_eq!(node_bounds(&mut visual, "item"), None);
@@ -992,11 +994,11 @@ fn the_frame_nodes_have_no_focus_handle(cx: &mut TestAppContext) {
     let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
     for node in ["window", "title_bar", "body", "status_bar"] {
         assert!(
-            visual.update(|_, cx| yard_shell::focus_handle(cx, node).is_none()),
+            visual.update(|window, cx| yard_shell::focus_handle(window, cx, node).is_none()),
             "{node} has a focus handle"
         );
     }
-    assert!(visual.update(|_, cx| yard_shell::focus_handle(cx, "root").is_some()));
+    assert!(visual.update(|window, cx| yard_shell::focus_handle(window, cx, "root").is_some()));
     assert!(visual.debug_bounds("yard-item-item").is_some());
 }
 

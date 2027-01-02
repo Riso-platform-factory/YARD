@@ -228,7 +228,6 @@ fn reopen(
     }
 }
 
-// The window with the keyboard focus is the one calls act on.
 fn activate(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) {
     window
         .update(app, |_, window, _| window.activate_window())
@@ -281,12 +280,20 @@ fn id(value: &str) -> NodeId {
     NodeId::parse(value).unwrap()
 }
 
-fn selected(app: &mut TestAppContext, tabs: &str) -> Option<NodeId> {
-    app.update(|cx| shell::selected_tab(cx, tabs))
+fn selected(
+    window: gpui::WindowHandle<shell::Shell>,
+    app: &mut TestAppContext,
+    tabs: &str,
+) -> Option<NodeId> {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| shell::selected_tab(window, cx, tabs))
+        .unwrap()
 }
 
-fn zoomed(app: &mut TestAppContext) -> Option<String> {
-    app.update(|cx| shell::zoomed(cx))
+fn zoomed(window: gpui::WindowHandle<shell::Shell>, app: &mut TestAppContext) -> Option<String> {
+    gpui::AnyWindowHandle::from(window)
+        .update(app, |_, window, cx| shell::zoomed(window, cx))
+        .unwrap()
 }
 
 fn state_json(file: &Path) -> serde_json::Value {
@@ -323,7 +330,7 @@ fn a_selected_tab_quits_and_is_selected_at_the_next_run(cx: &mut TestAppContext)
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         click(&mut visual, "TAB-d");
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "right"), Some(id("d")));
+        assert_eq!(selected(window, &mut app, "right"), Some(id("d")));
         app.quit();
         app.run_until_parked();
 
@@ -351,8 +358,8 @@ fn a_selected_tab_quits_and_is_selected_at_the_next_run(cx: &mut TestAppContext)
         let mut restart = cx.new_app();
         let (_host, _views, _starts) = extension(&mut restart);
         restart.update(|cx| shell::set_state_file(cx, file.clone()));
-        let _window = open_and_draw(&mut restart);
-        assert_eq!(selected(&mut restart, "right"), Some(id("d")));
+        let window = open_and_draw(&mut restart);
+        assert_eq!(selected(window, &mut restart, "right"), Some(id("d")));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -373,12 +380,14 @@ fn a_zoomed_node_and_a_zoomed_out_both_survive_a_run(cx: &mut TestAppContext) {
         let (host, _views, _starts) = extension(&mut app);
         app.update(|cx| {
             shell::set_state_file(cx, file.clone());
-            host.set_zoomed(cx, "a");
+            host.zoom_at_start(cx, "a");
         });
-        let _window = open_and_draw(&mut app);
-        assert_eq!(zoomed(&mut app).as_deref(), Some("a"));
-        app.update(|cx| host.set_zoomed(cx, "d"));
-        assert_eq!(zoomed(&mut app).as_deref(), Some("d"));
+        let window = open_and_draw(&mut app);
+        assert_eq!(zoomed(window, &mut app).as_deref(), Some("a"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| host.set_zoomed(window, cx, "d"))
+            .unwrap();
+        assert_eq!(zoomed(window, &mut app).as_deref(), Some("d"));
         app.quit();
         app.run_until_parked();
         let json = state_json(&file);
@@ -393,11 +402,11 @@ fn a_zoomed_node_and_a_zoomed_out_both_survive_a_run(cx: &mut TestAppContext) {
         let (host, _views, _starts) = extension(&mut app);
         app.update(|cx| {
             shell::set_state_file(cx, file.clone());
-            host.set_zoomed(cx, "a");
+            host.zoom_at_start(cx, "a");
         });
         let window = open_and_draw(&mut app);
         assert_eq!(
-            zoomed(&mut app).as_deref(),
+            zoomed(window, &mut app).as_deref(),
             Some("d"),
             "the saved zoom did not replace the extension's"
         );
@@ -407,8 +416,8 @@ fn a_zoomed_node_and_a_zoomed_out_both_survive_a_run(cx: &mut TestAppContext) {
             "the zoomed node fills the window"
         );
         assert!(visual.debug_bounds("CARD-a").is_none());
-        app.update(|cx| host.zoom_out(cx));
-        assert_eq!(zoomed(&mut app), None);
+        visual.update(|window, cx| host.zoom_out(window, cx));
+        assert_eq!(zoomed(window, &mut app), None);
         app.quit();
         app.run_until_parked();
         let json = state_json(&file);
@@ -423,11 +432,11 @@ fn a_zoomed_node_and_a_zoomed_out_both_survive_a_run(cx: &mut TestAppContext) {
         let (host, _views, _starts) = extension(&mut app);
         app.update(|cx| {
             shell::set_state_file(cx, file.clone());
-            host.set_zoomed(cx, "a");
+            host.zoom_at_start(cx, "a");
         });
-        let _window = open_and_draw(&mut app);
+        let window = open_and_draw(&mut app);
         assert_eq!(
-            zoomed(&mut app),
+            zoomed(window, &mut app),
             None,
             "the saved `null` did not clear the extension's zoom"
         );
@@ -458,15 +467,15 @@ fn a_saved_tab_that_is_hidden_or_empty_selects_the_first_tab(cx: &mut TestAppCon
             let mut app = cx.new_app();
             let (host, _views, starts) = extension(&mut app);
             if hide {
-                app.update(|cx| host.set_hidden(cx, "d", true));
+                app.update(|cx| host.hide_at_start(cx, "d"));
             } else {
                 starts.borrow_mut().insert("d".to_string());
             }
             app.update(|cx| shell::set_state_file(cx, file.clone()));
             let mark = collect_lines(trace).len();
-            let _window = open_and_draw(&mut app);
+            let window = open_and_draw(&mut app);
             assert_eq!(
-                selected(&mut app, "right"),
+                selected(window, &mut app, "right"),
                 Some(id("b")),
                 "the first tab is not selected (hide={hide})"
             );
@@ -511,13 +520,13 @@ fn a_saved_zoom_of_a_node_hidden_or_absent_is_not_given(cx: &mut TestAppContext)
             let (host, _views, _starts) = extension(&mut app);
             app.update(|cx| {
                 if !absent_node {
-                    host.set_hidden(cx, "d", true);
+                    host.hide_at_start(cx, "d");
                 }
                 shell::set_state_file(cx, file.clone());
             });
             let mark = collect_lines(trace).len();
-            let _window = open_and_draw(&mut app);
-            assert_eq!(zoomed(&mut app), None, "{saved} must not be zoomed");
+            let window = open_and_draw(&mut app);
+            assert_eq!(zoomed(window, &mut app), None, "{saved} must not be zoomed");
             let lines = collect_lines(trace)[mark..].to_vec();
             assert!(
                 lines.iter().any(|line| {
@@ -548,17 +557,17 @@ fn two_windows_keep_their_own_selections_and_zooms(cx: &mut TestAppContext) {
         activate(first, &mut app);
         let mut visual1 = gpui::VisualTestContext::from_window(first.into(), &app);
         click(&mut visual1, "TAB-c");
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        visual1.update(|window, cx| host.set_zoomed(window, cx, "a"));
         let second = open_and_draw(&mut app);
         activate(second, &mut app);
         let mut visual2 = gpui::VisualTestContext::from_window(second.into(), &app);
         click(&mut visual2, "TAB-d");
-        app.update(|cx| host.set_zoomed(cx, "b"));
-        assert_eq!(selected(&mut app, "right"), Some(id("d")));
-        assert_eq!(zoomed(&mut app).as_deref(), Some("b"));
+        visual2.update(|window, cx| host.set_zoomed(window, cx, "b"));
+        assert_eq!(selected(second, &mut app, "right"), Some(id("d")));
+        assert_eq!(zoomed(second, &mut app).as_deref(), Some("b"));
         activate(first, &mut app);
-        assert_eq!(selected(&mut app, "right"), Some(id("c")));
-        assert_eq!(zoomed(&mut app).as_deref(), Some("a"));
+        assert_eq!(selected(first, &mut app, "right"), Some(id("c")));
+        assert_eq!(zoomed(first, &mut app).as_deref(), Some("a"));
         app.quit();
         app.run_until_parked();
 
@@ -605,11 +614,11 @@ fn two_windows_keep_their_own_selections_and_zooms(cx: &mut TestAppContext) {
         draw(first, &mut restart);
         draw(second, &mut restart);
         activate(first, &mut restart);
-        assert_eq!(selected(&mut restart, "right"), Some(id("c")));
-        assert_eq!(zoomed(&mut restart).as_deref(), Some("a"));
+        assert_eq!(selected(first, &mut restart, "right"), Some(id("c")));
+        assert_eq!(zoomed(first, &mut restart).as_deref(), Some("a"));
         activate(second, &mut restart);
-        assert_eq!(selected(&mut restart, "right"), Some(id("d")));
-        assert_eq!(zoomed(&mut restart).as_deref(), Some("b"));
+        assert_eq!(selected(second, &mut restart, "right"), Some(id("d")));
+        assert_eq!(zoomed(second, &mut restart).as_deref(), Some("b"));
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -637,7 +646,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         // A click on `c`'s tab selects it and saves once after the wait.
         click(&mut visual, "TAB-c");
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "right"), Some(id("c")));
+        assert_eq!(selected(window, &mut app, "right"), Some(id("c")));
         settle(&mut app);
         saves += 1;
         assert_eq!(state_saves(trace), saves, "a click did not save once");
@@ -652,13 +661,13 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         draw(window, &mut app);
         visual.dispatch_action(shell::SelectNextTab);
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "right"), Some(id("d")));
+        assert_eq!(selected(window, &mut app, "right"), Some(id("d")));
         settle(&mut app);
         saves += 1;
         assert_eq!(state_saves(trace), saves, "an action did not save once");
 
         // Zooming in, then out, each save once.
-        app.update(|cx| host.set_zoomed(cx, "a"));
+        visual.update(|window, cx| host.set_zoomed(window, cx, "a"));
         settle(&mut app);
         saves += 1;
         assert_eq!(state_saves(trace), saves, "zooming in did not save once");
@@ -666,7 +675,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
             state_json(&file)["windows"][0]["window"]["state"],
             json!({"zoomed": "a"})
         );
-        app.update(|cx| host.zoom_out(cx));
+        visual.update(|window, cx| host.zoom_out(window, cx));
         settle(&mut app);
         saves += 1;
         assert_eq!(state_saves(trace), saves, "zooming out did not save once");
@@ -676,7 +685,7 @@ fn selecting_and_zooming_each_save_once_but_a_shell_moved_selection_does_not(
         // comes, and the file keeps the last saved selection.
         set_empty(&mut app, &views, window_id, "d", true);
         draw(window, &mut app);
-        assert_eq!(selected(&mut app, "right"), Some(id("c")));
+        assert_eq!(selected(window, &mut app, "right"), Some(id("c")));
         settle(&mut app);
         assert_eq!(
             state_saves(trace),
@@ -734,13 +743,13 @@ fn a_state_that_cannot_be_read_warns_and_keeps_the_default(cx: &mut TestAppConte
             let (_host, _views, _starts) = extension(&mut app);
             app.update(|cx| shell::set_state_file(cx, file.clone()));
             let warnings_before = warnings(trace).len();
-            let _window = open_and_draw(&mut app);
+            let opened = open_and_draw(&mut app);
             assert!(
                 warnings(trace).len() > warnings_before,
                 "an unreadable view state did not warn: {right} / {window}"
             );
-            assert_eq!(selected(&mut app, "right"), Some(id(expected_tab)));
-            assert_eq!(zoomed(&mut app).as_deref(), expected_zoom);
+            assert_eq!(selected(opened, &mut app, "right"), Some(id(expected_tab)));
+            assert_eq!(zoomed(opened, &mut app).as_deref(), expected_zoom);
         }
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });

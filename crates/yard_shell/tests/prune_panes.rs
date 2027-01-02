@@ -119,8 +119,10 @@ fn flush_saves(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn snapshot(cx: &mut TestAppContext) -> Vec<NodeInfo> {
-    cx.update(|cx| shell::inspect(cx))
+fn snapshot(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Vec<NodeInfo> {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::inspect(window, cx))
+        .unwrap()
 }
 
 fn view_ids(cards: &Cards) -> BTreeMap<String, EntityId> {
@@ -183,15 +185,30 @@ fn click_close_tab(
 }
 
 fn split_b_onto_right_edge(window: WindowHandle<Shell>, cx: &mut TestAppContext, zone: &str) {
-    let right = cx.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+    let right = AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| shell::node_bounds(window, cx, "right"))
+        .unwrap()
+        .unwrap();
     let target = match zone {
         "bottom" => point(right.center().x, right.bottom() - px(8.)),
         "right" => point(right.right() - px(8.), right.center().y),
         other => panic!("unsupported zone {other}"),
     };
     drag_to_point(window, cx, "TAB-b", target);
-    assert!(cx.update(|cx| shell::node_bounds(cx, "split-1")).is_some());
-    assert!(cx.update(|cx| shell::node_bounds(cx, "tabs-1")).is_some());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| shell::node_bounds(window, cx, "tabs-1"))
+            .unwrap()
+            .is_some()
+    );
 }
 
 fn assert_bounds_near(actual: Bounds<Pixels>, expected: Bounds<Pixels>, label: &str) {
@@ -215,10 +232,18 @@ fn split_tab_out_and_drag_back_restores_first_tree_views_and_selection(cx: &mut 
         let (_ext, cards) = setup_two_tabs(&mut app, &file);
         let window = open_window(&mut app);
 
-        first_tree = snapshot(&mut app);
+        first_tree = snapshot(window, &mut app);
         let first_views = view_ids(&cards);
-        let first_left = app.update(|cx| shell::selected_tab(cx, "left"));
-        let first_right = app.update(|cx| shell::selected_tab(cx, "right"));
+        let first_left = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::selected_tab(window, cx, "left")
+            })
+            .unwrap();
+        let first_right = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::selected_tab(window, cx, "right")
+            })
+            .unwrap();
         let b_entity = cards.borrow()["b"].clone();
         app.update(|cx| b_entity.update(cx, |card, _| card.marker = 99));
 
@@ -232,10 +257,24 @@ fn split_tab_out_and_drag_back_restores_first_tree_views_and_selection(cx: &mut 
         };
         drag_to_point(window, &mut app, "TAB-b", bar_end);
 
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
-            snapshot(&mut app),
+            snapshot(window, &mut app),
             first_tree,
             "tree (ids, order, props, hidden, origin) must equal the first"
         );
@@ -245,9 +284,20 @@ fn split_tab_out_and_drag_back_restores_first_tree_views_and_selection(cx: &mut 
             "all views must keep identity"
         );
         assert_eq!(app.update(|cx| b_entity.read(cx).marker), 99);
-        assert_eq!(app.update(|cx| shell::selected_tab(cx, "left")), first_left);
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "left"
+                ))
+                .unwrap(),
+            first_left
+        );
+        assert_eq!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::selected_tab(
+                    window, cx, "right"
+                ))
+                .unwrap(),
             first_right
         );
         flush_saves(&mut app);
@@ -257,20 +307,26 @@ fn split_tab_out_and_drag_back_restores_first_tree_views_and_selection(cx: &mut 
     {
         let mut restart = cx.new_app();
         let (_ext, _cards) = setup_two_tabs(&mut restart, &file);
-        let _window = open_window(&mut restart);
+        let window = open_window(&mut restart);
         assert_eq!(
-            snapshot(&mut restart),
+            snapshot(window, &mut restart),
             first_tree,
             "restarted tree must equal the first"
         );
         assert!(
-            restart
-                .update(|cx| shell::node_bounds(cx, "tabs-1"))
+            AnyWindowHandle::from(window)
+                .update(&mut restart, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
                 .is_none()
         );
         assert!(
-            restart
-                .update(|cx| shell::node_bounds(cx, "split-1"))
+            AnyWindowHandle::from(window)
+                .update(&mut restart, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
                 .is_none()
         );
     }
@@ -285,23 +341,55 @@ fn closing_last_tab_of_made_pane_collapses_split_and_preserves_size(cx: &mut Tes
         let mut app = cx.new_app();
         let (_ext, _cards) = setup_two_tabs(&mut app, &file);
         let window = open_window(&mut app);
-        let right_before = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+        let right_before = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "right")
+            })
+            .unwrap()
+            .unwrap();
 
         split_b_onto_right_edge(window, &mut app, "bottom");
-        let split_bounds = app.update(|cx| shell::node_bounds(cx, "split-1")).unwrap();
+        let split_bounds = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "split-1")
+            })
+            .unwrap()
+            .unwrap();
         assert_bounds_near(split_bounds, right_before, "split-1 takes right's area");
 
         let calls = Rc::new(Cell::new(0usize));
         let counter = calls.clone();
-        let _sub =
-            app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+        let _sub = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+            })
+            .unwrap();
 
         click_close_tab(window, &mut app, "TAB-b", "CLOSE-b");
         assert_eq!(calls.get(), 1, "close + prune must emit one notification");
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
         assert_bounds_near(
-            app.update(|cx| shell::node_bounds(cx, "right")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "right")
+                })
+                .unwrap()
+                .unwrap(),
             right_before,
             "right takes back split-1's full bounds",
         );
@@ -314,10 +402,20 @@ fn closing_last_tab_of_made_pane_collapses_split_and_preserves_size(cx: &mut Tes
         let mut app = cx.new_app();
         let (_ext, _cards) = setup_two_tabs(&mut app, &file);
         let window = open_window(&mut app);
-        let right_before = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+        let right_before = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "right")
+            })
+            .unwrap()
+            .unwrap();
 
         split_b_onto_right_edge(window, &mut app, "right");
-        let right_mid = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+        let right_mid = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "right")
+            })
+            .unwrap()
+            .unwrap();
         let divider_x = right_mid.right();
         drag_divider(
             window,
@@ -325,17 +423,41 @@ fn closing_last_tab_of_made_pane_collapses_split_and_preserves_size(cx: &mut Tes
             point(divider_x, right_mid.center().y),
             point(divider_x + px(100.), right_mid.center().y),
         );
-        let right_resized = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+        let right_resized = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "right")
+            })
+            .unwrap()
+            .unwrap();
         assert!(
             right_resized.size.width > right_mid.size.width + px(50.),
             "split row divider drag took effect"
         );
 
         click_close_tab(window, &mut app, "TAB-b", "CLOSE-b");
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
         assert_bounds_near(
-            app.update(|cx| shell::node_bounds(cx, "right")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "right")
+                })
+                .unwrap()
+                .unwrap(),
             right_before,
             "right takes the full area split-1 had",
         );
@@ -349,15 +471,30 @@ fn closing_last_tab_of_made_pane_collapses_split_and_preserves_size(cx: &mut Tes
         let (_ext, _cards) = setup_two_tabs(&mut app, &file);
         let window = open_window(&mut app);
 
-        let left_initial = app.update(|cx| shell::node_bounds(cx, "left")).unwrap();
+        let left_initial = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "left")
+            })
+            .unwrap()
+            .unwrap();
         drag_divider(
             window,
             &mut app,
             point(left_initial.right(), left_initial.center().y),
             point(left_initial.right() - px(200.), left_initial.center().y),
         );
-        let left_resized = app.update(|cx| shell::node_bounds(cx, "left")).unwrap();
-        let right_resized = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+        let left_resized = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "left")
+            })
+            .unwrap()
+            .unwrap();
+        let right_resized = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "right")
+            })
+            .unwrap()
+            .unwrap();
         assert!(
             left_resized.size.width < left_initial.size.width - px(100.),
             "parent split divider drag took effect"
@@ -366,15 +503,39 @@ fn closing_last_tab_of_made_pane_collapses_split_and_preserves_size(cx: &mut Tes
         split_b_onto_right_edge(window, &mut app, "bottom");
         click_close_tab(window, &mut app, "TAB-b", "CLOSE-b");
 
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
+                .is_none()
+        );
         assert_bounds_near(
-            app.update(|cx| shell::node_bounds(cx, "left")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "left")
+                })
+                .unwrap()
+                .unwrap(),
             left_resized,
             "left keeps its resized width",
         );
         assert_bounds_near(
-            app.update(|cx| shell::node_bounds(cx, "right")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "right")
+                })
+                .unwrap()
+                .unwrap(),
             right_resized,
             "right keeps the parent split's resized width",
         );
@@ -401,29 +562,84 @@ fn nested_splits_made_by_two_drops_collapse_in_one_change(cx: &mut TestAppContex
     split_b_onto_right_edge(window, &mut app, "bottom");
 
     // Second drop: split e onto b's right edge -> split-2(row: [tabs-1(b), tabs-2(e)]).
-    let b_bounds = app.update(|cx| shell::node_bounds(cx, "b")).unwrap();
+    let b_bounds = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            shell::node_bounds(window, cx, "b")
+        })
+        .unwrap()
+        .unwrap();
     drag_to_point(
         window,
         &mut app,
         "TAB-e",
         point(b_bounds.right() - px(8.), b_bounds.center().y),
     );
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-2")).is_some());
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-2")).is_some());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-2"
+            ))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-2"
+            ))
+            .unwrap()
+            .is_some()
+    );
 
     let calls = Rc::new(Cell::new(0usize));
     let counter = calls.clone();
-    let _sub = app.update(|cx| shell::observe_layout(cx, move |_| counter.set(counter.get() + 1)));
+    let _sub = AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| {
+            shell::observe_layout(window, cx, move |_, _| counter.set(counter.get() + 1))
+        })
+        .unwrap();
 
     // Closing b removes tabs-1 AND collapses split-2 in one change, promoting tabs-2 into split-1.
     click_close_tab(window, &mut app, "TAB-b", "CLOSE-b");
     assert_eq!(calls.get(), 1, "nested collapse must emit one notification");
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-2")).is_none());
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_some());
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-2")).is_some());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-1"
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-2"
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-2"
+            ))
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs-2")),
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::selected_tab(
+                window, cx, "tabs-2"
+            ))
+            .unwrap(),
         Some(id("e"))
     );
 
@@ -431,9 +647,30 @@ fn nested_splits_made_by_two_drops_collapse_in_one_change(cx: &mut TestAppContex
     calls.set(0);
     click_close_tab(window, &mut app, "TAB-e", "CLOSE-e");
     assert_eq!(calls.get(), 1, "outer collapse must emit one notification");
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-2")).is_none());
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-    assert!(app.update(|cx| shell::node_bounds(cx, "right")).is_some());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-2"
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "right"
+            ))
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[gpui::test]
@@ -466,13 +703,18 @@ fn extensions_empty_container_including_tabs_1_is_not_removed(cx: &mut TestAppCo
 
     click_close_tab(window, &mut app, "TAB-x", "CLOSE-x");
     assert!(
-        snapshot(&mut app)
+        snapshot(window, &mut app)
             .iter()
             .any(|node| node.id.as_str() == "tabs-1"),
         "extension-declared tabs-1 must stay even after its last tab closes"
     );
     assert!(
-        app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_some(),
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-1"
+            ))
+            .unwrap()
+            .is_some(),
         "extension-declared tabs-1 remains drawn"
     );
 }
@@ -488,27 +730,38 @@ fn made_pane_with_hidden_or_empty_reporting_node_is_not_removed(cx: &mut TestApp
         let window = open_window(&mut app);
 
         split_b_onto_right_edge(window, &mut app, "bottom");
-        let b_center = app
-            .update(|cx| shell::node_bounds(cx, "b"))
+        let b_center = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "b")
+            })
+            .unwrap()
             .unwrap()
             .center();
         drag_to_point(window, &mut app, "TAB-c", b_center);
-        app.update(|cx| ext.set_hidden(cx, "b", true));
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                ext.set_hidden(window, cx, "b", true)
+            })
+            .unwrap();
         draw(window, &mut app);
 
         click_close_tab(window, &mut app, "TAB-c", "CLOSE-c");
         assert!(
-            snapshot(&mut app)
+            snapshot(window, &mut app)
                 .iter()
                 .any(|node| node.id.as_str() == "tabs-1"),
             "made pane holding hidden b must not be removed"
         );
         assert!(
-            snapshot(&mut app)
+            snapshot(window, &mut app)
                 .iter()
                 .any(|node| node.id.as_str() == "split-1")
         );
-        assert!(app.update(|cx| shell::is_hidden(cx, "b")));
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::is_hidden(window, cx, "b"))
+                .unwrap()
+        );
     }
 
     // Empty-reporting sibling stays in tabs-1.
@@ -520,8 +773,11 @@ fn made_pane_with_hidden_or_empty_reporting_node_is_not_removed(cx: &mut TestApp
         let window = open_window(&mut app);
 
         split_b_onto_right_edge(window, &mut app, "bottom");
-        let b_center = app
-            .update(|cx| shell::node_bounds(cx, "b"))
+        let b_center = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "b")
+            })
+            .unwrap()
             .unwrap()
             .center();
         drag_to_point(window, &mut app, "TAB-c", b_center);
@@ -536,13 +792,13 @@ fn made_pane_with_hidden_or_empty_reporting_node_is_not_removed(cx: &mut TestApp
 
         click_close_tab(window, &mut app, "TAB-c", "CLOSE-c");
         assert!(
-            snapshot(&mut app)
+            snapshot(window, &mut app)
                 .iter()
                 .any(|node| node.id.as_str() == "tabs-1"),
             "made pane holding empty-reporting b must not be removed"
         );
         assert!(
-            snapshot(&mut app)
+            snapshot(window, &mut app)
                 .iter()
                 .any(|node| node.id.as_str() == "split-1")
         );
@@ -553,7 +809,14 @@ fn made_pane_with_hidden_or_empty_reporting_node_is_not_removed(cx: &mut TestApp
             });
         });
         draw(window, &mut app);
-        assert!(app.update(|cx| shell::node_bounds(cx, "b")).is_some());
+        assert!(
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "b"
+                ))
+                .unwrap()
+                .is_some()
+        );
     }
 }
 
@@ -566,17 +829,19 @@ fn extension_remove_of_last_tab_does_not_prune(cx: &mut TestAppContext) {
     let window = open_window(&mut app);
 
     split_b_onto_right_edge(window, &mut app, "bottom");
-    app.update(|cx| ext.remove(cx, "b"));
+    AnyWindowHandle::from(window)
+        .update(&mut app, |_, window, cx| ext.remove(window, cx, "b"))
+        .unwrap();
     draw(window, &mut app);
 
     assert!(
-        snapshot(&mut app)
+        snapshot(window, &mut app)
             .iter()
             .any(|node| node.id.as_str() == "tabs-1"),
         "extension remove must not prune a made pane"
     );
     assert!(
-        snapshot(&mut app)
+        snapshot(window, &mut app)
             .iter()
             .any(|node| node.id.as_str() == "split-1")
     );
@@ -633,15 +898,22 @@ fn legacy_saved_user_layer_with_blank_tabs_1_loads_and_keeps_it(cx: &mut TestApp
 
     let mut app = cx.new_app();
     let (_ext, _cards) = setup_two_tabs(&mut app, &file);
-    let _window = open_window(&mut app);
+    let window = open_window(&mut app);
 
-    let tree = snapshot(&mut app);
+    let tree = snapshot(window, &mut app);
     assert!(
         tree.iter().any(|node| node.id.as_str() == "tabs-1"),
         "legacy blank tabs-1 must load and stay: {tree:?}"
     );
     assert!(tree.iter().any(|node| node.id.as_str() == "split-1"));
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_some());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-1"
+            ))
+            .unwrap()
+            .is_some()
+    );
 }
 
 fn assert_parent_split_resized_after_drop(cx: &mut TestAppContext, drag_back: bool) {
@@ -653,10 +925,20 @@ fn assert_parent_split_resized_after_drop(cx: &mut TestAppContext, drag_back: bo
         let mut app = cx.new_app();
         let (_ext, _cards) = setup_two_tabs(&mut app, &file);
         let window = open_window(&mut app);
-        let left_initial = app.update(|cx| shell::node_bounds(cx, "left")).unwrap();
+        let left_initial = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "left")
+            })
+            .unwrap()
+            .unwrap();
 
         split_b_onto_right_edge(window, &mut app, "bottom");
-        let split_initial = app.update(|cx| shell::node_bounds(cx, "split-1")).unwrap();
+        let split_initial = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "split-1")
+            })
+            .unwrap()
+            .unwrap();
         assert_bounds_near(
             split_initial,
             Bounds {
@@ -672,8 +954,18 @@ fn assert_parent_split_resized_after_drop(cx: &mut TestAppContext, drag_back: bo
             point(left_initial.right(), split_initial.center().y),
             point(left_initial.right() - px(200.), split_initial.center().y),
         );
-        left_resized = app.update(|cx| shell::node_bounds(cx, "left")).unwrap();
-        split_resized = app.update(|cx| shell::node_bounds(cx, "split-1")).unwrap();
+        left_resized = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "left")
+            })
+            .unwrap()
+            .unwrap();
+        split_resized = AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                shell::node_bounds(window, cx, "split-1")
+            })
+            .unwrap()
+            .unwrap();
         assert!(
             left_resized.size.width < left_initial.size.width - px(100.),
             "drag_back={drag_back}: resizing parent split after drop took effect"
@@ -691,20 +983,40 @@ fn assert_parent_split_resized_after_drop(cx: &mut TestAppContext, drag_back: bo
         }
 
         assert!(
-            app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
+                .is_none(),
             "drag_back={drag_back}: tabs-1 removed"
         );
         assert!(
-            app.update(|cx| shell::node_bounds(cx, "split-1")).is_none(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
+                .is_none(),
             "drag_back={drag_back}: split-1 collapsed"
         );
         assert_bounds_near(
-            app.update(|cx| shell::node_bounds(cx, "left")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "left")
+                })
+                .unwrap()
+                .unwrap(),
             left_resized,
             "left keeps its resized bounds after drop",
         );
         assert_bounds_near(
-            app.update(|cx| shell::node_bounds(cx, "right")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut app, |_, window, cx| {
+                    shell::node_bounds(window, cx, "right")
+                })
+                .unwrap()
+                .unwrap(),
             split_resized,
             "right takes the bounds split-1 had",
         );
@@ -715,27 +1027,41 @@ fn assert_parent_split_resized_after_drop(cx: &mut TestAppContext, drag_back: bo
     {
         let mut restart = cx.new_app();
         let (_ext, _cards) = setup_two_tabs(&mut restart, &file);
-        let _window = open_window(&mut restart);
+        let window = open_window(&mut restart);
         assert!(
-            restart
-                .update(|cx| shell::node_bounds(cx, "tabs-1"))
+            AnyWindowHandle::from(window)
+                .update(&mut restart, |_, window, cx| shell::node_bounds(
+                    window, cx, "tabs-1"
+                ))
+                .unwrap()
                 .is_none(),
             "drag_back={drag_back}: restart keeps tabs-1 gone"
         );
         assert!(
-            restart
-                .update(|cx| shell::node_bounds(cx, "split-1"))
+            AnyWindowHandle::from(window)
+                .update(&mut restart, |_, window, cx| shell::node_bounds(
+                    window, cx, "split-1"
+                ))
+                .unwrap()
                 .is_none(),
             "drag_back={drag_back}: restart keeps split-1 gone"
         );
         assert_bounds_near(
-            restart.update(|cx| shell::node_bounds(cx, "left")).unwrap(),
+            AnyWindowHandle::from(window)
+                .update(&mut restart, |_, window, cx| {
+                    shell::node_bounds(window, cx, "left")
+                })
+                .unwrap()
+                .unwrap(),
             left_resized,
             "restart keeps left's resized bounds",
         );
         assert_bounds_near(
-            restart
-                .update(|cx| shell::node_bounds(cx, "right"))
+            AnyWindowHandle::from(window)
+                .update(&mut restart, |_, window, cx| {
+                    shell::node_bounds(window, cx, "right")
+                })
+                .unwrap()
                 .unwrap(),
             split_resized,
             "restart keeps right taking split-1's bounds",
@@ -776,8 +1102,22 @@ fn focus_stays_with_surviving_view_when_closing_last_tab_of_made_pane(cx: &mut T
     );
 
     click_close_tab(window, &mut app, "TAB-b", "CLOSE-b");
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-1"
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_none()
+    );
     assert!(
         AnyWindowHandle::from(window)
             .update(&mut app, |_, window, _| c_focus.is_focused(window))
@@ -817,8 +1157,22 @@ fn focus_inside_closed_last_tab_moves_to_a_live_node(cx: &mut TestAppContext) {
     );
 
     click_close_tab(window, &mut app, "TAB-b", "CLOSE-b");
-    assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-    assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "tabs-1"
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_none()
+    );
     let focused_after = AnyWindowHandle::from(window)
         .update(&mut app, |_, window, cx| shell::focused_node(window, cx))
         .unwrap();

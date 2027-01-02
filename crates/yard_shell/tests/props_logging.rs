@@ -160,11 +160,13 @@ fn set_props_logs_its_group_the_read_and_the_telling(cx: &mut TestAppContext) {
                 .unwrap()
         };
         app.simulate_window_resize(window.into(), gpui::size(px(900.), px(600.)));
-        app.update(|cx| {
-            host.set_props(cx, "alpha", json!({"tint": "warning", "count": 2}));
-            host.set_props(cx, "ghost", json!({"title": "G"}));
-            host.set_props(cx, "alpha", json!("not an object"));
-        });
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.set_props(window, cx, "alpha", json!({"tint": "warning", "count": 2}));
+                host.set_props(window, cx, "ghost", json!({"title": "G"}));
+                host.set_props(window, cx, "alpha", json!("not an object"));
+            })
+            .unwrap();
         let before_reset = collect_lines(trace).len();
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| host.reset_layout(window, cx))

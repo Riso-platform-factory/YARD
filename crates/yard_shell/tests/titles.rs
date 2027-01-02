@@ -253,7 +253,9 @@ fn a_title_change_is_shown_on_the_next_frame(cx: &mut TestAppContext) {
         tab_width(&mut visual, "TAB-beta"),
         tab_width(&mut visual, "TAB-b-one")
     );
-    app.update(|cx| host.set_props(cx, "beta", json!({"title": "b-two-and-then-some"})));
+    visual.update(|window, cx| {
+        host.set_props(window, cx, "beta", json!({"title": "b-two-and-then-some"}))
+    });
     draw(window, &mut app);
     assert_eq!(
         tab_width(&mut visual, "TAB-beta"),
@@ -414,7 +416,7 @@ fn selecting_and_dropping_a_titled_tab_works_on_its_node_id(cx: &mut TestAppCont
     visual.simulate_click(beta, Default::default());
     // The tab's ID is the node ID: clicking the tab selects beta, not a title.
     assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
+        visual.update(|window, cx| shell::selected_tab(window, cx, "tabs")),
         Some(id("beta"))
     );
     // Drag alpha's tab onto gamma's: alpha moves after gamma, as TAB-alpha.
@@ -451,7 +453,7 @@ fn selecting_and_dropping_a_titled_tab_works_on_its_node_id(cx: &mut TestAppCont
     let center = alpha.center();
     visual.simulate_click(center, Default::default());
     assert_eq!(
-        app.update(|cx| shell::selected_tab(cx, "tabs")),
+        visual.update(|window, cx| shell::selected_tab(window, cx, "tabs")),
         Some(id("alpha"))
     );
 }
@@ -468,7 +470,11 @@ fn a_node_removed_and_added_again_logs_its_wrong_title_again(cx: &mut TestAppCon
             })
             .unwrap();
         draw(window, &mut app);
-        app.update(|cx| host.remove(cx, "mismatch"));
+        gpui::AnyWindowHandle::from(window)
+            .update(&mut app, |_, window, cx| {
+                host.remove(window, cx, "mismatch")
+            })
+            .unwrap();
         draw(window, &mut app);
         gpui::AnyWindowHandle::from(window)
             .update(&mut app, |_, window, cx| {

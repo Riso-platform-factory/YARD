@@ -143,7 +143,7 @@ fn register_tracked_view(
             .order(order)
             .on_visible(move |visible, window, cx| {
                 let window_id = window.window_handle().window_id();
-                let state = side_bar_state(cx, side);
+                let state = side_bar_state(window, cx, side);
                 let records = cx.global::<Records>();
                 let factory_calls = records
                     .factory_calls
@@ -699,12 +699,15 @@ fn on_visible_callback_may_toggle_view_update_caller_and_open_page(cx: &mut Test
     assert_eq!(cx.read(|cx| caller.read(cx).last), "updated-by-callback");
     assert_eq!(
         visual
-            .update(|_, cx| side_bar_state(cx, SideBar::Right))
+            .update(|window, cx| side_bar_state(window, cx, SideBar::Right))
             .map(|state| (state.open, state.view)),
         Some((true, Some("sidekick".into())))
     );
     assert_eq!(pairs(cx, window), [("sidekick", true)]);
-    assert_eq!(visual.update(|_, cx| open_pages(cx)), vec!["details"]);
+    assert_eq!(
+        visual.update(|window, cx| open_pages(window, cx)),
+        vec!["details"]
+    );
 }
 
 fn frames_for(cx: &TestAppContext, window: AnyWindowHandle) -> Vec<bool> {

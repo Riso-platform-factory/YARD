@@ -283,7 +283,7 @@ fn page_tab_menu_closes_others_left_right_and_all_in_order_with_tab_reason(
         click_menu_entry(window, &mut app, &mut visual, case.entry);
 
         assert_eq!(
-            app.read(open_pages),
+            visual.update(|window, cx| open_pages(window, cx)),
             case.remaining,
             "{}: remaining pages",
             case.entry
@@ -372,7 +372,11 @@ fn page_already_closed_by_earlier_on_close_is_skipped(cx: &mut TestAppContext) {
     right_click(window, cx, &mut visual, "page-tab:p1");
     click_menu_entry(window, cx, &mut visual, "Close All");
 
-    assert!(cx.read(open_pages).is_empty());
+    assert!(
+        visual
+            .update(|window, cx| open_pages(window, cx))
+            .is_empty()
+    );
     assert_eq!(
         *log.borrow(),
         [

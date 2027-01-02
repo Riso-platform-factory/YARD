@@ -322,14 +322,16 @@ fn a_tab_dropped_on_the_top_edge_of_a_card_in_a_row_makes_a_column(cx: &mut Test
         );
         assert_eq!(shown_nodes(&shown), ["a", "b", "x", "c"]);
         // The new column stands where `x` stood; the new tabs takes its top half.
-        let split = app
-            .update(|cx| shell::node_bounds(cx, "split-1"))
+        let split = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "split-1"))
             .expect("the new split draws");
         assert_bounds_near(split, x_before, "the column takes the card's slot");
-        let tabs = app
-            .update(|cx| shell::node_bounds(cx, "tabs-1"))
+        let tabs = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "tabs-1"))
             .expect("the new tabs draws");
-        let x = app.update(|cx| shell::node_bounds(cx, "x")).unwrap();
+        let x = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "x"))
+            .unwrap();
         assert_bounds_near(
             tabs,
             Bounds {
@@ -351,10 +353,13 @@ fn a_tab_dropped_on_the_top_edge_of_a_card_in_a_row_makes_a_column(cx: &mut Test
             "b's card is above x's"
         );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs-1")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs-1")),
             Some(id("b"))
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            4
+        );
         // The row's other children are unchanged.
         assert_bounds_near(card_bounds(&shown, "a"), a_before, "left is unchanged");
         assert_bounds_near(card_bounds(&shown, "c"), c_before, "right is unchanged");
@@ -393,17 +398,26 @@ fn the_left_edge_of_a_card_in_a_row_moves_the_tab_into_the_row_before_the_card(
         assert_eq!(shown_nodes(&shown), ["b", "a", "x", "c"]);
         let a = card_bounds(&shown, "a");
         let x = card_bounds(&shown, "x");
-        let left = app.update(|cx| shell::node_bounds(cx, "left")).unwrap();
+        let left = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "left"))
+            .unwrap();
         assert!(
             a.origin.x >= left.right() - px(1.) && a.origin.x + a.size.width <= x.origin.x + px(1.),
             "a sits in the row between left and x: {a:?} between {left:?} and {x:?}"
         );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "left")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "left")),
             Some(id("b"))
         );
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "split-1"))
+                .is_none()
+        );
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -418,7 +432,9 @@ fn the_bottom_edge_of_a_tabs_content_splits_around_the_tabs_container(cx: &mut T
         let window = open_and_draw(&mut app, &shown);
         assert_eq!(shown_nodes(&shown), ["a", "c"]);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        let right_before = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
+        let right_before = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "right"))
+            .unwrap();
         let c = card_bounds(&shown, "c");
         drag_tab(
             window,
@@ -432,13 +448,15 @@ fn the_bottom_edge_of_a_tabs_content_splits_around_the_tabs_container(cx: &mut T
         assert_eq!(shown_nodes(&shown), ["a", "c", "b"]);
         // The split wraps `right`, which keeps its tabs: `c` is still its
         // selected tab and `d` is still beside it.
-        let split = app
-            .update(|cx| shell::node_bounds(cx, "split-1"))
+        let split = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "split-1"))
             .expect("the new split draws");
         assert_bounds_near(split, right_before, "the column takes the container's slot");
-        let right = app.update(|cx| shell::node_bounds(cx, "right")).unwrap();
-        let tabs = app
-            .update(|cx| shell::node_bounds(cx, "tabs-1"))
+        let right = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "right"))
+            .unwrap();
+        let tabs = visual
+            .update(|window, cx| shell::node_bounds(window, cx, "tabs-1"))
             .expect("the new tabs draws");
         assert_bounds_near(
             right,
@@ -461,7 +479,7 @@ fn the_bottom_edge_of_a_tabs_content_splits_around_the_tabs_container(cx: &mut T
             "b's card is below c's"
         );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "right")),
             Some(id("c")),
             "c stays a tab of right"
         );
@@ -470,10 +488,13 @@ fn the_bottom_edge_of_a_tabs_content_splits_around_the_tabs_container(cx: &mut T
             "d stays a tab of right"
         );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs-1")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs-1")),
             Some(id("b"))
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            4
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -499,7 +520,7 @@ fn the_center_of_a_tabs_content_moves_the_tab_into_it_last_and_selected(cx: &mut
         );
         assert_eq!(shown_nodes(&shown), ["a", "b"]);
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "right")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "right")),
             Some(id("b")),
             "the moved tab is selected"
         );
@@ -509,8 +530,15 @@ fn the_center_of_a_tabs_content_moves_the_tab_into_it_last_and_selected(cx: &mut
                 < visual.debug_bounds("TAB-b").unwrap().origin.x,
             "b's tab is last in right's bar"
         );
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "split-1"))
+                .is_none()
+        );
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }
@@ -538,7 +566,10 @@ fn the_four_operations_are_recorded_in_order_saved_restored_and_reset(cx: &mut T
                 ("DROP-OVERLAY-top", None),
             );
             assert_eq!(shown_nodes(&shown), ["a", "b", "c"]);
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                4
+            );
             // In order: add the new split at the target's index, move the target
             // into it, add the new tabs on the edge's side, move the tab into it.
             app.executor()
@@ -619,13 +650,26 @@ fn the_four_operations_are_recorded_in_order_saved_restored_and_reset(cx: &mut T
             let (host, shown) = setup(&mut app, two_tabs);
             let window = open_and_draw(&mut app, &shown);
             assert_eq!(shown_nodes(&shown), ["a", "b", "c"]);
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 4);
             assert_eq!(
-                app.update(|cx| shell::selected_tab(cx, "tabs-1")),
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                4
+            );
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::selected_tab(
+                        window, cx, "tabs-1"
+                    ))
+                    .unwrap(),
                 Some(id("b"))
             );
             assert_eq!(
-                app.update(|cx| shell::selected_tab(cx, "right")),
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::selected_tab(
+                        window, cx, "right"
+                    ))
+                    .unwrap(),
                 Some(id("c"))
             );
             gpui::AnyWindowHandle::from(window)
@@ -633,11 +677,34 @@ fn the_four_operations_are_recorded_in_order_saved_restored_and_reset(cx: &mut T
                 .unwrap();
             draw(window, &mut app, &shown);
             assert_eq!(shown_nodes(&shown), ["a", "c"]);
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-            assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-            assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
             assert_eq!(
-                app.update(|cx| shell::selected_tab(cx, "right")),
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::user_layer_len(window, cx))
+                    .unwrap(),
+                0
+            );
+            assert!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::node_bounds(
+                        window, cx, "split-1"
+                    ))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::node_bounds(
+                        window, cx, "tabs-1"
+                    ))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                gpui::AnyWindowHandle::from(window)
+                    .update(&mut app, |_, window, cx| shell::selected_tab(
+                        window, cx, "right"
+                    ))
+                    .unwrap(),
                 Some(id("c"))
             );
         }
@@ -673,9 +740,20 @@ fn a_split_refused_by_a_rule_leaves_the_tree_as_it_was_with_nothing_recorded(
         );
         assert_eq!(shown_nodes(&shown), ["branch", "pad", "leaf"]);
         assert_bounds_near(card_bounds(&shown, "leaf"), leaf, "the tree is as it was");
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "split-1"))
+                .is_none()
+        );
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "tabs-1"))
+                .is_none()
+        );
         let all_lines = collect_lines(trace);
         let lines = &all_lines[before..];
         let refusals: Vec<&String> = lines.iter().filter(|line| line.contains("INFO")).collect();
@@ -728,7 +806,7 @@ fn new_node_ids_are_the_smallest_free_split_and_tabs_numbers(cx: &mut TestAppCon
                 ("tabs-2", "yard.tabs"),
             ] {
                 host.place(cx, node, component, "root", "children");
-                host.set_hidden(cx, node, true);
+                host.hide_at_start(cx, node);
             }
         });
         let window = open_and_draw(&mut app, &shown);
@@ -746,14 +824,30 @@ fn new_node_ids_are_the_smallest_free_split_and_tabs_numbers(cx: &mut TestAppCon
             ("DROP-OVERLAY-top", None),
         );
         assert_eq!(shown_nodes(&shown), ["a", "b", "x"]);
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-2")).is_some());
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "split-2"))
+                .is_some()
+        );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs-3")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs-3")),
             Some(id("b"))
         );
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-1")).is_none());
-        assert!(app.update(|cx| shell::node_bounds(cx, "tabs-2")).is_none());
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "split-1"))
+                .is_none()
+        );
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "tabs-1"))
+                .is_none()
+        );
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "tabs-2"))
+                .is_none()
+        );
         // The next split-on-drop continues: `x`'s left edge is across `split-2`'s
         // vertical axis, so a `yard.row` wraps it with `a` in `tabs-4` on the left.
         let x = card_bounds(&shown, "x");
@@ -767,14 +861,25 @@ fn new_node_ids_are_the_smallest_free_split_and_tabs_numbers(cx: &mut TestAppCon
             ("DROP-OVERLAY-left", None),
         );
         assert_eq!(shown_nodes(&shown), ["b", "a", "x"]);
-        assert!(app.update(|cx| shell::node_bounds(cx, "split-3")).is_some());
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "split-3"))
+                .is_some()
+        );
         assert_eq!(
-            app.update(|cx| shell::selected_tab(cx, "tabs-4")),
+            visual.update(|window, cx| shell::selected_tab(window, cx, "tabs-4")),
             Some(id("a"))
         );
         // `left` was left empty by the drops and stays, as the contract says.
-        assert!(app.update(|cx| shell::node_bounds(cx, "left")).is_some());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 8);
+        assert!(
+            visual
+                .update(|window, cx| shell::node_bounds(window, cx, "left"))
+                .is_some()
+        );
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            8
+        );
         assert!(errors(trace).is_empty(), "{:?}", errors(trace));
     });
 }

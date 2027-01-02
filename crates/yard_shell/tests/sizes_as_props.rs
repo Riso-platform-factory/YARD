@@ -170,7 +170,10 @@ fn a_drag_records_one_set_props_with_the_shares_by_node_id(cx: &mut TestAppConte
         visual.simulate_mouse_move(at, None, Default::default());
         visual.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         // Two steps of one drag still join into one operation, at the mouse up.
         let target = gpui::point(px(450.), at.y);
         visual.simulate_mouse_move(at, None, Default::default());
@@ -181,13 +184,16 @@ fn a_drag_records_one_set_props_with_the_shares_by_node_id(cx: &mut TestAppConte
             Default::default(),
         );
         assert_eq!(
-            app.update(|cx| shell::user_layer_len(cx)),
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
             0,
             "nothing is recorded while the mouse is down"
         );
         visual.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            1
+        );
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
@@ -269,14 +275,14 @@ fn a_child_moved_out_and_back_has_its_share_again(cx: &mut TestAppContext) {
             [px(150.), px(450.), px(150.), px(150.)]
         );
         // Moved out, `b`'s entry stays in the props and is ignored by the view.
-        app.update(|cx| host.move_node(cx, "b", "nest", "children", 1));
+        visual.update(|window, cx| host.move_node(window, cx, "b", "nest", "children", 1));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-c", "CARD-d"]),
             [px(300.), px(300.), px(300.)]
         );
         // Moved back, `b` has its share again.
-        app.update(|cx| host.move_node(cx, "b", "root", "children", 1));
+        visual.update(|window, cx| host.move_node(window, cx, "b", "root", "children", 1));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c", "CARD-d"]),
@@ -305,7 +311,7 @@ fn hiding_a_child_keeps_its_entry(cx: &mut TestAppContext) {
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
             [px(450.), px(300.), px(150.)]
         );
-        app.update(|cx| host.set_hidden(cx, "b", true));
+        visual.update(|window, cx| host.set_hidden(window, cx, "b", true));
         draw(window, &mut app);
         assert!(visual.debug_bounds("CARD-b").is_none());
         assert_eq!(
@@ -313,7 +319,7 @@ fn hiding_a_child_keeps_its_entry(cx: &mut TestAppContext) {
             [px(675.), px(225.)]
         );
         // Shown again, `b` has its share again.
-        app.update(|cx| host.set_hidden(cx, "b", false));
+        visual.update(|window, cx| host.set_hidden(window, cx, "b", false));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
@@ -343,13 +349,18 @@ fn the_shares_are_saved_and_restored_at_the_next_start(cx: &mut TestAppContext) 
             let window = open_and_draw(&mut app);
             let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
             // A set-props from any extension is read by the split.
-            app.update(|cx| guest.set_props(cx, "root", json!({"shares": {"b": 3}})));
+            visual.update(|window, cx| {
+                guest.set_props(window, cx, "root", json!({"shares": {"b": 3}}))
+            });
             draw(window, &mut app);
             assert_eq!(
                 widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
                 [px(180.), px(540.), px(180.)]
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                1
+            );
             app.executor()
                 .advance_clock(std::time::Duration::from_millis(150));
         }
@@ -369,7 +380,10 @@ fn the_shares_are_saved_and_restored_at_the_next_start(cx: &mut TestAppContext) 
                 widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
                 [px(180.), px(540.), px(180.)]
             );
-            assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 1);
+            assert_eq!(
+                visual.update(|window, cx| shell::user_layer_len(window, cx)),
+                1
+            );
         }
         assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
@@ -389,7 +403,7 @@ fn a_reset_gives_equal_shares_again(cx: &mut TestAppContext) {
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        app.update(|cx| host.set_props(cx, "root", json!({"shares": {"a": 3}})));
+        visual.update(|window, cx| host.set_props(window, cx, "root", json!({"shares": {"a": 3}})));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
@@ -403,7 +417,10 @@ fn a_reset_gives_equal_shares_again(cx: &mut TestAppContext) {
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
             [px(300.), px(300.), px(300.)]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         assert!(shell_errors(trace).is_empty(), "{:?}", shell_errors(trace));
     });
 }
@@ -426,7 +443,7 @@ fn a_double_click_records_null_shares_and_gives_equal_shares(cx: &mut TestAppCon
         });
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
-        app.update(|cx| host.set_props(cx, "root", json!({"shares": {"a": 3}})));
+        visual.update(|window, cx| host.set_props(window, cx, "root", json!({"shares": {"a": 3}})));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
@@ -448,7 +465,10 @@ fn a_double_click_records_null_shares_and_gives_equal_shares(cx: &mut TestAppCon
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
             [px(300.), px(300.), px(300.)]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 2);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            2
+        );
         app.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         let ops = decode(&fs::read_to_string(&layout_path).unwrap()).unwrap();
@@ -525,17 +545,20 @@ fn shares_props_that_do_not_encode_as_an_object_are_an_error(cx: &mut TestAppCon
         let window = open_and_draw(&mut app);
         let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
         // An extension bug: the props do not encode as a JSON object.
-        app.update(|cx| host.set_props(cx, "root", json!([1, 2])));
+        visual.update(|window, cx| host.set_props(window, cx, "root", json!([1, 2])));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),
             [px(300.), px(300.), px(300.)]
         );
-        assert_eq!(app.update(|cx| shell::user_layer_len(cx)), 0);
+        assert_eq!(
+            visual.update(|window, cx| shell::user_layer_len(window, cx)),
+            0
+        );
         let errors = shell_errors(trace);
         assert_eq!(errors.len(), 1, "{errors:?}");
         // Nothing changed: a good set_props still works afterwards.
-        app.update(|cx| host.set_props(cx, "root", json!({"shares": {"b": 2}})));
+        visual.update(|window, cx| host.set_props(window, cx, "root", json!({"shares": {"b": 2}})));
         draw(window, &mut app);
         assert_eq!(
             widths(&mut visual, &["CARD-a", "CARD-b", "CARD-c"]),

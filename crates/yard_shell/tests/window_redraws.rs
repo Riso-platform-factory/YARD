@@ -115,9 +115,15 @@ impl Windows {
         visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
     }
 
-    fn zoom(&self, cx: &TestAppContext) {
-        cx.update(|cx| self.ext.set_zoomed(cx, "left"));
-        assert_eq!(cx.read(shell::zoomed).as_deref(), Some("left"));
+    fn zoom(&self, cx: &mut TestAppContext) {
+        let zoomed = self
+            .a
+            .update(cx, |_, window, cx| {
+                self.ext.set_zoomed(window, cx, "left");
+                shell::zoomed(window, cx)
+            })
+            .unwrap();
+        assert_eq!(zoomed.as_deref(), Some("left"));
     }
 }
 
@@ -126,7 +132,14 @@ async fn reordering_a_tab_redraws_only_its_window(cx: &mut TestAppContext) {
     let windows = Windows::open(cx).await;
     let mut visual = VisualTestContext::from_window(windows.a, cx);
     windows.drop_tab(cx, visual.debug_bounds("TAB-second").unwrap().center());
-    assert_eq!(cx.read(shell::inspect)[2].id, "second");
+    assert_eq!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::inspect(window, cx))
+            .unwrap()[2]
+            .id,
+        "second"
+    );
     windows.assert_local(cx);
 }
 
@@ -135,24 +148,55 @@ async fn moving_a_tab_to_another_strip_redraws_only_its_window(cx: &mut TestAppC
     let windows = Windows::open(cx).await;
     let mut visual = VisualTestContext::from_window(windows.a, cx);
     windows.drop_tab(cx, visual.debug_bounds("TABBAR-right").unwrap().center());
-    assert_eq!(cx.read(shell::inspect).last().unwrap().id, "first");
+    assert_eq!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::inspect(window, cx))
+            .unwrap()
+            .last()
+            .unwrap()
+            .id,
+        "first"
+    );
     windows.assert_local(cx);
 }
 
 #[gpui::test]
 async fn splitting_on_drop_redraws_only_its_window(cx: &mut TestAppContext) {
     let windows = Windows::open(cx).await;
-    let right = cx.read(|cx| shell::node_bounds(cx, "right")).unwrap();
+    let right = windows
+        .a
+        .update(cx, |_, window, cx| shell::node_bounds(window, cx, "right"))
+        .unwrap()
+        .unwrap();
     windows.drop_tab(cx, point(right.center().x, right.bottom() - px(8.)));
-    assert!(cx.read(|cx| shell::node_bounds(cx, "split-1")).is_some());
+    assert!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::node_bounds(
+                window, cx, "split-1"
+            ))
+            .unwrap()
+            .is_some()
+    );
     windows.assert_local(cx);
 }
 
 #[gpui::test]
 async fn hiding_a_node_redraws_only_its_window(cx: &mut TestAppContext) {
     let windows = Windows::open(cx).await;
-    cx.update(|cx| windows.ext.set_hidden(cx, "right", true));
-    assert!(cx.read(|cx| shell::is_hidden(cx, "right")));
+    windows
+        .a
+        .update(cx, |_, window, cx| {
+            windows.ext.set_hidden(window, cx, "right", true)
+        })
+        .unwrap();
+    assert!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::is_hidden(window, cx, "right"))
+            .unwrap()
+    );
     windows.assert_local(cx);
 }
 
@@ -168,22 +212,46 @@ async fn zoom_out_redraws_only_its_window(cx: &mut TestAppContext) {
     let windows = Windows::open(cx).await;
     windows.zoom(cx);
     windows.take_draws(cx);
-    cx.update(|cx| windows.ext.zoom_out(cx));
-    assert!(cx.read(shell::zoomed).is_none());
+    windows
+        .a
+        .update(cx, |_, window, cx| windows.ext.zoom_out(window, cx))
+        .unwrap();
+    assert!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap()
+            .is_none()
+    );
     windows.assert_local(cx);
 }
 
 #[gpui::test]
 async fn resetting_changes_redraws_only_its_window(cx: &mut TestAppContext) {
     let windows = Windows::open(cx).await;
-    cx.update(|cx| windows.ext.set_hidden(cx, "right", true));
-    assert!(cx.read(|cx| shell::is_hidden(cx, "right")));
+    windows
+        .a
+        .update(cx, |_, window, cx| {
+            windows.ext.set_hidden(window, cx, "right", true)
+        })
+        .unwrap();
+    assert!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::is_hidden(window, cx, "right"))
+            .unwrap()
+    );
     windows.take_draws(cx);
     windows
         .a
         .update(cx, |_, window, cx| windows.ext.reset_layout(window, cx))
         .unwrap();
-    assert!(!cx.read(|cx| shell::is_hidden(cx, "right")));
+    assert!(
+        !windows
+            .a
+            .update(cx, |_, window, cx| shell::is_hidden(window, cx, "right"))
+            .unwrap()
+    );
     windows.assert_local(cx);
 }
 
@@ -191,13 +259,25 @@ async fn resetting_changes_redraws_only_its_window(cx: &mut TestAppContext) {
 async fn resetting_only_zoom_redraws_only_its_window(cx: &mut TestAppContext) {
     let windows = Windows::open(cx).await;
     windows.zoom(cx);
-    assert_eq!(cx.read(shell::user_layer_len), 0);
+    assert_eq!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
     windows.take_draws(cx);
     windows
         .a
         .update(cx, |_, window, cx| windows.ext.reset_layout(window, cx))
         .unwrap();
-    assert!(cx.read(shell::zoomed).is_none());
+    assert!(
+        windows
+            .a
+            .update(cx, |_, window, cx| shell::zoomed(window, cx))
+            .unwrap()
+            .is_none()
+    );
     windows.assert_local(cx);
 }
 
@@ -277,9 +357,24 @@ async fn a_tab_close_approved_after_its_window_closed_leaves_the_other_alone(
         .unwrap();
     windows.take_draws(cx);
     assert_eq!(cx.windows(), [windows.b]);
-    let before = cx.read(shell::inspect);
+    let before = windows
+        .b
+        .update(cx, |_, window, cx| shell::inspect(window, cx))
+        .unwrap();
     approve.send(true).unwrap();
     assert_eq!(windows.take_draws(cx)[1], 0);
-    assert_eq!(cx.read(shell::inspect), before);
-    assert_eq!(cx.read(shell::user_layer_len), 0);
+    assert_eq!(
+        windows
+            .b
+            .update(cx, |_, window, cx| shell::inspect(window, cx))
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        windows
+            .b
+            .update(cx, |_, window, cx| shell::user_layer_len(window, cx))
+            .unwrap(),
+        0
+    );
 }

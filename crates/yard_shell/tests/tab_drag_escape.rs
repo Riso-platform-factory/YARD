@@ -178,19 +178,24 @@ fn overlay_count(visual: &mut VisualTestContext) -> usize {
     .count()
 }
 
-fn tree_snapshot(cx: &mut TestAppContext) -> Vec<(String, usize, Option<String>)> {
-    cx.update(|cx| {
-        yard_shell::inspect(cx)
-            .into_iter()
-            .map(|node| {
-                (
-                    node.id.to_string(),
-                    node.depth,
-                    node.slot.map(|slot| slot.to_string()),
-                )
-            })
-            .collect()
-    })
+fn tree_snapshot(
+    window: WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+) -> Vec<(String, usize, Option<String>)> {
+    gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            yard_shell::inspect(window, cx)
+                .into_iter()
+                .map(|node| {
+                    (
+                        node.id.to_string(),
+                        node.depth,
+                        node.slot.map(|slot| slot.to_string()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap()
 }
 
 fn start_drag_to_c_right_edge(
@@ -224,9 +229,9 @@ fn escape_cancels_a_tab_drag(cx: &mut TestAppContext) {
     let (_ext, c_bounds) = setup_two_tabs(cx, false);
     let window = open_window(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    let before_tree = tree_snapshot(cx);
-    let before_left = cx.update(|cx| yard_shell::selected_tab(cx, "left"));
-    let before_right = cx.update(|cx| yard_shell::selected_tab(cx, "right"));
+    let before_tree = tree_snapshot(window, cx);
+    let before_left = visual.update(|window, cx| yard_shell::selected_tab(window, cx, "left"));
+    let before_right = visual.update(|window, cx| yard_shell::selected_tab(window, cx, "right"));
 
     let target = start_drag_to_c_right_edge(window, cx, &mut visual, &c_bounds);
     visual.simulate_keystrokes("escape");
@@ -240,14 +245,17 @@ fn escape_cancels_a_tab_drag(cx: &mut TestAppContext) {
     draw(window, cx);
 
     assert_eq!(overlay_count(&mut visual), 0);
-    assert_eq!(tree_snapshot(cx), before_tree);
-    assert_eq!(cx.update(|cx| yard_shell::user_layer_len(cx)), 0);
+    assert_eq!(tree_snapshot(window, cx), before_tree);
     assert_eq!(
-        cx.update(|cx| yard_shell::selected_tab(cx, "left")),
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
+        0
+    );
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::selected_tab(window, cx, "left")),
         before_left
     );
     assert_eq!(
-        cx.update(|cx| yard_shell::selected_tab(cx, "right")),
+        visual.update(|window, cx| yard_shell::selected_tab(window, cx, "right")),
         before_right
     );
 }
@@ -257,7 +265,7 @@ fn moving_on_after_escape_does_not_start_another_drag(cx: &mut TestAppContext) {
     let (_ext, c_bounds) = setup_two_tabs(cx, false);
     let window = open_window(cx);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    let before_tree = tree_snapshot(cx);
+    let before_tree = tree_snapshot(window, cx);
 
     let _target = start_drag_to_c_right_edge(window, cx, &mut visual, &c_bounds);
     visual.simulate_keystrokes("escape");
@@ -279,8 +287,11 @@ fn moving_on_after_escape_does_not_start_another_drag(cx: &mut TestAppContext) {
     );
     visual.simulate_mouse_up(next, MouseButton::Left, Default::default());
     draw(window, cx);
-    assert_eq!(tree_snapshot(cx), before_tree);
-    assert_eq!(cx.update(|cx| yard_shell::user_layer_len(cx)), 0);
+    assert_eq!(tree_snapshot(window, cx), before_tree);
+    assert_eq!(
+        visual.update(|window, cx| yard_shell::user_layer_len(window, cx)),
+        0
+    );
 }
 
 fn press_key(visual: &mut VisualTestContext, key: &str) {

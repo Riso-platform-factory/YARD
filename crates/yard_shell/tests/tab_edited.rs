@@ -292,7 +292,7 @@ fn layout_tab_follows_views_edited_after_notify_in_both_directions_and_only_that
     let mut visual = VisualTestContext::from_window(window.into(), &app);
 
     assert_eq!(
-        app.update(|cx| selected_tab(cx, "tabs")),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
         Some(yard_layout::NodeId::parse("alpha").unwrap()),
         "alpha starts selected and beta starts unselected"
     );
@@ -601,7 +601,7 @@ fn edited_mark_survives_move_hide_show_and_close_reopen(cx: &mut TestAppContext)
     assert!(visual.debug_bounds("tab-edited:beta").is_none());
 
     // Move alpha after beta.
-    app.update(|cx| ext.move_node(cx, "alpha", "tabs", "children", 1));
+    visual.update(|window, cx| ext.move_node(window, cx, "alpha", "tabs", "children", 1));
     draw(window, &mut app);
     let alpha_tab = visual.debug_bounds("TAB-alpha").unwrap();
     let beta_tab = visual.debug_bounds("TAB-beta").unwrap();
@@ -610,11 +610,11 @@ fn edited_mark_survives_move_hide_show_and_close_reopen(cx: &mut TestAppContext)
     assert!(visual.debug_bounds("tab-edited:beta").is_none());
 
     // Hide and show alpha.
-    app.update(|cx| ext.set_hidden(cx, "alpha", true));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "alpha", true));
     draw(window, &mut app);
     assert!(visual.debug_bounds("TAB-alpha").is_none());
     assert!(visual.debug_bounds("tab-edited:alpha").is_none());
-    app.update(|cx| ext.set_hidden(cx, "alpha", false));
+    visual.update(|window, cx| ext.set_hidden(window, cx, "alpha", false));
     draw(window, &mut app);
     assert!(visual.debug_bounds("tab-edited:alpha").is_some());
     assert!(visual.debug_bounds("tab-edited:beta").is_none());
@@ -624,7 +624,7 @@ fn edited_mark_survives_move_hide_show_and_close_reopen(cx: &mut TestAppContext)
     visual.simulate_click(alpha_center, gpui::Modifiers::default());
     draw(window, &mut app);
     assert_eq!(
-        app.update(|cx| selected_tab(cx, "tabs")),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
         Some(yard_layout::NodeId::parse("alpha").unwrap())
     );
     focus_doc(&mut app, window, "alpha");
@@ -738,7 +738,7 @@ fn closing_an_edited_tab_asks_nothing_and_leaves_window_edited_unchanged(cx: &mu
         "closing an edited tab must not ask by itself"
     );
     assert_eq!(
-        app.update(|cx| selected_tab(cx, "tabs")),
+        visual.update(|window, cx| selected_tab(window, cx, "tabs")),
         Some(yard_layout::NodeId::parse("beta").unwrap())
     );
     assert!(visual.debug_bounds("TAB-alpha").is_none());

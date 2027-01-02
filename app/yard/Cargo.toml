@@ -74,6 +74,7 @@ dev = [
     "dep:window_options_tour",
     "dep:window_tour",
     "yard_i18n/dev",
+    "yard_keymap/dev",
     "yard_test/dev",
     "yard_ui/dev",
 ]
@@ -152,6 +153,7 @@ window_options_tour = { path = "../../examples/window_options_tour", optional = 
 window_tour = { path = "../../examples/window_tour", optional = true }
 
 [dev-dependencies]
+yard_keymap = { workspace = true, default-features = false }
 yard_paths = { workspace = true, default-features = false }
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

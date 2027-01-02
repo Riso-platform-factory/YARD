@@ -161,5 +161,6 @@
   "subgroup.appearance.advanced": "Advanced",
   "subgroup.accessibility.accessibility": "Accessibility",
   "subgroup.network.proxy": "Proxy",
-  "subgroup.extensions.extensions": "Extensions"
+  "subgroup.extensions.extensions": "Extensions",
+  "action.open": "settings editor: open"
 }

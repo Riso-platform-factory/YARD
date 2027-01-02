@@ -858,8 +858,8 @@ pub(super) fn toggle_control(
         SideBar::Right => "yard-toggle-right",
     };
     let label = match side {
-        SideBar::Left => "yard_shell.window_bars.toggle_left",
-        SideBar::Right => "yard_shell.window_bars.toggle_right",
+        SideBar::Left => "yard_shell.action.toggle_left_side_bar",
+        SideBar::Right => "yard_shell.action.toggle_right_side_bar",
     };
     let icon = match (side, open) {
         (SideBar::Left, true) => IconName::ThreadsSidebarLeftOpen,

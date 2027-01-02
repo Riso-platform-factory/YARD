@@ -141,6 +141,7 @@ pub fn init(cx: &mut App) {
         },
     );
     install_system_reader(cx);
+    crate::action_names::hide_defaults(cx);
     crate::date_pickers::init(cx);
 }
 

@@ -10,6 +10,8 @@ pub use forced_colors::set_system_forced_colors_for_test;
 mod a11y_preferences;
 mod a11y_producer;
 pub use a11y_producer::produce as production_a11y_element;
+mod action_names;
+pub use action_names::{action_label, hide_action, is_action_hidden};
 mod axis;
 mod button;
 mod card;

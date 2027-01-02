@@ -64,15 +64,15 @@ impl Shortcut {
     fn new(name: &str) -> Self {
         Self {
             action: name.to_owned(),
-            title: humanize(name),
+            title: humanize_action_name(name),
             bindings: Vec::new(),
             removed_defaults: Vec::new(),
         }
     }
 }
 
-// The palette's fallback form, including namespaces and acronyms.
-fn humanize(name: &str) -> String {
+/// Formats `namespace::Action` as the fallback English label `namespace: action`.
+pub fn humanize_action_name(name: &str) -> String {
     let mut title = String::new();
     for part in name.split("::") {
         if !title.is_empty() {

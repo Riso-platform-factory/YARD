@@ -80,6 +80,8 @@ pub use printing::*;
 mod prompt;
 pub use prompt::*;
 
+mod hide_action;
+
 mod register_strings;
 
 mod rich_text;

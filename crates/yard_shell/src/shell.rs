@@ -4415,6 +4415,7 @@ pub(crate) fn set_own_window_title(window: &mut Window, title: Option<SharedStri
 
 /// Initializes the shell registry and registers its built-in strings.
 pub fn init(cx: &mut App) {
+    yard_ui::hide_action::<items::CloseItemPopup>(cx);
     cx.default_global::<SavedFiles>();
     let registry = cx.default_global::<Registry>();
     if std::mem::replace(&mut registry.catalogs_registered, true) {
@@ -4461,6 +4462,7 @@ pub fn init(cx: &mut App) {
 
 /// Binds the shell's default keys, including the application-wide quit key.
 pub fn bind_default_keys(cx: &mut App) {
+    yard_ui::hide_action::<items::CloseItemPopup>(cx);
     let tab_keys: [(&str, Box<dyn Action>, Option<&str>); 4] = [
         ("ctrl-tab", Box::new(SelectNextPage), Some("Shell")),
         (

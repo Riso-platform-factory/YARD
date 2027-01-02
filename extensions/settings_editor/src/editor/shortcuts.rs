@@ -4,13 +4,13 @@ use gpui::{
     Keystroke, KeystrokeEvent, ParentElement, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
-use yard_i18n::{t, t_with, try_t};
+use yard_i18n::{t, t_with};
 use yard_keymap::{
     BindingSource, BindingSpec, Shortcut, ShortcutBinding, ShortcutChange, ShortcutError,
     change_shortcut, keymap_problems, shortcuts, user_keymap_path,
 };
 use yard_ui::{
-    Button, Label, ListItem, Space, StatusLine, TextColor,
+    Button, Label, ListItem, Space, StatusLine, TextColor, action_label,
     feedback::{Callout, Severity},
     h_flex, production_a11y_element, v_flex,
 };
@@ -32,24 +32,6 @@ enum Operation {
 fn status(line: StatusLine, window: &mut Window, cx: &mut App) -> AnyElement {
     production_a11y_element(line.render(window, cx).into_element(), |_, _, _, _| vec![])
         .into_any_element()
-}
-
-fn localized_title(action: &str, cx: &App) -> Option<SharedString> {
-    let (namespace, name) = action.rsplit_once("::")?;
-    let mut snake = String::new();
-    let mut chars = name.chars().peekable();
-    let mut previous_lower = false;
-    while let Some(ch) = chars.next() {
-        if ch.is_uppercase()
-            && !snake.is_empty()
-            && (previous_lower || chars.peek().is_some_and(|c| c.is_lowercase()))
-        {
-            snake.push('_');
-        }
-        snake.extend(ch.to_lowercase());
-        previous_lower = ch.is_lowercase();
-    }
-    try_t(cx, &format!("{namespace}.action.{snake}"))
 }
 
 // Keep the declaration for editing, but display the keys on the current layout.
@@ -285,7 +267,7 @@ impl SettingsEditor {
                         .truncate(),
                 );
                 for other in &binding.conflicts {
-                    let title = localized_title(other, cx).unwrap_or_else(|| other.clone().into());
+                    let title = action_label(cx, other).unwrap_or_else(|| other.clone().into());
                     let warning = t_with(
                         cx,
                         "settings_editor.shortcuts.conflict",
@@ -412,7 +394,7 @@ impl SettingsEditor {
         let mut actions: Vec<_> = shortcuts(cx)
             .into_iter()
             .map(|mut row| {
-                let title = localized_title(&row.action, cx);
+                let title = action_label(cx, &row.action);
                 let fallback = title.is_none();
                 if let Some(title) = title {
                     row.title = title.to_string();

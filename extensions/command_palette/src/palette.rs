@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use gpui::{
     Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
@@ -8,6 +5,7 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use yard_i18n::t;
+use yard_keymap::humanize_action_name;
 use yard_shell::Extension;
 use yard_ui::{KeyHint, ModalSurface, ModalView, Picker, PickerEvent, PickerItem};
 
@@ -31,6 +29,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         ext.register_strings(cx, locale, catalog).ok();
     }
     yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
+    ext.hide_action::<Toggle>(cx);
     ext.bind_keys(cx, &[(TOGGLE_KEY, Box::new(Toggle), "Shell")]);
     let modal_ext = ext.clone();
     ext.on_action::<Toggle>(cx, move |_, window, cx| {
@@ -47,8 +46,7 @@ struct CommandEntry {
 }
 
 fn is_excluded_action(name: &str) -> bool {
-    name == Toggle::name_for_type()
-        || name == "NoAction"
+    name == "NoAction"
         || name == "Unbind"
         || name.ends_with("::NoAction")
         || name.ends_with("::Unbind")
@@ -59,10 +57,13 @@ fn collect_commands(window: &Window, cx: &App) -> Vec<CommandEntry> {
     let mut commands = Vec::new();
     for action in window.available_actions(cx) {
         let name = action.name();
-        if is_excluded_action(name) || !seen.insert(name.to_owned()) {
+        if is_excluded_action(name)
+            || yard_ui::is_action_hidden(cx, name)
+            || !seen.insert(name.to_owned())
+        {
             continue;
         }
-        let readable = command_label(name, cx);
+        let readable = action_label(name, cx);
         commands.push(CommandEntry { action, readable });
     }
     commands
@@ -89,148 +90,8 @@ fn picker_items(commands: &mut [CommandEntry]) -> Vec<PickerItem> {
         .collect()
 }
 
-fn command_label(name: &str, cx: &App) -> SharedString {
-    if let Some((namespace, action)) = name.rsplit_once("::") {
-        let mut snake = String::new();
-        let chars: Vec<_> = action.chars().collect();
-        for (index, ch) in chars.iter().copied().enumerate() {
-            if ch.is_uppercase()
-                && index > 0
-                && (chars[index - 1].is_lowercase()
-                    || chars.get(index + 1).is_some_and(|next| next.is_lowercase()))
-            {
-                snake.push('_');
-            }
-            snake.extend(ch.to_lowercase());
-        }
-        if let Some(label) = yard_i18n::try_t(cx, &format!("{namespace}.action.{snake}")) {
-            return label;
-        }
-    }
-    match name {
-        "yard::FocusNextRegion" => t(cx, "yard_shell.window_bars.focus_next"),
-        "yard::FocusPreviousRegion" => t(cx, "yard_shell.window_bars.focus_previous"),
-        "yard::ToggleLeftSideBar" => t(cx, "yard_shell.window_bars.toggle_left"),
-        "yard::ToggleRightSideBar" => t(cx, "yard_shell.window_bars.toggle_right"),
-        "yard::ToggleFullScreen" => t(cx, "command_palette.action.toggle_full_screen"),
-        "yard::ToggleAlwaysOnTop" => t(cx, "yard_shell.action.toggle_always_on_top"),
-        "yard::ToggleZoom" => t(cx, "command_palette.action.toggle_zoom"),
-        "yard::Hide" => t(cx, "command_palette.action.hide"),
-        "yard::SelectNextPage" => t(cx, "yard_shell.action.next_page"),
-        "yard::SelectPreviousPage" => t(cx, "yard_shell.action.previous_page"),
-        "yard::ClosePage" => t(cx, "yard_shell.action.close_page"),
-        "yard::CloseTab" => t(cx, "command_palette.action.close_tab"),
-        "yard::ReopenClosedTab" => t(cx, "command_palette.action.reopen_closed_tab"),
-        "yard::SelectNextTab" => t(cx, "command_palette.action.next_tab"),
-        "yard::SelectPreviousTab" => t(cx, "command_palette.action.previous_tab"),
-        "yard::SplitLeft" => t(cx, "command_palette.action.split_left"),
-        "yard::SplitRight" => t(cx, "command_palette.action.split_right"),
-        "yard::SplitUp" => t(cx, "command_palette.action.split_up"),
-        "yard::SplitDown" => t(cx, "command_palette.action.split_down"),
-        "yard::MoveTabLeft" => t(cx, "command_palette.action.move_tab_left"),
-        "yard::MoveTabRight" => t(cx, "command_palette.action.move_tab_right"),
-        "yard::MoveTabUp" => t(cx, "command_palette.action.move_tab_up"),
-        "yard::MoveTabDown" => t(cx, "command_palette.action.move_tab_down"),
-        "yard::GrowPaneWidth" => t(cx, "command_palette.action.grow_pane_width"),
-        "yard::ShrinkPaneWidth" => t(cx, "command_palette.action.shrink_pane_width"),
-        "yard::GrowPaneHeight" => t(cx, "command_palette.action.grow_pane_height"),
-        "yard::ShrinkPaneHeight" => t(cx, "command_palette.action.shrink_pane_height"),
-        "yard::ResetPaneSizes" => t(cx, "command_palette.action.reset_pane_sizes"),
-        "yard::FocusLeft" => t(cx, "command_palette.action.focus_left"),
-        "yard::FocusRight" => t(cx, "command_palette.action.focus_right"),
-        "yard::FocusUp" => t(cx, "command_palette.action.focus_up"),
-        "yard::FocusDown" => t(cx, "command_palette.action.focus_down"),
-        "yard::IncreaseInterfaceSize" => t(cx, "yard_shell.action.increase_interface_size"),
-        "yard::DecreaseInterfaceSize" => t(cx, "yard_shell.action.decrease_interface_size"),
-        "yard::ResetInterfaceSize" => t(cx, "yard_shell.action.reset_interface_size"),
-        "yard::ToggleThemeMode" => t(cx, "yard_shell.action.toggle_theme_mode"),
-        "yard::FocusNext" => t(cx, "command_palette.action.focus_next"),
-        "yard::FocusPrevious" => t(cx, "command_palette.action.focus_previous"),
-        "yard::ShowBackgroundJobs" => t(cx, "yard_shell.background_jobs.command"),
-        "yard::FocusToast" => t(cx, "yard_shell.focus_toast"),
-        "yard::NewWindow" => t(cx, "command_palette.action.new_window"),
-        "yard::OpenRecent" => t(cx, "yard_shell.recent.open"),
-        "yard::CopySystemInfo" => t(cx, "yard_shell.system_info.copy"),
-        "yard::CopyFrameTiming" => t(cx, "yard_shell.frame_timing.copy"),
-        "yard::CloseWindow" => t(cx, "command_palette.action.close_window"),
-        "yard::Minimize" => t(cx, "command_palette.action.minimize"),
-        "yard::Zoom" => t(cx, "command_palette.action.zoom"),
-        "yard::HideApp" => t(cx, "command_palette.action.hide_app"),
-        "yard::HideOthers" => t(cx, "command_palette.action.hide_others"),
-        "yard::ShowAll" => t(cx, "command_palette.action.show_all"),
-        "yard::Dismiss" => t(cx, "command_palette.action.dismiss"),
-        "yard::ShowApp" => t(cx, "command_palette.action.show_app"),
-        "yard::Quit" => t(cx, "command_palette.action.quit"),
-        "settings_editor::Open" => t(cx, "command_palette.action.settings"),
-        "text_input::Backspace" => t(cx, "command_palette.text_input.backspace"),
-        "text_input::Delete" => t(cx, "command_palette.text_input.delete"),
-        "text_input::DeleteWordBackward" => {
-            t(cx, "command_palette.text_input.delete_word_backward")
-        }
-        "text_input::DeleteWordForward" => t(cx, "command_palette.text_input.delete_word_forward"),
-        "text_input::DeleteToLineStart" => t(cx, "command_palette.text_input.delete_to_line_start"),
-        "text_input::DeleteToLineEnd" => t(cx, "command_palette.text_input.delete_to_line_end"),
-        "text_area::DeleteWordForward" => t(cx, "command_palette.text_area.delete_word_forward"),
-        "text_area::DeleteToLineStart" => t(cx, "command_palette.text_area.delete_to_line_start"),
-        "text_area::DeleteToLineEnd" => t(cx, "command_palette.text_area.delete_to_line_end"),
-        "text_input::Left" => t(cx, "command_palette.text_input.left"),
-        "text_input::Right" => t(cx, "command_palette.text_input.right"),
-        "text_input::WordLeft" => t(cx, "command_palette.text_input.word_left"),
-        "text_input::WordRight" => t(cx, "command_palette.text_input.word_right"),
-        "text_input::LineStart" => t(cx, "command_palette.text_input.line_start"),
-        "text_input::LineEnd" => t(cx, "command_palette.text_input.line_end"),
-        "text_input::SelectLeft" => t(cx, "command_palette.text_input.select_left"),
-        "text_input::SelectRight" => t(cx, "command_palette.text_input.select_right"),
-        "text_input::SelectWordLeft" => t(cx, "command_palette.text_input.select_word_left"),
-        "text_input::SelectWordRight" => t(cx, "command_palette.text_input.select_word_right"),
-        "text_input::SelectLineStart" => t(cx, "command_palette.text_input.select_line_start"),
-        "text_input::SelectLineEnd" => t(cx, "command_palette.text_input.select_line_end"),
-        "text_input::SelectAll" => t(cx, "command_palette.text_input.select_all"),
-        "text_input::Copy" => t(cx, "command_palette.text_input.copy"),
-        "text_input::Cut" => t(cx, "command_palette.text_input.cut"),
-        "text_input::Paste" => t(cx, "command_palette.text_input.paste"),
-        "yard::Undo" => t(cx, "yard_ui.undo"),
-        "yard::Redo" => t(cx, "yard_ui.redo"),
-        "text_input::Enter" => t(cx, "command_palette.text_input.enter"),
-        _ => humanize_action_name(name).into(),
-    }
-}
-
-/// Turns a GPUI action name such as `yard::ToggleZoom` into its readable
-/// palette label, such as `yard: toggle zoom`.
-pub fn humanize_action_name(name: &str) -> String {
-    let mut parts = Vec::new();
-    for segment in name.split("::") {
-        let mut words = Vec::new();
-        for piece in segment.split('_').filter(|piece| !piece.is_empty()) {
-            words.push(split_camel_words(piece));
-        }
-        parts.push(words.join(" "));
-    }
-    parts.join(": ")
-}
-
-fn split_camel_words(piece: &str) -> String {
-    let chars: Vec<char> = piece.chars().collect();
-    let mut out = String::with_capacity(piece.len() + 4);
-    for (index, &ch) in chars.iter().enumerate() {
-        if ch.is_uppercase() {
-            let prev_upper = index > 0 && chars[index - 1].is_uppercase();
-            let next_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
-            let next_upper = chars.get(index + 1).is_some_and(|next| next.is_uppercase());
-            if index > 0 && (!prev_upper || next_lower) {
-                out.push(' ');
-            }
-            if next_upper || (prev_upper && !next_lower) {
-                out.push(ch);
-            } else {
-                out.extend(ch.to_lowercase());
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+fn action_label(name: &str, cx: &App) -> SharedString {
+    yard_ui::action_label(cx, name).unwrap_or_else(|| humanize_action_name(name).into())
 }
 
 struct CommandPalette {
@@ -289,7 +150,7 @@ impl CommandPalette {
 
     fn refresh_language(&mut self, cx: &mut Context<Self>) {
         for command in &mut self.commands {
-            command.readable = command_label(command.action.name(), cx);
+            command.readable = action_label(command.action.name(), cx);
         }
         let items = picker_items(&mut self.commands);
         self.picker.update(cx, |picker, cx| {

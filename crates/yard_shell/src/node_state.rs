@@ -16,8 +16,7 @@ use yard_state::{self as state_format, SavedNode, WindowStates};
 use super::save_queue::{OnQuit, SaveQueue, SaveReason, Write};
 use super::shell::{
     NodeView, Registry, SavedFiles, StateRegistration, TabsView, WindowFrame, WindowState,
-    component_of, quiet_owner_scope, record_saved_file, skip_saved_file, state_of,
-    try_window_state,
+    component_of, record_saved_file, skip_saved_file, state_of,
 };
 
 pub(super) const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
@@ -304,7 +303,6 @@ impl StateCapture {
 
     fn read(self, cx: &App) -> WindowStates {
         let _group = tracing::info_span!("state-capture", window = self.window.as_u64()).entered();
-        let _window = quiet_owner_scope(self.window, cx);
         for node in &self.wrong_types {
             wrong_state_view(node, &self.owner.borrow());
         }
@@ -400,9 +398,13 @@ pub(super) fn register_shell_states(cx: &mut App) {
             "yard.window",
             StateRegistration {
                 view_type: TypeId::of::<WindowFrame>(),
-                save: |_, cx| {
-                    let zoomed =
-                        try_window_state(cx).and_then(|state| state.borrow().zoomed.clone());
+                save: |view, cx| {
+                    let frame = view
+                        .clone()
+                        .downcast::<WindowFrame>()
+                        .expect("checked state view type");
+                    let zoomed = state_of(frame.read(cx).window, cx)
+                        .and_then(|state| state.borrow().zoomed.clone());
                     serde_json::json!({ "zoomed": zoomed.as_ref().map(NodeId::as_str) })
                 },
                 restore: |_, state, window, cx| {

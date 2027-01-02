@@ -177,8 +177,16 @@ impl Native {
             #[cfg(target_os = "macos")]
             Self::System(system) => system.application_is_active(),
             #[cfg(not(target_os = "macos"))]
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "application-scope attention checks whether any window is active"
+            )]
             Self::System(_) => _cx.active_window().is_some(),
             #[cfg(any(test, feature = "test-support"))]
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "application-scope attention checks whether any window is active"
+            )]
             Self::Memory(_) => _cx.active_window().is_some(),
         }
     }

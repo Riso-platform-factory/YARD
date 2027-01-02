@@ -78,7 +78,6 @@ pub(super) fn attach<Id: Clone + Eq + 'static>(
     close: impl Fn(VecDeque<Id>, &mut Window, &mut App) + Clone + 'static,
 ) -> yard_ui::Tab {
     tab.context_menu(move |menu, window, cx| {
-        let _scope = window_context(window, cx);
         let tabs = strip(window, cx);
         let disabled = |which: Close| which.targets(&tabs, &clicked).next().is_none();
         let run = |which: Close| {
@@ -86,7 +85,6 @@ pub(super) fn attach<Id: Clone + Eq + 'static>(
             let strip = strip.clone();
             let close = close.clone();
             move |window: &mut Window, cx: &mut App| {
-                let _scope = window_context(window, cx);
                 let tabs = strip(window, cx);
                 let ids = which.targets(&tabs, &clicked).cloned().collect();
                 close(ids, window, cx);

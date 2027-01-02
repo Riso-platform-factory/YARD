@@ -56,6 +56,10 @@ fn install_file_notice<P: Global>(
 }
 
 fn current_layer(cx: &App) -> Option<Entity<ToastLayer>> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "application file notice picks the active window before falling back"
+    )]
     cx.active_window()
         .into_iter()
         .chain(cx.windows())

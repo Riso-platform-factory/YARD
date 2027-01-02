@@ -1426,6 +1426,10 @@ fn resolve_window_geometry(
     app: WindowDefaults,
     window: WindowDefaults,
 ) -> WindowGeometry {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "new window without explicit bounds inherits size and state from the active window"
+    )]
     let active = cx.active_window().and_then(|handle| {
         handle
             .update(cx, |_, window, cx| {

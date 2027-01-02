@@ -910,6 +910,10 @@ impl Menu {
 fn has_global_action(action: &dyn Action, window: &Window, cx: &mut App) -> bool {
     // GPUI's App query checks the active window before the global listeners.
     // While a window is being updated it is unavailable to that query.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "application menu checks GPUI's active window for global action availability"
+    )]
     if let Some(active) = cx.active_window()
         && active != window.window_handle()
         && let Ok(available) = active.update(cx, |_, _, cx| cx.is_action_available(action))

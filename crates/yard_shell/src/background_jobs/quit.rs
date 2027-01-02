@@ -184,6 +184,10 @@ fn timeout_notice_pending(cx: &App) -> bool {
 
 fn show_timeout(cx: &mut App) {
     let windows = cx.windows();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "quit timeout notice prefers the active window before falling back"
+    )]
     let shell = cx
         .active_window()
         .filter(|window| windows.contains(window))

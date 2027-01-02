@@ -641,6 +641,10 @@ fn request_payload(request: &[u8], scheme: &str) -> Option<(Vec<String>, Vec<Pat
 /// else the first.
 fn activate_main_window(cx: &mut App) {
     let windows = cx.windows();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "second-instance handoff activates the active window before falling back"
+    )]
     let Some(window) = cx
         .active_window()
         .filter(|window| windows.contains(window))

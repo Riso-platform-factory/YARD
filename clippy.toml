@@ -41,4 +41,5 @@ disallowed-methods = [
     { path = "std::path::Path::canonicalize", reason = "This call can block the calling thread and must not run on the foreground thread (AGENTS.md rule 16)" },
     { path = "std::path::Path::read_dir", reason = "This call can block the calling thread and must not run on the foreground thread (AGENTS.md rule 16)" },
     { path = "std::path::Path::read_link", reason = "This call can block the calling thread and must not run on the foreground thread (AGENTS.md rule 16)" },
+    { path = "gpui::App::active_window", reason = "A function that acts on a window takes that window; only a decision for the whole application may ask for the active one (AGENTS.md rule 4)" },
 ]

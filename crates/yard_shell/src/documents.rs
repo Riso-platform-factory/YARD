@@ -110,6 +110,10 @@ pub fn install_recent_documents(cx: &mut App) {
 
 fn current_window(cx: &App) -> Option<WindowHandle<Shell>> {
     let windows = cx.windows();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "missing recent-document notice picks the active window before falling back"
+    )]
     cx.active_window()
         .filter(|active| windows.contains(active))
         .and_then(|window| window.downcast())

@@ -360,6 +360,10 @@ fn update_views(events: Vec<JobEvent>, cx: &mut App) {
         }
         messages.push(message);
     }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "job event without a window announces in the active window's open popup"
+    )]
     if !messages.is_empty()
         && let Some(active) = cx.active_window()
     {
@@ -416,6 +420,10 @@ fn queue_failure_toast(failures: Vec<Rc<Cell<Delivery>>>, cx: &mut App) {
                     views.toast_ready = true;
                 }
             }
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "deferred failure toast delivers to the active window"
+            )]
             if views.toast_ready
                 && let Some(window) = cx.active_window()
             {

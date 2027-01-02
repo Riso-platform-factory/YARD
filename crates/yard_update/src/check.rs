@@ -343,6 +343,10 @@ async fn install(
 #[cfg(target_os = "macos")]
 fn show_toast(cx: &mut AsyncApp, extension: &Extension, toast: yard_ui::Toast) -> bool {
     cx.update(|cx| {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "update check toast picks the active window before falling back"
+        )]
         let Some(window) = cx
             .active_window()
             .or_else(|| cx.windows().into_iter().next())

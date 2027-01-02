@@ -42,7 +42,7 @@ impl Extension {
 }
 
 pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
-    let _scope = window_scope(window, cx);
+    let _scope = window_span(window, cx);
     if has_modal(window, cx) {
         tracing::info!("modal keeps tab keys");
         return;
@@ -84,7 +84,6 @@ pub(super) fn request_many(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let _scope = window_context(window, cx);
     let Some(state) = state_of(window.window_handle().window_id(), cx) else {
         return;
     };
@@ -211,7 +210,6 @@ impl Request {
                             let allowed = answer.await;
                             handle
                                 .update(cx, |_, window, cx| {
-                                    let _scope = window_context(window, cx);
                                     let Some(state) = state_of(handle.window_id(), cx) else {
                                         return;
                                     };
@@ -409,7 +407,7 @@ impl ClosedTab {
 }
 
 pub(super) fn reopen(window: &mut Window, cx: &mut App) {
-    let _scope = window_scope(window, cx);
+    let _scope = window_span(window, cx);
     let span = tracing::info_span!("tab-reopen");
     let _group = span.enter();
     let window_id = window.window_handle().window_id();

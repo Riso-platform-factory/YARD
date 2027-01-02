@@ -102,6 +102,10 @@ impl Drain {
             }
             let Some((host, prompt)) = cx.update(|cx| {
                 let windows = cx.windows();
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "application quit flush prompt picks the active window before falling back"
+                )]
                 let host = cx
                     .active_window()
                     .filter(|w| windows.contains(w))

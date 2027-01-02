@@ -11,6 +11,10 @@ pub fn init(cx: &mut App, extension: &Extension) {
     extension.on_open_files(cx, &["yardnote"], move |paths, cx| {
         let count = paths.len();
         let _group = tracing::info_span!("file-open-tour-batch", count).entered();
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "file-open callback has no window and picks the active window before falling back"
+        )]
         if let Some(window) = cx
             .active_window()
             .or_else(|| cx.windows().into_iter().next())

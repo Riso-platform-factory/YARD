@@ -398,6 +398,10 @@ impl Attention {
                 };
                 let active = cx.update(|cx| {
                     Self::observe_open_windows(cx);
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "application attention clears when any window becomes active"
+                    )]
                     cx.active_window().is_some()
                 });
                 if active {

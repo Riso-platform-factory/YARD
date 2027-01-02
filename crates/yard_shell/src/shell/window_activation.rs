@@ -75,6 +75,10 @@ pub(crate) fn init(cx: &mut App) {
 
 pub(crate) fn choose_window(cx: &App) -> (Option<AnyWindowHandle>, &'static str) {
     let windows = cx.windows();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "application reopen picks the active window before falling back"
+    )]
     if let Some(window) = cx.active_window().filter(|window| windows.contains(window)) {
         (Some(window), "window")
     } else if let Some(&window) = cx

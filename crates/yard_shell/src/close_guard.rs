@@ -1135,6 +1135,10 @@ fn quit(cx: &mut App) {
         return;
     };
     cx.global_mut::<CloseGuards>().quitting = true;
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "application quit checks windows starting with the active window"
+    )]
     let active = cx.active_window();
     windows.sort_by_key(|&window| Some(window) != active);
     cx.spawn(async move |cx| {
@@ -1165,6 +1169,10 @@ fn quit(cx: &mut App) {
                         return QuitStep::WaitOpens(wait);
                     }
                     let mut windows = cx.windows();
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "application quit checks remaining windows starting with the active window"
+                    )]
                     let active = cx.active_window();
                     windows.sort_by_key(|&window| Some(window) != active);
                     let host = windows.first().copied();

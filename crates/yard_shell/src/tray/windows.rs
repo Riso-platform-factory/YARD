@@ -285,6 +285,10 @@ pub(super) fn menu_target(active: isize, cx: &gpui::App) -> Option<gpui::AnyWind
     // GPUI maps the current thread's active HWND to its window handle.
     // SAFETY: Both lookups run on the UI thread before the popup takes focus.
     if active != 0 && unsafe { GetActiveWindow() }.0 as isize == active {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "tray menu checks the application's active window against the foreground HWND"
+        )]
         cx.active_window()
     } else {
         None

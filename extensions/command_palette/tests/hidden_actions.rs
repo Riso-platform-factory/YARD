@@ -6,10 +6,10 @@ use gpui::{
     Action, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, Modifiers,
     ParentElement, Render, Role, Styled, TestAppContext, VisualTestContext, Window, div, px,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 use yard_shell::Extension;
 use yard_test::TestApp;
-use yard_ui::TextInput;
+use yard_ui::{TextArea, TextInput};
 
 #[cfg(target_os = "macos")]
 const TOGGLE_KEY: &str = "cmd-shift-p";
@@ -324,6 +324,12 @@ fn focused_text_input_lists_copy_cut_paste_select_all_and_hides_movement_and_del
     assert!(has_modal(&mut visual));
 
     let shown = shown_commands(app.window(), cx, &mut visual);
+    let unique: BTreeSet<&str> = shown.iter().map(String::as_str).collect();
+    assert_eq!(
+        unique.len(),
+        shown.len(),
+        "palette must not show duplicate row labels for focused TextInput: {shown:?}"
+    );
     for expected in [
         "text input: copy",
         "text input: cut",
@@ -346,10 +352,19 @@ fn focused_text_input_lists_copy_cut_paste_select_all_and_hides_movement_and_del
         "text input: line start",
         "text input: select left",
         "text input: enter",
+        "text area: copy",
+        "text area: cut",
+        "text area: paste",
+        "text area: select all",
+        "text completion: accept",
+        "text completion: close",
+        "text completion: complete",
+        "text completion: next",
+        "text completion: previous",
     ] {
         assert!(
             shown.iter().all(|label| label != forbidden),
-            "hidden text_input action {forbidden:?} must not be listed in palette: {shown:?}"
+            "hidden action {forbidden:?} must not be listed in palette: {shown:?}"
         );
     }
 
@@ -368,5 +383,145 @@ fn focused_text_input_lists_copy_cut_paste_select_all_and_hides_movement_and_del
     assert_eq!(
         value, "ac",
         "hidden Left and Backspace keys must still work"
+    );
+}
+
+struct AreaHost {
+    area: Entity<TextArea>,
+}
+
+impl Render for AreaHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .debug_selector(|| "HOST-AREA".into())
+                .w(px(320.))
+                .h(px(120.))
+                .child(self.area.clone()),
+        )
+    }
+}
+
+struct TestAreaSlot(Entity<TextArea>);
+impl gpui::Global for TestAreaSlot {}
+
+fn init_area_host(cx: &mut gpui::App, ext: &Extension) {
+    ext.register(cx, "area_host.view", &[], |_, _, window, cx| {
+        let area = cx.new(|cx| TextArea::new(window, cx).label("Host area"));
+        cx.set_global(TestAreaSlot(area.clone()));
+        window.focus(&area.focus_handle(cx), cx);
+        cx.new(|_| AreaHost { area }).into()
+    });
+    ext.place_root(cx, "root", "area_host.view");
+}
+
+#[gpui::test]
+fn focused_text_area_lists_only_its_four_edit_actions_and_hides_movement_and_deletion(
+    cx: &mut TestAppContext,
+) {
+    let app = TestApp::builder()
+        .extension("command_palette", command_palette::init)
+        .extension("area_host", init_area_host)
+        .boot(cx);
+
+    let mut visual = app.visual(cx);
+    let bounds = visual
+        .debug_bounds("HOST-AREA")
+        .expect("host text area bounds");
+    visual.simulate_click(bounds.center(), Modifiers::default());
+    visual.simulate_input("hello world");
+    visual.simulate_keystrokes(UNDO_KEY);
+    app.draw(cx);
+
+    let available: Vec<String> = visual.update(|window, cx| {
+        window
+            .available_actions(cx)
+            .into_iter()
+            .map(|action| action.name().to_owned())
+            .collect()
+    });
+    for required in [
+        "text_area::Copy",
+        "text_area::Cut",
+        "text_area::Paste",
+        "text_area::SelectAll",
+        "text_area::Newline",
+        "text_area::Up",
+        "text_area::Backspace",
+        "yard::Undo",
+        "yard::Redo",
+    ] {
+        assert!(
+            available.iter().any(|name| name == required),
+            "{required} must be available on focused TextArea"
+        );
+    }
+
+    visual.simulate_keystrokes(TOGGLE_KEY);
+    app.draw(cx);
+    assert!(has_modal(&mut visual));
+
+    let shown = shown_commands(app.window(), cx, &mut visual);
+    let unique: BTreeSet<&str> = shown.iter().map(String::as_str).collect();
+    assert_eq!(
+        unique.len(),
+        shown.len(),
+        "palette must not show duplicate row labels for focused TextArea: {shown:?}"
+    );
+    for expected in [
+        "text area: copy",
+        "text area: cut",
+        "text area: paste",
+        "text area: select all",
+        "Undo",
+        "Redo",
+    ] {
+        assert!(
+            shown.iter().any(|label| label == expected),
+            "expected {expected:?} in palette for focused TextArea: {shown:?}"
+        );
+    }
+    for forbidden in [
+        "text area: newline",
+        "text area: up",
+        "text area: backspace",
+        "text input: copy",
+        "text input: cut",
+        "text input: paste",
+        "text input: select all",
+        "text completion: accept",
+        "text completion: close",
+        "text completion: complete",
+        "text completion: next",
+        "text completion: previous",
+    ] {
+        assert!(
+            shown.iter().all(|label| label != forbidden),
+            "action {forbidden:?} must not be listed in palette for focused TextArea: {shown:?}"
+        );
+    }
+
+    visual.simulate_keystrokes("escape");
+    app.draw(cx);
+    assert!(!has_modal(&mut visual));
+
+    // Hidden keys still insert a newline, move up, and delete text in the focused TextArea.
+    let area = visual.read(|cx| cx.global::<TestAreaSlot>().0.clone());
+    visual.simulate_click(bounds.center(), Modifiers::default());
+    #[cfg(target_os = "macos")]
+    visual.simulate_keystrokes("cmd-a");
+    #[cfg(not(target_os = "macos"))]
+    visual.simulate_keystrokes("ctrl-a");
+    visual.simulate_keystrokes("backspace");
+    visual.simulate_input("ab");
+    visual.simulate_keystrokes("enter");
+    visual.simulate_input("cd");
+    visual.simulate_keystrokes("up");
+    visual.simulate_keystrokes("backspace");
+    app.draw(cx);
+    let value = visual.read(|cx| area.read(cx).text().to_owned());
+    assert_eq!(
+        value, "a\ncd",
+        "hidden Newline, Up, and Backspace keys must still work in TextArea"
     );
 }

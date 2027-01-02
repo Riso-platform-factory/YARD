@@ -234,6 +234,7 @@ fn ui_init_hides_default_internal_and_editing_actions(cx: &mut TestAppContext) {
             yard_ui::init(cx);
             yard_ui::bind_text_input_keys(cx);
             yard_ui::bind_text_area_keys(cx);
+            yard_ui::bind_number_field_keys(cx);
             yard_ui::bind_rich_text_keys(cx);
         });
 
@@ -243,6 +244,10 @@ fn ui_init_hides_default_internal_and_editing_actions(cx: &mut TestAppContext) {
                 "text_input::Cut",
                 "text_input::Paste",
                 "text_input::SelectAll",
+                "text_area::Copy",
+                "text_area::Cut",
+                "text_area::Paste",
+                "text_area::SelectAll",
                 "yard_data_table::SelectAllTableRows",
                 "yard_data_table::CopyTableRows",
                 "yard::Undo",
@@ -309,10 +314,6 @@ fn ui_init_hides_default_internal_and_editing_actions(cx: &mut TestAppContext) {
                 "text_area::DeleteWordForward",
                 "text_area::DeleteToLineStart",
                 "text_area::DeleteToLineEnd",
-                "text_area::SelectAll",
-                "text_area::Copy",
-                "text_area::Cut",
-                "text_area::Paste",
                 "rich_text::ClearSelection",
                 "rich_text::CopySelectionFromMenu",
                 "yard_picker::SelectNext",
@@ -341,6 +342,36 @@ fn ui_init_hides_default_internal_and_editing_actions(cx: &mut TestAppContext) {
                 "yard_data_table::SelectTableRow",
                 "yard_data_table::ActivateTableCell",
                 "yard_data_table::MoveTableCursor",
+                "menu::Cancel",
+                "menu::Confirm",
+                "menu::Restart",
+                "menu::SecondaryConfirm",
+                "menu::SelectChild",
+                "menu::SelectFirst",
+                "menu::SelectLast",
+                "menu::SelectNext",
+                "menu::SelectParent",
+                "menu::SelectPrevious",
+                "text_completion::Previous",
+                "text_completion::Next",
+                "text_completion::Accept",
+                "text_completion::Complete",
+                "text_completion::Close",
+                "number_field::NumberIncrease",
+                "number_field::NumberDecrease",
+                "number_field::NumberLargeIncrease",
+                "number_field::NumberLargeDecrease",
+                "yard_virtual_list::MoveUp",
+                "yard_virtual_list::MoveDown",
+                "yard_virtual_list::PageUp",
+                "yard_virtual_list::PageDown",
+                "yard_virtual_list::MoveFirst",
+                "yard_virtual_list::MoveLast",
+                "yard_virtual_list::Activate",
+                "yard_virtual_list::ControlNext",
+                "yard_virtual_list::ControlPrevious",
+                "yard_virtual_list::ControlEscape",
+                "yard_date_picker::PickerKey",
             ];
             for name in hidden {
                 assert!(
@@ -360,8 +391,16 @@ fn ui_init_hides_default_internal_and_editing_actions(cx: &mut TestAppContext) {
                                 | "text_input::Paste"
                                 | "text_input::SelectAll"
                         ),
-                        "text_area" | "rich_text" | "yard_picker" | "yard_tree_view"
-                        | "yard_context_menu" | "yard_ui" => true,
+                        "text_area" => !matches!(
+                            name,
+                            "text_area::Copy"
+                                | "text_area::Cut"
+                                | "text_area::Paste"
+                                | "text_area::SelectAll"
+                        ),
+                        "rich_text" | "yard_picker" | "yard_tree_view" | "yard_context_menu"
+                        | "yard_ui" | "menu" | "text_completion" | "number_field"
+                        | "yard_virtual_list" | "yard_date_picker" => true,
                         "yard_data_table" => !matches!(
                             name,
                             "yard_data_table::SelectAllTableRows"

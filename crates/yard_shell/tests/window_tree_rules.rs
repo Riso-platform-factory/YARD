@@ -705,21 +705,17 @@ fn item_slot_declares_on_default_layout_after_all_windows_close(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn registering_component_forgets_invalid_item_slot_in_inactive_window(cx: &mut TestAppContext) {
+fn registering_component_forgets_invalid_item_slot_across_windows(cx: &mut TestAppContext) {
     yard_log_capture::capture_logs(|trace| {
         let mut app = cx.new_app();
         let extension = setup(&mut app);
-        let first = open(&mut app);
-        let second = open(&mut app);
-        gpui::AnyWindowHandle::from(second)
-            .update(&mut app, |_, window, cx| {
-                extension.add(window, cx, "late", "tour.late", "root", "children");
-            })
-            .unwrap();
-        activate(second, &mut app);
-        app.update(|cx| extension.item_slot::<Names>(cx, "late", "nope"));
+        app.update(|cx| {
+            extension.place(cx, "late", "tour.late", "root", "children");
+            extension.item_slot::<Names>(cx, "late", "nope");
+        });
+        let _first = open(&mut app);
+        let _second = open(&mut app);
 
-        activate(first, &mut app);
         let before_register = trace.records().len();
         app.update(|cx| {
             extension.register(cx, "tour.late", &["content"], |_, slots, _, cx| {
@@ -731,14 +727,12 @@ fn registering_component_forgets_invalid_item_slot_in_inactive_window(cx: &mut T
             .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
             .map(|r| r.message.clone())
             .collect();
-        assert!(
-            register_errors
-                .iter()
-                .any(|message| message == "component tour.late does not declare slot nope"),
-            "missing invalid slot error on register: {register_errors:#?}"
+        assert_eq!(
+            register_errors,
+            vec!["component tour.late does not declare slot nope".to_string()],
+            "expected invalid slot error once on register: {register_errors:#?}"
         );
 
-        activate(second, &mut app);
         let before_redeclare = trace.records().len();
         app.update(|cx| extension.item_slot::<Names>(cx, "late", "nope"));
         let redeclare_errors: Vec<String> = trace.records()[before_redeclare..]
@@ -749,6 +743,18 @@ fn registering_component_forgets_invalid_item_slot_in_inactive_window(cx: &mut T
         assert_eq!(
             redeclare_errors,
             vec!["component tour.late does not declare slot nope".to_string()]
+        );
+
+        let before_content = trace.records().len();
+        app.update(|cx| extension.item_slot::<Names>(cx, "late", "content"));
+        let content_errors: Vec<String> = trace.records()[before_content..]
+            .iter()
+            .filter(|r| r.target.starts_with("yard_shell") && r.level == log::Level::Error)
+            .map(|r| r.message.clone())
+            .collect();
+        assert!(
+            content_errors.is_empty(),
+            "unexpected errors declaring content slot: {content_errors:#?}"
         );
     });
 }

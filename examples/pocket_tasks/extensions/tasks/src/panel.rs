@@ -1,9 +1,9 @@
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, Styled, Subscription, Window, div,
+    PromptButton, PromptLevel, Render, Role, SharedString, Styled, Subscription, Window, div,
 };
 use yard_i18n::{t, t_with};
-use yard_shell::Extension;
+use yard_shell::{CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt};
 use yard_ui::{
     ActionRow, Button, ButtonStyle, Card, CardScroll, CheckState, Checkbox, Dropdown, Headline,
     HeadlineSize, IconButton, IconName, Label, List, ListItem, Space, TextField, TextInput,
@@ -100,12 +100,58 @@ impl TaskPanel {
         }
     }
 
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self, _: &App) -> u64 {
         self.revision
     }
 
-    pub fn draft_revision(&self, cx: &App) -> Option<u64> {
+    fn draft_revision(&self, cx: &App) -> Option<u64> {
         (!self.input.read(cx).text().is_empty()).then_some(self.revision)
+    }
+
+    pub fn close_request(
+        &mut self,
+        intent: CloseIntent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CloseDecision {
+        let draft = self.draft_revision(cx);
+        let failures = (intent == CloseIntent::Quit || cx.windows().len() == 1)
+            .then(|| self.model.read(cx).failures());
+        let model = self.model.clone();
+        let panel = cx.weak_entity();
+        let wait = move |cx: &mut App| {
+            let failures = failures?;
+            model.update(cx, |model, cx| {
+                model.wait_for_writes(
+                    failures,
+                    move |cx| {
+                        let current = panel
+                            .upgrade()
+                            .and_then(|panel| panel.read(cx).draft_revision(cx));
+                        current.is_none() || current == draft
+                    },
+                    cx,
+                )
+            })
+        };
+        if draft.is_none() {
+            return wait(cx).map_or(CloseDecision::Allow, CloseDecision::Wait);
+        }
+        CloseDecision::prompt(
+            Prompt::with_buttons(
+                PromptLevel::Warning,
+                t(cx, "tasks.close.message"),
+                vec![
+                    PromptButton::new(t(cx, "tasks.close.keep")),
+                    PromptButton::new(t(cx, "tasks.close.discard")),
+                ],
+            )
+            .default_answer(0),
+            move |answer, _, cx| match answer {
+                Some(1) => wait(cx).map_or(CloseOutcome::Allow, CloseOutcome::Wait),
+                _ => CloseOutcome::Cancel,
+            },
+        )
     }
 
     fn add(&mut self, cx: &mut Context<Self>) {

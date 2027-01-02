@@ -2,7 +2,7 @@
 
 ## Asking Before a Window Closes
 
-An extension with unsaved work registers one close guard. It runs when a window is about to close and when the application is about to quit.
+An extension with unsaved work registers one close guard for the whole extension, or one for each view that holds such work ([below](#a-guard-of-one-view)). It runs when a window is about to close and when the application is about to quit.
 
 ```rust
 use gpui::{App, PromptLevel};
@@ -27,7 +27,7 @@ fn init(cx: &mut App, ext: &Extension) {
 - A guard receives `CloseIntent::CloseWindow` or `CloseIntent::Quit` and returns `Allow`, `Cancel`, `Wait(task)` (true continues, false cancels), or a prompt. Dismissing the prompt cancels.
 - A `Wait` has no time limit. After 5 seconds YARD tells the user which extension the window waits for and offers **Close Anyway**; asking again shows it at once. The task is not cancelled by that, so a save still runs to its end unless the application exits first.
 - `ext.set_window_edited(window, true, cx)` marks unsaved work; the window shows it (the dot in the close button on macOS) while any extension marks it.
-- Guards run in registration order, one per extension; the first `Cancel` stops the close. Quit asks every window, the active one first.
+- Guards run in the order the extensions were registered: first the extension's own guard, then its views'. The first `Cancel` stops the close. Quit asks every window, the active one first.
 - The window's close button, `yard_shell::CloseWindow`, and `yard_shell::Quit` go through the guards. Quitting from the Dock, logging out, a forced quit, or calling `cx.quit()` directly do not.
 
 ## The Prompt's Default Answer
@@ -56,6 +56,29 @@ ext.on_close_request_with_revision(
 
 - An allowance stands for the revision read before the guard ran. After every prompt or wait, and before quitting, a window whose revision changed is asked again; an unchanged one is not, so a Discard is not asked twice.
 - After 8 rounds of changes the quit (or the close) is cancelled with an `info` "windows keep changing".
+
+## A Guard of One View
+
+A view that holds the unsaved work can guard it itself, so the extension keeps no list of its windows:
+
+```rust
+ext.register(cx, "notes.editor", &[], move |_, _, window, cx| {
+    let editor = cx.new(|cx| Editor::new(window, cx));
+    extension.on_view_close_request(
+        &editor,
+        window,
+        cx,
+        |editor, _| editor.revision(),
+        |editor, intent, window, cx| { /* as on_close_request */ },
+    );
+    editor.into()
+});
+```
+
+- Only the view's own window asks it. An extension may have any number of these guards, one for each view, beside its `on_close_request`.
+- The guard never keeps the view alive, and it ends with the view or its window. There is nothing to unregister. A question it already asked is still answered.
+- A page whose tab closes keeps its view, so its guard is not asked then; a layout tab has `on_tab_close`.
+- Documents with a file have a ready question: `track_document` ([Documents](../development/documents.md)).
 
 ## Exports at Quit
 

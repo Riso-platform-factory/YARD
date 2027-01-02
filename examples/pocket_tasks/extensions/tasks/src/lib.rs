@@ -1,18 +1,14 @@
 mod panel;
 mod store;
 
-use gpui::{App, AppContext, MenuItem, PromptButton, PromptLevel, WeakEntity};
+use gpui::{App, AppContext, MenuItem};
 use panel::TaskPanel;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use store::TaskList;
 use yard_i18n::{t, t_with};
 use yard_settings::Settings;
-use yard_shell::{
-    CloseDecision, CloseIntent, CloseOutcome, Extension, Prompt, Quit, ShowApp, Tray, TrayIcon,
-    TrayStatus,
-};
+use yard_shell::{Extension, Quit, ShowApp, Tray, TrayIcon, TrayStatus};
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(default)]
@@ -44,78 +40,19 @@ pub fn init(cx: &mut App, ext: &Extension) {
     ext.migrate_data(cx, store::MIGRATIONS);
 
     let model = cx.new(|cx| TaskList::new(ext.clone(), cx));
-    let panels = Rc::new(RefCell::new(BTreeMap::new()));
-    let registered_panels = panels.clone();
-    let panel_model = model.clone();
     let extension = ext.clone();
     ext.register(cx, "tasks.list", &[], move |_, _, window, cx| {
-        let panel = cx.new(|cx| TaskPanel::new(window, extension.clone(), panel_model.clone(), cx));
-        registered_panels
-            .borrow_mut()
-            .insert(window.window_handle().window_id(), panel.downgrade());
+        let panel = cx.new(|cx| TaskPanel::new(window, extension.clone(), model.clone(), cx));
+        extension.on_view_close_request(
+            &panel,
+            window,
+            cx,
+            TaskPanel::revision,
+            TaskPanel::close_request,
+        );
         cx.new(|_| yard_ui::CardScroll::new(panel)).into()
     });
     ext.place_root(cx, "task-list", "tasks.list");
-    cx.on_window_closed({
-        let panels = panels.clone();
-        move |_, id| {
-            panels.borrow_mut().remove(&id);
-        }
-    })
-    .detach();
-
-    let revision_panels = panels.clone();
-    ext.on_close_request_with_revision(
-        cx,
-        move |window, cx| {
-            revision_panels
-                .borrow()
-                .get(&window.window_handle().window_id())
-                .and_then(|panel| panel.upgrade())
-                .map_or(0, |panel| panel.read(cx).revision())
-        },
-        move |intent, window, cx| {
-            let panel = panels
-                .borrow()
-                .get(&window.window_handle().window_id())
-                .cloned();
-            let draft = draft_revision(panel.as_ref(), cx);
-            let failures = (intent == CloseIntent::Quit || cx.windows().len() == 1)
-                .then(|| model.read(cx).failures());
-            let model = model.clone();
-            let wait = move |cx: &mut App| {
-                let failures = failures?;
-                model.update(cx, |model, cx| {
-                    model.wait_for_writes(
-                        failures,
-                        move |cx| {
-                            let current = draft_revision(panel.as_ref(), cx);
-                            current.is_none() || current == draft
-                        },
-                        cx,
-                    )
-                })
-            };
-            if draft.is_none() {
-                return wait(cx).map_or(CloseDecision::Allow, CloseDecision::Wait);
-            }
-            CloseDecision::prompt(
-                Prompt::with_buttons(
-                    PromptLevel::Warning,
-                    t(cx, "tasks.close.message"),
-                    vec![
-                        PromptButton::new(t(cx, "tasks.close.keep")),
-                        PromptButton::new(t(cx, "tasks.close.discard")),
-                    ],
-                )
-                .default_answer(0),
-                move |answer, _, cx| match answer {
-                    Some(1) => wait(cx).map_or(CloseOutcome::Allow, CloseOutcome::Wait),
-                    _ => CloseOutcome::Cancel,
-                },
-            )
-        },
-    );
 
     ext.on_tray_activate(cx, yard_shell::show_app);
     let keep_alive = ext.clone();
@@ -129,13 +66,7 @@ pub fn init(cx: &mut App, ext: &Extension) {
         });
     }
 
-    tracing::debug!("registered task list and close guard");
-}
-
-fn draft_revision(panel: Option<&WeakEntity<TaskPanel>>, cx: &App) -> Option<u64> {
-    panel
-        .and_then(|panel| panel.upgrade())
-        .and_then(|panel| panel.read(cx).draft_revision(cx))
+    tracing::debug!("registered task list");
 }
 
 fn update_tray(ext: &Extension, cx: &mut App) -> bool {

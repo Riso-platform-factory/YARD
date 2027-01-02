@@ -6,7 +6,10 @@ use futures::{
     channel::oneshot,
     future::{Either, Shared, select},
 };
-use gpui::{AnyWindowHandle, App, AsyncApp, Global, Subscription, Task, Window, WindowId};
+use gpui::{
+    AnyWeakEntity, AnyWindowHandle, App, AsyncApp, Context, Entity, Global, Subscription, Task,
+    Window, WindowId,
+};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
@@ -28,27 +31,53 @@ pub enum CloseIntent {
 }
 
 type PromptAnswer = Box<dyn FnOnce(Option<usize>, &mut Window, &mut App) -> CloseOutcome>;
-type GuardCallback = Rc<dyn Fn(CloseIntent, &mut Window, &mut App) -> CloseDecision>;
-type Revision = Rc<dyn Fn(&mut Window, &mut App) -> u64>;
+type GuardCallback = Box<dyn Fn(CloseIntent, &mut Window, &mut App) -> CloseDecision>;
+type Revision = Box<dyn Fn(&mut Window, &mut App) -> u64>;
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct GuardKey {
+    extension: usize,
+    view: Option<usize>,
+}
+
+struct GuardView {
+    window: WindowId,
+    entity: AnyWeakEntity,
+    _release: Subscription,
+}
+
 struct Guard {
+    owner: Extension,
+    view: Option<GuardView>,
     callback: GuardCallback,
     revision: Option<Revision>,
 }
 
+impl Guard {
+    fn applies_to(&self, id: WindowId) -> bool {
+        self.view
+            .as_ref()
+            .is_none_or(|view| view.window == id && view.entity.is_upgradable())
+    }
+}
+
 #[derive(Default)]
-struct Allowances(BTreeMap<WindowId, BTreeMap<usize, Option<u64>>>);
+struct Allowances(BTreeMap<WindowId, BTreeMap<GuardKey, Option<u64>>>);
 
 impl Allowances {
-    fn revalidate(&mut self, guards: &[(Extension, Guard)], round: usize, cx: &mut App) {
+    fn revalidate(&mut self, round: usize, cx: &mut App) {
         let windows = cx.windows();
         self.0.retain(|id, allowed| {
             let Some(window) = windows.iter().find(|window| window.window_id() == *id) else {
                 return false;
             };
-            allowed.retain(|index, revision| {
-                let (owner, guard) = &guards[*index];
+            allowed.retain(|key, revision| {
+                let Some(guard) = cx.global::<CloseGuards>().guards.get(key).cloned() else {
+                    return false;
+                };
+                if !guard.applies_to(*id) {
+                    return false;
+                }
                 let Some(read) = &guard.revision else {
                     return true;
                 };
@@ -58,7 +87,7 @@ impl Allowances {
                 if !unchanged {
                     tracing::debug!(
                         window = id.as_u64(),
-                        extension = owner.name.as_str(),
+                        extension = guard.owner.name.as_str(),
                         round,
                         "revision changed"
                     );
@@ -69,10 +98,16 @@ impl Allowances {
         });
     }
 
-    fn complete(&self, id: WindowId, guards: &[(Extension, Guard)]) -> bool {
+    fn allows(&self, id: WindowId, key: &GuardKey) -> bool {
         self.0
             .get(&id)
-            .is_some_and(|allowed| allowed.len() == guards.len())
+            .is_some_and(|allowed| allowed.contains_key(key))
+    }
+
+    fn complete(&self, id: WindowId, cx: &App) -> bool {
+        cx.global::<CloseGuards>()
+            .for_window(id)
+            .all(|(key, _)| self.allows(id, key))
     }
 }
 
@@ -171,7 +206,8 @@ struct CloseAttempt {
 
 #[derive(Default)]
 struct CloseGuards {
-    guards: BTreeMap<usize, (Extension, Guard)>,
+    guards: BTreeMap<GuardKey, Rc<Guard>>,
+    next_view: usize,
     attempts: BTreeMap<WindowId, CloseAttempt>,
     quitting: bool,
     quit_phase: Option<(WindowId, ClosePhase)>,
@@ -180,6 +216,12 @@ struct CloseGuards {
 impl Global for CloseGuards {}
 
 impl CloseGuards {
+    fn for_window(&self, id: WindowId) -> impl Iterator<Item = (&GuardKey, &Rc<Guard>)> {
+        self.guards
+            .iter()
+            .filter(move |(_, guard)| guard.applies_to(id))
+    }
+
     fn end_quit(&mut self) {
         self.quitting = false;
         self.quit_phase = None;
@@ -654,13 +696,7 @@ impl Extension {
         cx: &mut App,
         guard: impl Fn(CloseIntent, &mut Window, &mut App) -> CloseDecision + 'static,
     ) {
-        self.register_close_guard(
-            cx,
-            Guard {
-                callback: Rc::new(guard),
-                revision: None,
-            },
-        );
+        self.register_close_guard(cx, None, Box::new(guard));
     }
 
     /// Registers a guard whose allowance protects the revision read before it runs.
@@ -671,30 +707,109 @@ impl Extension {
         revision: impl Fn(&mut Window, &mut App) -> u64 + 'static,
         guard: impl Fn(CloseIntent, &mut Window, &mut App) -> CloseDecision + 'static,
     ) {
-        self.register_close_guard(
+        self.register_close_guard(cx, Some(Box::new(revision)), Box::new(guard));
+    }
+
+    fn register_close_guard(
+        &self,
+        cx: &mut App,
+        revision: Option<Revision>,
+        callback: GuardCallback,
+    ) {
+        let extension = self.name.as_str();
+        let _group = tracing::info_span!("close-guard-register", extension).entered();
+        let key = GuardKey {
+            extension: self.registration_order(cx),
+            view: None,
+        };
+        let guards = cx.default_global::<CloseGuards>();
+        if guards.guards.contains_key(&key) {
+            log::error!("extension {extension} already has a close guard");
+            return;
+        }
+        self.insert_close_guard(key, None, revision, callback, cx);
+    }
+
+    /// Asks this view before its window closes or the application quits.
+    /// The guard ends with the view or its window.
+    pub fn on_view_close_request<V: 'static>(
+        &self,
+        view: &Entity<V>,
+        window: &mut Window,
+        cx: &mut App,
+        revision: impl Fn(&V, &App) -> u64 + 'static,
+        guard: impl Fn(&mut V, CloseIntent, &mut Window, &mut Context<V>) -> CloseDecision + 'static,
+    ) {
+        let extension = self.name.as_str();
+        let _group = tracing::info_span!("close-guard-register", extension, view = true).entered();
+        let window = window.window_handle().window_id();
+        let order = self.registration_order(cx);
+        let guards = cx.default_global::<CloseGuards>();
+        if guards.guards.values().any(|guard| {
+            guard.view.as_ref().is_some_and(|registered| {
+                registered.window == window && registered.entity.entity_id() == view.entity_id()
+            })
+        }) {
+            log::error!("extension {extension} requested a second close guard for the same view");
+            return;
+        }
+        let key = GuardKey {
+            extension: order,
+            view: Some(guards.next_view),
+        };
+        guards.next_view += 1;
+        if guards.next_view == 1 {
+            cx.on_window_closed(|cx, id| {
+                cx.global_mut::<CloseGuards>()
+                    .guards
+                    .retain(|_, guard| guard.view.as_ref().is_none_or(|view| view.window != id));
+            })
+            .detach();
+        }
+        let registered = GuardView {
+            window,
+            entity: view.downgrade().into(),
+            _release: cx.observe_release(view, move |_, cx| {
+                cx.global_mut::<CloseGuards>().guards.remove(&key);
+            }),
+        };
+        let reader = view.downgrade();
+        let view = view.downgrade();
+        self.insert_close_guard(
+            key,
+            Some(registered),
+            Some(Box::new(move |_, cx| {
+                reader
+                    .upgrade()
+                    .map_or(0, |view| revision(view.read(cx), cx))
+            })),
+            Box::new(move |intent, window, cx| {
+                view.update(cx, |view, cx| guard(view, intent, window, cx))
+                    .unwrap_or(CloseDecision::Allow)
+            }),
             cx,
-            Guard {
-                callback: Rc::new(guard),
-                revision: Some(Rc::new(revision)),
-            },
         );
     }
 
-    fn register_close_guard(&self, cx: &mut App, guard: Guard) {
-        let extension = self.name.as_str();
-        let _group = tracing::info_span!("close-guard-register", extension).entered();
-        let order = self.registration_order(cx);
-        let guards = cx.default_global::<CloseGuards>();
-        match guards.guards.entry(order) {
-            Entry::Vacant(entry) => {
-                entry.insert((self.clone(), guard));
-                tracing::debug!("registered");
-            }
-            Entry::Occupied(_) => {
-                log::error!("extension {extension} already has a close guard");
-                return;
-            }
-        }
+    fn insert_close_guard(
+        &self,
+        key: GuardKey,
+        view: Option<GuardView>,
+        revision: Option<Revision>,
+        callback: GuardCallback,
+        cx: &mut App,
+    ) {
+        let guards = cx.global_mut::<CloseGuards>();
+        guards.guards.insert(
+            key,
+            Rc::new(Guard {
+                owner: self.clone(),
+                view,
+                revision,
+                callback,
+            }),
+        );
+        tracing::debug!("registered");
         if guards.guards.len() == 1 {
             cx.set_global(CloseRequestHook { close_window, quit });
         }
@@ -761,8 +876,10 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
     cx.default_global::<CloseGuards>();
     let id = window.window_id();
     let intent = CloseIntent::CloseWindow;
-    let guarded = check_window_edited(id, cx)
-        || !cx.global::<CloseGuards>().guards.is_empty()
+    let guards = cx.global::<CloseGuards>();
+    let mut guarded = guards.attempts.contains_key(&id)
+        || guards.for_window(id).next().is_some()
+        || check_window_edited(id, cx)
         || (is_last_window_quit(window, cx) && has_quit_work(cx));
     let group = if guarded {
         window_group(window, intent)
@@ -795,7 +912,6 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
         }
     }
     group.in_scope(|| tracing::debug!("close requested"));
-    let guards: Vec<_> = guards.guards.values().cloned().collect();
     cx.spawn(async move |cx| {
         async move {
             let mut allowances = Allowances::default();
@@ -803,16 +919,7 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
             let mut ready = None;
             for round in 1..=MAX_QUIT_ROUNDS {
                 let result = if guarded {
-                    run_guards(
-                        window,
-                        intent,
-                        &guards,
-                        &mut allowances,
-                        round,
-                        ready.take(),
-                        cx,
-                    )
-                    .await
+                    run_guards(window, intent, &mut allowances, round, ready.take(), cx).await
                 } else {
                     GuardResult::Allowed(None)
                 };
@@ -823,8 +930,8 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                 let mut drained = false;
                 let check = loop {
                     let step = cx.update(|cx| {
-                        allowances.revalidate(&guards, round, cx);
-                        if guarded && !allowances.complete(id, &guards) {
+                        allowances.revalidate(round, cx);
+                        if !allowances.complete(id, cx) {
                             return QuitStep::CheckWindows(vec![window]);
                         }
                         if !window_close_ready(id, ready.as_ref(), cx) {
@@ -904,8 +1011,18 @@ pub(super) fn close_window(window: AnyWindowHandle, cx: &mut App) {
                     break;
                 }
                 let complete = cx.update(|cx| {
-                    allowances.revalidate(&guards, round, cx);
-                    if guarded && !allowances.complete(id, &guards) {
+                    allowances.revalidate(round, cx);
+                    if !allowances.complete(id, cx) {
+                        if !guarded {
+                            // A guard may arrive during the last-window drain, while this
+                            // attempt already holds admission for background jobs.
+                            let guards = cx.global_mut::<CloseGuards>();
+                            let Entry::Vacant(entry) = guards.attempts.entry(id) else {
+                                return true;
+                            };
+                            entry.insert(CloseAttempt::default());
+                            guarded = true;
+                        }
                         return false;
                     }
                     // Close observers may dispatch Quit as soon as the window is removed.
@@ -990,12 +1107,13 @@ fn quit(cx: &mut App) {
     let mut windows = cx.windows();
     let guards = cx.global::<CloseGuards>();
     if !guards.quitting
-        && guards.guards.is_empty()
+        && guards.attempts.is_empty()
         && !crate::save_queue::has_saves(cx)
         && !has_quit_work(cx)
-        && !windows
-            .iter()
-            .any(|window| check_window_edited(window.window_id(), cx))
+        && !windows.iter().any(|window| {
+            let id = window.window_id();
+            guards.for_window(id).next().is_some() || check_window_edited(id, cx)
+        })
     {
         // Release the dispatching window before visiting every window.
         cx.defer(|cx| crate::prepare_to_quit(cx, crate::shell::quit_after_saving));
@@ -1012,7 +1130,6 @@ fn quit(cx: &mut App) {
         activate_pending_window(None, cx);
         return;
     }
-    let guards: Vec<_> = guards.guards.values().cloned().collect();
     let Some(drain) = Drain::begin(cx) else {
         group.in_scope(|| tracing::info!("already in progress"));
         return;
@@ -1033,10 +1150,9 @@ fn quit(cx: &mut App) {
                 for window in windows {
                     // A started guard wait must finish even if the app prompt host closes.
                     let ready = checked.remove(&window.window_id()).flatten();
-                    let result =
-                        run_guards(window, intent, &guards, &mut allowances, round, ready, cx)
-                            .instrument(window_group(window, intent))
-                            .await;
+                    let result = run_guards(window, intent, &mut allowances, round, ready, cx)
+                        .instrument(window_group(window, intent))
+                        .await;
                     let ready = match result {
                         GuardResult::Allowed(ready) => ready,
                         GuardResult::WindowClosed => None,
@@ -1052,11 +1168,11 @@ fn quit(cx: &mut App) {
                     let active = cx.active_window();
                     windows.sort_by_key(|&window| Some(window) != active);
                     let host = windows.first().copied();
-                    allowances.revalidate(&guards, round, cx);
+                    allowances.revalidate(round, cx);
                     checked.retain(|id, _| windows.iter().any(|window| window.window_id() == *id));
                     windows.retain(|window| {
                         !checked.contains_key(&window.window_id())
-                            || !allowances.complete(window.window_id(), &guards)
+                            || !allowances.complete(window.window_id(), cx)
                     });
                     if !windows.is_empty() {
                         return QuitStep::CheckWindows(windows);
@@ -1167,13 +1283,12 @@ enum GuardResult {
 async fn run_guards(
     window: AnyWindowHandle,
     intent: CloseIntent,
-    guards: &[(Extension, Guard)],
     allowances: &mut Allowances,
     round: usize,
     ready: Option<WindowCloseReady>,
     cx: &mut AsyncApp,
 ) -> GuardResult {
-    let result = evaluate_guards(window, intent, guards, allowances, round, ready, cx).await;
+    let result = evaluate_guards(window, intent, allowances, round, ready, cx).await;
     if matches!(result, GuardResult::WindowClosed) {
         tracing::debug!("already closed");
     }
@@ -1183,7 +1298,6 @@ async fn run_guards(
 async fn evaluate_guards(
     window: AnyWindowHandle,
     intent: CloseIntent,
-    guards: &[(Extension, Guard)],
     allowances: &mut Allowances,
     round: usize,
     ready: Option<WindowCloseReady>,
@@ -1198,7 +1312,7 @@ async fn evaluate_guards(
     });
     let ready = if let Some(check) = check {
         let ready = check.await;
-        cx.update(|cx| allowances.revalidate(guards, round, cx));
+        cx.update(|cx| allowances.revalidate(round, cx));
         if !cx.update(|cx| cx.windows().contains(&window)) {
             return GuardResult::WindowClosed;
         }
@@ -1210,27 +1324,31 @@ async fn evaluate_guards(
         ready
     };
     let id = window.window_id();
-    allowances.0.entry(id).or_default();
-    for (index, (owner, guard)) in guards.iter().enumerate() {
-        if allowances
-            .0
-            .get(&id)
-            .is_some_and(|allowed| allowed.contains_key(&index))
-        {
-            continue;
-        }
-        let extension = owner.name.as_str();
-        let Ok((revision, decision)) = window.update(cx, |_, window, cx| {
+    // A guard can create another view. Leave those registrations to the next bounded round.
+    let next_view = cx.update(|cx| cx.global::<CloseGuards>().next_view);
+    let mut previous = None;
+    loop {
+        let Ok(next) = window.update(cx, |_, window, cx| {
+            let (&key, guard) = cx.global::<CloseGuards>().for_window(id).find(|(key, _)| {
+                Some(**key) > previous && key.view < Some(next_view) && !allowances.allows(id, key)
+            })?;
+            let guard = guard.clone();
             let revision = guard.revision.as_ref().map(|read| read(window, cx));
-            (revision, (guard.callback)(intent, window, cx))
+            let decision = (guard.callback)(intent, window, cx);
+            Some((key, guard.owner.clone(), revision, decision))
         }) else {
             return GuardResult::WindowClosed;
         };
+        let Some((key, owner, revision, decision)) = next else {
+            break;
+        };
+        previous = Some(key);
+        let extension = owner.name.as_str();
         let allowed = match decision.answer(
             window,
             owner.clone(),
             cx.clone(),
-            Some(&mut |cx| allowances.revalidate(guards, round, cx)),
+            Some(&mut |cx| allowances.revalidate(round, cx)),
         ) {
             Answer::Now(allowed) => allowed,
             Answer::Later(answer) => answer.await,
@@ -1243,8 +1361,8 @@ async fn evaluate_guards(
             tracing::info!(extension, "cancelled");
             return GuardResult::Cancelled;
         }
-        allowances.0.entry(id).or_default().insert(index, revision);
-        cx.update(|cx| allowances.revalidate(guards, round, cx));
+        allowances.0.entry(id).or_default().insert(key, revision);
+        cx.update(|cx| allowances.revalidate(round, cx));
         tracing::debug!(extension, "allowed");
     }
     GuardResult::Allowed(ready)

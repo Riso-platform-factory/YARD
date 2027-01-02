@@ -51,6 +51,7 @@ ext.set_window_edited(window, true, cx);
   - It returns a `CloseDecision`: `Allow`, `Cancel`, `Wait(Task<bool>)`, or `Prompt`.
   - `Prompt` shows YARD's prompt (`yard_shell/prompt`) on that window, and the extension's answer gives a `CloseOutcome`: `Allow`, `Cancel`, or `Wait`.
   - Closing the prompt without an answer counts as `Cancel`.
+- **`Extension::on_view_close_request(view, window, cx, revision, guard)`** registers a guard of one view, in the window where it is made. YARD holds the view weakly and drops the guard when the view or its window goes. An extension may have any number; a second one for the same view is refused with an `ERROR`.
 
 ## How guards run
 
@@ -79,6 +80,7 @@ ext.set_window_edited(window, true, cx);
   - When a question is open, the repeated request brings the window that asks it to the front, so a user who closed or quit from another window sees what is waited for. A close request does it for that window's own question; a quit does it for whichever window is asking. While a guard's `Wait` runs, the request does the same and shows the wait's toast at once, also before the 5 seconds; after that only another request shows it again. While the save drain runs there is nothing to show, and the request is only logged.
   - An answer that is given but not yet read is not lost: a second close request made then runs the guards again if the first attempt ends without closing the window.
 - **One state per closing window.** `CloseGuards` keeps one attempt for each window being closed: its phase (checking, asking, answered) and whether to run again. One function ends an attempt, before the window is removed, so nothing of it can stay behind and block a later close (#96).
+- **Views have guards of their own** (`c5-view-close-guard`). The guards of a window are its extensions' guards and those of the views registered in it, read again each time they are needed: a view made during the pass is asked before anything closes, and a view that is released needs no allowance any more. A question or wait that a view's guard began still decides, even when the view goes away meanwhile.
 - **An extension turned off** in the settings (extension-toggle) registers no guard.
 
 ## What cannot be guarded (GPUI limits)
@@ -94,7 +96,7 @@ Extensions keep data safe there by saving as they go: the store and node state a
 
 ## Logging
 
-- `close-guard-register{extension}`: `debug` registered; an `ERROR` in the diagnostic log (`log::error!`, which the lifecycle trace receives once) for a second guard of the same extension.
+- `close-guard-register{extension}`: `debug` registered; an `ERROR` in the diagnostic log (`log::error!`, which the lifecycle trace receives once) for a second guard of the same extension or of the same view. A view's guard has `view` = true.
 - `window-edited{window, extension, edited}`: `debug` when the window's combined state changes, `trace` otherwise.
 - `window-close-request{window}`, already there:
   - gains `intent`;
@@ -136,4 +138,3 @@ The change goes through production parts, as `extension-toggle` did: the close r
 - An edited mark in the drawn title bar on Linux and Windows (macOS's dot only).
 - Quitting with no window open (roadmap #30 `app-lifecycle`).
 - A "confirm quit" setting. An application can write it as a guard.
-- Guards per window, as subscriptions. There is one guard per extension, and it gets the window.

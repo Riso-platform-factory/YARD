@@ -9808,6 +9808,7 @@ dependencies = [
  "yard_i18n",
  "yard_keymap",
  "yard_log_capture",
+ "yard_paths",
  "yard_settings",
  "yard_ui",
 ]

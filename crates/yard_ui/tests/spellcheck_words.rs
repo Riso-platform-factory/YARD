@@ -554,3 +554,50 @@ fn two_processes_learning_into_one_data_folder_keep_both_words() {
     );
     no_system_dictionary_call(&verify_backend);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_learned_word_list_is_owner_only_when_new_and_when_replacing_a_public_file() {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let data = TempDir::new().unwrap();
+    let backend = backend_with_words();
+    let mut cx = new_app(8, &backend, data.path());
+    let english = ready_field(&mut cx, "en-US");
+
+    type_and_wait(&mut cx, &english, "flurb flurbb");
+    wait_for_misspellings(&mut cx, &english, &[0..5, 6..12]);
+
+    learn_word(&mut cx, &english, 0..5).unwrap();
+    let list_path = data.path().join("spellcheck").join("en-US.json");
+    assert_eq!(
+        fs::metadata(&list_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    fs::set_permissions(&list_path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        fs::metadata(&list_path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+
+    learn_word(&mut cx, &english, 6..12).unwrap();
+    assert_eq!(
+        fs::metadata(&list_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let saved: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(&list_path).unwrap()).expect("valid JSON word list");
+    assert!(saved.contains("flurb"));
+    assert!(saved.contains("flurbb"));
+    for entry in fs::read_dir(list_path.parent().unwrap()).unwrap() {
+        let name = entry.unwrap().file_name();
+        let name = name.to_str().unwrap_or("");
+        assert!(
+            !name.ends_with(".tmp") && !name.ends_with(".part") && !name.starts_with('.'),
+            "no temporary file should remain in the spellcheck folder: {name}"
+        );
+    }
+    no_system_dictionary_call(&backend);
+}

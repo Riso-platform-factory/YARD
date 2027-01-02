@@ -42,6 +42,14 @@ pub fn write_atomic_without_logging_path(path: &Path, bytes: &[u8]) -> io::Resul
     checked_write(path, bytes, None, None, || Ok(true)).map(drop)
 }
 
+/// Replaces a file atomically without logging its name or path. On Unix only
+/// the owner may read the file (0600), also when it replaces a file with
+/// another mode. On Windows nothing is set. The caller reports any failure
+/// without exposing the destination.
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    checked_write(path, bytes, private_permissions(), None, || Ok(true)).map(drop)
+}
+
 /// Replaces a file only if the check succeeds immediately before its rename.
 /// Returns whether the file was replaced. The caller logs any returned error.
 pub fn write_atomic_if(
@@ -65,6 +73,19 @@ pub fn write_atomic_if_keeping_mode(
     checked_write(path, bytes, permissions.clone(), None, || {
         Ok(check()? && kept_permissions(path)? == permissions)
     })
+}
+
+/// The mode a private file gets: 0600 on Unix, or none off Unix.
+fn private_permissions() -> Option<fs::Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 /// The mode a replacement of `path` keeps: none for a new file, or off Unix.

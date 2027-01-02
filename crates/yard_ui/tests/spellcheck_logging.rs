@@ -540,6 +540,116 @@ fn check_and_learn_failures_log_without_leaking_text_or_words() {
             captured.diagnostics
         );
         captured.assert_no_canaries(&error_dump);
+        let blocker_path = blocker.display().to_string();
+        let path_secrets = ["blocked-data-dir", "en-US.json", blocker_path.as_str()];
+        trace.assert_absent(&path_secrets, "failed learn path privacy");
+        for secret in path_secrets {
+            assert!(
+                !error_dump.contains(secret),
+                "error output leaked path {secret:?}: {error_dump}"
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_word_list_update_keeps_the_old_list_and_leaks_no_word_or_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct RestorePermissions(Vec<std::path::PathBuf>);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            for dir in self.0.iter().rev() {
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    yard_log_capture::capture_logs_on_all_threads(|trace| {
+        let since = std::cell::Cell::new(mark(trace));
+        let parent = TempDir::new().unwrap();
+        let data_dir = parent.path().join("secret-dict-dir-7e2f");
+        let list_dir = data_dir.join("spellcheck");
+        let list_path = list_dir.join("en-US.json");
+
+        let backend = memory(&["en-US"]);
+        backend.misspell("en-US", CANARY_LEARNED, &[]);
+        backend.misspell("en-US", CANARY_FAILED_LEARN, &[]);
+
+        let before;
+        let error_dump;
+        let skipped;
+        {
+            let mut cx = new_app(4, &backend, &data_dir);
+            let field = ready_field(&mut cx, "en-US");
+
+            let text = format!("{CANARY_LEARNED} {CANARY_FAILED_LEARN}");
+            let second_start = CANARY_LEARNED.len() + 1;
+            type_and_wait(&mut cx, &field, &text);
+            wait_for_misspellings(
+                &mut cx,
+                &field,
+                &[0..CANARY_LEARNED.len(), second_start..text.len()],
+            );
+
+            learn_word(&mut cx, &field, 0..CANARY_LEARNED.len()).unwrap();
+            before = fs::read(&list_path).unwrap();
+
+            let _restore = RestorePermissions(vec![data_dir.clone(), list_dir.clone()]);
+            fs::set_permissions(&list_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+            let probe = data_dir.join(".write-probe");
+            if fs::File::create(&probe).is_ok() {
+                let _ = fs::remove_file(&probe);
+                error_dump = String::new();
+                skipped = true;
+            } else {
+                skipped = false;
+                let err = learn_word(&mut cx, &field, second_start..text.len())
+                    .expect_err("updating a read-only word-list folder must fail");
+                error_dump = format!("{err} / {err:?}");
+                settle(&mut cx);
+                assert_eq!(
+                    misspellings(&mut cx, &field),
+                    vec![second_start..text.len()]
+                );
+            }
+            no_system_dictionary_call(&backend);
+        }
+
+        if skipped {
+            return;
+        }
+
+        assert_eq!(fs::read(&list_path).unwrap(), before);
+        for entry in fs::read_dir(&list_dir).unwrap() {
+            let name = entry.unwrap().file_name();
+            let name = name.to_str().unwrap_or("");
+            assert!(
+                !name.ends_with(".tmp") && !name.ends_with(".part") && !name.starts_with('.'),
+                "no temporary file should remain after failed update: {name}"
+            );
+        }
+
+        let captured = snapshot(trace, since.get());
+        captured.assert_no_canaries(&error_dump);
+        let list_path_str = list_path.display().to_string();
+        let data_dir_str = data_dir.display().to_string();
+        let path_secrets = [
+            "secret-dict-dir-7e2f",
+            "en-US.json",
+            data_dir_str.as_str(),
+            list_path_str.as_str(),
+        ];
+        trace.assert_absent(&path_secrets, "failed word-list update path privacy");
+        for secret in path_secrets {
+            assert!(
+                !error_dump.contains(secret),
+                "error output leaked path {secret:?}: {error_dump}"
+            );
+        }
     });
 }
 

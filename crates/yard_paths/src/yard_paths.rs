@@ -2,20 +2,9 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-mod data_file;
 mod directories;
 mod file_check;
-mod instance_files;
-mod keymap_file;
-mod layout_file;
-mod named_layout_file;
 mod profile_lock;
-mod session_file;
-mod settings_file;
-mod state_file;
-mod store_dir;
-mod themes_dir;
-mod window_file;
 mod write_atomic;
 pub use directories::*;
 pub use file_check::*;

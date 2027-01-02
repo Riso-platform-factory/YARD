@@ -11,6 +11,8 @@ pub use yard_shell::{
     SideBarState, Tab, Tabs, View, ViewIcons, Zone, open_pages, side_bar_state,
 };
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod decorations;
 mod dock_taskbar;
 mod global_shortcuts;
 #[cfg(unix)]
@@ -672,6 +674,8 @@ fn init_app(
         yard_ui::load_user_themes(cx, &paths.themes_dir());
         yard_ui::register_theme_setting(cx);
         yard_ui::register_accessibility_setting(cx);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        decorations::register(cx);
         yard_shell::set_product(cx, app.product);
         yard_shell::set_print_product_name(cx, app.product.name);
         yard_shell::set_window_title(cx, app.product.name);
@@ -1074,6 +1078,11 @@ fn start_update_check(
 pub fn window_options(app: Application, cx: &App) -> WindowOptions {
     let product = app.product;
     let window_background = yard_ui::window_background(cx);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let window_decorations = decorations::window_decorations(cx);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    tracing::debug!(app_id = product.identifier, background = ?window_background, decorations = ?window_decorations, "window options");
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     tracing::debug!(app_id = product.identifier, background = ?window_background, "window options");
     WindowOptions {
         titlebar: Some(yard_ui::titlebar_options(product.name)),
@@ -1083,9 +1092,8 @@ pub fn window_options(app: Application, cx: &App) -> WindowOptions {
         app_id: Some(product.identifier.to_owned()),
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         icon: app.window_icon.and_then(app_icon),
-        // YARD draws its own frame and controls on Linux, as Zed does.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        window_decorations: Some(gpui::WindowDecorations::Client),
+        window_decorations: Some(window_decorations),
         ..Default::default()
     }
 }

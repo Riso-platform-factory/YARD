@@ -50,6 +50,12 @@ The research behind this contract is kept by the lead. Its sources:
 - **Read back:** after asking, YARD reads the window's state back on every system. If the state differs from what was asked, the result is `failed` with a `WARN`, never `on` or `off`. On macOS the native calls run only on the main thread; off it the result is `failed` (or `unavailable` for a query).
 - **X11 support:** it is available when the window manager lists `_NET_WM_STATE` and `_NET_WM_STATE_ABOVE` in `_NET_SUPPORTED`. A window's `_NET_WM_ALLOWED_ACTIONS` is consulted only when the window manager also lists `_NET_WM_ACTION_ABOVE`. A property that is not of type `ATOM` counts as absent. An X11 window under XWayland is treated like any X11 window: its window manager answers for it, and the read-back reports what really happened.
 
+## The window's frame on Linux
+
+- **The setting `window.decorations`,** `"client"` (the default) or `"server"`, says who draws the frame: the application or the system. It exists on Linux and FreeBSD only; on macOS and Windows neither the Settings page nor the schema knows it. Zed has the same choice and asks for a restart; YARD asks every open window at once.
+- **The system decides.** GNOME on Wayland has no server decorations, and X11 without a compositor has no client ones. YARD always draws from the state GPUI reports (`Window::window_decorations`), never from the setting.
+- **Logging:** a change opens `window-decorations{decorations, windows}` with the debug line `requested`; the line `window options` of a new window carries the value.
+
 ## Title per window
 
 - `ext.set_window_title(window, title, cx)` gives one window its own title; `ext.reset_window_title(window, cx)` returns it to the application's title. The application-wide `yard_shell::set_window_title` stays the default for windows without their own.

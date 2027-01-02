@@ -1,4 +1,9 @@
 {
+  "subgroup.appearance.window": "Window",
+  "field.window.decorations": "Window frame",
+  "option.window.decorations.client": "Drawn by the app",
+  "option.window.decorations.server": "Drawn by the system",
+  "help.window.decorations": "Who draws the frame and the window buttons. Some desktops do not offer a frame of their own.",
   "managed": "Managed by your organization",
   "value.on": "On",
   "value.off": "Off",

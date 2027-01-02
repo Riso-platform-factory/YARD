@@ -138,6 +138,7 @@ struct SharedState {
     config: PlatformConfig,
     display: Rc<dyn PlatformDisplay>,
     events: Mutex<Vec<WindowEvent>>,
+    decoration_requests: Mutex<Vec<(AnyWindowHandle, WindowDecorations)>>,
     windows: RefCell<HashMap<AnyWindowHandle, Rc<RefCell<WindowState>>>>,
     active_window: Mutex<Option<AnyWindowHandle>>,
     button_layout: Mutex<Option<WindowButtonLayout>>,
@@ -173,6 +174,22 @@ impl WindowStateControl {
     pub fn clear_events(&self) {
         self.shared
             .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn decoration_requests(&self) -> Vec<(AnyWindowHandle, WindowDecorations)> {
+        self.shared
+            .decoration_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn clear_decoration_requests(&self) {
+        self.shared
+            .decoration_requests
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -860,6 +877,11 @@ impl PlatformWindow for WindowStateStubWindow {
 
     fn request_decorations(&self, decorations: WindowDecorations) {
         self.state.borrow_mut().decorations = decorations;
+        self.shared
+            .decoration_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((self.handle, decorations));
     }
 
     fn window_decorations(&self) -> Decorations {
@@ -1217,6 +1239,7 @@ pub fn run_with_window_platform(
         config,
         display,
         events: Mutex::new(Vec::new()),
+        decoration_requests: Mutex::new(Vec::new()),
         windows: RefCell::new(HashMap::new()),
         active_window: Mutex::new(None),
         button_layout: Mutex::new(button_layout),

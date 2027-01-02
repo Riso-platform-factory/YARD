@@ -30,7 +30,8 @@
   },
   "yard_app/startup": {
     "files": {
-      "crates/yard_app/src/startup.rs": "689dd63df9a4a7ef",
+      "crates/yard_app/src/startup.rs": "02fc3f40a72e2663",
+      "crates/yard_app/src/startup/decorations.rs": "9796b2a1f303bc45",
       "crates/yard_app/src/startup/dock_taskbar.rs": "75b89c4d33aee483",
       "crates/yard_app/src/startup/global_shortcuts.rs": "5db5975f8d594326",
       "crates/yard_app/src/startup/limits.rs": "e1ee0a9c02cc0368",
@@ -38,7 +39,7 @@
       "crates/yard_app/src/startup/spellcheck.rs": "f9edf93323a7f9f9",
       "crates/yard_app/src/startup/system_events.rs": "a411d2bc8003c3ad"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_app/window_creation": {
     "files": {

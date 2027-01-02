@@ -1,4 +1,9 @@
 {
+  "subgroup.appearance.window": "Cửa sổ",
+  "field.window.decorations": "Khung cửa sổ",
+  "option.window.decorations.client": "Ứng dụng vẽ",
+  "option.window.decorations.server": "Hệ thống vẽ",
+  "help.window.decorations": "Ai vẽ khung và các nút của cửa sổ. Một số màn hình nền không có khung riêng.",
   "value.on": "Bật",
   "value.off": "Tắt",
   "option.theme.mode.system": "Hệ thống",
